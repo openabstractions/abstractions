@@ -76,7 +76,7 @@ func main() {
 		name += ".exe"
 	}
 	program := filepath.Join(t.TempDir(), name)
-	build := exec.Command("go", "-C", src, "build", "-o", program, ".")
+	build := exec.Command("go", "-C", src, "build", "-buildvcs=false", "-o", program, ".")
 	build.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build refusing stand-in: %v\n%s", err, out)

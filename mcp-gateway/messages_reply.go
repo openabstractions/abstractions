@@ -37,7 +37,9 @@ func messagesEffectContext(ctx context.Context) (_ context.Context, _ context.Ca
 func (b *messagesBackend) messagesReadmitted(effect func(instance string) (wire.SendResult, error)) (wire.SendResult, error) {
 	instance := b.inboxInstance()
 	out, err := effect(instance)
-	if err == nil && out.Outcome == wire.OutcomeForbidden {
+	// A loop refusal belongs to the conversation and remains definite across
+	// inbox rotation. Older runtimes may omit the display threshold.
+	if err == nil && out.Outcome == wire.OutcomeForbidden && out.Reason != "loop" {
 		if current := b.inboxInstance(); current != instance {
 			return effect(current)
 		}
@@ -48,10 +50,15 @@ func (b *messagesBackend) messagesReadmitted(effect func(instance string) (wire.
 // The native owner derives routing and enforces the current canonical chat,
 // open question, deadline and same-body reconciliation. No adapter read gate.
 func (b *messagesBackend) MessagesReply(ctx context.Context, in gateway.MessagesReplyInput) (wire.SendResult, error) {
-	if receiver, ok := b.chatBodyBackend(ctx); !ok {
+	if receiver, ok := b.chatBoundBackend(ctx); !ok {
 		return wire.SendResult{Outcome: wire.OutcomeUnavailable, Reason: "chat_owner_unavailable"}, nil
 	} else if receiver != b {
 		return receiver.MessagesReply(ctx, in)
+	}
+	senders, version, marked := b.replyOnly.versionedState()
+	if marked && !b.replyOnly.canReply(in.MessageID) &&
+		!(b.fullTools(ctx, senders) && b.replyOnly.current(version)) {
+		return wire.SendResult{Outcome: wire.OutcomeForbidden, Reason: "reply_only_thread"}, nil
 	}
 	ctx, cancel, ok := messagesEffectContext(ctx)
 	defer cancel()
@@ -67,6 +74,9 @@ func (b *messagesBackend) MessagesReply(ctx context.Context, in gateway.Messages
 	})
 	if err != nil {
 		return wire.SendResult{Outcome: wire.OutcomeUnknown, Reason: messageReplyCause("Reply", err)}, nil
+	}
+	if out.Outcome == wire.OutcomeSent {
+		b.withdrawWhenAllRead(ctx, c)
 	}
 	return out, nil
 }

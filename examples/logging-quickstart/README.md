@@ -1,8 +1,11 @@
 # Logging write/read quickstart
 
-This example writes one structured event through the facade, pages through the
-service-owned history, and prints the same event after it is retained. Each run
-uses a unique `event_id`, so an existing history cannot satisfy the readback.
+This example writes one structured event through the facade and prints the same
+event after the runtime holds it. The runtime keeps every application's recent
+records in memory, and the example reads its own there through `reader@2`
+`ReadMemory`. A runtime without that method is read from retained history
+instead. Each run uses a unique `event_id`, so earlier records cannot satisfy
+the readback.
 
 The source example uses an explicit isolated-development endpoint. That endpoint
 is unverified transport. Local IPC still supplies the application's OS-backed
@@ -31,8 +34,9 @@ New-Item -ItemType Directory -Force $state | Out-Null
 Keep the runtime running. It prints `ABSTRACTION_RUNTIME_ENDPOINT=...`. In a
 second PowerShell window at the checkout root, copy the value after `=`:
 
-No account-wide default covers reading log history. The `rights grant` call
-below lets the quickstart's own program read the history back; until then its
+A program reads its own records in the runtime's memory with no grant. The
+`rights grant` call below is for a runtime that predates the memory read: it
+lets the quickstart's own program read retained history, and without it that
 read reports `history reading not permitted`.
 
 ```powershell
@@ -59,8 +63,9 @@ wrote: worker started (quickstart-...)
 read back: worker started (component=quickstart)
 ```
 
-The isolated runtime stores its log at
-`.build\logging-quickstart-state\logging\records.jsonl`.
+The isolated runtime keeps warnings and errors on disk as compressed segments in
+`.build\logging-quickstart-state\logging\records.jsonl.history`. The example's
+INFO record stays in memory.
 
 The compiler-free development pack built by `scripts/panel_review.ps1
 -Examples -PrepareOnly` includes this executable as `Logging.cmd`. That launcher
@@ -101,8 +106,8 @@ PROGRAM="$(./out/logging-quickstart --program)"
 ./out/logging-quickstart
 ```
 
-Log writes are open in the shipped runtime composition. Retained history is
-gated by the exact action `abstraction.logging/history.read` on the exact
-resource `abstraction.logging/history`. The example uses a five-second bound,
-walks every history page, and continues from the end cursor while it waits for
-the one-way write to be retained.
+Log writes are open in the shipped runtime composition. A program's own records
+in memory need no grant. Retained history is gated by the exact action
+`abstraction.logging/history.read` on the exact resource
+`abstraction.logging/history`. The example uses a five-second bound and waits
+at the end of its memory ring, or of retained history, for the one-way write.

@@ -95,6 +95,11 @@ pub enum ObservationOutcomeV2
   pub const ALL: [Self; 10]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub mod mechanism
+  pub const NATIVE: &str
+  pub const POLLED: &str
+  pub const NONE: &str
+  pub const ALL: [&str; 3]
 pub mod service_error_code
   pub const HANDLER_ERROR: &str
   pub const INVALID_RESULT: &str
@@ -102,12 +107,13 @@ pub mod service_error_code
   pub const UNKNOWN_SERVICE: &str
   pub const UNKNOWN_METHOD: &str
   pub const WRONG_MODE: &str
+  pub const INTERNAL: &str
   pub const STORAGE_UNAVAILABLE: &str
   pub const CALLER_UNAVAILABLE: &str
   pub const IDENTITY_REQUIRED: &str
   pub const WRONG_USER: &str
   pub const INVALID_REVISION: &str
-  pub const ALL: [&str; 11]
+  pub const ALL: [&str; 12]
 pub const READER_ERROR_CODES: [&str; 4]
 pub const EDITOR_ERROR_CODES: [&str; 5]
 pub const RESOURCE_ACTIONS: [&str; 2]
@@ -241,10 +247,12 @@ pub struct ConfigObservationV2
   refusal: ::std::option::Option<OAImported0>
   age_ms: ::std::option::Option<i64>
   cause: ::std::string::String
+  changed: ::std::vec::Vec<::std::string::String>
 pub struct DescribeResult
   outcome: ReadOutcome
   descriptors: ::std::vec::Vec<KeyDescriptor>
   refusal: ::std::option::Option<OAImported0>
+  mechanism: ::std::option::Option<::std::string::String>
 pub fn encode(v: &Snapshot) -> ::std::vec::Vec<u8>
 pub struct Refusal
   word: &'static str
@@ -299,10 +307,12 @@ pub struct ConfigEditorV2Client<T>
 pub trait ConfigObserverV2
   type Error
   fn observe(&self, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<ConfigObservationV2, Self::Error>
+  fn observe_keys(&self, names: ::std::vec::Vec<::std::string::String>, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<ConfigObservationV2, Self::Error>
 pub struct ConfigObserverV2Client<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
   pub fn observe_pages(&self, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<ConfigObservationV2,CallError<T::Error>>> + '_
+  pub fn observe_keys_pages(&self, names: ::std::vec::Vec<::std::string::String>, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<ConfigObservationV2,CallError<T::Error>>> + '_
 pub const CONFIG_CATALOGUE_JSON: &str
 pub fn validate_config_value(v: &Value) -> ::std::result::Result<(),Refusal> { if !((v.kind.as_str() == "unlimited" || v.kind.as_str() == "boolean" || v.kind.as_str() == "integer" || v.kind.as_str() == "bytes" || v.kind.as_str() == "duration" || v.kind.as_str() == "text" || v.kind.as_str() == "choice" || v.kind.as_str() == "text_list" || v.kind.as_str() == "text_map") && (v.kind.as_str() == "boolean" || !v.boolean) && (v.kind.as_str() == "integer" || v.integer == 0) && (v.kind.as_str() == "bytes" || v.bytes == 0) && (v.kind.as_str() == "duration" || v.duration_ms == 0) && (v.kind.as_str() == "text" || v.text.is_empty()) && (v.kind.as_str() == "choice" || v.choice.is_empty()) && (v.kind.as_str() == "text_list" || v.text_list.is_empty()) && (v.kind.as_str() == "text_map" || v.text_map.is_empty())) { return Err(Refusal{word:"bad_value",offset:0}); }
 pub fn config_key_descriptors() -> ::std::vec::Vec<KeyDescriptor>

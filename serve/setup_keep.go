@@ -86,6 +86,11 @@ func (d *applicationDirectory) setupKeepAnswer(ctx context.Context, book *asks.B
 	if err != nil {
 		return nil, err
 	}
+	// The runtime's RequestSetup relay carried a display title, including
+	// in older occurrences. Only a targeted Setup answer can keep apps.
+	if facts.RequestUse != "" {
+		return nil, nil
+	}
 	if !d.lock(ctx) {
 		return nil, ctx.Err()
 	}
@@ -105,7 +110,7 @@ func (d *applicationDirectory) setupKeepAnswer(ctx context.Context, book *asks.B
 		}
 		keep := setupKeep{Provenance: setupKeepProvenance, Occurrence: record.ID, At: now().UTC(), Program: target.Program}
 		if d.v3 != nil {
-			if e, ok := d.v3.entries[target.Name]; ok {
+			if e, ok := d.v3.entries[target.Name]; ok && e.servesApplication(target.Name) {
 				f := d.v3.files[target.Name]
 				if e.State != "pending" || e.Source != "self" || e.Revision != target.Revision || !identity.SameSubjectProgram(f.Source.Program, target.Program) {
 					continue
@@ -166,8 +171,12 @@ func (d *applicationDirectory) undoSetupKeepLocked(ctx context.Context, name str
 	if err := d.writeSetupKeptLocked(ctx, next); err != nil {
 		return false, err
 	}
+	// The Keep is gone: the restore that follows finishes, or the undo is
+	// lost.
+	ctx, cancel := durableFinish(ctx)
+	defer cancel()
 	if d.v3 != nil {
-		if e, exists := d.v3.entries[name]; exists {
+		if e, exists := d.v3.entries[name]; exists && e.servesApplication(name) {
 			if keep.Revision == "" || e.Revision != keep.Revision || e.State != "enabled" || e.Source != "self" {
 				return false, nil
 			}
@@ -196,7 +205,7 @@ func (d *applicationDirectory) pendApplicationV3Locked(ctx context.Context, name
 	changed := false
 	err := d.withRegistrationStorageLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
 		e, ok := d.v3.entries[name]
-		if !ok || e.State != "enabled" {
+		if !ok || e.State != "enabled" || !e.servesApplication(name) {
 			return nil
 		}
 		revision, err := applicationToken()
@@ -278,7 +287,7 @@ func (q *setupRequests) resumeSetupKeep(ctx context.Context, d *applicationDirec
 		return
 	}
 	v, err := decodeSetupRuntimeReceipt(raw)
-	if err != nil || v == nil || v.Occurrence == "" {
+	if err != nil || v == nil || v.Occurrence == "" || v.Request != "" {
 		return
 	}
 	q.followSetupKeep(d, a.book, v.Occurrence)

@@ -72,7 +72,9 @@ type ModelStatus struct {
 	ProviderConfiguring bool               `json:"provider_configuring"`
 	ProviderFailure     string             `json:"provider_failure,omitempty"`
 	// Ready also requires the caller's public program-scoped selection read.
-	Ready bool `json:"ready"`
+	Ready           bool   `json:"ready"`
+	ReadinessState  string `json:"readiness_state,omitempty"`
+	ReadinessReason string `json:"readiness_reason,omitempty"`
 }
 
 type ModelDiskStatus struct {
@@ -115,6 +117,12 @@ type ModelController struct {
 	// Guard revalidates the fixed engine's current approved package and
 	// ownership before each action, including recovery and transfer retries.
 	Guard func(context.Context) error
+	// configurePreflight is a read-only prerequisite for Configure and
+	// explicit reconciliation, before any private model journal changes.
+	configurePreflight func(context.Context) error
+	// pictureStorePrepare runs the explicit Configure store step under the
+	// provider operation lock, including prepared and interrupted plans.
+	pictureStorePrepare func(context.Context, ModelState) error
 }
 
 func (c ModelController) guard(ctx context.Context) error {
@@ -319,19 +327,32 @@ func (c ModelController) StartAccepted(ctx context.Context, approval ModelApprov
 			return ModelStatus{}, err
 		}
 	}
+	// Every identity is saved before any submission, so the files can be
+	// submitted together.
 	for _, a := range c.plan().Assets {
 		effect := state.Effects[a.ID]
-		if effect.Phase == Pending {
-			sum := sha256.Sum256([]byte(state.PlanID + "\x00" + a.ID))
-			work, err := c.transfer().Reserve(ctx, a.Download, "model-"+hex.EncodeToString(sum[:16]))
-			if err != nil {
-				return c.statusWithError(ctx, err)
-			}
-			next := ModelEffect{Phase: Requested, Work: &work}
-			if err := c.change(ctx, a.ID, effect, next); err != nil {
-				return c.statusWithError(ctx, err)
-			}
-			effect = next
+		if effect.Phase != Pending {
+			continue
+		}
+		sum := sha256.Sum256([]byte(state.PlanID + "\x00" + a.ID))
+		work, err := c.transfer().Reserve(ctx, a.Download, "model-"+hex.EncodeToString(sum[:16]))
+		if err != nil {
+			return c.statusWithError(ctx, err)
+		}
+		next := ModelEffect{Phase: Requested, Work: &work}
+		if err := c.change(ctx, a.ID, effect, next); err != nil {
+			return c.statusWithError(ctx, err)
+		}
+		state.Effects[a.ID] = next
+	}
+	grouped, err := c.submitGroup(ctx, state)
+	if err != nil {
+		return c.statusWithError(ctx, err)
+	}
+	for _, a := range c.plan().Assets {
+		effect := state.Effects[a.ID]
+		if effect.Phase == Requested && grouped {
+			continue
 		}
 		if effect.Phase == Requested {
 			if effect.Work == nil {
@@ -345,6 +366,41 @@ func (c ModelController) StartAccepted(ctx context.Context, approval ModelApprov
 		}
 	}
 	return c.Status(ctx)
+}
+
+// submitGroup submits a model's files as one download group (job
+// CONTRACT.md JOB-Y5): the job listing shows no file complete until every
+// file is, and a cancelled or failed file ends them all. It applies while
+// every file this install downloads is requested at its first attempt, so
+// a resumed install replays the same set. It reports whether the files form
+// a group; a single file, a file past its first request, a local package or
+// a transfer without groups submits one by one. A refused group returns its
+// error, and the next advance replays the same set.
+func (c ModelController) submitGroup(ctx context.Context, state ModelState) (bool, error) {
+	group, ok := c.transfer().(GroupTransfer)
+	if !ok {
+		return false, nil
+	}
+	var pins []PinnedDownload
+	var works []WorkIdentity
+	for _, a := range c.plan().Assets {
+		effect := state.Effects[a.ID]
+		switch {
+		case effect.Shared:
+			continue
+		case effect.Phase != Requested || effect.Work == nil || effect.Work.Attempt != 0 || isLocalPackageWork(*effect.Work):
+			return false, nil
+		}
+		pins = append(pins, a.Download)
+		works = append(works, *effect.Work)
+	}
+	if len(works) < 2 {
+		return false, nil
+	}
+	if err := group.SubmitGroup(ctx, c.plan().DisplayName(), pins, works); err != nil {
+		return false, fmt.Errorf("the download service did not take the %d files of %s as one group: %w", len(works), c.plan().ID, err)
+	}
+	return true, nil
 }
 
 // AdvanceWithProgress reports local transfer-result staging progress. The
@@ -422,6 +478,11 @@ func (c ModelController) Configure(ctx context.Context, replace bool, progress f
 	if err := c.guard(ctx); err != nil {
 		return ModelStatus{}, err
 	}
+	if c.configurePreflight != nil {
+		if err := c.configurePreflight(ctx); err != nil {
+			return c.statusWithError(ctx, err)
+		}
+	}
 	if c.Plan == nil && c.Stage == nil || c.Plan != nil && c.StageModel == nil || c.ProviderRoot == "" {
 		return ModelStatus{}, errors.New("provider staging is unavailable")
 	}
@@ -435,6 +496,27 @@ func (c ModelController) Configure(ctx context.Context, replace bool, progress f
 		}
 		if !state.Approved {
 			return errors.New("approve the fixed model plan before configuration")
+		}
+		if c.configurePreflight != nil {
+			if err := c.configurePreflight(ctx); err != nil {
+				return err
+			}
+		}
+		if c.pictureStorePrepare != nil {
+			err := c.pictureStorePrepare(ctx, state)
+			// A staged-only plan has no Selected callback to request a
+			// refresh. Reconcile its shared registration on a repeat Configure.
+			if err == nil && (state.ProviderConfigured || state.ProviderConfiguring) && c.Selected == nil && c.Refresh != nil {
+				err = c.Refresh(ctx)
+			}
+			if err != nil {
+				// The provider lock proves the operation that set this
+				// marker ended. Preserve its files and record the refusal.
+				if state.ProviderConfiguring && !state.ProviderConfigured {
+					return c.finishPictureConfigureFailure(ctx, err)
+				}
+				return err
+			}
 		}
 		if state.ProviderConfigured {
 			if c.Guard != nil && c.Selected != nil {
@@ -454,7 +536,7 @@ func (c ModelController) Configure(ctx context.Context, replace bool, progress f
 					return errors.New("the configured provider no longer matches the approved engine; inspect its registration before recovery")
 				}
 			}
-			return nil
+			return c.verifyConfiguredPicture(ctx)
 		}
 		if state.ProviderConfiguring {
 			// This call holds the provider operation lock, so the
@@ -513,7 +595,11 @@ func (c ModelController) Configure(ctx context.Context, replace bool, progress f
 		return nil
 	})
 	if err != nil {
-		return c.statusWithError(ctx, err)
+		status, cause := c.statusWithError(ctx, err)
+		if c.pictureStorePrepare != nil {
+			status.Ready = false
+		}
+		return status, cause
 	}
 	return c.Status(ctx)
 }
@@ -528,7 +614,19 @@ func (c ModelController) ReconcileProvider(ctx context.Context) (ModelStatus, er
 	if c.Probe == nil || c.ProviderRoot == "" {
 		return ModelStatus{}, errors.New("provider model probe is unavailable")
 	}
-	err := c.withProviderOperation(ctx, func() error { return c.reconcileProviderLocked(ctx) })
+	if c.configurePreflight != nil {
+		if err := c.configurePreflight(ctx); err != nil {
+			return c.statusWithError(ctx, err)
+		}
+	}
+	err := c.withProviderOperation(ctx, func() error {
+		if c.configurePreflight != nil {
+			if err := c.configurePreflight(ctx); err != nil {
+				return err
+			}
+		}
+		return c.reconcileProviderLocked(ctx)
+	})
 	if err != nil {
 		return c.statusWithError(ctx, err)
 	}
@@ -677,9 +775,41 @@ func (c ModelController) configureChoice(ctx context.Context, state ModelState, 
 	// The provider moves each download into its models folder by rename,
 	// so nothing is left here to remove.
 	if err := c.StageModel(ctx, c.ProviderRoot, plan.Model, files, progress); err != nil {
+		if c.pictureStorePrepare != nil && (errors.Is(err, errPictureStoreInventory) || errors.Is(err, errPictureStoreStarting)) {
+			return c.finishPictureConfigureFailure(ctx, err)
+		}
 		return err
 	}
+	if err := c.verifyConfiguredPicture(ctx); err != nil {
+		return c.finishPictureConfigureFailure(ctx, err)
+	}
 	return c.setConfigured(ctx)
+}
+
+func (c ModelController) verifyConfiguredPicture(ctx context.Context) error {
+	if c.pictureStorePrepare == nil {
+		return nil
+	}
+	if c.Probe == nil {
+		return errors.New("Couldn't check the configured picture provider")
+	}
+	ready, err := c.Probe(ctx, c.ProviderRoot)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		return errors.New("the configured picture provider did not pass its current check")
+	}
+	return nil
+}
+
+// finishPictureConfigureFailure records a refused picture Configure while
+// the caller's deadline still allows the journal write.
+func (c ModelController) finishPictureConfigureFailure(ctx context.Context, cause error) error {
+	if ctx.Err() != nil {
+		return cause
+	}
+	return errors.Join(cause, c.setConfigureFailure(ctx, cause))
 }
 
 func (c ModelController) asset(id string) (ModelAsset, bool) {

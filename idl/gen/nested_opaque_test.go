@@ -130,7 +130,7 @@ func TestServiceNestedOpaqueFiveLanguages(t *testing.T) {
 			t.Fatalf("%v: %v\n%s", command, err, out)
 		}
 	}
-	build("go", "build", "-o", exe("host.exe"), "main.go")
+	build("go", "build", "-buildvcs=false", "-o", exe("host.exe"), "main.go")
 	build(rust, "--edition=2021", "main.rs", "-o", exe("rust.exe"))
 	cppArgs := []string{"-std=c++17", "main.cpp", "-o", exe("cpp.exe")}
 	if n := strings.ToLower(filepath.Base(cxx)); n == "cl" || n == "cl.exe" {

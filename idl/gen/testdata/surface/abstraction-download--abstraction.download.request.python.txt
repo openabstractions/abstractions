@@ -9,13 +9,17 @@ const NETWORK_COST_GUARANTEES
 enum Network
   ANY = 'any'
   UNMETERED = 'unmetered'
+const PROVENANCE_EXTENSIONS
 class Refusal(ValueError)
   __init__(word, offset)
 dataclass Request
   artifact: Artifact
   sources: list[Source]
   constraints: Constraints | None
+const SCHEDULE_CLASSES
+const SCHEDULE_EXTENSIONS
 const SCOPED_CREDENTIAL_GUARANTEES
+const SUBMIT_EXTENSIONS
 dataclass Source
   scheme: str
   locator: str

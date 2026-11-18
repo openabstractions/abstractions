@@ -143,6 +143,18 @@ require a generator supporting this annotation. Earlier generators may ignore it
 and provide no proof of the declared count. Fields, enums and other declarations
 cannot carry `schema_members`.
 
+### `members = "one"`
+
+A document struct whose every member is optional with `omit = "absent"` may
+declare `(members = "one")`: its readers require exactly one member present.
+The definition language has no union (DEF-F2), so every generated decoder, in
+every language, checks the count after the codec accepts the document and
+refuses no member or two with the word `member_count` at offset 0; the
+definition declares the word in its refusal block. The generator refuses the
+annotation on a struct that is not the document, on a member that is not
+optional and absent, and with any value but `one`
+(decisions/RULINGS-2026-11-24-generated-only.md, 2).
+
 ### [DEF-A2] `(<language>.name = "...")`
 
 The wire name is the field's name and never moves. This changes only the
@@ -510,7 +522,8 @@ constraint traits; the departures are listed in [LINEAGE](LINEAGE.md).
   to a named class: `no_control` refuses U+0000 to U+001F and U+007F to
   U+009F, the Unicode control characters; `ascii_name` admits only ASCII
   letters, digits, `_`, `.` and `-`; `ascii_lower_token` admits lowercase ASCII
-  letters, digits, `_`, `.`, `:` and `-`. The empty string belongs to every class.
+  letters, digits, `_`, `.`, `:` and `-`; `request_key` admits ASCII letters,
+  digits, `_` and `-`. The empty string belongs to every class.
 
 A required field is always checked. A scalar with `omit = "absent"` is checked
 when present, including a present zero, and skips an absent value ([DEF-A4]).
@@ -631,6 +644,101 @@ field. The owning contract declares the semantics; names alone supply none.
 R12 applies DEF-S4 to every reachable field, including optional/container
 members. Credentials raw secret values and applied headers remain local.
 
+### [DEF-A14] Received documents: `receive` and `map`
+
+    struct Part { ... 7: required i64 handle(local="handle", range="0..") ... }
+      (map="handle offset length backing", map_when="delivery=mapping",
+       map_readonly="writable", map_key="role", device_span="role")
+    struct Loan { ... 3: required list<Part> parts 4: required i64 lease(local="handle") ... }
+      (document="true", receive="65536")
+
+A document struct may declare `receive = "<bytes>"` (1..1048576). Each backend
+that emits records then emits a **receiver**: one call that reads at most that
+many bytes from an inherited operating-system handle until the stream ends,
+decodes them with the definition's own reader, and maps the regions the
+document names. Architect rulings 2026-11-23, A4 and G2, admit it.
+
+- The document holds scalars, its own `local="handle"` fields (required
+  `i64`) and exactly one list of the **region struct**, the one struct
+  carrying `map`.
+- `map = "<handle> <offset> <length> <kind>"` names the region's fields: a
+  required `i64` with `local="handle"`, two required `i64` with a declared
+  range from zero, and an enum whose wire word names the backing the handle
+  primitive checks (`section`, `memfd`, `file`).
+- `map_when = "<enum field>=<member>"` says which entries are regions;
+  other entries are received unmapped. `map_readonly = "<bool field>"`
+  refuses a region whose field is true. `map_key = "<string field>"` is the
+  name a caller looks a region up by.
+- `device_span = "<map_key field>"` makes the entries whose `map_when` field
+  holds the member `device` spans of their key's region, as storage
+  STO-N7 states for device parts. A key's device entries ascend by
+  `offset`, are disjoint, and lie inside the `length` of the first region
+  with that key; gaps are allowed. A device entry whose key names no region
+  breaks the rule. The `map_when` enum declares `device`, and the definition
+  declares `bad_value`. Architect ruling 2026-11-24, 4b, admits it.
+
+The receiver names no operating-system call. The handle primitives arrive
+as an injected table, as a transport does for a client, and belong to the
+shared language runtime (`idl/EXCEPTIONS.md`, class E2):
+
+| Primitive | Does |
+|---|---|
+| `read_document(handle, limit)` | reads until end of stream, at most `limit` bytes, and closes `handle` in every case |
+| `no_inherit(handle)` | keeps `handle` from the process's own children |
+| `map_readonly(handle, kind, offset, length)` | checks the object's type against `kind`, refuses a writable or raisable object and a range past its size, and maps the range read-only |
+| `unmap(view)`, `close(handle)` | release |
+
+The primitives take a handle by its canonical value: on Windows one whose two
+low bits are clear, since the kernel ignores them and `h|1` to `h|3` name `h`;
+elsewhere one that fits an `int`. Any other value names no handle:
+`no_inherit` and `map_readonly` refuse it with `handle`, and `close` and
+`read_document` close nothing for it. A document naming one handle by two
+values is then refused, and the receiver closes that handle once.
+
+The receiver, in this order:
+
+1. `read_document`; a failure or a longer stream is `document`.
+2. The definition's decoder; a refusal is its own word.
+3. `handle` when a `local="handle"` field the document reaches holds the
+   value of the handle step 1 read, which `read_document` closed and the
+   process may have reused; the receiver never acts on that value again.
+   Then `no_inherit` on every `local="handle"` field the document reaches.
+4. With `device_span`, the definition's `bad_value` at byte 0 when a device
+   entry breaks it.
+5. For each listed entry matching `map_when`, in order: `writable` when its
+   `map_readonly` field is true, `kind_absent` without its kind,
+   `overflow` when offset plus length passes 2^63-1, `duplicate` for a
+   repeated `map_key`, then `map_readonly`, whose words are `handle`,
+   `writable`, `size` and `map`.
+6. Any refusal unmaps what it mapped and closes every handle the document
+   names except the value step 3 refuses, its own fields last.
+
+Release unmaps every region and closes every handle the document names. The
+receiver's words are `document`, `kind_absent`, `writable`, `overflow`,
+`duplicate`, `handle`, `size` and `map`, after the definition's own.
+
+| Language | Call | Primitives | A refusal |
+|---|---|---|---|
+| Go | `Receive<Doc>(handle int64, ops HandleOps) (*Received<Doc>, error)`; `Mapped(key) ([]byte, bool)`, `Release()` | `HandleOps` interface; `HandleView` with `Bytes()` and `Unmap()`; a primitive's error carries its word through `HandleWord() string` | `*ReceiveError` with `Word`, or the decoder's `*Refusal` |
+| Python | `receive_<doc>(handle, ops)`; `.mapped(key)` a `memoryview`, `.release()` | an object with `read_document`, `no_inherit`, `map_readonly` (a view with `.view` and `.unmap()`) and `close`; a primitive raises with `.word` | `ReceiveError` with `.word`, or `Refusal` |
+| C++ | `receive_<doc>(handle, const oa_handle_ops&)` returns `Received<Doc>`; `.mapped(key)` an optional span-like `{data, size}`; the destructor releases | the C table below | throws `ReceiveError` with `word`, or `Refusal` |
+| C | `<ns>_receive_<doc>(handle, const oa_handle_ops*, <ns>_received_<doc>*)` returns 0 or a word code; `<ns>_received_<doc>_mapped(...)`, `<ns>_received_<doc>_release(...)` | the C table below | a code naming the word |
+
+The C table, shared by C and C++ and guarded by `OA_HANDLE_OPS_DEFINED`:
+
+    typedef struct oa_handle_view { const void *data; uint64_t length; void *private_[2]; } oa_handle_view;
+    typedef struct oa_handle_ops {
+        int (*read_document)(int64_t handle, size_t limit, unsigned char *buf, size_t *n);
+        int (*no_inherit)(int64_t handle);
+        int (*map_readonly)(int64_t handle, const char *kind, uint64_t offset, uint64_t length, oa_handle_view *out);
+        void (*unmap)(oa_handle_view *view);
+        void (*close)(int64_t handle);
+    } oa_handle_ops;
+
+A primitive answers 0, or `OA_HANDLE_EHANDLE` (1), `OA_HANDLE_EWRITABLE` (2),
+`OA_HANDLE_ESIZE` (3), `OA_HANDLE_EMAP` (4) or `OA_HANDLE_EDOCUMENT` (5).
+`read_document` writes into a caller buffer of `limit` bytes.
+
 ### [DEF-R1] `refusal` — the words a decoder may say, in the order it says them
 
     refusal {
@@ -707,6 +815,21 @@ profile reflows a `json` value, and it is safe for the reason [DEF-A3] cares
 about: whitespace between tokens is the only thing removed, so the document
 decodes to what it was and re-encodes to the bytes it arrived as. A peer that
 compares two documents compares them decoded, never as they came off the wire.
+
+### [DEF-C1] `abi` — the C ABI of an application-local library
+
+At most one per definition. It describes the C functions and layouts of a
+library that runs inside the application (an E3 row), and the generator
+writes each language's binding from it. `prefix` names the C symbol
+prefix and `version` the value the library's `abi_version` returns. Inside
+the block: `enum`, `typedef` and `struct` keep their Thrift form, with C
+values and C layouts; `handle` declares an opaque library-allocated
+pointer; the scalar types are `uint32_t`, `uint64_t`, `size_t` and `int`;
+`bytes`, `buffer` and `error` are the library's borrowed span, caller-owned
+buffer and refusal; a parameter is passed by value, as `out` or as `ref`.
+`record` names the generated record a span, buffer or event body carries,
+or `json`. DEF-A2's `c.name` overrides a C spelling. No other construct is
+legal inside the block.
 
 ### [DEF-G1] `(write = ..., read = ...)` on a typedef, and `rfc3339-wide`
 
@@ -950,13 +1073,13 @@ results and required typed arguments.
 distinct snake_case words are the codes its handlers send on the reply error
 channel. A result without an `outcome` field refuses through that channel. The
 generated `ServiceErrorCode` vocabulary, open, holds the dispatcher's own codes
-(`handler_error`, `invalid_result`, `unknown_version`, `unknown_service`,
-`unknown_method`, `wrong_mode`) and then every declared code, and Go types
-`ServiceError.Code` with it. The name `ServiceErrorCode` is reserved. Omitted `required` is implied for method
-arguments. Optional/default arguments and `throws` remain refused explicitly.
-Go and C++ generate interfaces, transport-injected clients and pure dispatchers.
-Python and Rust generate interfaces and transport-injected clients. Their
-generated output contains no server runtime or dispatcher. Rust clients use a
+(`internal`, `invalid_result`, `unknown_version`, `unknown_service`,
+`unknown_method`, `wrong_mode`), the published `handler_error` word and
+every declared code. Go types `ServiceError.Code` with it. The name
+`ServiceErrorCode` is reserved. Omitted `required` is implied for method
+arguments. Default arguments and `throws` remain refused explicitly.
+Go, C++ and Python generate interfaces, transport-injected clients and pure
+dispatchers. Rust generates interfaces and transport-injected clients. Rust clients use a
 `FrameTransport` trait with an associated transport error; `CallError` retains
 transport failures, codec refusals, envelope errors and service code/message.
 Transport adapters own waiting budgets and cancellation. Generated calls never
@@ -985,12 +1108,13 @@ paired Unicode and other malformed-string refusals keep their existing rules.
 | Backend | Records | Services | Clients | Dispatchers | `--no-ipc` | Includes and `--named-codecs` | `binary` |
 |---|---|---|---|---|---|---|---|
 | go | yes | yes | yes | yes | yes | yes | yes |
-| python | yes | yes | yes | no | yes | yes | yes |
+| python | yes | yes | yes | yes | yes | yes | yes |
 | cpp | yes | yes | yes | yes | yes | yes | yes |
 | javascript | yes | yes | yes | no | yes | yes | yes |
 | rust | yes | yes | yes | no | yes | yes | yes |
 | docs | documented | documented | no | no | documented | documented | documented |
 | jsonschema | documented | no | no | no | documented | documented | documented |
+| c | yes | no | no | no | no | yes | no |
 <!-- gen --backends: end -->
 
 The `docs` output includes the method signatures and semantics.
@@ -1007,9 +1131,27 @@ For `oneway void`, success means local submission only, not remote acceptance or
 durability. No response is awaited. Dispatch rejects unknown version, service
 or method and decodes all arguments before calling any handler. Unknown envelope
 and argument fields are refused. Duplicate keys follow the definition's policy;
-duplicate declared fields are refused. Empty strings, false and zero remain
-present arguments. Handler errors are local to the receiver; a transport must
-not turn these into an implicit acknowledgement protocol.
+duplicate declared fields are refused. Required arguments preserve empty
+strings, false and zero. An ordinary request-response method may declare one
+trailing argument `optional` with `omit="absent"`. The argument follows the
+same presence and value rules as a record field.
+Existing client and handler signatures stay fixed. The extended name is
+`<Method>With<Argument>` in Go, `method_with_argument` in C++, Rust and
+Python, and `methodWithArgument` in JavaScript. An extended handler receives
+absent arguments as none. When a handler implements the original signature
+alone, the dispatcher drops the added argument and calls that handler.
+
+A client may construct a binding from the `EndpointDescription` returned by
+its retained authenticated session. Go uses `WithDescription`, C++, Rust
+and Python use `with_description`, and JavaScript uses `withDescription`.
+These options preserve the original constructor and snapshot the affirmative
+`<Method>.<argument>` capability of the matching ready service. A new session
+needs a new Describe and client. An extended call without the capability
+refuses locally with `unknown_field` before sending. The original form keeps
+its bytes and can be called on the same session. An endpoint built from an
+earlier definition refuses an added argument when it receives one. Handler
+errors are local to the receiver. A transport never treats them as an implicit
+acknowledgement protocol.
 
 ### Namespaces
 
@@ -1113,8 +1255,17 @@ dispatcher without request-response methods, and reads `unknown_service` for a
 service it does not host. A host that picks a dispatcher by name by hand must
 still send `abstraction.facade/endpoint@1` frames to one of these calls. The
 names `EndpointContract`, `DescribedService`, `DescribeEndpoint`,
-`ServedService` and `ServeEndpoint` are reserved. Python, Rust and JavaScript generate no dispatcher; they reach the
-service through the facade definition's generated `Endpoint` client.
+`ServedService` and `ServeEndpoint` are reserved. Python generates
+`<Service>Dispatcher(handler)` with `service_contract()`, `describe_service()`,
+`exchange_frame(frame)` and `write_frame(frame)`, and one
+`serve_endpoint(frame, program, version, *dispatchers)` per definition, with
+Go's replies byte for byte. Its handler's optional `ready()` and
+`describe_metadata()` play Go's `Ready` and `DescribeMetadata`. Python answers
+endpoint@1 Describe only; endpoint@2 reads `unknown_service`. Python
+dispatchers are admitted only in the engine profile, behind the receiver of
+`abstraction.ipc.receiver` (abstraction-ipc `IPC-L4`). Rust and JavaScript
+generate no dispatcher; they reach the service through the facade definition's
+generated `Endpoint` client.
 
 ### [DEF-S3] Method traits
 
@@ -1148,6 +1299,22 @@ operation-lifetime changes are excluded. Per-request logging follows the
 safe-method distinction in [RFC 9110 sections 9.2.1–9.2.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.1).
 This permits Router.Pick's ROUTE-U1 audit; it does not cover [Chat.Observe](https://openabstractions.github.io/reference.html#concept-inference.chat-service)'s
 explicit idle protection. Generated clients continue to retry nothing.
+
+    service Applications { ... } (wire_name = "abstraction.facade/applications@3", idempotency_key_form = "timed")
+
+A definition with a keyed method generates one key function in every
+language: Go `NewIdempotencyKey`, Python, C++ and Rust `new_idempotency_key`,
+JavaScript `newIdempotencyKey` (rulings 2026-11-24 generated-only-2, 2). The
+service annotation `idempotency_key_form` selects its form: `random`, the
+default, is 32 base64url characters from 24 random bytes; `timed` is
+`<tag>.<unix ms>.<the same 32 characters>`, the tag being the profile's first
+letter and the service version (`a3` for `applications@3`), for a service that
+reads the issued time from the key. The annotation belongs to a service with a
+keyed method, and the keyed services of one definition share one form. A keyed
+method marked `idempotency_key_from = "caller"` (the only value) takes a key the
+caller forms as the method's doc states: the key function does not serve it and
+its doc names the method. The generator refuses a definition in which a keyed
+method without that marker cannot hold the form's length and pattern.
 
 ### [DEF-S4] Remote method metadata
 
@@ -1194,7 +1361,7 @@ Void success uses an empty payload object. Error replies set `ok:false` and use
 `{"code":"denied","message":""}` as payload. Code must be nonempty; unknown codes
 and empty messages survive roundtrip. Go returns `*ServiceError`; C++ throws
 `ServiceError`. Providers may intentionally supply a code and public diagnostic.
-Unexpected handler failures become `handler_error` with generic message
+Unexpected handler failures become `internal` with generic message
 `handler failed`; invalid return values become `invalid_result`. Invalid error
 diagnostics remain local codec refusals rather than being emitted.
 
@@ -1292,7 +1459,8 @@ backend preflight before any output. Internal local names avoid parameter names.
 Record-only selection retains the standalone codec output; support for zero-field
 argument/result carriers also corrects previously invalid empty Python classes.
 Tests exchange Python frames with a Go dispatcher over process buffers, including
-logging's one-way write; this does not claim a deployed IPC service.
+logging's one-way write, and compare the Python dispatcher's replies with Go's
+byte for byte (`TestPythonDispatcherMatchesGo`).
 
 ### Binary values
 
@@ -1424,8 +1592,8 @@ service of the same `wire_name`, over the methods and every struct and enum
 those methods reach, through nested records, repeated records and included
 definitions. It refuses, naming the service, the declaration and the member:
 
-- a published method that was removed or changed its arguments, their order,
-  its result or `oneway`;
+- a published method that was removed or changed any existing argument, an
+  argument's ID or order, its result or `oneway`, or gained a required argument;
 - a member added to a closed struct (`unknown_fields = "refuse"`) or a closed
   enum (`unknown = "refuse"`);
 - a required member added to an open struct;
@@ -1445,9 +1613,10 @@ A first declaration adds a generated refusal for bytes a published writer
 could send. It is narrowing even when an application previously enforced a
 similar rule itself. A widened or removed bound is compatible.
 
-A method added to a kept service version, an optional member added to an open
-struct at any position, a member added to an open enum and an error code added
-to `error_codes` are compatible. An error code joins the open
+A method added to a kept service version or an optional argument appended to a
+method preserves the published request shape when the new argument is omitted.
+An optional member added to an open struct at any position, a member added to
+an open enum and an error code added to `error_codes` are compatible. An error code joins the open
 `ServiceErrorCode` vocabulary, whose reader carries a code it never saw. The
 order of an enum's members is compatible, since an enum is written as its
 member's word. A service the candidate no longer declares under the published

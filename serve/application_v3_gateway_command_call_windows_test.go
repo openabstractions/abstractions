@@ -18,6 +18,7 @@ type commandCallApp struct {
 	f        *applicationV3GatewayFixture
 	mu       sync.Mutex
 	epoch    string
+	revision string
 	stale    int
 	received []receivedInvocation
 }
@@ -35,8 +36,16 @@ const (
 
 func newCommandCallApp(t *testing.T) *commandCallApp {
 	t.Helper()
-	f, permission := agentOpenFixture(t, appmodel.CommandClassReveal, true)
-	for _, class := range []string{"read", "edit", "commit", "propose"} {
+	a, _ := newCommandCallAppFor(t, true, "read", "edit", "commit", "propose")
+	return a
+}
+
+// newCommandCallAppFor is newCommandCallApp for a caller that is a kept agent
+// or not, holding permits for the named classes alone.
+func newCommandCallAppFor(t *testing.T, kept bool, permitted ...string) (*commandCallApp, *answererFixture) {
+	t.Helper()
+	f, permission := agentOpenFixture(t, appmodel.CommandClassReveal, kept)
+	for _, class := range permitted {
 		if err := permission.a.rights.policy.Set(f.subject, "abstraction.facade/command."+class, "app:fixture", true); err != nil {
 			t.Fatal(err)
 		}
@@ -62,11 +71,11 @@ func newCommandCallApp(t *testing.T) *commandCallApp {
 		},
 		Extensions: []string{"proposal"},
 		Bounds:     appmodel.ContextBounds{SnapshotBytes: 4096, ChangeBytes: 1024, RetainedRevisions: 16, PendingProposals: 1, CallsInFlight: 1}}
-	a := &commandCallApp{f: f, epoch: "e1"}
+	a := &commandCallApp{f: f, epoch: "e1", revision: "r1"}
 	f.mu.Lock()
 	f.answer = a.answer
 	f.mu.Unlock()
-	return a
+	return a, permission
 }
 
 func (a *commandCallApp) answer(tool string, arguments json.RawMessage) []byte {
@@ -76,10 +85,14 @@ func (a *commandCallApp) answer(tool string, arguments json.RawMessage) []byte {
 		return nil
 	}
 	if tool == "app_contexts" {
-		raw, _ := appmodel.ToJSON(&appmodel.ContextPage{Outcome: appmodel.ReadingOutcomePage, Contexts: []appmodel.ContextEntry{
-			{Context: appmodel.ContextRef{Instance: a.f.instance, Context: "view", Epoch: a.epoch}, Title: "Current", Revision: "r1"},
+		contexts := []appmodel.ContextEntry{
+			{Context: appmodel.ContextRef{Instance: a.f.instance, Context: "view", Epoch: a.epoch}, Title: "Current", Revision: a.revision},
 			{Context: appmodel.ContextRef{Instance: a.f.instance, Context: "other", Epoch: "e2"}, Title: "Other", Revision: "r5"},
-		}})
+		}
+		if a.epoch == "e3" {
+			contexts[0], contexts[1] = contexts[1], contexts[0]
+		}
+		raw, _ := appmodel.ToJSON(&appmodel.ContextPage{Outcome: appmodel.ReadingOutcomePage, Contexts: contexts})
 		return raw
 	}
 	invocation, err := appmodel.DecodeInvocation(arguments)
@@ -93,7 +106,7 @@ func (a *commandCallApp) answer(tool string, arguments json.RawMessage) []byte {
 			a.stale--
 		}
 		// A stale answer applied nothing; the context was reopened.
-		a.epoch = "e3"
+		a.epoch, a.revision = "e3", "r2"
 		raw, _ := appmodel.ToJSON(&appmodel.CommandResult{Outcome: appmodel.CommandOutcomeStale, Reason: "epoch"})
 		return raw
 	}
@@ -145,7 +158,7 @@ func TestApplicationV3GatewayCommandCallSimpleShape(t *testing.T) {
 		t.Fatalf("generated key %q not echoed: %q", inv.IdempotencyKey, got.IdempotencyKey)
 	}
 
-	got = a.call(t, next(), appmodel.GatewayCall{Tool: "node.set_widget", Arguments: `{"node":"5","value":30}`, IdempotencyKey: "edit-1"})
+	got = a.call(t, next(), appmodel.GatewayCall{Tool: "node.set_widget", Arguments: `{"node":"5","value":30}`, IdempotencyKey: "edit-1", ExpectedRevision: "r1"})
 	sent = a.sent()
 	inv = sent[len(sent)-1].invocation
 	if got.Outcome != appmodel.CommandOutcomeApplied || got.IdempotencyKey != "edit-1" || inv.IdempotencyKey != "edit-1" || inv.ExpectedRevision != "r1" || inv.Mode != appmodel.InvokeModeApply {
@@ -195,6 +208,112 @@ func TestApplicationV3GatewayCommandCallNamesTheField(t *testing.T) {
 	}
 }
 
+// Exercise the gateway with an already attached inert application.
+func TestApplicationV3GatewayHoldsHostConnect(t *testing.T) {
+	const (
+		hostInput   = `{"type":"object","properties":{"host":{"type":"string","minLength":1,"maxLength":64}},"required":["host"],"additionalProperties":false}`
+		folderInput = `{"type":"object","properties":{"folder":{"type":"string","minLength":1,"maxLength":1024}},"required":["folder"],"additionalProperties":false}`
+		emptyInput  = `{"type":"object","properties":{},"additionalProperties":false}`
+	)
+	addKind := func(f *applicationV3GatewayFixture, name string) {
+		f.description.Kinds = append(f.description.Kinds, appmodel.Kind{Name: name, Schema: `{}`, Fields: []appmodel.KindField{}})
+	}
+	addCommand := func(f *applicationV3GatewayFixture, name string, class appmodel.CommandClass, schema string, targets []string) {
+		f.manifest.Offers.Commands = append(f.manifest.Offers.Commands, appmodel.DeclaredCommand{Name: name, Class: class})
+		f.description.Commands = append(f.description.Commands, appmodel.CommandSpec{
+			Name: name, Class: class, Title: name, InputSchema: schema, OutputSchema: `{}`, Targets: targets,
+		})
+	}
+	checkRefusal := func(t *testing.T, got *appmodel.CommandResult, key string) {
+		t.Helper()
+		if got == nil || got.Outcome != appmodel.CommandOutcomeUnavailable || got.Reason != "owned_host" || got.IdempotencyKey != key {
+			t.Fatalf("host.connect: %+v", got)
+		}
+	}
+	checkAudit := func(t *testing.T, f *applicationV3GatewayFixture, key string) {
+		t.Helper()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, record := range f.records {
+			if record.Command == "host.connect" && record.IdempotencyKey == key &&
+				record.Outcome == "unavailable" && record.Reason == "owned_host" && record.RevisionAfter == "" {
+				return
+			}
+		}
+		t.Fatalf("no matching refusal in the gateway audit: %+v", f.records)
+	}
+	connect := appmodel.GatewayCall{Tool: "host.connect", Arguments: `{"host":"host-0123456789abcdef"}`, IdempotencyKey: "connect-first"}
+
+	t.Run("agent with Commit", func(t *testing.T) {
+		a := newCommandCallApp(t)
+		addKind(a.f, "host")
+		addKind(a.f, "integration")
+		addCommand(a.f, "host.connect", appmodel.CommandClassCommit, hostInput, []string{"host"})
+		addCommand(a.f, "host.use", appmodel.CommandClassCommit, hostInput, []string{"host"})
+		addCommand(a.f, "host.add", appmodel.CommandClassEdit, folderInput, []string{})
+		addCommand(a.f, "integration.undo", appmodel.CommandClassCommit, emptyInput, []string{})
+
+		key := receiptKey(820, time.Now())
+		checkRefusal(t, a.call(t, key, connect), connect.IdempotencyKey)
+		checkAudit(t, a.f, connect.IdempotencyKey)
+		checkRefusal(t, a.call(t, key, connect), connect.IdempotencyKey)
+		fresh := connect
+		fresh.IdempotencyKey = "connect-next"
+		checkRefusal(t, a.call(t, receiptKey(821, time.Now()), fresh), fresh.IdempotencyKey)
+		checkAudit(t, a.f, fresh.IdempotencyKey)
+		malformed := connect
+		malformed.IdempotencyKey, malformed.Arguments = "connect-invalid", `{}`
+		if got := a.call(t, receiptKey(822, time.Now()), malformed); got.Outcome != appmodel.CommandOutcomeInvalid || got.Reason != "field:host:missing" {
+			t.Fatalf("argument validation: %+v", got)
+		}
+		if sent := a.sent(); len(sent) != 0 {
+			t.Fatalf("a refused command reached the application: %+v", sent)
+		}
+
+		for i, call := range []appmodel.GatewayCall{
+			{Tool: "host.use", Arguments: connect.Arguments},
+			{Tool: "host.add", Arguments: `{"folder":"C:\\fixture\\ComfyUI"}`, ExpectedRevision: "r1"},
+			{Tool: "integration.undo", Arguments: `{}`},
+			{Tool: "workflow.list", Arguments: `{"source":"saved"}`},
+		} {
+			got := a.call(t, receiptKey(823+i, time.Now()), call)
+			if got.Outcome != appmodel.CommandOutcomeApplied {
+				t.Fatalf("%s: %+v", call.Tool, got)
+			}
+			if sent := a.sent(); len(sent) != i+1 || sent[i].tool != call.Tool {
+				t.Fatalf("%s dispatch: %+v", call.Tool, sent)
+			}
+		}
+	})
+
+	t.Run("person once", func(t *testing.T) {
+		f, a, book := personCallFixture(t)
+		addKind(f, "host")
+		addCommand(f, "host.connect", appmodel.CommandClassCommit, hostInput, []string{"host"})
+		call := connect
+		call.Application, call.Instance = "fixture", f.instance
+		caller := f.client(openTestWait(t))
+		key := receiptKey(827, time.Now())
+		done := make(chan callReceived, 1)
+		go func() { result, err := caller.Call(key, call); done <- callReceived{result, err} }()
+		answerCall(t, a, pendingCallQuestion(t, book, done).ID, "once")
+		got := waitCall(t, done)
+		if got.err != nil || got.result.Outcome != applications.OutcomeApplied || got.result.Answer == nil {
+			t.Fatalf("person's call: %+v, %v", got.result, got.err)
+		}
+		checkRefusal(t, got.result.Answer.Result, connect.IdempotencyKey)
+		checkAudit(t, f, connect.IdempotencyKey)
+		again := retryCall(t, f, book, caller, key, call)
+		if again.Outcome != applications.OutcomeApplied || again.Answer == nil {
+			t.Fatalf("person's repeat: %+v", again)
+		}
+		checkRefusal(t, again.Answer.Result, connect.IdempotencyKey)
+		if f.effects.Load() != 0 {
+			t.Fatalf("a refused command reached the application: %d", f.effects.Load())
+		}
+	})
+}
+
 // [FAC-M32] A stale answer applied nothing: the gateway reads the context's
 // new epoch once and resends with the same key; a second stale answer stands.
 func TestApplicationV3GatewayCommandCallRefreshesStaleOnce(t *testing.T) {
@@ -202,9 +321,16 @@ func TestApplicationV3GatewayCommandCallRefreshesStaleOnce(t *testing.T) {
 	a.mu.Lock()
 	a.stale = 1
 	a.mu.Unlock()
-	got := a.call(t, receiptKey(500, time.Now()), appmodel.GatewayCall{Tool: "workflow.list", Arguments: `{}`})
+	call := appmodel.GatewayCall{Tool: "workflow.list", Arguments: `{"source":"saved"}`}
+	got := a.call(t, receiptKey(500, time.Now()), call)
 	sent := a.sent()
-	if got.Outcome != appmodel.CommandOutcomeApplied || len(sent) != 2 || sent[0].invocation.Context.Epoch != "e1" || sent[1].invocation.Context.Epoch != "e3" || sent[0].invocation.IdempotencyKey != sent[1].invocation.IdempotencyKey || got.IdempotencyKey != sent[0].invocation.IdempotencyKey {
+	if got.Outcome != appmodel.CommandOutcomeApplied || len(sent) != 2 ||
+		sent[0].invocation.Context.Context != "view" || sent[1].invocation.Context.Context != "view" ||
+		sent[0].invocation.Context.Epoch != "e1" || sent[1].invocation.Context.Epoch != "e3" ||
+		sent[0].invocation.ExpectedRevision != "r1" || sent[1].invocation.ExpectedRevision != "r2" ||
+		sent[0].tool != call.Tool || sent[1].tool != call.Tool ||
+		sent[0].invocation.Arguments != call.Arguments || sent[1].invocation.Arguments != call.Arguments ||
+		sent[0].invocation.IdempotencyKey != sent[1].invocation.IdempotencyKey || got.IdempotencyKey != sent[0].invocation.IdempotencyKey {
 		t.Fatalf("stale refresh: %+v sent %+v", got, sent)
 	}
 	a.mu.Lock()
@@ -216,13 +342,28 @@ func TestApplicationV3GatewayCommandCallRefreshesStaleOnce(t *testing.T) {
 	}
 }
 
+func TestApplicationV3GatewayCommandCallLeavesCallerRevisionStale(t *testing.T) {
+	a := newCommandCallApp(t)
+	a.mu.Lock()
+	a.stale = 1
+	a.mu.Unlock()
+	got := a.call(t, receiptKey(502, time.Now()), appmodel.GatewayCall{
+		Tool: "node.set_widget", Arguments: `{"node":"5","value":30}`, ExpectedRevision: "r1", IdempotencyKey: "edit-1",
+	})
+	sent := a.sent()
+	if got.Outcome != appmodel.CommandOutcomeStale || got.IdempotencyKey != "edit-1" ||
+		len(sent) != 1 || sent[0].invocation.ExpectedRevision != "r1" {
+		t.Fatalf("caller revision stale: %+v sent %+v", got, sent)
+	}
+}
+
 // [FAC-M32] A repeated call under the same outer key replays its answer,
 // including the key the gateway generated, and sends nothing again.
 func TestApplicationV3GatewayCommandCallKeysReplay(t *testing.T) {
 	a := newCommandCallApp(t)
 	outer := receiptKey(600, time.Now())
-	first := a.call(t, outer, appmodel.GatewayCall{Tool: "node.set_widget", Arguments: `{"node":"5","value":1}`, IdempotencyKey: "edit-key"})
-	again := a.call(t, outer, appmodel.GatewayCall{Tool: "node.set_widget", Arguments: `{"node":"5","value":1}`, IdempotencyKey: "edit-key"})
+	first := a.call(t, outer, appmodel.GatewayCall{Tool: "node.set_widget", Arguments: `{"node":"5","value":1}`, IdempotencyKey: "edit-key", ExpectedRevision: "r1"})
+	again := a.call(t, outer, appmodel.GatewayCall{Tool: "node.set_widget", Arguments: `{"node":"5","value":1}`, IdempotencyKey: "edit-key", ExpectedRevision: "r1"})
 	if first.Outcome != appmodel.CommandOutcomeApplied || again.IdempotencyKey != "edit-key" || len(a.sent()) != 1 {
 		t.Fatalf("supplied key replay: %+v %+v sent %d", first, again, len(a.sent()))
 	}
@@ -256,7 +397,7 @@ func TestApplicationV3GatewayCommandCallProposeFollowsTheClass(t *testing.T) {
 	if got.Outcome != appmodel.CommandOutcomeProposed || sent[1].invocation.Mode != appmodel.InvokeModePropose {
 		t.Fatalf("asked propose: %+v sent %+v", got, sent)
 	}
-	got = a.call(t, receiptKey(702, time.Now()), appmodel.GatewayCall{Tool: "node.set_widget", Arguments: `{}`, Proposal: "p1", IdempotencyKey: "apply-p1"})
+	got = a.call(t, receiptKey(702, time.Now()), appmodel.GatewayCall{Tool: "node.set_widget", Arguments: `{}`, Proposal: "p1", IdempotencyKey: "apply-p1", ExpectedRevision: "r1"})
 	sent = a.sent()
 	if got.Outcome != appmodel.CommandOutcomeApplied || sent[2].invocation.Proposal != "p1" || sent[2].invocation.Mode != appmodel.InvokeModeApply {
 		t.Fatalf("apply a proposal: %+v sent %+v", got, sent)

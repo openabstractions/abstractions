@@ -1,0 +1,238 @@
+{
+  "schema": 1,
+  "status": "OA build of llama-server b10825 with oa-loan model input; ModelHost's chat package pins an unsigned build; signing and the security review addendum pending (README.md)",
+  "upstream": {
+    "url": "https://github.com/ggml-org/llama.cpp",
+    "release": "b10825",
+    "commit": "9e0e220594af405a62835dc3a27495729fd8506b",
+    "tree": "ffc0e3ec249e6c8311eb3ada8703fe824e0af103",
+    "tag_authenticity": "lightweight upstream tag; the commit, its tree and the archive's SHA-256 are pinned",
+    "source_archive": {
+      "url": "https://github.com/ggml-org/llama.cpp/archive/refs/tags/b10825.tar.gz",
+      "name": "llama.cpp-b10825.tar.gz",
+      "top": "llama.cpp-b10825",
+      "size": 37332575,
+      "sha256": "f2b086348632c7a1d44c3a219f1d328f3a98173c16ae74bc7919fbd71524733e"
+    },
+    "shipped_binary": "llama-b10825-bin-win-vulkan-x64.zip, sha256:8907e5f3b74cb57d93fd94e187a87d85be24dc64e3b0ff2bc1b287da17b31446, the same commit"
+  },
+  "oa_delta": {
+    "file": "oa-native.patch",
+    "sha256": "0c7e468fc630f03ae4e0b4285fc40ee28926cc6cede8488102bb25c30821bbd0",
+    "expected_tree": "16deba149dbe7e36f4dec63d2fb8ee1f770779ae",
+    "files_changed": 14,
+    "scope": "oa-loan:<N> model input through OA's generated loan receiver; memory-backed llama_file and llama_mmap; GGUF element-count overflow refused; ggml-vulkan imports lent device memory and the loader places weights in it (KIT-MB8); llama-server slot save and restore carry the draft (MTP) context's state in <file>.draft; cpp-httplib's Windows accept loop blocks in accept()"
+  },
+  "oa_inputs": [
+    {
+      "source": "openabstractions-flat/abstraction-storage/c/abstraction/storage/loan/rec.h",
+      "dest": "oa-include/abstraction/storage/loan/rec.h"
+    },
+    {
+      "source": "openabstractions-flat/abstraction-provider-kit/go/modelbytes/oa_model_bytes.h",
+      "dest": "oa-include/oa_model_bytes_base.h"
+    },
+    {
+      "source": "openabstractions-flat/abstraction-rights/c/abstraction/rights/api/rec.h",
+      "dest": "oa-include/abstraction/rights/api/rec.h"
+    },
+    {
+      "source": "adopters/llamacpp/oa_model_bytes.h",
+      "dest": "oa-include/oa_model_bytes.h"
+    }
+  ],
+  "build": {
+    "platform": "windows-x64",
+    "vulkan_sdk": "1.4.357.0",
+    "msvc": "14.51.36231",
+    "cmake": [
+      "-DGGML_VULKAN=ON",
+      "-DGGML_NATIVE=OFF",
+      "-DGGML_BACKEND_DL=ON",
+      "-DGGML_CPU_ALL_VARIANTS=ON",
+      "-DGGML_OPENMP=OFF",
+      "-DLLAMA_OPENSSL=OFF",
+      "-DLLAMA_BUILD_BORINGSSL=OFF",
+      "-DLLAMA_BUILD_UI=OFF",
+      "-DLLAMA_USE_PREBUILT_UI=OFF",
+      "-DLLAMA_LLGUIDANCE=OFF",
+      "-DLLAMA_BUILD_TESTS=OFF",
+      "-DLLAMA_BUILD_EXAMPLES=OFF"
+    ],
+    "targets": [
+      "llama-server",
+      "ggml-vulkan",
+      "ggml-cpu-x64",
+      "ggml-cpu-sse42",
+      "ggml-cpu-sandybridge",
+      "ggml-cpu-haswell",
+      "ggml-cpu-skylakex",
+      "ggml-cpu-icelake",
+      "ggml-cpu-alderlake",
+      "ggml-cpu-cannonlake",
+      "ggml-cpu-cascadelake"
+    ],
+    "outputs": [
+      "ggml-base.dll",
+      "ggml-cpu-alderlake.dll",
+      "ggml-cpu-cannonlake.dll",
+      "ggml-cpu-cascadelake.dll",
+      "ggml-cpu-haswell.dll",
+      "ggml-cpu-icelake.dll",
+      "ggml-cpu-sandybridge.dll",
+      "ggml-cpu-skylakex.dll",
+      "ggml-cpu-sse42.dll",
+      "ggml-cpu-x64.dll",
+      "ggml-vulkan.dll",
+      "ggml.dll",
+      "llama-common.dll",
+      "llama-server-impl.dll",
+      "llama-server.exe",
+      "llama.dll",
+      "mtmd.dll"
+    ],
+    "licences": [
+      {
+        "source": "LICENSE",
+        "name": "llama.cpp.txt"
+      }
+    ]
+  },
+  "oa_engine": {
+    "scope": "llama-oa-engine: chat@3, embed@1 and preload@1 over OA IPC on the inherited endpoint, built by oa-engine/CMakeLists.txt against the patched tree unchanged",
+    "inputs": [
+      {
+        "source": "adopters/llamacpp/oa-engine/CMakeLists.txt",
+        "dest": "oa-engine/CMakeLists.txt"
+      },
+      {
+        "source": "adopters/llamacpp/oa-engine/engine.cpp",
+        "dest": "oa-engine/engine.cpp"
+      },
+      {
+        "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/receiver.hpp",
+        "dest": "oa-engine/include/abstraction/ipc/receiver.hpp"
+      },
+      {
+        "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/frame.hpp",
+        "dest": "oa-engine/include/abstraction/ipc/frame.hpp"
+      },
+      {
+        "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/client.hpp",
+        "dest": "oa-engine/include/abstraction/ipc/client.hpp"
+      },
+      {
+        "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/client.h",
+        "dest": "oa-engine/include/abstraction/ipc/client.h"
+      },
+      {
+        "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/process.hpp",
+        "dest": "oa-engine/include/abstraction/ipc/process.hpp"
+      },
+      {
+        "source": "openabstractions-flat/abstraction-identity/cpp/abstraction/ipc/constants/rec.h",
+        "dest": "oa-engine/include/abstraction/ipc/constants/rec.h"
+      },
+      {
+        "source": "openabstractions-flat/abstraction-inference/cpp/abstraction/inference/api/rec.h",
+        "dest": "oa-engine/include/abstraction/inference/api/rec.h"
+      },
+      {
+        "source": "openabstractions-flat/abstraction-job/cpp/abstraction/job/acceptance/rec.h",
+        "dest": "oa-engine/include/abstraction/job/acceptance/rec.h"
+      },
+      {
+        "source": "openabstractions-flat/abstraction-rights/cpp/abstraction/rights/api/rec.h",
+        "dest": "oa-engine/include/abstraction/rights/api/rec.h"
+      }
+    ],
+    "program": "llama-oa-engine.exe",
+    "targets": [
+      "llama-oa-engine",
+      "ggml-cpu-x64",
+      "ggml-cpu-sse42",
+      "ggml-cpu-sandybridge",
+      "ggml-cpu-haswell",
+      "ggml-cpu-skylakex",
+      "ggml-cpu-icelake",
+      "ggml-cpu-alderlake",
+      "ggml-cpu-cannonlake",
+      "ggml-cpu-cascadelake"
+    ],
+    "outputs": [
+      "ggml-base.dll",
+      "ggml-cpu-alderlake.dll",
+      "ggml-cpu-cannonlake.dll",
+      "ggml-cpu-cascadelake.dll",
+      "ggml-cpu-haswell.dll",
+      "ggml-cpu-icelake.dll",
+      "ggml-cpu-sandybridge.dll",
+      "ggml-cpu-skylakex.dll",
+      "ggml-cpu-sse42.dll",
+      "ggml-cpu-x64.dll",
+      "ggml.dll",
+      "llama-common.dll",
+      "llama-oa-engine.exe",
+      "llama.dll"
+    ],
+    "backends": {
+      "vulkan": {
+        "cmake": [
+          "-DGGML_VULKAN=ON"
+        ],
+        "targets": [
+          "ggml-vulkan"
+        ],
+        "outputs": [
+          "ggml-vulkan.dll"
+        ]
+      },
+      "hip": {
+        "cmake": [
+          "-DGGML_VULKAN=OFF"
+        ],
+        "targets": [],
+        "outputs": [
+          "ggml-hip.dll"
+        ],
+        "hip_cmake": [
+          "-DGGML_HIP=ON",
+          "-DGGML_CPU=OFF",
+          "-DGGML_BACKEND_DL=ON",
+          "-DGGML_NATIVE=OFF",
+          "-DGGML_VULKAN=OFF",
+          "-DGGML_OPENMP=OFF",
+          "-DAMDGPU_TARGETS=gfx1151",
+          "-DLLAMA_BUILD_COMMON=OFF",
+          "-DLLAMA_BUILD_TOOLS=OFF",
+          "-DLLAMA_BUILD_SERVER=OFF",
+          "-DLLAMA_BUILD_APP=OFF",
+          "-DLLAMA_BUILD_TESTS=OFF",
+          "-DLLAMA_BUILD_EXAMPLES=OFF",
+          "-DLLAMA_OPENSSL=OFF",
+          "-DLLAMA_BUILD_BORINGSSL=OFF",
+          "-DLLAMA_LLGUIDANCE=OFF"
+        ],
+        "hip_targets": [
+          "ggml-hip"
+        ],
+        "runtime": {
+          "note": "ROCm runtime ggml-hip.dll loads, copied app-local from the HIP SDK's bin folder: the engine starts with no PATH, and the display driver's own amdhip64 in System32 would win otherwise (upstream issue 26929). Kernel folders keep only the gfx1151 objects and their index files.",
+          "files": [
+            "amdhip64_7.dll",
+            "amd_comgr.dll",
+            "rocm_kpack.dll",
+            "hipblas.dll",
+            "rocblas.dll",
+            "hipblaslt.dll"
+          ],
+          "kernel_folders": [
+            "rocblas/library",
+            "hipblaslt/library"
+          ],
+          "kernel_match": "gfx1151"
+        }
+      }
+    }
+  }
+}

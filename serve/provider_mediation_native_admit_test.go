@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -60,13 +61,6 @@ func TestNativeAdmitFastReadySucceedsFirstCall(t *testing.T) {
 func TestNativeAdmitActivatingThenReadyOnLaterCall(t *testing.T) {
 	p, s, host := newNativeAdmitTestProvider(t, "slow")
 
-	// The provider becomes ready well after the first caller's short deadline,
-	// simulating a slow-starting on-demand provider.
-	go func() {
-		time.Sleep(150 * time.Millisecond)
-		s.set(wire.DeclarationReadinessReady, "")
-	}()
-
 	shortCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	reason, ok := p.nativeAdmit(inference.WithAdmissionProfile(shortCtx, router.ProfileChat), host, "owner/fixture-model")
@@ -79,7 +73,14 @@ func TestNativeAdmitActivatingThenReadyOnLaterCall(t *testing.T) {
 
 	// The launch keeps running in the background; a later call with room to
 	// wait finds it ready.
-	laterCtx, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+	// The provider becomes ready while the later call waits, simulating a
+	// slow-starting on-demand provider. Readiness comes only after the first
+	// answer, which a loaded machine can delay past any fixed sleep.
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		s.set(wire.DeclarationReadinessReady, "")
+	}()
+	laterCtx, cancel2 := runtimeTestContext(t, context.Background())
 	defer cancel2()
 	reason, ok = p.nativeAdmit(inference.WithAdmissionProfile(laterCtx, router.ProfileChat), host, "owner/fixture-model")
 	if !ok || reason != "" {
@@ -87,59 +88,225 @@ func TestNativeAdmitActivatingThenReadyOnLaterCall(t *testing.T) {
 	}
 }
 
-// FAC-R8: the wait never exceeds the runtime's launch budget, even with a
-// caller context carrying no deadline of its own, and a provider that never
-// becomes ready.
-func TestNativeAdmitLaunchBudgetBoundsANeverReadyProvider(t *testing.T) {
-	previous := nativeInferenceLaunchBudget
-	nativeInferenceLaunchBudget = 60 * time.Millisecond
-	t.Cleanup(func() { nativeInferenceLaunchBudget = previous })
+type nativeAdmissionSample struct {
+	reason string
+	ready  bool
+}
 
-	p, s, host := newNativeAdmitTestProvider(t, "stuck")
+func TestNativeAdmitDoesNotActivateAnUpdatedBindingUnderTheSameName(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, s, host := newNativeAdmitTestProvider(t, "same-name")
+		previous := s.file
+		previous.Generation = "prior-generation"
+		host.BindingID = previous.bindingID()
+		if host.BindingID == s.file.bindingID() {
+			t.Fatal("fixture did not produce two distinct bindings")
+		}
 
-	start := time.Now()
-	reason, ok := p.nativeAdmit(inference.WithAdmissionProfile(context.Background(), router.ProfileChat), host, "owner/fixture-model")
-	elapsed := time.Since(start)
-	if ok || reason != "activating:stuck" {
-		t.Fatalf("never-ready provider: ok=%v reason=%q, want activating:stuck", ok, reason)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ctx = inference.WithAdmissionProfile(ctx, router.ProfileChat)
+		result := make(chan nativeAdmissionSample, 1)
+		go func() {
+			reason, ready := p.nativeAdmit(ctx, host, "owner/fixture-model")
+			result <- nativeAdmissionSample{reason, ready}
+		}()
+		synctest.Wait()
+		select {
+		case got := <-result:
+			if got.ready || got.reason != "the declared native provider is gone" {
+				t.Fatalf("stale selection was admitted: %+v", got)
+			}
+		default:
+			t.Fatal("stale selection waited for a provider")
+		}
+		if activated(s) {
+			t.Fatal("stale selection started the current provider")
+		}
+
+		host.BindingID = s.file.bindingID()
+		s.set(wire.DeclarationReadinessReady, "")
+		if reason, ok := p.nativeAdmit(ctx, host, "owner/fixture-model"); !ok || reason != "" {
+			t.Fatalf("matching ready selection: ready=%v, reason=%q", ok, reason)
+		}
+	})
+}
+
+func TestPreparedNativeActivationDoesNotWakeAReplacedLaunch(t *testing.T) {
+	p, s, _ := newNativeAdmitTestProvider(t, "prepared-generation")
+	s.mu.Lock()
+	generation := s.activationGeneration
+	s.mu.Unlock()
+	lookup := func() (*providerSupervisor, string) { return s, "" }
+	waits := 0
+	ready, why := p.awaitProviderActivation(t.Context(), lookup, &generation, func() {
+		waits++
+		s.set(wire.DeclarationReadinessRestarting, "exited")
+	})
+	if ready != nil || why != "provider:closed" || waits != 1 || activated(s) {
+		t.Fatalf("old prepared launch: ready=%v, why=%q, waits=%d, wanted=%v", ready != nil, why, waits, activated(s))
 	}
-	if elapsed > nativeInferenceLaunchBudget+500*time.Millisecond {
-		t.Fatalf("wait exceeded the launch budget: %v", elapsed)
-	}
-	if !activated(s) {
-		t.Fatalf("the launch was not activated")
+	ready, why = p.awaitProviderActivation(t.Context(), lookup, &generation, nil)
+	if ready != nil || why != "invalid" || activated(s) {
+		t.Fatalf("expired generation: ready=%v, why=%q, wanted=%v", ready != nil, why, activated(s))
 	}
 }
 
-// FAC-R8: a launched provider that exits before its first readiness and is
-// relaunched leaves the waiting Start waiting; the Start reads unavailable
-// with activating:<name> once the launch budget passes, never earlier, and
-// never on the exit itself. The supervisor's readings are driven directly:
-// the first exit is recorded before the Start arrives, so no run depends on
-// scheduling, and each later reading wakes the waiting Start.
-func TestNativeAdmitWaitsThroughAnExitBeforeReadiness(t *testing.T) {
-	previous := nativeInferenceLaunchBudget
-	nativeInferenceLaunchBudget = 400 * time.Millisecond
-	t.Cleanup(func() { nativeInferenceLaunchBudget = previous })
+func TestNativeAdmitWithoutDeadlineWaitsForItsReadyEvent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, s, host := newNativeAdmitTestProvider(t, "slow")
+		ctx := inference.WithAdmissionProfile(t.Context(), router.ProfileChat)
+		result := make(chan nativeAdmissionSample, 1)
+		go func() {
+			reason, ready := p.nativeAdmit(ctx, host, "owner/fixture-model")
+			result <- nativeAdmissionSample{reason, ready}
+		}()
+		<-s.wanted
+		// Advance virtual time beyond the retired FAC-R8 launch ceiling.
+		const pastFormerCeiling = 31 * time.Second
+		time.Sleep(pastFormerCeiling)
+		synctest.Wait()
+		select {
+		case admission := <-result:
+			t.Fatalf("admission ended before any launch outcome: %+v", admission)
+		default:
+		}
+		s.set(wire.DeclarationReadinessReady, "")
+		if admission := <-result; !admission.ready || admission.reason != "" {
+			t.Fatalf("ready admission: %+v", admission)
+		}
+	})
+}
 
-	p, s, host := newNativeAdmitTestProvider(t, "crashing")
-	s.set(wire.DeclarationReadinessStarting, "launched")
-	s.set(wire.DeclarationReadinessRestarting, "exited:exit status 42")
-	go func() {
+func TestNativeAdmitReturnsItsLaunchExitEvenAfterASuccessorIsReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, s, host := newNativeAdmitTestProvider(t, "crashing")
+		ctx := inference.WithAdmissionProfile(t.Context(), router.ProfileChat)
+		result := make(chan nativeAdmissionSample, 1)
+		go func() {
+			reason, ready := p.nativeAdmit(ctx, host, "owner/fixture-model")
+			result <- nativeAdmissionSample{reason, ready}
+		}()
 		<-s.wanted
 		s.set(wire.DeclarationReadinessStarting, "launched")
 		s.set(wire.DeclarationReadinessRestarting, "exited:exit status 42")
-	}()
+		s.set(wire.DeclarationReadinessStarting, "launched")
+		s.set(wire.DeclarationReadinessReady, "")
+		if admission := <-result; admission.ready || admission.reason != "provider:closed" {
+			t.Fatalf("waiting admission lost its launch exit: %+v", admission)
+		}
+		if reason, ok := p.nativeAdmit(ctx, host, "owner/fixture-model"); !ok || reason != "" {
+			t.Fatalf("later admission on the ready successor: ok=%v reason=%q", ok, reason)
+		}
+	})
+}
 
-	start := time.Now()
-	reason, ok := p.nativeAdmit(inference.WithAdmissionProfile(context.Background(), router.ProfileChat), host, "owner/fixture-model")
-	elapsed := time.Since(start)
-	if ok || reason != "activating:crashing" {
-		t.Fatalf("provider that exited before readiness: ok=%v reason=%q, want activating:crashing", ok, reason)
+func TestProviderAdmissionOrdersLaunchOutcomeBeforeReadingCallerDeadline(t *testing.T) {
+	const readyWait = time.Second
+	const contractReason = "contract:" + inference.Contract + ":engine:loading"
+	for _, tc := range []struct {
+		name          string
+		deadlineFirst bool
+		readiness     wire.DeclarationReadiness
+		reason        string
+		want          string
+	}{
+		{"failure first", false, wire.DeclarationReadinessNotReady, contractReason, contractReason},
+		{"deadline before failure", true, wire.DeclarationReadinessNotReady, contractReason, "activating:ordered"},
+		{"ready first", false, wire.DeclarationReadinessReady, "", "caller"},
+		{"deadline before ready", true, wire.DeclarationReadinessReady, "", "activating:ordered"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p, s, _ := newNativeAdmitTestProvider(t, "ordered")
+				ctx, cancel := context.WithTimeout(t.Context(), readyWait)
+				defer cancel()
+				held, release := make(chan struct{}), make(chan struct{})
+				result := make(chan nativeAdmissionSample, 1)
+				go func() {
+					reads := 0
+					ready, why := p.awaitReady(ctx, func() (*providerSupervisor, string) {
+						reads++
+						if reads == 2 {
+							close(held)
+							<-release
+						}
+						return s, ""
+					})
+					result <- nativeAdmissionSample{why, ready != nil}
+				}()
+				<-s.wanted
+				s.set(wire.DeclarationReadinessStarting, "launched")
+				<-held
+				if tc.deadlineFirst {
+					<-ctx.Done()
+				}
+				s.set(tc.readiness, tc.reason)
+				<-ctx.Done()
+				close(release)
+				if got := <-result; got.ready || got.reason != tc.want {
+					t.Fatalf("admission: %+v, want %q", got, tc.want)
+				}
+			})
+		})
 	}
-	if elapsed < nativeInferenceLaunchBudget {
-		t.Fatalf("the wait ended after %v, before the %v launch budget", elapsed, nativeInferenceLaunchBudget)
-	}
+}
+
+func TestProviderAdmissionKeepsTheReadyLaunchSeparateFromItsSuccessor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, s, _ := newNativeAdmitTestProvider(t, "replaced")
+		held, release := make(chan struct{}), make(chan struct{})
+		result := make(chan nativeAdmissionSample, 1)
+		go func() {
+			reads := 0
+			ready, why := p.awaitReady(t.Context(), func() (*providerSupervisor, string) {
+				reads++
+				if reads == 2 {
+					close(held)
+					<-release
+				}
+				return s, ""
+			})
+			result <- nativeAdmissionSample{why, ready != nil}
+		}()
+		<-s.wanted
+		s.set(wire.DeclarationReadinessStarting, "launched")
+		<-held
+		s.set(wire.DeclarationReadinessReady, "")
+		s.set(wire.DeclarationReadinessRestarting, "exited")
+		s.set(wire.DeclarationReadinessStarting, "launched")
+		s.set(wire.DeclarationReadinessReady, "")
+		close(release)
+		if got := <-result; got.ready || got.reason != "provider:closed" {
+			t.Fatalf("admission carried to a different launch: %+v", got)
+		}
+		if ready, reason := p.awaitReady(t.Context(), func() (*providerSupervisor, string) { return s, "" }); ready != s || reason != "" {
+			t.Fatalf("fresh admission to the ready successor: ready=%v reason=%q", ready != nil, reason)
+		}
+	})
+}
+
+func TestNativeAdmitCancellationWithdrawsOnlyTheCaller(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, s, host := newNativeAdmitTestProvider(t, "slow")
+		ctx := inference.WithAdmissionProfile(t.Context(), router.ProfileChat)
+		wait, cancel := context.WithCancel(ctx)
+		defer cancel()
+		result := make(chan nativeAdmissionSample, 1)
+		go func() {
+			reason, ready := p.nativeAdmit(wait, host, "owner/fixture-model")
+			result <- nativeAdmissionSample{reason, ready}
+		}()
+		<-s.wanted
+		cancel()
+		if admission := <-result; admission.ready || admission.reason != "caller" {
+			t.Fatalf("cancelled admission: %+v", admission)
+		}
+		s.set(wire.DeclarationReadinessReady, "")
+		if reason, ok := p.nativeAdmit(ctx, host, "owner/fixture-model"); !ok || reason != "" {
+			t.Fatalf("admission after the first caller cancelled: ok=%v reason=%q", ok, reason)
+		}
+	})
 }
 
 // A host the router picked that is not a declared native provider (hosted,

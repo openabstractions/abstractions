@@ -17,8 +17,8 @@ type policyDescriptionReader interface {
 }
 
 type selectorCatalogueReader interface {
-	ListPermissionDefinitionsContext(context.Context, string, int64) (wire.PermissionDefinitionPage, error)
-	ListPermissionBundlesContext(context.Context, string, int64) (wire.PermissionBundlePage, error)
+	ListPermissionDefinitions(string, int64) (wire.PermissionDefinitionPage, error)
+	ListPermissionBundles(string, int64) (wire.PermissionBundlePage, error)
 }
 
 type selectorPolicyReader interface {
@@ -113,7 +113,7 @@ func joinPolicySelectors(ctx context.Context, view policyPageView, reader select
 		if pages >= 4 {
 			return failed("unavailable")
 		}
-		page, err := reader.ListPermissionDefinitionsContext(ctx, cursor, 64)
+		page, err := reader.ListPermissionDefinitions(cursor, 64)
 		if err != nil {
 			var service *rightsclient.ServiceError
 			if pages == 0 && errors.As(err, &service) && service.Code == wire.ServiceErrorCodeUnknownMethod {
@@ -155,7 +155,7 @@ func joinPolicySelectors(ctx context.Context, view policyPageView, reader select
 	}
 	bundles := []permissionBundleView{}
 	seenBundles := map[string]bool{}
-	page, err := reader.ListPermissionBundlesContext(ctx, "", 64)
+	page, err := reader.ListPermissionBundles("", 64)
 	if err != nil {
 		return failed("unavailable")
 	}

@@ -8,6 +8,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/go/privatedir/privatetest"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -304,7 +305,7 @@ func TestRuntimeWithoutItsEndpointsWithdrawsNothing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), runtimeWait)
 	defer cancel()
 	bin := filepath.Join(privatetest.Dir(t), "openabstractions.exe")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	second := exec.CommandContext(ctx, bin, "serve", "runtime", "--isolated", options.isolated, "--state-dir", options.stateDir)
@@ -413,16 +414,30 @@ func TestProtectedPathExistsOnlyBesideATrustedHelper(t *testing.T) {
 	a, _ := firstUseBook(t)
 	image := func() (string, error) { return filepath.Join(privatetest.Dir(t), "openabstractions.exe"), nil }
 	for name, options := range map[string]runtimeFlags{
-		"default":   {},
 		"isolated":  {isolated: "test"},
 		"addressed": {endpoint: `\\.\pipe\x`},
 	} {
-		if p := composeProtected(options, a, image); p != nil {
-			t.Fatalf("%s: a protected path beside an untrusted helper", name)
+		if p, err := composeProtected(options, a, image); p != nil || err != nil {
+			t.Fatalf("%s: a protected path for a runtime that has none: %v", name, err)
 		}
 	}
-	if composeProtected(runtimeFlags{}, nil, image) != nil {
-		t.Fatal("a protected path without a question book")
+	unreadable := errors.New("injected image read failure")
+	if runtime.GOOS != "windows" {
+		// Another platform has no path and reads no image.
+		if p, err := composeProtected(runtimeFlags{}, a, func() (string, error) { return "", unreadable }); p != nil || err != nil {
+			t.Fatalf("default: a protected path off Windows: %v", err)
+		}
+	} else {
+		// Beside an untrusted helper the path is absent and the cause returns.
+		if p, err := composeProtected(runtimeFlags{}, a, image); p != nil || err == nil {
+			t.Fatalf("default: a protected path beside an untrusted helper, or no cause: %v", err)
+		}
+		if p, err := composeProtected(runtimeFlags{}, a, func() (string, error) { return "", unreadable }); p != nil || !errors.Is(err, unreadable) {
+			t.Fatalf("an unreadable runtime image: %v", err)
+		}
+	}
+	if p, err := composeProtected(runtimeFlags{}, nil, image); p != nil || err != nil {
+		t.Fatal("a protected path without a question book", err)
 	}
 	p, _, _, _ := protectedFixture(t)
 	if p.Covers(logservice.ProtectedSourceID) {

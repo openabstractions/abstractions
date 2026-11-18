@@ -25,13 +25,6 @@ import (
 const claudeWatchRule = "mcp__OpenAbstractions__oa_messages_watch"
 const claudeAsksWatchRule = "mcp__OpenAbstractions__oa_asks_watch"
 
-// Claude evaluates deny, ask, then allow. Its documented MCP forms include a
-// bare server name, an exact tool name, and tool-name globs. This check only
-// decides whether adding our exact allow would conflict; host rules stay intact.
-// https://code.claude.com/docs/en/permissions#tool-name-wildcards
-func claudeWatchRestricted(rule string) bool {
-	return claudeWatchRestrictedFor(rule, claudeWatchRule)
-}
 func claudeWatchRestrictedFor(rule, target string) bool {
 	tool := strings.TrimSpace(strings.SplitN(rule, "(", 2)[0])
 	if tool == target || tool == "mcp__OpenAbstractions" {
@@ -108,9 +101,6 @@ func strictClaudeObject(raw []byte) (map[string]json.RawMessage, map[string][2]i
 	return fields, spans, end, nil
 }
 
-func claudeWatchInsertion(raw []byte) (int, []byte, bool, error) {
-	return claudeWatchInsertionFor(raw, claudeWatchRule)
-}
 func claudeWatchInsertionFor(raw []byte, target string) (int, []byte, bool, error) {
 	fields, spans, end, err := strictClaudeObject(raw)
 	if err != nil {
@@ -232,9 +222,6 @@ func applyClaudeWatchFor(ctx context.Context, action, state, cli, root, rule str
 	return status, preserved, err
 }
 
-func applyClaudeWatchLocked(ctx context.Context, action, state, cli, root string) (string, bool, error) {
-	return applyClaudeWatchLockedFor(ctx, action, state, cli, root, claudeWatchRule)
-}
 func applyClaudeWatchLockedFor(ctx context.Context, action, state, cli, root, rule string) (string, bool, error) {
 	fail := func(err error) (string, bool, error) { return "unknown", false, err }
 	if err := privatedir.Ensure(state); err != nil {

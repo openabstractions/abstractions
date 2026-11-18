@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,7 +20,10 @@ import (
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 )
 
+// fakeSession is a presenter session a test locks, unlocks and moves; notify
+// reports each change as the platform sessions do.
 type fakeSession struct {
+	sessionSignal
 	unlocked atomic.Bool
 	revision atomic.Uint64
 }
@@ -71,12 +75,75 @@ func (s *fakeSurface) Ask(occurrence bookOccurrence) (string, error) {
 	return s.option, s.err
 }
 
-func (s *fakeSurface) Dismiss() { s.once.Do(func() { close(s.dismissed) }) }
+func (s *fakeSurface) Dismiss() {
+	if s.dismissed != nil {
+		s.once.Do(func() { close(s.dismissed) })
+	}
+}
+
+// fakeFeed is a test operator@1 change feed. note commits a change to an id
+// and wakes observations; a cursor is a position among the noted changes.
+type fakeFeed struct {
+	feedMu   sync.Mutex
+	noted    []askclient.OccurrenceChange
+	wake     chan struct{}
+	observes atomic.Int64
+}
+
+func (f *fakeFeed) note(id string, state askclient.OccurrenceState) {
+	f.noteKind(id, askclient.OccurrenceKindQuestion, state)
+}
+
+func (f *fakeFeed) noteKind(id string, kind askclient.OccurrenceKind, state askclient.OccurrenceState) {
+	f.feedMu.Lock()
+	defer f.feedMu.Unlock()
+	f.noted = append(f.noted, askclient.OccurrenceChange{ID: id, Kind: kind, State: state})
+	if f.wake != nil {
+		close(f.wake)
+	}
+	f.wake = make(chan struct{})
+}
+
+// ObserveContext follows ASK-O18 over the noted changes. The present carries
+// no changes; its cursor follows every change noted so far.
+func (f *fakeFeed) ObserveContext(ctx context.Context, cursor string, waitMS int64) (askclient.OccurrenceChangePage, error) {
+	f.observes.Add(1)
+	timer := time.NewTimer(time.Duration(waitMS) * time.Millisecond)
+	defer timer.Stop()
+	for {
+		f.feedMu.Lock()
+		if f.wake == nil {
+			f.wake = make(chan struct{})
+		}
+		wake, at := f.wake, len(f.noted)
+		var changes []askclient.OccurrenceChange
+		if cursor != "" {
+			from, err := strconv.Atoi(cursor)
+			if err != nil || from > at {
+				f.feedMu.Unlock()
+				return askclient.OccurrenceChangePage{Outcome: askclient.OperatorPageOutcomeGap, Changes: []askclient.OccurrenceChange{}}, nil
+			}
+			changes = slices.Clone(f.noted[from:])
+		}
+		f.feedMu.Unlock()
+		if cursor == "" || len(changes) > 0 {
+			return askclient.OccurrenceChangePage{Outcome: askclient.OperatorPageOutcomePage, Changes: changes, Next: strconv.Itoa(at)}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return askclient.OccurrenceChangePage{}, ctx.Err()
+		case <-timer.C:
+			return askclient.OccurrenceChangePage{Outcome: askclient.OperatorPageOutcomePage, Changes: []askclient.OccurrenceChange{}, Next: cursor}, nil
+		case <-wake:
+		}
+	}
+}
 
 // fakeOperator is the public operator surface. list returns the current book;
 // answers records every AnswerQuestion the presenter sends; publishers holds
 // the publisher recorded at admission by question id.
 type fakeOperator struct {
+	fakeFeed
 	mu           sync.Mutex
 	records      []askclient.RecordMetadata
 	listErr      error
@@ -216,11 +283,11 @@ func TestPresenterDismissesChangedStructuredTargetsWhileShown(t *testing.T) {
 	operator := &fakeOperator{records: []askclient.RecordMetadata{record}, details: map[string]askclient.QuestionDetails{record.ID: details}}
 	surface := &fakeSurface{block: true, dismissed: make(chan struct{}), during: func() {
 		operator.mu.Lock()
-		defer operator.mu.Unlock()
 		details.Permission.Targets[0].Resource = "replacement-registry"
+		operator.mu.Unlock()
+		operator.note(record.ID, askclient.OccurrenceStatePending)
 	}}
 	presenter := testPresenter(unlockedSession(), surface, operator, &fakeRules{})
-	presenter.watchEvery = 5 * time.Millisecond
 	result := presenter.present(context.Background(), record)
 	if result.Outcome != presentStale || !result.ClosedElsewhere || len(operator.sent()) != 0 {
 		t.Fatalf("changed structured targets must close with no answer: %+v sent=%v", result, operator.sent())
@@ -680,9 +747,11 @@ func TestPresenterClosesPromptAnsweredElsewhere(t *testing.T) {
 	operator := &fakeOperator{records: []askclient.RecordMetadata{record}}
 	answered := record
 	answered.Option = "allow"
-	surface := &fakeSurface{block: true, dismissed: make(chan struct{}), during: func() { operator.set(answered) }}
+	surface := &fakeSurface{block: true, dismissed: make(chan struct{}), during: func() {
+		operator.set(answered)
+		operator.note(record.ID, askclient.OccurrenceStateAnswered)
+	}}
 	p := testPresenter(unlockedSession(), surface, operator, &fakeRules{})
-	p.watchEvery = 10 * time.Millisecond
 	result := p.present(context.Background(), record)
 	if result.Outcome != presentStale || !result.ClosedElsewhere || len(operator.sent()) != 0 {
 		t.Fatalf("prompt for a question answered elsewhere must close without an answer: %+v sent=%v", result, operator.sent())
@@ -707,9 +776,11 @@ func agentUpdateFixture() askclient.RecordMetadata {
 func TestPresenterWithdrawnQuestionClosesSilentlyThroughDismissOption(t *testing.T) {
 	record := agentUpdateFixture()
 	operator := &fakeOperator{records: []askclient.RecordMetadata{record}}
-	surface := &fakeSurface{block: true, cancelAnswers: true, dismissed: make(chan struct{}), during: func() { operator.set() }}
+	surface := &fakeSurface{block: true, cancelAnswers: true, dismissed: make(chan struct{}), during: func() {
+		operator.set()
+		operator.note(record.ID, askclient.OccurrenceStateWithdrawn)
+	}}
 	p := testPresenter(unlockedSession(), surface, operator, &fakeRules{})
-	p.watchEvery = 5 * time.Millisecond
 	result := p.present(context.Background(), record)
 	if len(surface.shown) != 1 || surface.shown[0].Dismiss == "" || !slices.Contains(record.Options, surface.shown[0].Dismiss) {
 		t.Fatalf("fixture must offer a real Dismiss option: %+v", surface.shown)
@@ -793,12 +864,11 @@ func TestPresenterStopsPresentingAnExpiredQuestion(t *testing.T) {
 	rules := &fakeRules{}
 	surface := &fakeSurface{option: "allow", block: true, dismissed: make(chan struct{})}
 	presenter := &questionPresenter{
-		session:    unlockedSession(),
-		surface:    surface,
-		operator:   defaultPresenterOperator,
-		rules:      func() grants.RuleOperator { return rules },
-		account:    probe.Self().Account,
-		watchEvery: 50 * time.Millisecond,
+		session:  unlockedSession(),
+		surface:  surface,
+		operator: defaultPresenterOperator,
+		rules:    func() grants.RuleOperator { return rules },
+		account:  probe.Self().Account,
 	}
 	result := presenter.present(ctx, records[0])
 	if len(surface.shown) != 1 || result.Outcome != presentStale || !result.ClosedElsewhere || len(rules.edits) != 0 {

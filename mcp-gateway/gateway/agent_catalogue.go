@@ -9,10 +9,12 @@ type AgentBackend interface {
 	AppModelBackend
 	enrollmentBackend
 	APIReadBackend
+	LogsBackend
 	AsksBackend
 	AsksWatchBackend
 	MessagesWatchBackend
 	MessagesAccessBackend
+	MessagesFullToolsBackend
 	MessagesPrepareBackend
 	ModelsConnectBackend
 	jobsFollowBackend

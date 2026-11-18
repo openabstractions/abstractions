@@ -56,14 +56,14 @@ func TestPresenterPollShowsOnlyLiveWaitClaim(t *testing.T) {
 	surface := &leasedFixtureSurface{}
 	presenter := &questionPresenter{session: unlockedSession(), surface: surface, operator: func(context.Context) (presenterOperator, error) { return operator, nil }}
 	for _, id := range []string{waiting, older} {
-		result, legacy := pollLeasedQuestion(t.Context(), presenter)
-		if legacy || result.Outcome != presentClosed || surface.id != id {
-			t.Fatalf("wanted %s, showed %s, result %+v, legacy %v", id, surface.id, result, legacy)
+		step := presentLeasedQuestion(t.Context(), presenter)
+		if step.state != leaseShown || step.id != id || step.result.Outcome != presentClosed || surface.id != id {
+			t.Fatalf("wanted %s, showed %s, step %+v", id, surface.id, step)
 		}
 	}
-	result, legacy := pollLeasedQuestion(t.Context(), presenter)
-	if legacy || result.Outcome != presentDeferred || result.Err != nil {
-		t.Fatalf("the seen pending occurrences repeated: %+v, legacy %v", result, legacy)
+	step := presentLeasedQuestion(t.Context(), presenter)
+	if step.state != leaseIdle || step.result.Err != nil {
+		t.Fatalf("the seen pending occurrences repeated: %+v", step)
 	}
 	for _, id := range []string{waiting, older} {
 		record, found, err := book.ApplicationRecord(id)

@@ -9,6 +9,7 @@ dataclass Alias
   context_length: int
   effective_context_length: int
   capabilities: ModelCapabilities | None
+  output_length: int
 dataclass Ask
   at: str
   caller: str
@@ -26,6 +27,11 @@ enum AvailabilityCause
   UNKNOWN = 'unknown'
   OTHER = 'other'
 const CREDENTIAL_CONSUMERS
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
 dataclass Caller
   user_description: str
   path_description: str
@@ -58,6 +64,8 @@ dataclass Engine
   name: str
   version: str
   source: str
+  binding: str
+  binding_reason: str
 enum EngineCause
   BOUND = 'bound'
   SOURCE_ONLY = 'source_only'
@@ -72,6 +80,7 @@ dataclass Family
   components: list[Component]
   title: str
   objects: list[ModelObject]
+  offered: list[ModelEngine]
 dataclass HostAllowance
   hosts: list[str]
 dataclass HostState
@@ -90,6 +99,17 @@ dataclass HostState
   domain: str
   availability_cause: AvailabilityCause | None
   engines: list[Engine]
+  residents: list[ResidentModel]
+dataclass HostsObservation
+  outcome: HostsObservationOutcome | None
+  next: str
+enum HostsObservationOutcome
+  CHANGED = 'changed'
+  UNCHANGED = 'unchanged'
+  GAP = 'gap'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
 dataclass HostsSnapshot
   observation: Observation
   hosts: list[HostState]
@@ -114,6 +134,10 @@ dataclass ModelCapabilities
   structured_output: bool | None
   reasoning: ReasoningSupport | None
   extensions: list[str]
+  voices: list[Voice]
+  tools_strict: bool | None
+  tools_required: bool | None
+  tools_parallel: bool | None
 dataclass ModelEngine
   host: str
   model: str
@@ -149,6 +173,7 @@ dataclass Offer
   input: int
   unknown: list[str]
   title: str
+  output: int
 dataclass OfferObservation
   observation: Observation
   offers: list[Offer]
@@ -194,6 +219,14 @@ dataclass ReasoningSupport
   default_effort: ReasoningEffort | None
 class Refusal(ValueError)
   __init__(word, offset)
+dataclass ResidentModel
+  model: str
+  cards: list[str]
+  bytes: int
+  last_used: str
+  unload_at: str
+  loaded_by: str
+  load_reason: str
 class Router
   modalities(cursor: str, limit: int) -> ModalityPage
   models(fresh: bool) -> ModelsSnapshot
@@ -201,6 +234,7 @@ class Router
   pick(request: PickRequest) -> PickResult
   offer(request: OfferRequest) -> OfferSnapshot
   observe_offer(request: OfferRequest, cursor: str, wait_ms: int) -> OfferObservation
+  observe_hosts(after: str, wait_ms: int) -> HostsObservation
 class RouterClient(Router)
   __init__(transport)
   modalities(cursor: str, limit: int) -> ModalityPage
@@ -209,6 +243,15 @@ class RouterClient(Router)
   pick(request: PickRequest) -> PickResult
   offer(request: OfferRequest) -> OfferSnapshot
   observe_offer(request: OfferRequest, cursor: str, wait_ms: int) -> OfferObservation
+  observe_hosts(after: str, wait_ms: int) -> HostsObservation
+  observe_hosts_pages(after: str, wait_ms: int)
+class RouterDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class ServiceError(Exception)
   __init__(code, message)
 enum ServiceErrorCode
@@ -225,8 +268,14 @@ enum ServiceErrorCode
   UNAVAILABLE = 'unavailable'
   FORBIDDEN = 'forbidden'
 const VERDICTS
+dataclass Voice
+  id: str
+  name: str
+  languages: list[str]
 const WIRE_KINDS
+def call_context()
 def decode(data)
 def encode(v)
 def from_json(kind, data)
+def serve_endpoint(frame, program, version, *services, closed)
 def to_json(value)

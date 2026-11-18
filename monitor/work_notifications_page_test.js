@@ -54,6 +54,9 @@ const context = {
  addEventListener() {},
  fetch: async (path, opts) => {
   const reply = v => ({ ok: true, json: async () => v });
+  // The page's follow (/activity/changes): the first answer fixes the
+  // cursor; later waits stay open, so nothing changes under the test.
+  if (path === '/activity/changes') return JSON.parse(opts.body).wait_ms ? new Promise(() => {}) : reply({ after: 'c0', sections: [] });
   if (path === '/notifications/act') {
    const body = JSON.parse(opts.body); acts.push(body);
    const action = record.actions.find(a => a.id === body.action);
@@ -62,10 +65,11 @@ const context = {
   }
   if (path === '/notifications') { if (opts && opts.method === 'POST') notifierPosts.push(JSON.parse(opts.body)); return reply({ outcome: 'page', notifiers: notifierList, notifications: [record] }); }
   if (path.startsWith('/activity/messages?')) return reply({outcome:'page',events:[],atEnd:true});
+  if (path === '/activity/messages/loops') return reply({outcome:'page',revision:'fixture',replies:6,pairs:[]});
   if (path.startsWith('/apps/registrations')) return reply({ outcome: 'page', entries: [] });
   if (path.startsWith('/inference/requests')) return reply({ Outcome: 'page', Entries: [], Next: 0, AtEnd: true });
   if (path.startsWith('/rights/answered')) return reply({ outcome: 'page', answers: [] });
-  if (path.startsWith('/account-work')) return reply({ Outcome: 'page', Snapshots: [job], Next: '', Complete: true });
+  if (path.startsWith('/account-work')) return reply({ Outcome: 'page', Units: [{ Head: job.Receipt.OperationID, Label: job.Label, State: job.State, Operations: 1, Complete: true, Progress: { Done: 0, Total: 0 } }], Next: '', Complete: true });
   if (path.startsWith('/inventory')) return reply({ Outcome: 'page', Snapshots: [], Next: '', Complete: true });
   if (path.startsWith('/binding')) return reply({ endpoint: 'e', history: { LogicalOwner: 'owner' } });
   if (path.startsWith('/logging')) return reply({ mode: 'read', outcome: 'page', records: [], atEnd: true, next: '' });
@@ -74,7 +78,7 @@ const context = {
 };
 context.window = context;
 vm.runInNewContext(plain, context);
-vm.runInNewContext(goConst('service_page.go', 'serviceCommonScript') + goConst('activity_messages_page.go', 'messageActivityScript') + goConst('activity_agent_exits.go', 'agentExitActivityScript') + goConst('work_page.go', 'workScript') + goConst('logging_page.go', 'loggingScript'), context);
+vm.runInNewContext(goConst('service_page.go', 'serviceCommonScript') + goConst('activity_messages_page.go', 'messageActivityScript') + goConst('activity_message_loops_page.go', 'messageLoopScript') + goConst('activity_agent_exits.go', 'agentExitActivityScript') + goConst('work_page.go', 'workScript') + goConst('logging_page.go', 'loggingScript'), context);
 
 (async () => {
  await context.workReady;

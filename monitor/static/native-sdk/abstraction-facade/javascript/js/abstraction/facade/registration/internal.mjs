@@ -176,6 +176,29 @@ export const DescriptionOutcome = Object.freeze({
   Unsupported: "unsupported",
 });
 
+export const SettingKind = Object.freeze({
+  Boolean: "boolean",
+  Integer: "integer",
+  Bytes: "bytes",
+  Duration: "duration",
+  Text: "text",
+  Choice: "choice",
+});
+
+export const PanelSectionKind = Object.freeze({
+  Status: "status",
+  Commands: "commands",
+  Settings: "settings",
+  Folders: "folders",
+  Pane: "pane",
+  Agent: "agent",
+});
+
+export const PanelInputSource = Object.freeze({
+  Entity: "entity",
+  Folder: "folder",
+});
+
 export const CleanupState = Object.freeze({
   Done: "done",
   Pending: "pending",
@@ -201,6 +224,7 @@ export const ServiceErrorCode = Object.freeze({
   UnknownService: "unknown_service",
   UnknownMethod: "unknown_method",
   WrongMode: "wrong_mode",
+  Internal: "internal",
 });
 
 function writeProducerCheck(out, v, depth) {
@@ -493,6 +517,122 @@ function writeModelRecipe(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOfferFile(out, v, depth) {
+  { const n = ENC.encode(v.role).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.role)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw new Refusal("bad_value",0);
+  { const n = v.sources.length; if (n < 1 || n > 16) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "role");
+  out.ascii(": ");
+  esc(out, v.role);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "name");
+  out.ascii(": ");
+  esc(out, v.name);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "artifact");
+  out.ascii(": ");
+  writeOAImported2(out, v.artifact, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "sources");
+  out.ascii(": ");
+  writeList(out, v.sources, depth + 1, writeOAImported3);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeModelOffer(out, v, depth) {
+  { const n = ENC.encode(v.model).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.model)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.title).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.engine).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.engine)) throw new Refusal("bad_value",0);
+  { const n = v.modalities.length; if (n < 1 || n > 16) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.modalities)) { for (const oaElement of v.modalities) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  } } }
+  if (Array.isArray(v.modalities)) { for (const oaElement of v.modalities) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+  { const n = ENC.encode(v.license).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.license)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.terms).length; if (n !== 0 && (n < 1 || n > 4096)) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.terms)) throw new Refusal("bad_value",0);
+  { const n = v.files.length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "model");
+  out.ascii(": ");
+  esc(out, v.model);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "title");
+  out.ascii(": ");
+  esc(out, v.title);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "engine");
+  out.ascii(": ");
+  esc(out, v.engine);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "modalities");
+  out.ascii(": ");
+  strs(out, v.modalities, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "license");
+  out.ascii(": ");
+  esc(out, v.license);
+  if (v.terms !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "terms");
+    out.ascii(": ");
+    esc(out, v.terms);
+  }
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "files");
+  out.ascii(": ");
+  writeList(out, v.files, depth + 1, writeOfferFile);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeModelOffers(out, v, depth) {
+  { const n = v.offers.length; if (n > 256) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "offers");
+  out.ascii(": ");
+  writeList(out, v.offers, depth + 1, writeModelOffer);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeScopedModel(out, v, depth) {
   { const n = ENC.encode(v.modality).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.modality)) throw new Refusal("bad_value",0);
@@ -734,7 +874,7 @@ function writeServerFacet(out, v, depth) {
     pad(out, depth + 1);
     esc(out, "ceiling");
     out.ascii(": ");
-    writeOAImported2(out, v.ceiling, depth + 1);
+    writeOAImported4(out, v.ceiling, depth + 1);
   }
   out.byte(0x0a);
   pad(out, depth);
@@ -956,7 +1096,7 @@ function writeNeeds(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "files");
   out.ascii(": ");
-  writeList(out, v.files, depth + 1, writeOAImported4);
+  writeList(out, v.files, depth + 1, writeOAImported6);
   out.byte(0x2c);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -1003,6 +1143,401 @@ function writeChoosers(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeSettingDeclaration(out, v, depth) {
+  if (v.minimum !== undefined && (typeof v.minimum !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.minimum !== undefined && v.minimum !== null && (v.minimum < -9223372036854775808n || v.minimum > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
+  if (v.maximum !== undefined && (typeof v.maximum !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.maximum !== undefined && v.maximum !== null && (v.maximum < -9223372036854775808n || v.maximum > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
+  if (v.defaultNumber !== undefined && (typeof v.defaultNumber !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.defaultNumber !== undefined && v.defaultNumber !== null && (v.defaultNumber < -9223372036854775808n || v.defaultNumber > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
+  { const n = ENC.encode(v.key).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (!/^[A-Za-z0-9_.-]*$/.test(v.key)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.description).length; if (n > 512) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.description)) throw new Refusal("bad_value",0);
+  { const n = v.choices.length; if (n > 16) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.choices)) { for (const oaElement of v.choices) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  } } }
+  if (Array.isArray(v.choices)) { for (const oaElement of v.choices) { if (typeof oaElement === "string") {
+  if (!/^[A-Za-z0-9_.-]*$/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+  { const n = ENC.encode(v.defaultText).length; if (n > 4096) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.defaultText)) throw new Refusal("bad_value",0);
+    if (typeof v.kind !== "string") throw new Refusal("wrong_type",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "key");
+  out.ascii(": ");
+  esc(out, v.key);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "kind");
+  out.ascii(": ");
+  esc(out, v.kind);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "description");
+  out.ascii(": ");
+  esc(out, v.description);
+  if (v.minimum !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "minimum");
+    out.ascii(": ");
+    num(out, v.minimum);
+  }
+  if (v.maximum !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "maximum");
+    out.ascii(": ");
+    num(out, v.maximum);
+  }
+  if (v.choices.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "choices");
+    out.ascii(": ");
+    strs(out, v.choices, depth + 1);
+  }
+  if (v.lockable) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "lockable");
+    out.ascii(": ");
+    out.ascii(v.lockable ? "true" : "false");
+  }
+  if (v.defaultBoolean) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "default_boolean");
+    out.ascii(": ");
+    out.ascii(v.defaultBoolean ? "true" : "false");
+  }
+  if (v.defaultNumber !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "default_number");
+    out.ascii(": ");
+    num(out, v.defaultNumber);
+  }
+  if (v.defaultText !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "default_text");
+    out.ascii(": ");
+    esc(out, v.defaultText);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writePanelInput(out, v, depth) {
+  { const n = ENC.encode(v.command).length; if (n < 3 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.command)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.member).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.member)) throw new Refusal("bad_value",0);
+    if (typeof v.source !== "string") throw new Refusal("wrong_type",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "command");
+  out.ascii(": ");
+  esc(out, v.command);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "member");
+  out.ascii(": ");
+  esc(out, v.member);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "source");
+  out.ascii(": ");
+  esc(out, v.source);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writePanelPane(out, v, depth) {
+  { const n = ENC.encode(v.bundle).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.bundle)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.sha256).length; if (n < 64 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.sha256)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.api).length; if (n < 1 || n > 32) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.api)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "bundle");
+  out.ascii(": ");
+  esc(out, v.bundle);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "sha256");
+  out.ascii(": ");
+  esc(out, v.sha256);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "api");
+  out.ascii(": ");
+  esc(out, v.api);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writePanelSection(out, v, depth) {
+  { const n = ENC.encode(v.id).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.id)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.title).length; if (n < 1 || n > 80) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.context).length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.context)) throw new Refusal("bad_value",0);
+  { const n = v.keys.length; if (n > 16) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.keys)) { for (const oaElement of v.keys) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  } } }
+  if (Array.isArray(v.keys)) { for (const oaElement of v.keys) { if (typeof oaElement === "string") {
+  if (!/^[A-Za-z0-9_.-]*$/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+  { const n = v.inputs.length; if (n > 4) throw new Refusal("bad_value",0); }
+  { const n = v.commands.length; if (n > 16) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.commands)) { for (const oaElement of v.commands) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 3 || n > 128) throw new Refusal("bad_value",0); }
+  } } }
+  if (Array.isArray(v.commands)) { for (const oaElement of v.commands) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+    if (typeof v.kind !== "string") throw new Refusal("wrong_type",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "id");
+  out.ascii(": ");
+  esc(out, v.id);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "title");
+  out.ascii(": ");
+  esc(out, v.title);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "kind");
+  out.ascii(": ");
+  esc(out, v.kind);
+  if (v.context !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "context");
+    out.ascii(": ");
+    esc(out, v.context);
+  }
+  if (v.keys.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "keys");
+    out.ascii(": ");
+    strs(out, v.keys, depth + 1);
+  }
+  if (v.setup) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "setup");
+    out.ascii(": ");
+    out.ascii(v.setup ? "true" : "false");
+  }
+  if (v.pane !== undefined && v.pane !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "pane");
+    out.ascii(": ");
+    writePanelPane(out, v.pane, depth + 1);
+  }
+  if (v.inputs.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "inputs");
+    out.ascii(": ");
+    writeList(out, v.inputs, depth + 1, writePanelInput);
+  }
+  if (v.commands.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "commands");
+    out.ascii(": ");
+    strs(out, v.commands, depth + 1);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writePanelDeclaration(out, v, depth) {
+  { const n = v.sections.length; if (n > 16) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "sections");
+  out.ascii(": ");
+  writeList(out, v.sections, depth + 1, writePanelSection);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeAgentHost(out, v, depth) {
+  { const n = ENC.encode(v.program).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.program)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.signer).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.signer)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.uninstallKey).length; if (n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.uninstallKey)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "program");
+  out.ascii(": ");
+  esc(out, v.program);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "signer");
+  out.ascii(": ");
+  esc(out, v.signer);
+  if (v.uninstallKey !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "uninstall_key");
+    out.ascii(": ");
+    esc(out, v.uninstallKey);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeBoxWidening(out, v, depth) {
+  { const n = ENC.encode(v.kind).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.kind)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.reason).length; if (n < 1 || n > 512) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "kind");
+  out.ascii(": ");
+  esc(out, v.kind);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeBoxDeclaration(out, v, depth) {
+  { const n = v.widenings.length; if (n > 8) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "widenings");
+  out.ascii(": ");
+  writeList(out, v.widenings, depth + 1, writeBoxWidening);
+  if (v.host !== undefined && v.host !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "host");
+    out.ascii(": ");
+    writeAgentHost(out, v.host, depth + 1);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writePanelManifest(out, v, depth) {
+  const encodedCounter = new CompactEncodedCounter(out.b.length);
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw new Refusal("bad_value",0);
+  { const n = v.settings.length; if (n > 16) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "name");
+  out.ascii(": ");
+  esc(out, v.name);
+  encodedCounter.check(out.b, 65536);
+  if (v.settings.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "settings");
+    out.ascii(": ");
+    writeList(out, v.settings, depth + 1, writeSettingDeclaration);
+  }
+  encodedCounter.check(out.b, 65536);
+  if (v.panel !== undefined && v.panel !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "panel");
+    out.ascii(": ");
+    writePanelDeclaration(out, v.panel, depth + 1);
+  }
+  encodedCounter.check(out.b, 65536);
+  if (v.agentHost !== undefined && v.agentHost !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "agent_host");
+    out.ascii(": ");
+    writeAgentHost(out, v.agentHost, depth + 1);
+  }
+  encodedCounter.check(out.b, 65536);
+  if (v.box !== undefined && v.box !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "box");
+    out.ascii(": ");
+    writeBoxDeclaration(out, v.box, depth + 1);
+  }
+  encodedCounter.check(out.b, 65536);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+  encodedCounter.check(out.b, 65536);
+}
+
 function writeManifest(out, v, depth) {
   const encodedCounter = new CompactEncodedCounter(out.b.length);
   { const n = ENC.encode(v.version).length; if (n < 1 || n > 32) throw new Refusal("bad_value",0); }
@@ -1047,7 +1582,7 @@ function writeManifest(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "offers");
   out.ascii(": ");
-  writeOAImported5(out, v.offers, depth + 1);
+  writeOAImported7(out, v.offers, depth + 1);
   encodedCounter.check(out.b, 262177);
   out.byte(0x2c);
   out.byte(0x0a);
@@ -1246,7 +1781,7 @@ function writeApplicationReading(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "instances");
   out.ascii(": ");
-  writeList(out, v.instances, depth + 1, writeOAImported6);
+  writeList(out, v.instances, depth + 1, writeOAImported8);
   out.byte(0x2c);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -1628,6 +2163,61 @@ function writePage(out, v, depth) {
   encodedCounter.check(out.b, 1048576);
 }
 
+function writeProviderOffers(out, v, depth) {
+  { const n = ENC.encode(v.provider).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.provider)) throw new Refusal("bad_value",0);
+  { const n = v.offers.length; if (n > 256) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "provider");
+  out.ascii(": ");
+  esc(out, v.provider);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "offers");
+  out.ascii(": ");
+  writeList(out, v.offers, depth + 1, writeModelOffer);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOffersPage(out, v, depth) {
+  const encodedCounter = new CompactEncodedCounter(out.b.length);
+  { const n = v.providers.length; if (n > 64) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.next).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.next)) throw new Refusal("bad_value",0);
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "not_found" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable" && v.outcome !== "unsupported" && v.outcome !== "gap") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  encodedCounter.check(out.b, 1048576);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "providers");
+  out.ascii(": ");
+  writeList(out, v.providers, depth + 1, writeProviderOffers);
+  encodedCounter.check(out.b, 1048576);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "next");
+  out.ascii(": ");
+  esc(out, v.next);
+  encodedCounter.check(out.b, 1048576);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+  encodedCounter.check(out.b, 1048576);
+}
+
 function writeOAEndpointV2DescribeArguments(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x7d);
@@ -1753,7 +2343,44 @@ function writeOARegistryV3ObserveArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOARegistryV3DeclareOffersArguments(out, v, depth) {
+  { const n = ENC.encode(v.provider).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.provider)) throw new Refusal("bad_value",0);
+  { const n = v.offers.length; if (n > 256) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "provider");
+  out.ascii(": ");
+  esc(out, v.provider);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "offers");
+  out.ascii(": ");
+  writeList(out, v.offers, depth + 1, writeModelOffer);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOARegistryV3ListOffersArguments(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAServiceFrame(out, v, depth) {
+  if (v.timeoutMs !== undefined && (typeof v.timeoutMs !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.timeoutMs !== undefined && v.timeoutMs !== null && (v.timeoutMs < -9223372036854775808n || v.timeoutMs > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -1778,6 +2405,14 @@ function writeOAServiceFrame(out, v, depth) {
   esc(out, "arguments");
   out.ascii(": ");
   for (const byte of (typeof v.arguments === "string" ? ENC.encode(v.arguments) : v.arguments)) out.byte(byte);
+  if (v.timeoutMs !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "timeout_ms");
+    out.ascii(": ");
+    num(out, v.timeoutMs);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1916,6 +2551,30 @@ function writeOARegistryV3ObserveResult(out, v, depth) {
   esc(out, "value");
   out.ascii(": ");
   writePage(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOARegistryV3DeclareOffersResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeChange(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOARegistryV3ListOffersResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeOffersPage(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -2417,6 +3076,28 @@ export function newModelRecipe() {
   return { model: "", engine: "", modalities: [], objects: [] };
 }
 
+// One file of a model offer. role is the model part's role, name is for
+// display, and artifact fixes the digest and positive size. sources are the
+// exact ordered sources of its Download request.
+export function newOfferFile() {
+  return { role: "", name: "", artifact: newOAImported2(), sources: [] };
+}
+
+// A model offered by a declared engine. model uses the name its recipe uses
+// when installed, title is display text, engine names its EngineFact, and
+// modalities name its uses. license is an SPDX identifier or the terms' name.
+// terms is the licence URL when the licence is not an SPDX identifier. Every
+// file is required. An offer conveys no readiness or download authority.
+export function newModelOffer() {
+  return { model: "", title: "", engine: "", modalities: [], license: "", terms: "", files: [] };
+}
+
+// Complete model offers decoded from models.json in an admitted provider
+// package. It does not assert readiness or download authority.
+export function newModelOffers() {
+  return { offers: [] };
+}
+
 // A typed modality/model pair. Colons in model names are literal and need no
 // escaping; old profile:model packing exists only in published compatibility
 // projections.
@@ -2530,6 +3211,103 @@ export function newChoosers() {
   return { entries: [] };
 }
 
+// One configuration key the app owns (ruling 2026-11-27 panel-declarations item
+// 1). key is <manifest name>.<setting> with setting [a-z][a-z0-9_]{0,31}, at
+// most 64 bytes, and never a config catalogue key or under a catalogue key's
+// prefix. description is the Panel's label, 1..512 bytes. minimum and maximum
+// bound integer, bytes and duration (milliseconds) values; both or neither,
+// minimum at most maximum. choices lists 1..16 unique words for choice and is
+// empty otherwise. lockable lets a trusted machine setting lock it. The default
+// is default_boolean for boolean (absent is false), default_number for integer,
+// bytes and duration, and default_text for text and choice, where it is one of
+// choices; a number or text default is required for its kinds, a default member
+// of another kind refuses, and a default outside its bounds or choices refuses.
+// config serves it as a KeyDescriptor in the app's group with live apply, user
+// as its lowest location and that default.
+export function newSettingDeclaration() {
+  return { key: "", kind: "", description: "", minimum: undefined, maximum: undefined, choices: [], lockable: false, defaultBoolean: false, defaultNumber: undefined, defaultText: "" };
+}
+
+// One input member a commands section fills for one command. command is a
+// <kind>.<verb> the manifest's offers declare, of a class other than propose,
+// at most once per section. member matches [a-z][a-z0-9_]{0,63}, and the
+// command's live input_schema must hold it as a required string. entity
+// requires the section's context. The call keeps its class, rights, Asks and
+// by_person rules.
+export function newPanelInput() {
+  return { command: "", member: "", source: "" };
+}
+
+// A pane section's bundle: a clean relative path beside the manifest, its
+// lowercase hex SHA-256 and the host API it declares (pane-host@1).
+// Registration checks the spelling and opens no file. A Panel without pane
+// support hides the section with one log line.
+export function newPanelPane() {
+  return { bundle: "", sha256: "", api: "" };
+}
+
+// One Panel section an app declares. id and context match [a-z][a-z0-9_]{0,63};
+// ids are unique in the manifest. title is untrusted app text shown escaped.
+// status requires context; commands takes context optionally as the call's
+// context, and inputs and commands optionally. commands lists offered
+// <kind>.<verb> names, each once, none of class propose, in display order, and
+// includes every inputs command; absent shows every fillable command. settings
+// requires 1..16 keys, each declared in the manifest's settings. pane requires
+// pane. agent takes none of context, keys, pane and inputs. A member its kind
+// does not use refuses registration. setup also shows the section in Setup's
+// card for the app. A declaration grants nothing; reads and calls keep their
+// own rights.
+export function newPanelSection() {
+  return { id: "", title: "", kind: "", context: "", keys: [], setup: false, pane: null, inputs: [], commands: [] };
+}
+
+// The Panel sections an app's signed manifest declares, at most 16, rendered
+// generically on the app's page.
+export function newPanelDeclaration() {
+  return { sections: [] };
+}
+
+// An adopter's host pin. program is a clean relative path under the account's
+// local application data. signer is the vendor's P-06 Authenticode key,
+// authenticode-dn-sha256: followed by 64 lowercase hex digits. uninstall_key
+// names the vendor's per-user uninstall entry. Reading a declaration grants
+// nothing.
+export function newAgentHost() {
+  return { program: "", signer: "", uninstallKey: "" };
+}
+
+// An adopter box's ancestor-attributes or write-attributes widening and the
+// reason for it. Reading a declaration grants nothing.
+export function newBoxWidening() {
+  return { kind: "", reason: "" };
+}
+
+// An adopter's box declaration. Widening kinds are unique. A box the person
+// chose receives no adopter widening. host is the program a box runs, read,
+// held and verified as agent_host is; its signer may differ from agent_host's.
+// A box without host has no program and answers unavailable with no_box_program
+// (ruling 2026-12-04 A5-HOSTS).
+export function newBoxDeclaration() {
+  return { widenings: [], host: null };
+}
+
+// The Panel manifest: a second signed document beside the application manifest
+// (ruling 2026-11-27 panel-declarations ruling 0), the RCDATA resource
+// OA_PANEL_MANIFEST on Windows and Contents/Resources/OA_PANEL_MANIFEST.json on
+// macOS, read from the same held verified image. name equals the application
+// manifest's name. settings declares the app's own configuration keys; panel
+// declares its Panel sections. agent_host and box are adopter declarations from
+// ruling 2026-11-28 items 2.3 and 2.4. agent_host is the program the person
+// runs, which enrollment registers; box.host is the program a box runs.
+// ReadPanel omits these declarations without current held OA release signer
+// proof. An agent_host declaration also requires an agent section. Keep covers
+// both documents, and a change to either is a manifest change. An image without
+// it declares none of these members. A member a runtime does not know is
+// ignored with one log line and grants nothing.
+export function newPanelManifest() {
+  return { name: "", settings: [], panel: null, agentHost: null, box: null };
+}
+
 // choosers absent preserves legacy chooser conventions; present empty declares
 // no chooser. Present entries replace those conventions for the actual program.
 // Both the actual embedded raw document and its generated canonical encoding
@@ -2548,7 +3326,7 @@ export function newChoosers() {
 // from the actual held signed executable; publisher text and script_host never
 // grant authority.
 export function newManifest() {
-  return { version: "", name: "", title: "", description: "", offers: newOAImported5(), host: newHostRecipe(), scriptHost: false, requests: [], network: newNetworkRequirement(), needs: newNeeds(), purpose: "", verbs: [], choosers: null };
+  return { version: "", name: "", title: "", description: "", offers: newOAImported7(), host: newHostRecipe(), scriptHost: false, requests: [], network: newNetworkRequirement(), needs: newNeeds(), purpose: "", verbs: [], choosers: null };
 }
 
 // Application facet over the shared signed Manifest. Receiver independently
@@ -2650,6 +3428,20 @@ export function newPage() {
   return { outcome: "", revision: "", cursor: "", registrations: [], removals: [], reason: "", refusal: null };
 }
 
+// The complete model offers for one provider's current kept registration.
+export function newProviderOffers() {
+  return { provider: "", offers: [] };
+}
+
+// A page of complete provider offer lists. Only page carries providers and
+// next. next is empty at the end and otherwise carries a continuation bound to
+// the reading and caller. A foreign, expired or changed-reading cursor answers
+// gap, and the reader starts again from an empty cursor. Every other outcome
+// carries no providers and an empty next.
+export function newOffersPage() {
+  return { outcome: "", providers: [], next: "" };
+}
+
 function newOAEndpointV2DescribeArguments() {
   return { };
 }
@@ -2678,8 +3470,16 @@ function newOARegistryV3ObserveArguments() {
   return { cursor: "", waitMs: 0n };
 }
 
+function newOARegistryV3DeclareOffersArguments() {
+  return { provider: "", offers: [] };
+}
+
+function newOARegistryV3ListOffersArguments() {
+  return { cursor: "" };
+}
+
 function newOAServiceFrame() {
-  return { version: 0, service: "", method: "", arguments: "" };
+  return { version: 0, service: "", method: "", arguments: "", timeoutMs: undefined };
 }
 
 function newOAServiceReply() {
@@ -2716,6 +3516,14 @@ function newOARegistryV3SetEnabledResult() {
 
 function newOARegistryV3ObserveResult() {
   return { value: newPage() };
+}
+
+function newOARegistryV3DeclareOffersResult() {
+  return { value: newChange() };
+}
+
+function newOARegistryV3ListOffersResult() {
+  return { value: newOffersPage() };
 }
 
 function readProducerCheck(r) {
@@ -3089,6 +3897,171 @@ function readModelRecipe(r) {
   return v;
 }
 
+function readOfferFile(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOfferFile();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "role") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.role = r.string();
+      } else if (key === "name") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.name = r.string();
+      } else if (key === "artifact") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.artifact = readOAImported2(r);
+      } else if (key === "sources") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.sources = readList(r, readOAImported3);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.role).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.role)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw r.refuse("bad_value");
+  { const n = v.sources.length; if (n < 1 || n > 16) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readModelOffer(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newModelOffer();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "model") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.model = r.string();
+      } else if (key === "title") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.title = r.string();
+      } else if (key === "engine") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.engine = r.string();
+      } else if (key === "modalities") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.modalities = r.strList();
+      } else if (key === "license") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.license = r.string();
+      } else if (key === "terms") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.terms = r.string();
+      } else if (key === "files") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.files = readList(r, readOfferFile);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 95) >>> 0) !== 95) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.model).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.model)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.title).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.engine).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.engine)) throw r.refuse("bad_value");
+  { const n = v.modalities.length; if (n < 1 || n > 16) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.modalities)) { for (const oaElement of v.modalities) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  } } }
+  if (Array.isArray(v.modalities)) { for (const oaElement of v.modalities) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
+  { const n = ENC.encode(v.license).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.license)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.terms).length; if (n !== 0 && (n < 1 || n > 4096)) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.terms)) throw r.refuse("bad_value");
+  { const n = v.files.length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readModelOffers(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newModelOffers();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "offers") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.offers = readList(r, readModelOffer);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = v.offers.length; if (n > 256) throw r.refuse("bad_value"); }
+  return v;
+}
+
 function readScopedModel(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -3342,7 +4315,7 @@ function readServerFacet(r) {
       } else if (key === "ceiling") {
         if (seen & 64) throw r.refuse("duplicate_field");
         seen |= 64;
-        v.ceiling = readOAImported2(r);
+        v.ceiling = readOAImported4(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -3707,7 +4680,7 @@ function readNeeds(r) {
       if (key === "files") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.files = readList(r, readOAImported4);
+        v.files = readList(r, readOAImported6);
       } else if (key === "models") {
         if (seen & 2) throw r.refuse("duplicate_field");
         seen |= 2;
@@ -3808,6 +4781,524 @@ function readChoosers(r) {
   return v;
 }
 
+function readSettingDeclaration(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newSettingDeclaration();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "key") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.key = r.string();
+      } else if (key === "kind") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.kind = r.string();
+      } else if (key === "description") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.description = r.string();
+      } else if (key === "minimum") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.minimum = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "maximum") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.maximum = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "choices") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.choices = r.strList();
+      } else if (key === "lockable") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.lockable = r.boolean();
+      } else if (key === "default_boolean") {
+        if (seen & 128) throw r.refuse("duplicate_field");
+        seen |= 128;
+        v.defaultBoolean = r.boolean();
+      } else if (key === "default_number") {
+        if (seen & 256) throw r.refuse("duplicate_field");
+        seen |= 256;
+        v.defaultNumber = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "default_text") {
+        if (seen & 512) throw r.refuse("duplicate_field");
+        seen |= 512;
+        v.defaultText = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.key).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (!/^[A-Za-z0-9_.-]*$/.test(v.key)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.description).length; if (n > 512) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.description)) throw r.refuse("bad_value");
+  { const n = v.choices.length; if (n > 16) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.choices)) { for (const oaElement of v.choices) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  } } }
+  if (Array.isArray(v.choices)) { for (const oaElement of v.choices) { if (typeof oaElement === "string") {
+  if (!/^[A-Za-z0-9_.-]*$/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
+  { const n = ENC.encode(v.defaultText).length; if (n > 4096) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.defaultText)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readPanelInput(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newPanelInput();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "command") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.command = r.string();
+      } else if (key === "member") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.member = r.string();
+      } else if (key === "source") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.source = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.command).length; if (n < 3 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.command)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.member).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.member)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readPanelPane(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newPanelPane();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "bundle") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.bundle = r.string();
+      } else if (key === "sha256") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.sha256 = r.string();
+      } else if (key === "api") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.api = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.bundle).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.bundle)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.sha256).length; if (n < 64 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.sha256)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.api).length; if (n < 1 || n > 32) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.api)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readPanelSection(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newPanelSection();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "id") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.id = r.string();
+      } else if (key === "title") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.title = r.string();
+      } else if (key === "kind") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.kind = r.string();
+      } else if (key === "context") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.context = r.string();
+      } else if (key === "keys") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.keys = r.strList();
+      } else if (key === "setup") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.setup = r.boolean();
+      } else if (key === "pane") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.pane = readPanelPane(r);
+      } else if (key === "inputs") {
+        if (seen & 128) throw r.refuse("duplicate_field");
+        seen |= 128;
+        v.inputs = readList(r, readPanelInput);
+      } else if (key === "commands") {
+        if (seen & 256) throw r.refuse("duplicate_field");
+        seen |= 256;
+        v.commands = r.strList();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.id).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.id)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.title).length; if (n < 1 || n > 80) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.context).length; if (n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.context)) throw r.refuse("bad_value");
+  { const n = v.keys.length; if (n > 16) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.keys)) { for (const oaElement of v.keys) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  } } }
+  if (Array.isArray(v.keys)) { for (const oaElement of v.keys) { if (typeof oaElement === "string") {
+  if (!/^[A-Za-z0-9_.-]*$/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
+  { const n = v.inputs.length; if (n > 4) throw r.refuse("bad_value"); }
+  { const n = v.commands.length; if (n > 16) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.commands)) { for (const oaElement of v.commands) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 3 || n > 128) throw r.refuse("bad_value"); }
+  } } }
+  if (Array.isArray(v.commands)) { for (const oaElement of v.commands) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
+  return v;
+}
+
+function readPanelDeclaration(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newPanelDeclaration();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "sections") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.sections = readList(r, readPanelSection);
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = v.sections.length; if (n > 16) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readAgentHost(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newAgentHost();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "program") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.program = r.string();
+      } else if (key === "signer") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.signer = r.string();
+      } else if (key === "uninstall_key") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.uninstallKey = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.program).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.program)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.signer).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.signer)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.uninstallKey).length; if (n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.uninstallKey)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readBoxWidening(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newBoxWidening();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "kind") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.kind = r.string();
+      } else if (key === "reason") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.reason = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.kind).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.kind)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.reason).length; if (n < 1 || n > 512) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readBoxDeclaration(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newBoxDeclaration();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "widenings") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.widenings = readList(r, readBoxWidening);
+      } else if (key === "host") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.host = readAgentHost(r);
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = v.widenings.length; if (n > 8) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readPanelManifest(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  checkEncodedSize(r, 65536);
+  r.enter();
+  r.pos++;
+  const v = newPanelManifest();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "name") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.name = r.string();
+      } else if (key === "settings") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.settings = readList(r, readSettingDeclaration);
+      } else if (key === "panel") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.panel = readPanelDeclaration(r);
+      } else if (key === "agent_host") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.agentHost = readAgentHost(r);
+      } else if (key === "box") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.box = readBoxDeclaration(r);
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw r.refuse("bad_value");
+  { const n = v.settings.length; if (n > 16) throw r.refuse("bad_value"); }
+  return v;
+}
+
 function readManifest(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   checkEncodedSize(r, 262177);
@@ -3844,7 +5335,7 @@ function readManifest(r) {
       } else if (key === "offers") {
         if (seen & 16) throw r.refuse("duplicate_field");
         seen |= 16;
-        v.offers = readOAImported5(r);
+        v.offers = readOAImported7(r);
       } else if (key === "host") {
         if (seen & 32) throw r.refuse("duplicate_field");
         seen |= 32;
@@ -4078,7 +5569,7 @@ function readApplicationReading(r) {
       } else if (key === "instances") {
         if (seen & 4) throw r.refuse("duplicate_field");
         seen |= 4;
-        v.instances = readList(r, readOAImported6);
+        v.instances = readList(r, readOAImported8);
       } else if (key === "owned_instances") {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
@@ -4503,6 +5994,96 @@ function readPage(r) {
   return v;
 }
 
+function readProviderOffers(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newProviderOffers();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "provider") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.provider = r.string();
+      } else if (key === "offers") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.offers = readList(r, readModelOffer);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.provider).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.provider)) throw r.refuse("bad_value");
+  { const n = v.offers.length; if (n > 256) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readOffersPage(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  checkEncodedSize(r, 1048576);
+  r.enter();
+  r.pos++;
+  const v = newOffersPage();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "providers") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.providers = readList(r, readProviderOffers);
+      } else if (key === "next") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.next = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = v.providers.length; if (n > 64) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.next).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.next)) throw r.refuse("bad_value");
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "not_found" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable" && v.outcome !== "unsupported" && v.outcome !== "gap") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
 function readOAEndpointV2DescribeArguments(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -4780,6 +6361,85 @@ function readOARegistryV3ObserveArguments(r) {
   return v;
 }
 
+function readOARegistryV3DeclareOffersArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOARegistryV3DeclareOffersArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "provider") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.provider = r.string();
+      } else if (key === "offers") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.offers = readList(r, readModelOffer);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.provider).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.provider)) throw r.refuse("bad_value");
+  { const n = v.offers.length; if (n > 256) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readOARegistryV3ListOffersArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOARegistryV3ListOffersArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "cursor") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.cursor = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw r.refuse("bad_value");
+  return v;
+}
+
 function readOAServiceFrame(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -4812,6 +6472,10 @@ function readOAServiceFrame(r) {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.arguments = r.rawValue();
+      } else if (key === "timeout_ms") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.timeoutMs = r.integer(-9223372036854775808n, 9223372036854775807n);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -5162,6 +6826,76 @@ function readOARegistryV3ObserveResult(r) {
   return v;
 }
 
+function readOARegistryV3DeclareOffersResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOARegistryV3DeclareOffersResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readChange(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOARegistryV3ListOffersResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOARegistryV3ListOffersResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readOffersPage(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 export function decode(data) {
   const r = new Reader(data);
   r.ws();
@@ -5178,6 +6912,9 @@ const JSON_RECORDS = Object.freeze({
   EngineFact: [writeEngineFact, readEngineFact],
   RecipeObject: [writeRecipeObject, readRecipeObject],
   ModelRecipe: [writeModelRecipe, readModelRecipe],
+  OfferFile: [writeOfferFile, readOfferFile],
+  ModelOffer: [writeModelOffer, readModelOffer],
+  ModelOffers: [writeModelOffers, readModelOffers],
   ScopedModel: [writeScopedModel, readScopedModel],
   RequiredExtension: [writeRequiredExtension, readRequiredExtension],
   ProviderFacet: [writeProviderFacet, readProviderFacet],
@@ -5191,6 +6928,15 @@ const JSON_RECORDS = Object.freeze({
   Needs: [writeNeeds, readNeeds],
   Chooser: [writeChooser, readChooser],
   Choosers: [writeChoosers, readChoosers],
+  SettingDeclaration: [writeSettingDeclaration, readSettingDeclaration],
+  PanelInput: [writePanelInput, readPanelInput],
+  PanelPane: [writePanelPane, readPanelPane],
+  PanelSection: [writePanelSection, readPanelSection],
+  PanelDeclaration: [writePanelDeclaration, readPanelDeclaration],
+  AgentHost: [writeAgentHost, readAgentHost],
+  BoxWidening: [writeBoxWidening, readBoxWidening],
+  BoxDeclaration: [writeBoxDeclaration, readBoxDeclaration],
+  PanelManifest: [writePanelManifest, readPanelManifest],
   Manifest: [writeManifest, readManifest],
   ApplicationFacet: [writeApplicationFacet, readApplicationFacet],
   RegistrationSpec: [writeRegistrationSpec, readRegistrationSpec],
@@ -5202,6 +6948,8 @@ const JSON_RECORDS = Object.freeze({
   RemovalReceipt: [writeRemovalReceipt, readRemovalReceipt],
   Change: [writeChange, readChange],
   Page: [writePage, readPage],
+  ProviderOffers: [writeProviderOffers, readProviderOffers],
+  OffersPage: [writeOffersPage, readOffersPage],
 });
 
 // toJson writes one record, named by kind, as JSON laid out as this module's
@@ -5281,7 +7029,7 @@ function _serviceCheck(kind, value, depth = 0) {
     if (valid) for (const [name,type,omit] of fields) {
       if (!Object.hasOwn(value,name)) throw new Refusal("missing_field",0);
       const item = value[name];
-      if (omit === "absent" && item === null) continue;
+      if (omit === "absent" && (["i32","i64","bool"].includes(type) ? item === undefined : item === null)) continue;
       _serviceCheck(type,item,depth+1);
     }
   }
@@ -5295,30 +7043,44 @@ _serviceRecords["Description"] = [["outcome","string","never"],["program","strin
 _serviceRecords["EngineFact"] = [["id","string","never"],["name","string","never"],["version","string","zero"],];
 _serviceRecords["RecipeObject"] = [["role","string","never"],["digest","string","never"],["store","string","never"],["object","string","never"],];
 _serviceRecords["ModelRecipe"] = [["model","string","never"],["engine","string","never"],["modalities","list<string>","never"],["objects","list<RecipeObject>","never"],];
+_serviceRecords["OfferFile"] = [["role","string","never"],["name","string","never"],["artifact","OAImported2","never"],["sources","list<OAImported3>","never"],];
+_serviceRecords["ModelOffer"] = [["model","string","never"],["title","string","never"],["engine","string","never"],["modalities","list<string>","never"],["license","string","never"],["terms","string","zero"],["files","list<OfferFile>","never"],];
+_serviceRecords["ModelOffers"] = [["offers","list<ModelOffer>","never"],];
 _serviceRecords["ScopedModel"] = [["modality","string","never"],["model","string","never"],];
 _serviceRecords["RequiredExtension"] = [["modality","string","never"],["key","string","never"],];
 _serviceRecords["ProviderFacet"] = [["name","string","never"],["arguments","list<string>","never"],["endpoint","string","never"],["services","list<string>","never"],["guarantees","list<string>","never"],["activation","string","never"],["resources","list<string>","never"],["models","list<ScopedModel>","never"],["requiredExtensions","list<RequiredExtension>","never"],["engines","list<EngineFact>","never"],["recipes","list<ModelRecipe>","never"],["configKeys","list<string>","zero"],];
-_serviceRecords["ServerFacet"] = [["name","string","never"],["base","string","never"],["kind","string","never"],["hosted","bool","never"],["modalities","list<string>","never"],["credential","string","never"],["ceiling","OAImported2","absent"],];
+_serviceRecords["ServerFacet"] = [["name","string","never"],["base","string","never"],["kind","string","never"],["hosted","bool","never"],["modalities","list<string>","never"],["credential","string","never"],["ceiling","OAImported4","absent"],];
 _serviceRecords["RemoteFacet"] = [["name","string","never"],["endpoint","string","never"],["serverName","string","never"],["serverKeySha256","string","never"],["credential","string","never"],["modalities","list<string>","never"],];
 _serviceRecords["HostRecipe"] = [["arguments","list<string>","never"],["readinessDeadlineMs","i32","never"],];
 _serviceRecords["ActivationVerb"] = [["name","string","never"],["class","string","never"],["inputSchema","json","never"],];
 _serviceRecords["RequestedPermission"] = [["action","string","never"],["resource","json","never"],["purpose","string","never"],];
 _serviceRecords["NetworkRequirement"] = [["hosts","list<string>","never"],];
 _serviceRecords["ModelNeed"] = [["modality","string","never"],["requiredFeatures","list<string>","never"],["minimumContext","i64","never"],["placement","string","never"],["reserve","i64","never"],];
-_serviceRecords["Needs"] = [["files","list<OAImported4>","never"],["models","list<ModelNeed>","never"],];
+_serviceRecords["Needs"] = [["files","list<OAImported6>","never"],["models","list<ModelNeed>","never"],];
 _serviceRecords["Chooser"] = [["name","string","never"],["modality","string","never"],];
 _serviceRecords["Choosers"] = [["entries","list<Chooser>","never"],];
-_serviceRecords["Manifest"] = [["version","string","never"],["name","string","never"],["title","string","never"],["description","string","never"],["offers","OAImported5","never"],["host","HostRecipe","never"],["scriptHost","bool","never"],["requests","list<RequestedPermission>","never"],["network","NetworkRequirement","never"],["needs","Needs","never"],["purpose","string","never"],["verbs","list<ActivationVerb>","never"],["choosers","Choosers","absent"],];
+_serviceRecords["SettingDeclaration"] = [["key","string","never"],["kind","string","never"],["description","string","never"],["minimum","i64","absent"],["maximum","i64","absent"],["choices","list<string>","zero"],["lockable","bool","zero"],["defaultBoolean","bool","zero"],["defaultNumber","i64","absent"],["defaultText","string","absent"],];
+_serviceRecords["PanelInput"] = [["command","string","never"],["member","string","never"],["source","string","never"],];
+_serviceRecords["PanelPane"] = [["bundle","string","never"],["sha256","string","never"],["api","string","never"],];
+_serviceRecords["PanelSection"] = [["id","string","never"],["title","string","never"],["kind","string","never"],["context","string","zero"],["keys","list<string>","zero"],["setup","bool","zero"],["pane","PanelPane","absent"],["inputs","list<PanelInput>","zero"],["commands","list<string>","zero"],];
+_serviceRecords["PanelDeclaration"] = [["sections","list<PanelSection>","never"],];
+_serviceRecords["AgentHost"] = [["program","string","never"],["signer","string","never"],["uninstallKey","string","zero"],];
+_serviceRecords["BoxWidening"] = [["kind","string","never"],["reason","string","never"],];
+_serviceRecords["BoxDeclaration"] = [["widenings","list<BoxWidening>","never"],["host","AgentHost","absent"],];
+_serviceRecords["PanelManifest"] = [["name","string","never"],["settings","list<SettingDeclaration>","zero"],["panel","PanelDeclaration","absent"],["agentHost","AgentHost","absent"],["box","BoxDeclaration","absent"],];
+_serviceRecords["Manifest"] = [["version","string","never"],["name","string","never"],["title","string","never"],["description","string","never"],["offers","OAImported7","never"],["host","HostRecipe","never"],["scriptHost","bool","never"],["requests","list<RequestedPermission>","never"],["network","NetworkRequirement","never"],["needs","Needs","never"],["purpose","string","never"],["verbs","list<ActivationVerb>","never"],["choosers","Choosers","absent"],];
 _serviceRecords["ApplicationFacet"] = [["name","string","never"],["manifest","Manifest","never"],];
 _serviceRecords["RegistrationSpec"] = [["program","string","never"],["providers","list<ProviderFacet>","never"],["servers","list<ServerFacet>","never"],["remotes","list<RemoteFacet>","never"],["applications","list<ApplicationFacet>","never"],];
 _serviceRecords["Publisher"] = [["key","string","never"],["subject","string","never"],["issuer","string","never"],["checked","string","never"],];
-_serviceRecords["ApplicationReading"] = [["name","string","never"],["manifestDigest","string","never"],["instances","list<OAImported6>","never"],["ownedInstances","list<string>","never"],];
+_serviceRecords["ApplicationReading"] = [["name","string","never"],["manifestDigest","string","never"],["instances","list<OAImported8>","never"],["ownedInstances","list<string>","never"],];
 _serviceRecords["FacetReference"] = [["kind","string","never"],["name","string","never"],];
 _serviceRecords["Registration"] = [["key","string","never"],["spec","RegistrationSpec","never"],["revision","string","never"],["epoch","string","never"],["source","string","never"],["productName","string","never"],["state","string","never"],["identityEvidence","string","never"],["reason","string","never"],["publisher","Publisher","absent"],["shadowedBy","FacetReference","absent"],["applications","list<ApplicationReading>","never"],["described","list<ServiceState>","never"],["accepted","string","never"],["verification","string","never"],["verificationReason","string","never"],["verified","string","never"],["checks","list<ProducerCheck>","zero"],];
 _serviceRecords["Cleanup"] = [["owner","string","never"],["state","string","never"],["reason","string","never"],];
 _serviceRecords["RemovalReceipt"] = [["id","string","never"],["facet","FacetReference","never"],["revision","string","never"],["cleanup","list<Cleanup>","never"],["accepted","string","never"],];
 _serviceRecords["Change"] = [["outcome","string","never"],["revision","string","never"],["reason","string","never"],["removal","RemovalReceipt","absent"],["refusal","OAImported1","absent"],];
 _serviceRecords["Page"] = [["outcome","string","never"],["revision","string","never"],["cursor","string","never"],["registrations","list<Registration>","never"],["removals","list<RemovalReceipt>","never"],["reason","string","never"],["refusal","OAImported1","absent"],];
+_serviceRecords["ProviderOffers"] = [["provider","string","never"],["offers","list<ModelOffer>","never"],];
+_serviceRecords["OffersPage"] = [["outcome","string","never"],["providers","list<ProviderOffers>","never"],["next","string","never"],];
 _serviceRecords["OAEndpointV2DescribeArguments"] = [];
 _serviceRecords["OARegistryV3RegistrationsArguments"] = [["cursor","string","never"],["limit","i64","never"],];
 _serviceRecords["OARegistryV3RegisterArguments"] = [["registration","RegistrationSpec","never"],];
@@ -5326,7 +7088,9 @@ _serviceRecords["OARegistryV3ReplaceArguments"] = [["expectedRevision","string",
 _serviceRecords["OARegistryV3RemoveArguments"] = [["expectedRevision","string","never"],["facet","FacetReference","never"],];
 _serviceRecords["OARegistryV3SetEnabledArguments"] = [["expectedRevision","string","never"],["facet","FacetReference","never"],["enabled","bool","never"],];
 _serviceRecords["OARegistryV3ObserveArguments"] = [["cursor","string","never"],["waitMs","i64","never"],];
-_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],];
+_serviceRecords["OARegistryV3DeclareOffersArguments"] = [["provider","string","never"],["offers","list<ModelOffer>","never"],];
+_serviceRecords["OARegistryV3ListOffersArguments"] = [["cursor","string","never"],];
+_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],["timeoutMs","i64","absent"],];
 _serviceRecords["OAServiceReply"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["ok","bool","never"],["payload","json","never"],];
 _serviceRecords["OAServiceError"] = [["code","string","never"],["message","string","never"],];
 _serviceRecords["OAEndpointV2DescribeResult"] = [["value","Description","never"],];
@@ -5336,13 +7100,27 @@ _serviceRecords["OARegistryV3ReplaceResult"] = [["value","Change","never"],];
 _serviceRecords["OARegistryV3RemoveResult"] = [["value","Change","never"],];
 _serviceRecords["OARegistryV3SetEnabledResult"] = [["value","Change","never"],];
 _serviceRecords["OARegistryV3ObserveResult"] = [["value","Page","never"],];
+_serviceRecords["OARegistryV3DeclareOffersResult"] = [["value","Change","never"],];
+_serviceRecords["OARegistryV3ListOffersResult"] = [["value","OffersPage","never"],];
 
-function _serviceRequest(service, method, argumentsBytes) {
+function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   return _serviceEncode(writeOAServiceFrame, {
-    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes)
+    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes), timeoutMs
   },0);
 }
 
+function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+  const timedExchange = transport.exchangeFrameTimed;
+  if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
+  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
+  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
+  // The generated depth-zero writer ends its last member with 0, LF, and }.
+  const at = timed.length - 3;
+  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+    throw new Refusal("malformed", Math.max(0,at));
+  }
+  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+}
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
   const reply = _serviceDecode(readOAServiceReply, frame, 0);
@@ -5365,7 +7143,8 @@ export class EndpointV2Client {
     const _payload = _serviceEncode(writeOAEndpointV2DescribeArguments, _args, 1);
     _serviceDecode(readOAEndpointV2DescribeArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/endpoint@2", "Describe", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/endpoint@2", "Describe");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/endpoint@2", "Describe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/endpoint@2", "Describe");
     const _result = _serviceDecode(readOAEndpointV2DescribeResult, _reply, 1);
     return _result.value;
   }
@@ -5383,7 +7162,8 @@ export class RegistryV3Client {
     const _payload = _serviceEncode(writeOARegistryV3RegistrationsArguments, _args, 1);
     _serviceDecode(readOARegistryV3RegistrationsArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@3", "Registrations", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@3", "Registrations");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@3", "Registrations", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@3", "Registrations");
     const _result = _serviceDecode(readOARegistryV3RegistrationsResult, _reply, 1);
     return _result.value;
   }
@@ -5395,7 +7175,8 @@ export class RegistryV3Client {
     const _payload = _serviceEncode(writeOARegistryV3RegisterArguments, _args, 1);
     _serviceDecode(readOARegistryV3RegisterArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@3", "Register", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@3", "Register");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@3", "Register", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@3", "Register");
     const _result = _serviceDecode(readOARegistryV3RegisterResult, _reply, 1);
     return _result.value;
   }
@@ -5408,7 +7189,8 @@ export class RegistryV3Client {
     const _payload = _serviceEncode(writeOARegistryV3ReplaceArguments, _args, 1);
     _serviceDecode(readOARegistryV3ReplaceArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@3", "Replace", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@3", "Replace");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@3", "Replace", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@3", "Replace");
     const _result = _serviceDecode(readOARegistryV3ReplaceResult, _reply, 1);
     return _result.value;
   }
@@ -5421,7 +7203,8 @@ export class RegistryV3Client {
     const _payload = _serviceEncode(writeOARegistryV3RemoveArguments, _args, 1);
     _serviceDecode(readOARegistryV3RemoveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@3", "Remove", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@3", "Remove");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@3", "Remove", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@3", "Remove");
     const _result = _serviceDecode(readOARegistryV3RemoveResult, _reply, 1);
     return _result.value;
   }
@@ -5435,7 +7218,8 @@ export class RegistryV3Client {
     const _payload = _serviceEncode(writeOARegistryV3SetEnabledArguments, _args, 1);
     _serviceDecode(readOARegistryV3SetEnabledArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@3", "SetEnabled", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@3", "SetEnabled");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@3", "SetEnabled", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@3", "SetEnabled");
     const _result = _serviceDecode(readOARegistryV3SetEnabledResult, _reply, 1);
     return _result.value;
   }
@@ -5448,12 +7232,49 @@ export class RegistryV3Client {
     const _payload = _serviceEncode(writeOARegistryV3ObserveArguments, _args, 1);
     _serviceDecode(readOARegistryV3ObserveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@3", "Observe", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@3", "Observe");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@3", "Observe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@3", "Observe");
     const _result = _serviceDecode(readOARegistryV3ObserveResult, _reply, 1);
+    return _result.value;
+  }
+
+  async declareOffers(provider, offers) {
+    const _args = newOARegistryV3DeclareOffersArguments();
+    _args.provider = provider;
+    _args.offers = offers;
+    _serviceCheck("OARegistryV3DeclareOffersArguments", _args);
+    const _payload = _serviceEncode(writeOARegistryV3DeclareOffersArguments, _args, 1);
+    _serviceDecode(readOARegistryV3DeclareOffersArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.facade/registry@3", "DeclareOffers", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@3", "DeclareOffers", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@3", "DeclareOffers");
+    const _result = _serviceDecode(readOARegistryV3DeclareOffersResult, _reply, 1);
+    return _result.value;
+  }
+
+  async listOffers(cursor) {
+    const _args = newOARegistryV3ListOffersArguments();
+    _args.cursor = cursor;
+    _serviceCheck("OARegistryV3ListOffersArguments", _args);
+    const _payload = _serviceEncode(writeOARegistryV3ListOffersArguments, _args, 1);
+    _serviceDecode(readOARegistryV3ListOffersArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.facade/registry@3", "ListOffers", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@3", "ListOffers", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@3", "ListOffers");
+    const _result = _serviceDecode(readOARegistryV3ListOffersResult, _reply, 1);
     return _result.value;
   }
 }
 export const RegistryV3Service = Object.freeze({wireName:"abstraction.facade/registry@3",Client:RegistryV3Client});
+
+/** The contract identity resolveRegistryV3 requests. */
+export const registryV3Contract = "abstraction.facade/registry@3";
+/** Bind abstraction.facade/registry@3 through a facade Machine. Complete Facade program-directory successor DRAFT. */
+export async function resolveRegistryV3(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(registryV3Contract, {guarantees, scope, waitMs: 30000});
+  return new RegistryV3Client(binding);
+}
 
 function newOAImported1() { return dependencyRights.newRefusalDetail(); }
 
@@ -5488,9 +7309,75 @@ function checkImportedOAImported1(v, depth, limit) {
   }
 }
 
-function newOAImported2() { return dependencyFacade.newDeclarationCeiling(); }
+function newOAImported2() { return dependencyRequest.newArtifact(); }
 
 function writeOAImported2(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyRequest.encodeArtifactAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyRequest.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported2(r) {
+  try {
+    const [v, n] = dependencyRequest.decodeArtifactAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyRequest.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported2(v, depth, limit) {
+  try {
+    dependencyRequest.checkArtifact(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyRequest.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported3() { return dependencyRequest.newSource(); }
+
+function writeOAImported3(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyRequest.encodeSourceAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyRequest.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported3(r) {
+  try {
+    const [v, n] = dependencyRequest.decodeSourceAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyRequest.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported3(v, depth, limit) {
+  try {
+    dependencyRequest.checkSource(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyRequest.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported4() { return dependencyFacade.newDeclarationCeiling(); }
+
+function writeOAImported4(out, v, depth) {
   let bytes;
   try {
     bytes = dependencyFacade.encodeDeclarationCeilingAt(v, depth);
@@ -5501,7 +7388,7 @@ function writeOAImported2(out, v, depth) {
   for (const c of bytes) out.byte(c);
 }
 
-function readOAImported2(r) {
+function readOAImported4(r) {
   try {
     const [v, n] = dependencyFacade.decodeDeclarationCeilingAt(r.buf.subarray(r.pos), r.depth, r.limit);
     r.pos += n;
@@ -5512,7 +7399,7 @@ function readOAImported2(r) {
   }
 }
 
-function checkImportedOAImported2(v, depth, limit) {
+function checkImportedOAImported4(v, depth, limit) {
   try {
     dependencyFacade.checkDeclarationCeiling(v, depth, limit);
   } catch (e) {
@@ -5521,9 +7408,9 @@ function checkImportedOAImported2(v, depth, limit) {
   }
 }
 
-function newOAImported4() { return dependencyRequest.newRequest(); }
+function newOAImported6() { return dependencyRequest.newRequest(); }
 
-function writeOAImported4(out, v, depth) {
+function writeOAImported6(out, v, depth) {
   let bytes;
   try {
     bytes = dependencyRequest.encodeRequestAt(v, depth);
@@ -5534,7 +7421,7 @@ function writeOAImported4(out, v, depth) {
   for (const c of bytes) out.byte(c);
 }
 
-function readOAImported4(r) {
+function readOAImported6(r) {
   try {
     const [v, n] = dependencyRequest.decodeRequestAt(r.buf.subarray(r.pos), r.depth, r.limit);
     r.pos += n;
@@ -5545,7 +7432,7 @@ function readOAImported4(r) {
   }
 }
 
-function checkImportedOAImported4(v, depth, limit) {
+function checkImportedOAImported6(v, depth, limit) {
   try {
     dependencyRequest.checkRequest(v, depth, limit);
   } catch (e) {
@@ -5554,9 +7441,9 @@ function checkImportedOAImported4(v, depth, limit) {
   }
 }
 
-function newOAImported5() { return dependencyAppmodel.newCommandDeclaration(); }
+function newOAImported7() { return dependencyAppmodel.newCommandDeclaration(); }
 
-function writeOAImported5(out, v, depth) {
+function writeOAImported7(out, v, depth) {
   let bytes;
   try {
     bytes = dependencyAppmodel.encodeCommandDeclarationAt(v, depth);
@@ -5567,7 +7454,7 @@ function writeOAImported5(out, v, depth) {
   for (const c of bytes) out.byte(c);
 }
 
-function readOAImported5(r) {
+function readOAImported7(r) {
   try {
     const [v, n] = dependencyAppmodel.decodeCommandDeclarationAt(r.buf.subarray(r.pos), r.depth, r.limit);
     r.pos += n;
@@ -5578,7 +7465,7 @@ function readOAImported5(r) {
   }
 }
 
-function checkImportedOAImported5(v, depth, limit) {
+function checkImportedOAImported7(v, depth, limit) {
   try {
     dependencyAppmodel.checkCommandDeclaration(v, depth, limit);
   } catch (e) {
@@ -5587,9 +7474,9 @@ function checkImportedOAImported5(v, depth, limit) {
   }
 }
 
-function newOAImported6() { return dependencyFacade.newApplicationInstance(); }
+function newOAImported8() { return dependencyFacade.newApplicationInstance(); }
 
-function writeOAImported6(out, v, depth) {
+function writeOAImported8(out, v, depth) {
   let bytes;
   try {
     bytes = dependencyFacade.encodeApplicationInstanceAt(v, depth);
@@ -5600,7 +7487,7 @@ function writeOAImported6(out, v, depth) {
   for (const c of bytes) out.byte(c);
 }
 
-function readOAImported6(r) {
+function readOAImported8(r) {
   try {
     const [v, n] = dependencyFacade.decodeApplicationInstanceAt(r.buf.subarray(r.pos), r.depth, r.limit);
     r.pos += n;
@@ -5611,7 +7498,7 @@ function readOAImported6(r) {
   }
 }
 
-function checkImportedOAImported6(v, depth, limit) {
+function checkImportedOAImported8(v, depth, limit) {
   try {
     dependencyFacade.checkApplicationInstance(v, depth, limit);
   } catch (e) {
@@ -5623,9 +7510,11 @@ function checkImportedOAImported6(v, depth, limit) {
 const _importedChecks = Object.create(null);
 _importedChecks["OAImported1"] = checkImportedOAImported1;
 _importedChecks["OAImported2"] = checkImportedOAImported2;
+_importedChecks["OAImported3"] = checkImportedOAImported3;
 _importedChecks["OAImported4"] = checkImportedOAImported4;
-_importedChecks["OAImported5"] = checkImportedOAImported5;
 _importedChecks["OAImported6"] = checkImportedOAImported6;
+_importedChecks["OAImported7"] = checkImportedOAImported7;
+_importedChecks["OAImported8"] = checkImportedOAImported8;
 
 const _namedRecords = Object.create(null);
 _namedRecords["ProducerCheck"] = [["kind","string","never"],["copy","string","never"],["state","string","never"],["reason","string","never"],["checked","string","never"],];
@@ -5634,30 +7523,44 @@ _namedRecords["Description"] = [["outcome","string","never"],["program","string"
 _namedRecords["EngineFact"] = [["id","string","never"],["name","string","never"],["version","string","zero"],];
 _namedRecords["RecipeObject"] = [["role","string","never"],["digest","string","never"],["store","string","never"],["object","string","never"],];
 _namedRecords["ModelRecipe"] = [["model","string","never"],["engine","string","never"],["modalities","list<string>","never"],["objects","list<RecipeObject>","never"],];
+_namedRecords["OfferFile"] = [["role","string","never"],["name","string","never"],["artifact","OAImported2","never"],["sources","list<OAImported3>","never"],];
+_namedRecords["ModelOffer"] = [["model","string","never"],["title","string","never"],["engine","string","never"],["modalities","list<string>","never"],["license","string","never"],["terms","string","zero"],["files","list<OfferFile>","never"],];
+_namedRecords["ModelOffers"] = [["offers","list<ModelOffer>","never"],];
 _namedRecords["ScopedModel"] = [["modality","string","never"],["model","string","never"],];
 _namedRecords["RequiredExtension"] = [["modality","string","never"],["key","string","never"],];
 _namedRecords["ProviderFacet"] = [["name","string","never"],["arguments","list<string>","never"],["endpoint","string","never"],["services","list<string>","never"],["guarantees","list<string>","never"],["activation","string","never"],["resources","list<string>","never"],["models","list<ScopedModel>","never"],["requiredExtensions","list<RequiredExtension>","never"],["engines","list<EngineFact>","never"],["recipes","list<ModelRecipe>","never"],["configKeys","list<string>","zero"],];
-_namedRecords["ServerFacet"] = [["name","string","never"],["base","string","never"],["kind","string","never"],["hosted","bool","never"],["modalities","list<string>","never"],["credential","string","never"],["ceiling","OAImported2","absent"],];
+_namedRecords["ServerFacet"] = [["name","string","never"],["base","string","never"],["kind","string","never"],["hosted","bool","never"],["modalities","list<string>","never"],["credential","string","never"],["ceiling","OAImported4","absent"],];
 _namedRecords["RemoteFacet"] = [["name","string","never"],["endpoint","string","never"],["serverName","string","never"],["serverKeySha256","string","never"],["credential","string","never"],["modalities","list<string>","never"],];
 _namedRecords["HostRecipe"] = [["arguments","list<string>","never"],["readinessDeadlineMs","i32","never"],];
 _namedRecords["ActivationVerb"] = [["name","string","never"],["class","string","never"],["inputSchema","json","never"],];
 _namedRecords["RequestedPermission"] = [["action","string","never"],["resource","json","never"],["purpose","string","never"],];
 _namedRecords["NetworkRequirement"] = [["hosts","list<string>","never"],];
 _namedRecords["ModelNeed"] = [["modality","string","never"],["requiredFeatures","list<string>","never"],["minimumContext","i64","never"],["placement","string","never"],["reserve","i64","never"],];
-_namedRecords["Needs"] = [["files","list<OAImported4>","never"],["models","list<ModelNeed>","never"],];
+_namedRecords["Needs"] = [["files","list<OAImported6>","never"],["models","list<ModelNeed>","never"],];
 _namedRecords["Chooser"] = [["name","string","never"],["modality","string","never"],];
 _namedRecords["Choosers"] = [["entries","list<Chooser>","never"],];
-_namedRecords["Manifest"] = [["version","string","never"],["name","string","never"],["title","string","never"],["description","string","never"],["offers","OAImported5","never"],["host","HostRecipe","never"],["scriptHost","bool","never"],["requests","list<RequestedPermission>","never"],["network","NetworkRequirement","never"],["needs","Needs","never"],["purpose","string","never"],["verbs","list<ActivationVerb>","never"],["choosers","Choosers","absent"],];
+_namedRecords["SettingDeclaration"] = [["key","string","never"],["kind","string","never"],["description","string","never"],["minimum","i64","absent"],["maximum","i64","absent"],["choices","list<string>","zero"],["lockable","bool","zero"],["defaultBoolean","bool","zero"],["defaultNumber","i64","absent"],["defaultText","string","absent"],];
+_namedRecords["PanelInput"] = [["command","string","never"],["member","string","never"],["source","string","never"],];
+_namedRecords["PanelPane"] = [["bundle","string","never"],["sha256","string","never"],["api","string","never"],];
+_namedRecords["PanelSection"] = [["id","string","never"],["title","string","never"],["kind","string","never"],["context","string","zero"],["keys","list<string>","zero"],["setup","bool","zero"],["pane","PanelPane","absent"],["inputs","list<PanelInput>","zero"],["commands","list<string>","zero"],];
+_namedRecords["PanelDeclaration"] = [["sections","list<PanelSection>","never"],];
+_namedRecords["AgentHost"] = [["program","string","never"],["signer","string","never"],["uninstallKey","string","zero"],];
+_namedRecords["BoxWidening"] = [["kind","string","never"],["reason","string","never"],];
+_namedRecords["BoxDeclaration"] = [["widenings","list<BoxWidening>","never"],["host","AgentHost","absent"],];
+_namedRecords["PanelManifest"] = [["name","string","never"],["settings","list<SettingDeclaration>","zero"],["panel","PanelDeclaration","absent"],["agentHost","AgentHost","absent"],["box","BoxDeclaration","absent"],];
+_namedRecords["Manifest"] = [["version","string","never"],["name","string","never"],["title","string","never"],["description","string","never"],["offers","OAImported7","never"],["host","HostRecipe","never"],["scriptHost","bool","never"],["requests","list<RequestedPermission>","never"],["network","NetworkRequirement","never"],["needs","Needs","never"],["purpose","string","never"],["verbs","list<ActivationVerb>","never"],["choosers","Choosers","absent"],];
 _namedRecords["ApplicationFacet"] = [["name","string","never"],["manifest","Manifest","never"],];
 _namedRecords["RegistrationSpec"] = [["program","string","never"],["providers","list<ProviderFacet>","never"],["servers","list<ServerFacet>","never"],["remotes","list<RemoteFacet>","never"],["applications","list<ApplicationFacet>","never"],];
 _namedRecords["Publisher"] = [["key","string","never"],["subject","string","never"],["issuer","string","never"],["checked","string","never"],];
-_namedRecords["ApplicationReading"] = [["name","string","never"],["manifestDigest","string","never"],["instances","list<OAImported6>","never"],["ownedInstances","list<string>","never"],];
+_namedRecords["ApplicationReading"] = [["name","string","never"],["manifestDigest","string","never"],["instances","list<OAImported8>","never"],["ownedInstances","list<string>","never"],];
 _namedRecords["FacetReference"] = [["kind","string","never"],["name","string","never"],];
 _namedRecords["Registration"] = [["key","string","never"],["spec","RegistrationSpec","never"],["revision","string","never"],["epoch","string","never"],["source","string","never"],["productName","string","never"],["state","string","never"],["identityEvidence","string","never"],["reason","string","never"],["publisher","Publisher","absent"],["shadowedBy","FacetReference","absent"],["applications","list<ApplicationReading>","never"],["described","list<ServiceState>","never"],["accepted","string","never"],["verification","string","never"],["verificationReason","string","never"],["verified","string","never"],["checks","list<ProducerCheck>","zero"],];
 _namedRecords["Cleanup"] = [["owner","string","never"],["state","string","never"],["reason","string","never"],];
 _namedRecords["RemovalReceipt"] = [["id","string","never"],["facet","FacetReference","never"],["revision","string","never"],["cleanup","list<Cleanup>","never"],["accepted","string","never"],];
 _namedRecords["Change"] = [["outcome","string","never"],["revision","string","never"],["reason","string","never"],["removal","RemovalReceipt","absent"],["refusal","OAImported1","absent"],];
 _namedRecords["Page"] = [["outcome","string","never"],["revision","string","never"],["cursor","string","never"],["registrations","list<Registration>","never"],["removals","list<RemovalReceipt>","never"],["reason","string","never"],["refusal","OAImported1","absent"],];
+_namedRecords["ProviderOffers"] = [["provider","string","never"],["offers","list<ModelOffer>","never"],];
+_namedRecords["OffersPage"] = [["outcome","string","never"],["providers","list<ProviderOffers>","never"],["next","string","never"],];
 function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   if (depth > limit) throw new Refusal("depth_exceeded", 0);
   let valid = false;
@@ -5690,7 +7593,7 @@ function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
     if (valid) for (const [name,type,omit] of fields) {
       if (!Object.hasOwn(value,name)) throw new Refusal("missing_field",0);
       const item = value[name];
-      if (omit === "absent" && item === null) continue;
+      if (omit === "absent" && (["i32","i64","bool"].includes(type) ? item === undefined : item === null)) continue;
       _namedCheck(type,item,depth+1,limit);
     }
   }
@@ -5719,6 +7622,18 @@ export function checkRecipeObject(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkModelRecipe(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("ModelRecipe", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkOfferFile(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("OfferFile", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkModelOffer(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ModelOffer", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkModelOffers(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ModelOffers", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkScopedModel(v, depth = 0, limit = DEPTH_LIMIT) {
@@ -5773,6 +7688,42 @@ export function checkChoosers(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("Choosers", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
+export function checkSettingDeclaration(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("SettingDeclaration", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkPanelInput(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("PanelInput", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkPanelPane(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("PanelPane", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkPanelSection(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("PanelSection", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkPanelDeclaration(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("PanelDeclaration", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkAgentHost(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("AgentHost", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkBoxWidening(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("BoxWidening", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkBoxDeclaration(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("BoxDeclaration", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkPanelManifest(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("PanelManifest", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
 export function checkManifest(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("Manifest", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
@@ -5815,6 +7766,14 @@ export function checkChange(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkPage(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("Page", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkProviderOffers(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ProviderOffers", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkOffersPage(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("OffersPage", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function decodeProducerCheckAt(data, depth, limit) {
@@ -6032,6 +7991,117 @@ export function encodeModelRecipe(v) {
 
 export function decodeModelRecipe(data) {
   const [v, n] = decodeModelRecipeAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeOfferFileAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readOfferFile(r);
+  return [v, r.pos];
+}
+
+export function encodeOfferFileAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkOfferFile(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeOfferFile(out, v, depth);
+  const bytes = out.bytes();
+  decodeOfferFileAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeOfferFile(v) {
+  const bytes = encodeOfferFileAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeOfferFile(data) {
+  const [v, n] = decodeOfferFileAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeModelOfferAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readModelOffer(r);
+  return [v, r.pos];
+}
+
+export function encodeModelOfferAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkModelOffer(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeModelOffer(out, v, depth);
+  const bytes = out.bytes();
+  decodeModelOfferAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeModelOffer(v) {
+  const bytes = encodeModelOfferAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeModelOffer(data) {
+  const [v, n] = decodeModelOfferAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeModelOffersAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readModelOffers(r);
+  return [v, r.pos];
+}
+
+export function encodeModelOffersAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkModelOffers(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeModelOffers(out, v, depth);
+  const bytes = out.bytes();
+  decodeModelOffersAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeModelOffers(v) {
+  const bytes = encodeModelOffersAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeModelOffers(data) {
+  const [v, n] = decodeModelOffersAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();
@@ -6520,6 +8590,339 @@ export function decodeChoosers(data) {
   return v;
 }
 
+export function decodeSettingDeclarationAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readSettingDeclaration(r);
+  return [v, r.pos];
+}
+
+export function encodeSettingDeclarationAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkSettingDeclaration(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeSettingDeclaration(out, v, depth);
+  const bytes = out.bytes();
+  decodeSettingDeclarationAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeSettingDeclaration(v) {
+  const bytes = encodeSettingDeclarationAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeSettingDeclaration(data) {
+  const [v, n] = decodeSettingDeclarationAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodePanelInputAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readPanelInput(r);
+  return [v, r.pos];
+}
+
+export function encodePanelInputAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkPanelInput(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writePanelInput(out, v, depth);
+  const bytes = out.bytes();
+  decodePanelInputAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodePanelInput(v) {
+  const bytes = encodePanelInputAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodePanelInput(data) {
+  const [v, n] = decodePanelInputAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodePanelPaneAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readPanelPane(r);
+  return [v, r.pos];
+}
+
+export function encodePanelPaneAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkPanelPane(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writePanelPane(out, v, depth);
+  const bytes = out.bytes();
+  decodePanelPaneAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodePanelPane(v) {
+  const bytes = encodePanelPaneAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodePanelPane(data) {
+  const [v, n] = decodePanelPaneAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodePanelSectionAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readPanelSection(r);
+  return [v, r.pos];
+}
+
+export function encodePanelSectionAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkPanelSection(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writePanelSection(out, v, depth);
+  const bytes = out.bytes();
+  decodePanelSectionAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodePanelSection(v) {
+  const bytes = encodePanelSectionAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodePanelSection(data) {
+  const [v, n] = decodePanelSectionAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodePanelDeclarationAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readPanelDeclaration(r);
+  return [v, r.pos];
+}
+
+export function encodePanelDeclarationAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkPanelDeclaration(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writePanelDeclaration(out, v, depth);
+  const bytes = out.bytes();
+  decodePanelDeclarationAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodePanelDeclaration(v) {
+  const bytes = encodePanelDeclarationAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodePanelDeclaration(data) {
+  const [v, n] = decodePanelDeclarationAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeAgentHostAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readAgentHost(r);
+  return [v, r.pos];
+}
+
+export function encodeAgentHostAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkAgentHost(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeAgentHost(out, v, depth);
+  const bytes = out.bytes();
+  decodeAgentHostAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeAgentHost(v) {
+  const bytes = encodeAgentHostAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeAgentHost(data) {
+  const [v, n] = decodeAgentHostAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeBoxWideningAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readBoxWidening(r);
+  return [v, r.pos];
+}
+
+export function encodeBoxWideningAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkBoxWidening(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeBoxWidening(out, v, depth);
+  const bytes = out.bytes();
+  decodeBoxWideningAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeBoxWidening(v) {
+  const bytes = encodeBoxWideningAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeBoxWidening(data) {
+  const [v, n] = decodeBoxWideningAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeBoxDeclarationAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readBoxDeclaration(r);
+  return [v, r.pos];
+}
+
+export function encodeBoxDeclarationAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkBoxDeclaration(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeBoxDeclaration(out, v, depth);
+  const bytes = out.bytes();
+  decodeBoxDeclarationAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeBoxDeclaration(v) {
+  const bytes = encodeBoxDeclarationAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeBoxDeclaration(data) {
+  const [v, n] = decodeBoxDeclarationAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodePanelManifestAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readPanelManifest(r);
+  return [v, r.pos];
+}
+
+export function encodePanelManifestAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkPanelManifest(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writePanelManifest(out, v, depth);
+  const bytes = out.bytes();
+  decodePanelManifestAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodePanelManifest(v) {
+  const bytes = encodePanelManifestAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodePanelManifest(data) {
+  const [v, n] = decodePanelManifestAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
 export function decodeManifestAt(data, depth, limit) {
   const r = new Reader(data);
   if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
@@ -6920,6 +9323,80 @@ export function encodePage(v) {
 
 export function decodePage(data) {
   const [v, n] = decodePageAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeProviderOffersAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readProviderOffers(r);
+  return [v, r.pos];
+}
+
+export function encodeProviderOffersAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkProviderOffers(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeProviderOffers(out, v, depth);
+  const bytes = out.bytes();
+  decodeProviderOffersAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeProviderOffers(v) {
+  const bytes = encodeProviderOffersAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeProviderOffers(data) {
+  const [v, n] = decodeProviderOffersAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeOffersPageAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readOffersPage(r);
+  return [v, r.pos];
+}
+
+export function encodeOffersPageAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkOffersPage(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeOffersPage(out, v, depth);
+  const bytes = out.bytes();
+  decodeOffersPageAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeOffersPage(v) {
+  const bytes = encodeOffersPageAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeOffersPage(data) {
+  const [v, n] = decodeOffersPageAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();

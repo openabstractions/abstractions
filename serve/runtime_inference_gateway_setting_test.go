@@ -4,15 +4,23 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"os"
 	"os/user"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	credentials "github.com/openabstractions/abstraction-credentials/go"
 	"github.com/openabstractions/abstraction-facade/go/client"
+	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-inference/adapters/go/gateway"
+	websocket "github.com/openabstractions/abstraction-inference/adapters/go/transportws"
 	inference "github.com/openabstractions/abstraction-inference/go"
+	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rights "github.com/openabstractions/abstraction-rights/go/client"
 )
 
@@ -68,6 +76,9 @@ func listening(address string) bool {
 func TestGatewaySettingOpensAndClosesTheWindowAcrossRestarts(t *testing.T) {
 	if !statusTransportProvesProgram(t) {
 		t.Skip("Program proof unavailable on current shared transport")
+	}
+	if !identity.LoopbackCeiling().Bindable {
+		t.Skip("this platform cannot bind a loopback peer")
 	}
 	options, _ := isolatedRuntime(t)
 	address := freeLoopbackPort(t)
@@ -174,5 +185,238 @@ func TestGatewaySettingOpensAndClosesTheWindowAcrossRestarts(t *testing.T) {
 	}
 	if listening(address) {
 		t.Fatal("a refused gateway on opened the listener")
+	}
+}
+
+type gatewayRetirementFixtureChat struct{ *inference.Provider }
+
+func (gatewayRetirementFixtureChat) PreflightLive(context.Context, inference.Subject, iwire.LiveRequest) iwire.Admission {
+	return iwire.Admission{Outcome: iwire.StartOutcomeAccepted, IdleMs: int64(runtimeWait / time.Millisecond)}
+}
+
+func TestGatewaySettingRetiresWindowAndItsCheckedPasses(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		stopDuringChange bool
+		windowEndsFirst  bool
+	}{
+		{name: "replace"},
+		{name: "stop after save", stopDuringChange: true},
+		{name: "reopen the completed window's address", windowEndsFirst: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), runtimeWait)
+			defer cancel()
+			changed := make(chan iwire.GatewayChange, 1)
+			waitFor := func(signal <-chan struct{}, operation string) {
+				t.Helper()
+				select {
+				case <-signal:
+				case reply := <-changed:
+					t.Fatalf("edit replied before %s: %+v", operation, reply)
+				case <-ctx.Done():
+					t.Fatalf("waiting for %s: %v", operation, ctx.Err())
+				}
+			}
+			waitPhase := func(reached func() bool, phase string) {
+				t.Helper()
+				tick := time.NewTicker(time.Millisecond)
+				defer tick.Stop()
+				for !reached() {
+					select {
+					case <-tick.C:
+					case reply := <-changed:
+						t.Fatalf("edit replied before %s: %+v", phase, reply)
+					case <-ctx.Done():
+						t.Fatalf("waiting for %s: %v", phase, ctx.Err())
+					}
+				}
+			}
+
+			dir := t.TempDir()
+			r := testRights(t, dir)
+			if err := r.install(iwire.ResourceActions, nil); err != nil {
+				t.Fatal(err)
+			}
+			caller := inference.Subject{Account: r.owner, Program: r.operators[1]}
+			if err := r.policy.Set(rwire.Subject{Account: caller.Account, Program: caller.Program}, inference.ActionHostManage, credentials.ResourceAccount, true); err != nil {
+				t.Fatal(err)
+			}
+			entered, canceled, releaseRequest := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			checkEntered, releaseCheck := make(chan struct{}), make(chan struct{})
+			var holdCheck atomic.Bool
+			var opened atomic.Int32
+			g := &gatewayControl{path: filepath.Join(dir, inferenceGatewayFile), report: func(err error) { t.Log(err) }}
+			g.open = func(address string) (*gateway.Window, error) {
+				opened.Add(1)
+				return gateway.Listen(address, gateway.Config{
+					Account: r.owner, Chat: gatewayRetirementFixtureChat{},
+					Bind: func(net.Conn, time.Time) (gateway.Bound, error) { return foundingBound{subject: caller}, nil },
+					Keys: func(_ context.Context, _ inference.Subject, key string) (gateway.Grant, string) {
+						if key == "check-fixture" && holdCheck.CompareAndSwap(true, false) {
+							close(checkEntered)
+							select {
+							case <-releaseCheck:
+							case <-ctx.Done():
+								return gateway.Grant{}, gateway.KeyUnavailable
+							}
+						}
+						return gateway.Grant{}, gateway.KeyVerified
+					},
+					Models: func(req context.Context, _ inference.Subject) []string {
+						close(entered)
+						<-req.Done()
+						close(canceled)
+						select {
+						case <-releaseRequest:
+						case <-ctx.Done():
+						}
+						return nil
+					},
+				})
+			}
+			o := &inferenceOperator{gateway: g, credentials: &runtimeCredentials{runtimeRights: r}, report: g.report}
+			preflight := o.Gateway(ctx, caller)
+			if preflight.Outcome != iwire.ListOutcomePage || preflight.Listening || preflight.Open || preflight.Revision == "" {
+				t.Fatalf("private gateway preflight: %+v", preflight)
+			}
+			if err := g.start("127.0.0.1:0"); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(g.stop)
+			previous := g.window
+			oldAddress, nextAddress := g.boundAddress(), freeLoopbackPort(t)
+			if test.windowEndsFirst {
+				nextAddress = oldAddress
+			}
+			before := o.Gateway(ctx, caller)
+			if before.Outcome != iwire.ListOutcomePage || before.Revision != preflight.Revision || !before.Listening || before.Open || before.ListeningAddress != oldAddress {
+				t.Fatalf("flag-supplied gateway status: %+v", before)
+			}
+
+			transport := &http.Transport{DisableKeepAlives: true}
+			t.Cleanup(transport.CloseIdleConnections)
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+oldAddress+"/v1/models", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer model-fixture")
+			requestDone := make(chan struct{})
+			go func() {
+				defer close(requestDone)
+				if reply, err := (&http.Client{Transport: transport}).Do(req); err == nil {
+					_ = reply.Body.Close()
+				}
+			}()
+			waitFor(entered, "the ordinary handler")
+			head := http.Header{"Authorization": []string{"Bearer check-fixture"}}
+			ws, _, err := websocket.Dial(ctx, "ws://"+oldAddress+"/v1/realtime?model=fixture", &websocket.DialOptions{HTTPHeader: head})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ws.CloseNow()
+			if _, _, err := ws.Read(ctx); err != nil {
+				t.Fatal(err)
+			}
+			holdCheck.Store(true)
+			checked := make(chan error, 1)
+			go func() { checked <- g.recheck(ctx) }()
+			waitFor(checkEntered, "the old window's checked callback")
+
+			editCtx, cancelEdit := context.WithCancel(ctx)
+			defer cancelEdit()
+			startEdit := func() {
+				go func() { changed <- o.SetGateway(editCtx, caller, before.Revision, true, nextAddress) }()
+			}
+			if test.windowEndsFirst {
+				if err := previous.instance.Close(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				startEdit()
+			}
+			waitFor(canceled, "old request cancellation")
+			waitFor(requestDone, "old client disconnect")
+			phase := func(checking bool) bool {
+				g.mu.Lock()
+				defer g.mu.Unlock()
+				return g.window == previous && !previous.listening && previous.checking == checking
+			}
+			if !test.windowEndsFirst {
+				cancelEdit()
+				waitPhase(func() bool { return phase(true) }, "the retained window while its handler drains")
+			}
+			close(releaseRequest)
+			if test.windowEndsFirst {
+				waitFor(previous.served, "the window's terminal Serve receipt")
+				if state := o.gatewayState(); state.Listening || state.ListeningAddress != "" || state.Revision != before.Revision || g.boundAddress() != "" || opened.Load() != 1 {
+					t.Fatalf("completed window still looks open or restarted: %+v, %d opens", state, opened.Load())
+				}
+				startEdit()
+			}
+			waitPhase(func() bool { return phase(false) }, "the recheck seal after handler exit")
+			cancelEdit()
+			select {
+			case reply := <-changed:
+				t.Fatalf("setting settled before the old checked pass: %+v", reply)
+			default:
+			}
+			staged := o.gatewayState()
+			if !staged.Open || staged.Address != nextAddress || staged.Revision == before.Revision || staged.Listening || opened.Load() != 1 {
+				t.Fatalf("durable setting and retained window disagree: %+v, %d opens", staged, opened.Load())
+			}
+			waiting, cancelWaiting := context.WithCancel(ctx)
+			cancelWaiting()
+			if reply := o.SetGateway(waiting, caller, staged.Revision, false, ""); reply.Outcome != iwire.EditOutcomeUnavailable || o.gatewayState() != staged {
+				t.Fatalf("canceled edit changed the admitted setting: %+v", reply)
+			}
+
+			var stopped chan struct{}
+			if test.stopDuringChange {
+				stopped = make(chan struct{})
+				go func() { g.stop(); close(stopped) }()
+				waitPhase(func() bool {
+					g.mu.Lock()
+					defer g.mu.Unlock()
+					return g.stopDone != nil
+				}, "the controller stop seal")
+				if reply := o.SetGateway(ctx, caller, staged.Revision, false, ""); reply.Outcome != iwire.EditOutcomeUnavailable {
+					t.Fatalf("post-seal edit: %+v", reply)
+				}
+				select {
+				case <-stopped:
+					t.Fatal("stop returned before the old checked pass")
+				default:
+				}
+			}
+			close(releaseCheck)
+			select {
+			case err := <-checked:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("old recheck did not finish")
+			}
+			var reply iwire.GatewayChange
+			select {
+			case reply = <-changed:
+			case <-ctx.Done():
+				t.Fatal("admitted edit did not finish its retirement")
+			}
+			if test.stopDuringChange {
+				waitFor(stopped, "controller stop")
+				if reply.Outcome != iwire.EditOutcomeUnavailable || opened.Load() != 1 || o.gatewayState() != staged {
+					t.Fatalf("stopped gateway reopened or changed the saved setting: %+v, %+v", reply, o.gatewayState())
+				}
+				return
+			}
+			if reply.Outcome != iwire.EditOutcomeApplied || reply.Revision != staged.Revision || g.boundAddress() != nextAddress || opened.Load() != 2 {
+				t.Fatalf("admitted edit did not replace the retired window: %+v, %+v", reply, o.gatewayState())
+			}
+			if reply := o.SetGateway(ctx, caller, before.Revision, false, ""); reply.Outcome != iwire.EditOutcomeConflict || reply.Revision != staged.Revision {
+				t.Fatalf("stale edit after replacement: %+v", reply)
+			}
+		})
 	}
 }

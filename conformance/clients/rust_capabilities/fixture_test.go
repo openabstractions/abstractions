@@ -20,8 +20,8 @@ import (
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
 	logservice "github.com/openabstractions/abstraction-logging/go/service"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	model "github.com/openabstractions/abstraction-model/go"
 	modelservice "github.com/openabstractions/abstraction-model/go/service"
 	rights "github.com/openabstractions/abstraction-rights/go"
@@ -71,7 +71,7 @@ func TestInstalledRustStorageChangesAndRouter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink, err := logging.OpenFileSink(filepath.Join(dir, "records"))
+	sink, err := logstore.OpenFileSink(filepath.Join(dir, "records"))
 	if err != nil {
 		t.Fatal(err)
 	}

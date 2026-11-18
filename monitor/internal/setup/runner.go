@@ -18,32 +18,41 @@ import (
 )
 
 type ComponentStatus struct {
-	ID       string               `json:"id"`
-	Effect   Effect               `json:"effect"`
-	Transfer *TransferObservation `json:"transfer,omitempty"`
+	ID        string               `json:"id"`
+	Effect    Effect               `json:"effect"`
+	Transfer  *TransferObservation `json:"transfer,omitempty"`
+	KeptFiles []string             `json:"kept_files,omitempty"`
 }
 
 type Status struct {
-	Plan           Plan              `json:"plan"`
-	Components     []ComponentStatus `json:"components"`
-	Configuration  map[string]bool   `json:"configuration"`
-	Ready          bool              `json:"ready"`
-	CurrentCatalog bool              `json:"current_catalog"`
+	Plan             Plan              `json:"plan"`
+	Components       []ComponentStatus `json:"components"`
+	Configuration    map[string]bool   `json:"configuration"`
+	Ready            bool              `json:"ready"`
+	CurrentCatalog   bool              `json:"current_catalog"`
+	DroppedKeptFiles []string          `json:"dropped_kept_files,omitempty"`
+}
+
+// withTransfer preserves the observed terminal result for the completed call
+// even when the journal uses one Failed phase for both outcomes.
+func (s Status) withTransfer(component string, observation TransferObservation) Status {
+	for i := range s.Components {
+		if s.Components[i].ID == component {
+			s.Components[i].Transfer = &observation
+			break
+		}
+	}
+	return s
 }
 
 type Runner struct {
-	Journal  Journal
-	Transfer Transfer
-	// RetireGuard is consulted before an earlier version's files are removed.
-	// ComfyUI's earlier versions stay until a guard confirms no registered
-	// application entry still names them.
-	RetireGuard            RetireGuard
-	featureCheck           func() (FeatureStatus, error)                // focused qualification seam only
-	modelHostFeatureAdd    func(context.Context) (FeatureStatus, error) // focused maintenance seam
-	modelHostHomeAllowed   func() error                                 // focused isolation check seam
-	nativeArchiveFreeBytes func(string) (uint64, error)                 // focused disk-admission seam; real platform owner otherwise
-	healthCheck            HealthCheck                                  // test seam; packageHealth otherwise
-	crashAfter             func(step string) error                      // test seam: stop between an effect and its journal record
+	Journal              Journal
+	Transfer             Transfer
+	featureCheck         func() (FeatureStatus, error)                // focused qualification seam only
+	modelHostFeatureAdd  func(context.Context) (FeatureStatus, error) // focused maintenance seam
+	modelHostHomeAllowed func() error                                 // focused isolation check seam
+	healthCheck          HealthCheck                                  // test seam; packageHealth otherwise
+	crashAfter           func(step string) error                      // test seam: stop between an effect and its journal record
 }
 
 func NewRunner(j Journal, transfer Transfer) Runner {
@@ -59,6 +68,16 @@ func (r Runner) Start(ctx context.Context, selected []AppID) (Status, error) {
 	plan, err := r.Journal.catalog().Plan(selected)
 	if err != nil {
 		return Status{}, err
+	}
+	if slices.Contains(plan.Selected, checkedEngineApp) {
+		state, err := r.Journal.Load(ctx)
+		if err != nil {
+			return Status{}, err
+		}
+		component, _ := planComponent(plan, checkedEngineComponent)
+		if ready, err := checkedEngineReadyAt(ctx, r.Journal, state); err != nil || !ready || component.Artifact == nil || *component.Artifact != checkedEngineArtifact() {
+			return Status{}, errCheckedEngineOff
+		}
 	}
 	if _, err := r.Journal.SavePlan(ctx, plan); err != nil {
 		return Status{}, err
@@ -83,7 +102,7 @@ func (r Runner) Status(ctx context.Context) (Status, error) {
 		if priorErr := r.Journal.recognizePriorIdentity(state.Plan); priorErr != nil {
 			return Status{}, priorErr
 		}
-		return r.priorStatus(state), nil
+		return r.priorStatus(ctx, state), nil
 	}
 	return r.status(ctx, state), nil
 }
@@ -94,15 +113,16 @@ func (r Runner) Status(ctx context.Context) (Status, error) {
 // package and rehashes no file, so the Panel's state read stays quick; the
 // paths that launch or update a package verify its files themselves. The
 // returned plan is visibly review-only.
-func (r Runner) priorStatus(state State) Status {
+func (r Runner) priorStatus(ctx context.Context, state State) Status {
 	plan := state.Plan
 	plan.Preparable = false
 	plan.Ready = false
 	plan.Blockers = append(slices.Clone(plan.Blockers), "Review the current release before further app setup")
 	status := Status{Plan: plan, Configuration: state.Configuration}
+	seenKept := map[string]bool{}
 	for _, component := range state.Plan.Components {
 		effect := state.Effects[component.ID]
-		if effect.Phase == Installed {
+		if effect.Phase == Installed && !(isCheckedEngine(component.ID) && needsReadinessCheck(effect)) {
 			artifact, err := r.Journal.knownInstalledArtifact(state, component.ID)
 			if errors.Is(err, errUnknownInstalledPin) {
 				// The journal's own pin names the receipt for this display.
@@ -122,6 +142,13 @@ func (r Runner) priorStatus(state State) Status {
 					if err == nil && !installed {
 						err = errors.New("installed package receipt changed")
 					}
+					if err == nil && isCheckedEngine(component.ID) {
+						if artifact != checkedEngineArtifact() || !checkedNormalInstall(effect) {
+							err = errCheckedEngineOff
+						} else if ready, readErr := checkedRegistrationAt(ctx, state, destination); readErr != nil || !ready {
+							err = errCheckedEngineOff
+						}
+					}
 				}
 			}
 			if err != nil {
@@ -129,23 +156,40 @@ func (r Runner) priorStatus(state State) Status {
 				effect.Reason = err.Error()
 			}
 		}
-		status.Components = append(status.Components, ComponentStatus{ID: component.ID, Effect: effect})
+		status.Components = append(status.Components, r.packageStatus(component, effect, seenKept))
 	}
+	status.DroppedKeptFiles = r.droppedKeptFileNotes(state.DroppedRetired, seenKept)
 	return status
 }
 
 func (r Runner) status(ctx context.Context, state State) Status {
 	status := Status{Plan: state.Plan, Configuration: state.Configuration, Ready: state.Ready(), CurrentCatalog: true}
+	seenKept := map[string]bool{}
 	for _, component := range state.Plan.Components {
 		effect := state.Effects[component.ID]
-		if reason := r.installedTreeMissing(state, component.ID); reason != "" {
+		if !isCheckedEngine(component.ID) || !needsReadinessCheck(effect) {
+			reason := r.installedTreeMissing(state, component.ID)
 			// The journal records the install; the folder decides whether
 			// it is still there, by its receipt and file sizes.
-			effect.Phase, effect.Reason = Uncertain, reason
-			status.Ready = false
+			if reason != "" {
+				effect.Phase, effect.Reason = Uncertain, reason
+				status.Ready = false
+			}
 		}
-		row := ComponentStatus{ID: component.ID, Effect: effect}
-		if effect.Phase == Requested && effect.Work != nil {
+		row := r.packageStatus(component, effect, seenKept)
+		if isCheckedEngine(component.ID) {
+			// A package receipt by itself cannot show the checked engine installed
+			// while registration and health checks are unavailable.
+			if checkedNormalInstall(effect) {
+				if ready, err := checkedEngineReadyAt(ctx, r.Journal, state); err != nil || !ready {
+					row.Effect.Phase = Uncertain
+					row.Effect.Reason = errCheckedEngineOff.Error()
+				}
+			}
+			if !checkedNormalInstall(row.Effect) {
+				status.Ready = false
+			}
+		} else if effect.Phase == Requested && effect.Work != nil {
 			observation, err := r.Transfer.Observe(ctx, *effect.Work)
 			if err != nil {
 				observation = TransferObservation{State: "unknown", Failure: err.Error()}
@@ -154,7 +198,24 @@ func (r Runner) status(ctx context.Context, state State) Status {
 		}
 		status.Components = append(status.Components, row)
 	}
+	status.DroppedKeptFiles = r.droppedKeptFileNotes(state.DroppedRetired, seenKept)
 	return status
+}
+
+func (r Runner) packageStatus(component PlannedComponent, effect Effect, seenKept map[string]bool) ComponentStatus {
+	row := ComponentStatus{ID: component.ID, Effect: effect, KeptFiles: r.keptFileNotes(component.Component, effect.Retired, seenKept)}
+	if !isCheckedEngine(component.ID) || effect.Removing || !needsReadinessCheck(effect) {
+		return row
+	}
+	row.Effect.Phase = Failed
+	row.Effect.Reason = checkedEngineTitle + "'s removal stopped. " + errCheckedEngineOff.Error()
+	if a := component.Artifact; a != nil && r.Journal.catalog().knownInstallArtifact(component.ID, *a) {
+		if folder := checkedKeptFolder(*a); folder != "" {
+			row.Effect.Reason = ""
+			row.KeptFiles = append(row.KeptFiles, fmt.Sprintf("%s's removal stopped. Any remaining files were kept in %s. %s", checkedEngineTitle, folder, errCheckedEngineOff.Error()))
+		}
+	}
+	return row
 }
 
 // Advance performs at most one recoverable transfer transition. It never
@@ -171,7 +232,17 @@ func (r Runner) Advance(ctx context.Context, componentID string) (Status, error)
 	if err != nil {
 		return r.status(ctx, state), err
 	}
-	if err := r.requireLemonadeFeature(a); err != nil {
+	effect := state.Effects[componentID]
+	if isCheckedEngine(componentID) {
+		status := r.status(ctx, state)
+		for _, row := range status.Components {
+			if row.ID == componentID && checkedNormalInstall(row.Effect) {
+				return status, nil
+			}
+		}
+		return status, checkedStepRefusal(a)
+	}
+	if err := r.requireEngineFeature(a); err != nil {
 		return r.status(ctx, state), err
 	}
 	if !state.Plan.Preparable {
@@ -181,12 +252,8 @@ func (r Runner) Advance(ctx context.Context, componentID string) (Status, error)
 	if err := r.dependenciesInstalled(state, componentID, component); err != nil {
 		return r.status(ctx, state), err
 	}
-	effect := state.Effects[componentID]
 	if effect.Removing || effect.Phase == Removed {
 		return r.status(ctx, state), errors.New("explicit uninstall or reviewed reinstall is required")
-	}
-	if a.NativeResources != nil && slices.Contains([]Phase{Pending, Requested, Verified, Installing}, effect.Phase) {
-		return r.advanceNativeArchive(ctx, state, componentID, a, effect)
 	}
 	pin := a.DownloadPin()
 	// An update publishes the new version beside the retained one and stops
@@ -197,7 +264,7 @@ func (r Runner) Advance(ctx context.Context, componentID string) (Status, error)
 		published = Staged
 	}
 	if (effect.Phase == Installed || effect.Phase == Failed) && len(effect.Retired) > 0 {
-		return r.retire(ctx, state, componentID)
+		return r.retire(ctx, state)
 	}
 	switch effect.Phase {
 	case Pending:
@@ -263,6 +330,7 @@ func (r Runner) Advance(ctx context.Context, componentID string) (Status, error)
 			if err != nil {
 				return Status{}, err
 			}
+			return r.status(ctx, state).withTransfer(componentID, observation), nil
 		}
 	case Verified:
 		if a.Action != "archive_per_user" {
@@ -367,8 +435,11 @@ func (r Runner) Retry(ctx context.Context, componentID string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	if componentID == "pytorch-engine" && state.Effects[componentID].Phase == Staged {
-		if err := r.requireLemonadeFeature(a); err != nil {
+	if isCheckedEngine(componentID) {
+		return r.status(ctx, state), checkedStepRefusal(a)
+	}
+	if declared, _ := engineInstall(a); declared.StagedInstall == "provider-runtime" && state.Effects[componentID].Phase == Staged {
+		if err := r.requireEngineFeature(a); err != nil {
 			return r.status(ctx, state), err
 		}
 		inputs, err := installPath(a)
@@ -378,7 +449,7 @@ func (r Runner) Retry(ctx context.Context, componentID string) (Status, error) {
 		state, err = r.installPyTorchComponent(ctx, state, a, inputs, true)
 		return r.status(ctx, state), err
 	}
-	if err := r.requireLemonadeFeature(a); err != nil {
+	if err := r.requireEngineFeature(a); err != nil {
 		return r.status(ctx, state), err
 	}
 	if !state.Plan.Preparable {
@@ -393,22 +464,25 @@ func (r Runner) Retry(ctx context.Context, componentID string) (Status, error) {
 	if effect.Retained != nil || firstInstallChecked(componentID) {
 		published = Staged
 	}
-	if a.NativeResources == nil && effect.Phase == Failed && (effect.Retained != nil || firstInstallChecked(componentID)) && effect.StagedPath != "" && len(effect.Retired) == 0 && a.Action == "archive_per_user" {
-		// A staged update that failed its check or changed before activation
-		// was removed. Its verified download remains; an explicit retry
-		// installs it again beside the still-active earlier version.
-		destination, err := installPath(a)
-		if err != nil {
+	if effect.Phase == Failed && a.Action == "archive_per_user" {
+		if index := retiredFolderIndex(effect, a); index >= 0 {
+			state, err = r.Journal.retryRetired(ctx, state, componentID, a, effect)
 			return r.status(ctx, state), err
 		}
-		if err := absent(destination); err != nil {
-			return r.status(ctx, state), fmt.Errorf("existing app data is preserved: %w", err)
-		}
-		if err := verifyFile(effect.StagedPath, a); err != nil {
+		if (effect.Retained != nil || firstInstallChecked(componentID)) && effect.StagedPath != "" {
+			destination, err := installPath(a)
+			if err != nil {
+				return r.status(ctx, state), err
+			}
+			if err := absent(destination); err != nil {
+				return r.status(ctx, state), fmt.Errorf("existing app data is preserved: %w", err)
+			}
+			if err := verifyFileContext(ctx, effect.StagedPath, a); err != nil {
+				return r.status(ctx, state), err
+			}
+			state, err = r.Journal.Update(ctx, state.Plan.ID, componentID, effect, Effect{Phase: Verified, StagedPath: effect.StagedPath, Reason: "explicit retry of the update"})
 			return r.status(ctx, state), err
 		}
-		state, err = r.Journal.Update(ctx, state.Plan.ID, componentID, effect, Effect{Phase: Verified, StagedPath: effect.StagedPath, Reason: "explicit retry of the update"})
-		return r.status(ctx, state), err
 	}
 	if effect.Phase == Installed && a.Action == "archive_per_user" && r.installedTreeMissing(state, componentID) != "" {
 		// The journal records an install whose folder no longer holds it
@@ -427,11 +501,6 @@ func (r Runner) Retry(ctx context.Context, componentID string) (Status, error) {
 			return r.status(ctx, state), err
 		}
 		pin := a.DownloadPin()
-		if a.NativeResources != nil {
-			if pin, err = nativeResourceDownload(a, effect.ResourceIndex); err != nil {
-				return r.status(ctx, state), err
-			}
-		}
 		var work WorkIdentity
 		if effect.Work != nil {
 			work = *effect.Work
@@ -451,25 +520,12 @@ func (r Runner) Retry(ctx context.Context, componentID string) (Status, error) {
 			return r.status(ctx, state), err
 		}
 		installed, err := archiveInstalled(a, destination)
-		if err != nil && a.NativeResources == nil {
+		if err != nil {
 			return r.status(ctx, state), err
 		}
 		if installed {
 			state, err = r.Journal.Update(ctx, state.Plan.ID, componentID, effect, Effect{Phase: published})
 			return r.status(ctx, state), err
-		}
-		if a.NativeResources != nil {
-			sweepClearedNative(destination)
-		}
-		if a.NativeResources != nil && absent(destination) != nil {
-			// A native install Setup left partial is redone from the
-			// verified downloads, checked before the partial is removed.
-			if err := r.verifiedNativeDownloads(a, effect.StagedPath); err != nil {
-				return r.status(ctx, state), err
-			}
-			if err := clearPartialNative(ctx, a, destination); err != nil {
-				return r.status(ctx, state), err
-			}
 		}
 		if err := absent(destination); err != nil {
 			return r.status(ctx, state), fmt.Errorf("existing app data is preserved: %w", err)
@@ -494,12 +550,6 @@ func (r Runner) Retry(ctx context.Context, componentID string) (Status, error) {
 		return Status{}, err
 	}
 	pin := a.DownloadPin()
-	if a.NativeResources != nil {
-		pin, err = nativeResourceDownload(a, effect.ResourceIndex)
-		if err != nil {
-			return r.status(ctx, state), err
-		}
-	}
 	if err := r.Transfer.Submit(ctx, pin, nextWork); err != nil {
 		return r.status(ctx, state), err
 	}
@@ -517,16 +567,17 @@ func installPath(a Artifact) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	destination := filepath.Join(home.Data, "OpenAbstractions", "apps", a.InstallIdentity, a.Version)
-	if a.InstallIdentity == "tn" {
-		destination = filepath.Join(home.Data, "OA", "e", "tn", a.Version)
-		if err := theNoiseEnginePath(filepath.Join(destination, "e")); err != nil {
-			return "", err
-		}
-	} else if a.InstallIdentity == "pt" {
-		destination = filepath.Join(home.Data, "OA", "e", "pt", a.Version, "i")
-	} else if a.InstallIdentity == "oa-comfyui-native" && a.NativeResources != nil {
-		destination = filepath.Join(home.Data, filepath.FromSlash(oaArchiveLayout.NativeRoot), a.Version)
+	// The install folder is the package's declaration: its engine install
+	// root, or Setup's default.
+	declared, _ := engineInstall(a)
+	destination := declaredRoot(home.Data, declared, a.Version)
+	switch {
+	case destination != "":
+	default:
+		destination = filepath.Join(home.Data, "OpenAbstractions", "apps", a.InstallIdentity, a.Version)
+	}
+	if err := checkFolderRule(declared, destination); err != nil {
+		return "", err
 	}
 	// Every step that installs, probes or recovers the folder takes it from
 	// here, so a folder off a local drive is refused before any of them opens
@@ -706,7 +757,7 @@ var (
 // the component names for it.
 func (r Runner) dependenciesInstalled(state State, componentID string, component PlannedComponent) error {
 	for _, dependency := range component.Dependencies {
-		if state.Effects[dependency].Phase != Installed {
+		if effect := state.Effects[dependency]; effect.Phase != Installed || (isCheckedEngine(dependency) && needsReadinessCheck(effect)) {
 			return fmt.Errorf("%s waits for %s to be installed", componentID, dependency)
 		}
 		if want := component.DependencyVersions[dependency]; want != "" {

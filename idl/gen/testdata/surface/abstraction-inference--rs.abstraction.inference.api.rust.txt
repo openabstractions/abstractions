@@ -101,7 +101,9 @@ pub mod chat_progress_phase
   pub const QUEUED: &str
   pub const LOADING: &str
   pub const WARMING: &str
-  pub const ALL: [&str; 3]
+  pub const ACTIVATING: &str
+  pub const AUTHORIZING: &str
+  pub const ALL: [&str; 5]
 pub enum ChatPartKind
   Text
   Reasoning
@@ -362,6 +364,16 @@ pub enum ProgramBudgetEditOutcome
   pub const ALL: [Self; 6]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum OperatorObservationOutcome
+  Changed
+  Unchanged
+  Gap
+  Forbidden
+  Unavailable
+  Invalid
+  pub const ALL: [Self; 6]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub enum CandidatePlacement
   Local
   Hosted
@@ -384,7 +396,8 @@ pub mod service_error_code
   pub const UNKNOWN_SERVICE: &str
   pub const UNKNOWN_METHOD: &str
   pub const WRONG_MODE: &str
-  pub const ALL: [&str; 6]
+  pub const INTERNAL: &str
+  pub const ALL: [&str; 7]
 pub const FEATURES: [&str; 3]
 pub const RESOURCE_ACTIONS: [&str; 6]
 pub const LOCAL_KEY_KINDS: [&str; 1]
@@ -503,6 +516,7 @@ pub struct ChatProgress
   done: ::std::option::Option<i64>
   total: ::std::option::Option<i64>
   unit: ::std::string::String
+  waiting: ::std::string::String
 pub struct ChatUsage
   input: ::std::option::Option<i64>
   output: ::std::option::Option<i64>
@@ -908,6 +922,18 @@ pub struct GatewayChange
   outcome: EditOutcome
   revision: ::std::string::String
   reason: ::std::string::String
+pub struct OllamaState
+  outcome: ListOutcome
+  revision: ::std::string::String
+  standard_port: bool
+  port_free: bool
+  listening: bool
+  extension_origins: ::std::vec::Vec<::std::string::String>
+  why: ::std::string::String
+pub struct OllamaChange
+  outcome: EditOutcome
+  revision: ::std::string::String
+  reason: ::std::string::String
 pub struct ProgramBudget
   tokens_per_day: i64
   micros_per_day: i64
@@ -934,6 +960,9 @@ pub struct ProgramBudgetChange
   credential: ::std::string::String
   program: ::std::string::String
   budget: ::std::option::Option<ProgramBudget>
+pub struct OperatorObservation
+  outcome: OperatorObservationOutcome
+  next: ::std::string::String
 pub struct SelectionChange
   outcome: EditOutcome
   revision: ::std::string::String
@@ -1008,6 +1037,7 @@ pub struct EmbedderClient<T>
 pub trait Transcription
   type Error
   fn start(&self, request: TranscriptionRequest) -> ::std::result::Result<Admission, Self::Error>
+  fn start_by_policy(&self, selection_policy: ::std::string::String, request: TranscriptionRequest) -> ::std::result::Result<Admission, Self::Error>
   fn observe(&self, operation: ::std::string::String, cursor: i64, max_deltas: i64, max_bytes: i64, wait_ms: i64) -> ::std::result::Result<DeltaPage, Self::Error>
   fn cancel(&self, operation: ::std::string::String) -> ::std::result::Result<Cancellation, Self::Error>
 pub struct TranscriptionClient<T>
@@ -1016,6 +1046,7 @@ pub struct TranscriptionClient<T>
 pub trait Speech
   type Error
   fn start(&self, request: SpeechRequest) -> ::std::result::Result<Admission, Self::Error>
+  fn start_by_policy(&self, selection_policy: ::std::string::String, request: SpeechRequest) -> ::std::result::Result<Admission, Self::Error>
   fn observe(&self, operation: ::std::string::String, cursor: i64, max_deltas: i64, max_bytes: i64, wait_ms: i64) -> ::std::result::Result<DeltaPage, Self::Error>
   fn cancel(&self, operation: ::std::string::String) -> ::std::result::Result<Cancellation, Self::Error>
 pub struct SpeechClient<T>
@@ -1068,11 +1099,15 @@ pub trait Operator
   fn requests(&self, cursor: i64, max_entries: i64) -> ::std::result::Result<RequestPage, Self::Error>
   fn gateway(&self) -> ::std::result::Result<GatewayState, Self::Error>
   fn set_gateway(&self, expected_revision: ::std::string::String, open: bool, address: ::std::string::String) -> ::std::result::Result<GatewayChange, Self::Error>
+  fn ollama(&self) -> ::std::result::Result<OllamaState, Self::Error>
+  fn observe_operator(&self, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<OperatorObservation, Self::Error>
+  fn set_ollama(&self, expected_revision: ::std::string::String, standard_port: bool, extension_origins: ::std::vec::Vec<::std::string::String>) -> ::std::result::Result<OllamaChange, Self::Error>
   fn program_budgets(&self, credential: ::std::string::String) -> ::std::result::Result<ProgramBudgetPage, Self::Error>
   fn set_program_budget(&self, request: ProgramBudgetChange) -> ::std::result::Result<ProgramBudgetResult, Self::Error>
 pub struct OperatorClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn observe_operator_pages(&self, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<OperatorObservation,CallError<T::Error>>> + '_
 pub trait SelectionOperatorV2
   type Error
   fn read_effective(&self, name: ::std::string::String) -> ::std::result::Result<SelectionReadV2, Self::Error>
@@ -1085,6 +1120,7 @@ pub trait SelectionOperatorV2
 pub struct SelectionOperatorV2Client<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+pub fn new_idempotency_key() -> ::std::io::Result<String>
 pub fn encode_part_document(v: &Part) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_part_document(data: &[u8]) -> ::std::result::Result<Part, Refusal>
 pub fn encode_message_document(v: &Message) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -1245,6 +1281,10 @@ pub fn encode_gateway_state_document(v: &GatewayState) -> ::std::result::Result<
 pub fn decode_gateway_state_document(data: &[u8]) -> ::std::result::Result<GatewayState, Refusal>
 pub fn encode_gateway_change_document(v: &GatewayChange) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_gateway_change_document(data: &[u8]) -> ::std::result::Result<GatewayChange, Refusal>
+pub fn encode_ollama_state_document(v: &OllamaState) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_ollama_state_document(data: &[u8]) -> ::std::result::Result<OllamaState, Refusal>
+pub fn encode_ollama_change_document(v: &OllamaChange) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_ollama_change_document(data: &[u8]) -> ::std::result::Result<OllamaChange, Refusal>
 pub fn encode_program_budget_document(v: &ProgramBudget) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_program_budget_document(data: &[u8]) -> ::std::result::Result<ProgramBudget, Refusal>
 pub fn encode_program_budget_entry_document(v: &ProgramBudgetEntry) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -1255,6 +1295,8 @@ pub fn encode_program_budget_result_document(v: &ProgramBudgetResult) -> ::std::
 pub fn decode_program_budget_result_document(data: &[u8]) -> ::std::result::Result<ProgramBudgetResult, Refusal>
 pub fn encode_program_budget_change_document(v: &ProgramBudgetChange) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_program_budget_change_document(data: &[u8]) -> ::std::result::Result<ProgramBudgetChange, Refusal>
+pub fn encode_operator_observation_document(v: &OperatorObservation) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_operator_observation_document(data: &[u8]) -> ::std::result::Result<OperatorObservation, Refusal>
 pub fn encode_selection_change_document(v: &SelectionChange) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_selection_change_document(data: &[u8]) -> ::std::result::Result<SelectionChange, Refusal>
 pub fn encode_selection_candidate_v2_document(v: &SelectionCandidateV2) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -1504,6 +1546,12 @@ pub mod internal
   pub fn decode_gateway_change_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::GatewayChange, usize), super::Refusal>
   pub fn check_gateway_change(v: &super::GatewayChange, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_gateway_change_at(v: &super::GatewayChange, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_ollama_state_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OllamaState, usize), super::Refusal>
+  pub fn check_ollama_state(v: &super::OllamaState, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_ollama_state_at(v: &super::OllamaState, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_ollama_change_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OllamaChange, usize), super::Refusal>
+  pub fn check_ollama_change(v: &super::OllamaChange, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_ollama_change_at(v: &super::OllamaChange, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_program_budget_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ProgramBudget, usize), super::Refusal>
   pub fn check_program_budget(v: &super::ProgramBudget, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_program_budget_at(v: &super::ProgramBudget, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -1519,6 +1567,9 @@ pub mod internal
   pub fn decode_program_budget_change_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ProgramBudgetChange, usize), super::Refusal>
   pub fn check_program_budget_change(v: &super::ProgramBudgetChange, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_program_budget_change_at(v: &super::ProgramBudgetChange, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_operator_observation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OperatorObservation, usize), super::Refusal>
+  pub fn check_operator_observation(v: &super::OperatorObservation, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_operator_observation_at(v: &super::OperatorObservation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_selection_change_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SelectionChange, usize), super::Refusal>
   pub fn check_selection_change(v: &super::SelectionChange, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_selection_change_at(v: &super::SelectionChange, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

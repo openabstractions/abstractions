@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
-	"runtime"
 	"testing"
 	"time"
 
@@ -15,7 +13,6 @@ import (
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	credentials "github.com/openabstractions/abstraction-credentials/go"
 	"github.com/openabstractions/abstraction-facade/go/grants"
-	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -25,9 +22,10 @@ import (
 // the person to establish use; it returns no secret or standing authority.
 func TestProviderCredentialRequestBeforeKeyIsStored(t *testing.T) {
 	_, a, _ := inputAsks(t)
-	endpoint := listen.Endpoint(fmt.Sprintf("provider-key-%d-%d", os.Getpid(), endpointSeq.Add(1)))
+	endpoint := fixtureEndpoint("asks-application-v1", fmt.Sprintf("provider-key-%d-%d", os.Getpid(), endpointSeq.Add(1)))
 	h, err := asksservice.Listen(endpoint, a.book)
-	if runtime.GOOS == "darwin" && errors.Is(err, identity.ErrNotProven) {
+	if afUnixOnDarwin(endpoint) {
+		assertPIDRefusal(t, err)
 		return
 	}
 	if err != nil {
@@ -51,7 +49,7 @@ func TestProviderCredentialRequestBeforeKeyIsStored(t *testing.T) {
 	})
 	selection := rwire.PermissionSelection{Permission: rwire.PermissionKey{Action: credentials.ActionApply, ResourceProfile: rights.LegacyExactResourceProfile}, Selector: rwire.ResourceSelector{Kind: rwire.ResourceSelectorKindOne, Target: []byte("credential:deepseek")}}
 	intent := askswire.PermissionIntent{RequestKey: "use-unstored-provider", Selection: &selection}
-	app := askclient.NewPermission(endpoint)
+	app := askclient.NewPermissionWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	first, err := app.RequestContext(t.Context(), intent)
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatalf("unstored key request %+v %v", first, err)

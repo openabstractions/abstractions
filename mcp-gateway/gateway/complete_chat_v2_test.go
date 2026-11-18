@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"os"
-	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -18,7 +18,6 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	logging "github.com/openabstractions/abstraction-logging/go"
 )
 
 type completionFixture struct {
@@ -29,9 +28,13 @@ type completionFixture struct {
 	frames, cancels int
 	waits           []int64
 	listeners       []listen.Listener
+	endpoints       []string // the local and the remote inference endpoint
 	wg              sync.WaitGroup
 	once            sync.Once
 }
+
+const revokedTestReason = "credential:revoked:account-one"
+const revokedTestMessage = "The saved credential for this model server was revoked."
 
 func (f *completionFixture) ChatV2Available() bool           { return f.available }
 func (f *completionFixture) Serve(ctx context.Context) error { <-ctx.Done(); return nil }
@@ -51,6 +54,9 @@ func (f *completionFixture) Start(q wire.RequestV2) (wire.AdmissionV2, error) {
 	f.requests = append(f.requests, q)
 	if f.mode == "refusal" {
 		return wire.AdmissionV2{Outcome: wire.StartOutcomeNoHost, Reason: "router:no_host"}, nil
+	}
+	if f.mode == "revoked-before-start" {
+		return wire.AdmissionV2{Outcome: wire.StartOutcomeNotPermitted, Reason: revokedTestReason}, nil
 	}
 	if f.mode == "activating" && len(f.requests) == 1 {
 		return wire.AdmissionV2{Outcome: wire.StartOutcomeUnavailable, Reason: "activating:fixture"}, nil
@@ -74,6 +80,12 @@ func (f *completionFixture) Observe(op string, cursor, _, _, waitMS int64) (wire
 	}
 	if op != "operation" {
 		return wire.DeltaPage{}, errors.New("wrong operation")
+	}
+	if mode == "revoked-at-end" {
+		return wire.DeltaPage{Outcome: wire.PageOutcomePage, Next: cursor + 1, AtEnd: true, Deltas: []wire.Delta{{
+			Sequence: cursor, Kind: wire.DeltaKindEnd, End: &wire.Reply{Outcome: wire.ReplyOutcomeNotPermitted, Reason: revokedTestReason,
+				StopReason: wire.StopReasonNoStop, Message: wire.Message{Role: wire.RoleAssistant, Parts: []wire.Part{}}},
+		}}}, nil
 	}
 	if (mode == "partial_wait" || mode == "partial_refusal") && cursor == 0 {
 		return wire.DeltaPage{Outcome: wire.PageOutcomePage, Next: 1, Deltas: []wire.Delta{{Sequence: 0, Kind: wire.DeltaKindPart, Part: &wire.Part{Kind: wire.PartKindText, Text: "first"}}}}, nil
@@ -111,7 +123,7 @@ func (f *completionFixture) Cancel(op string) (wire.Cancellation, error) {
 
 type completionSink struct{}
 
-func (completionSink) Write(logging.Record) error { return nil }
+func (completionSink) Write(logstore.Record) error { return nil }
 
 var completionEndpoints atomic.Uint64
 
@@ -122,6 +134,7 @@ func startCompletionFixture(t *testing.T, available bool, mode string) (*OA, *co
 	t.Helper()
 	f := &completionFixture{available: available, mode: mode}
 	local, remote := completionEndpoint(), completionEndpoint()
+	f.endpoints = []string{local, remote}
 	for _, endpoint := range []string{local, remote} {
 		l, err := listen.Listen(endpoint)
 		if err != nil {
@@ -225,16 +238,15 @@ func TestCompleteUsesExplicitChatV2TargetAndCredential(t *testing.T) {
 		})
 	}
 }
-func TestCompleteWaitsThroughNativeColdActivation(t *testing.T) {
+func TestCompleteLegacyActivationUsesOneExchange(t *testing.T) {
 	for _, tc := range []struct {
 		name, hosting, mode, outcome, reason string
 		wait                                 time.Duration
-		starts                               int
 	}{
-		{name: "ready on next Start", hosting: "local", mode: "activating", wait: 55 * time.Second, outcome: "completed", starts: 2},
-		{name: "no reply room", hosting: "local", mode: "activating", wait: time.Millisecond, outcome: "unavailable", reason: "activating:fixture", starts: 1},
-		{name: "hosted", hosting: "hosted", mode: "activating", wait: 55 * time.Second, outcome: "unavailable", reason: "activating:fixture", starts: 1},
-		{name: "uncertain admission", hosting: "local", mode: "unavailable", wait: 55 * time.Second, outcome: "unavailable", reason: "admission:unavailable", starts: 1},
+		{name: "long observation budget", hosting: "local", mode: "activating", wait: 55 * time.Second, outcome: "unavailable", reason: "activating:fixture"},
+		{name: "short observation budget", hosting: "local", mode: "activating", wait: time.Millisecond, outcome: "unavailable", reason: "activating:fixture"},
+		{name: "hosted", hosting: "hosted", mode: "activating", wait: 55 * time.Second, outcome: "unavailable", reason: "activating:fixture"},
+		{name: "uncertain admission", hosting: "local", mode: "unavailable", wait: 55 * time.Second, outcome: "unavailable", reason: "admission:unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o, f := startCompletionFixture(t, true, tc.mode)
@@ -245,11 +257,8 @@ func TestCompleteWaitsThroughNativeColdActivation(t *testing.T) {
 			out, err := o.Complete(withCallWait(t.Context(), tc.wait), in)
 			f.mu.Lock()
 			defer f.mu.Unlock()
-			if err != nil || out.Outcome != tc.outcome || out.Reason != tc.reason || len(f.requests) != tc.starts || f.cancels != 0 {
+			if err != nil || out.Outcome != tc.outcome || out.Reason != tc.reason || len(f.requests) != 1 || f.cancels != 0 {
 				t.Fatalf("completion %+v, error %v, Starts %d, Cancels %d", out, err, len(f.requests), f.cancels)
-			}
-			if tc.starts == 2 && (out.OperationID != "operation" || out.Text != "fixture reply" || !reflect.DeepEqual(f.requests[0], f.requests[1])) {
-				t.Fatalf("retried completion %+v, requests %+v", out, f.requests)
 			}
 		})
 	}
@@ -279,6 +288,23 @@ func TestCompleteChatV2RefusalCancellationAndNoFallback(t *testing.T) {
 				if err == nil || len(f.requests) != 1 || f.cancels != 1 {
 					t.Fatalf("%+v error %v requests %d cancels %d", got, err, len(f.requests), f.cancels)
 				}
+			}
+		})
+	}
+}
+
+func TestCompleteChatV2NamesRevokedCredential(t *testing.T) {
+	for _, mode := range []string{"revoked-before-start", "revoked-at-end"} {
+		t.Run(mode, func(t *testing.T) {
+			oa, f := startCompletionFixture(t, true, mode)
+			got, err := oa.Complete(t.Context(), CompleteInput{Model: "chosen/model", Prompt: "prompt", Hosting: "hosted", Credential: "account-one", MaxOutput: 8})
+			if err != nil || got.State != "ended" || got.Outcome != "not_permitted" || got.Reason != revokedTestReason || got.Message != revokedTestMessage {
+				t.Fatalf("completion %+v: %v", got, err)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.requests) != 1 || f.cancels != 0 || (len(f.waits) > 0) != (mode == "revoked-at-end") {
+				t.Fatalf("started %d, cancelled %d, follow calls %v", len(f.requests), f.cancels, f.waits)
 			}
 		})
 	}

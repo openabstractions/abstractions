@@ -12,15 +12,18 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	modelwire "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
-	modelclient "github.com/openabstractions/abstraction-model/go/client"
 	modelservice "github.com/openabstractions/abstraction-model/go/service"
 	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
+	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
-// setupChatPolicy is the account default the setup step writes.
-const setupChatPolicy = "chat"
+// setupChatPolicy is the chooser's account default generic Setup writes.
+const setupChatPolicy = "oa-chat-default"
+const setupVideoPolicy = "oa-video-default"
+const setupImagePolicy = "oa-image-default"
 
 // runtimeSetupCheck answers RequestSetup for use code from the runtime's own
 // catalog@1 Fit and the account default chat policy, the reads the setup
@@ -28,7 +31,7 @@ const setupChatPolicy = "chat"
 // already_set_up when Fit's pick is served here and the account default
 // selects it first. Anything else is the person's to answer in the step.
 func runtimeSetupCheck(fit func(context.Context, modelwire.CatalogUse) modelwire.FitResult, chat func(context.Context, string) iwire.SelectionReadV2) setupCheck {
-	return func(ctx context.Context, account, use string) (applications.SetupOutcome, string, bool) {
+	return func(ctx context.Context, caller rights.Subject, use string) (applications.SetupOutcome, string, bool) {
 		if use != "code" {
 			return 0, "", false
 		}
@@ -36,37 +39,69 @@ func runtimeSetupCheck(fit func(context.Context, modelwire.CatalogUse) modelwire
 		if result.Outcome != modelwire.FitOutcomeFitted {
 			return 0, "", false
 		}
-		// The one pick rule the step and the gateway use.
-		index, least := modelclient.LocalPick(result)
-		if index < 0 {
+		// The catalogue marks the pick the step and the gateway read.
+		in := func(index *int64) bool { return index != nil && *index >= 0 && *index < int64(len(result.Entries)) }
+		if !in(result.Pick) {
 			smallest, need := "", int64(0)
-			if least >= 0 {
-				smallest, need = result.Entries[least].Title, result.Entries[least].NeedBytes
+			if in(result.Smallest) {
+				smallest, need = result.Entries[*result.Smallest].Title, result.Entries[*result.Smallest].NeedBytes
 			}
 			return applications.SetupOutcomeCannotRun, asks.SetupCannotRunSentence(result.PoolBytes, smallest, need), true
 		}
-		pick := &result.Entries[index]
+		pick := &result.Entries[*result.Pick]
 		if pick.Availability != modelwire.AvailabilityServed {
 			return 0, "", false
 		}
-		read := chat(ctx, account)
-		if read.Outcome == iwire.SelectionReadOutcomeFound && read.Policy != nil && len(read.Policy.Candidates) > 0 &&
-			read.Policy.Candidates[0].Model == pick.Family && read.Policy.Candidates[0].Placement == iwire.CandidatePlacementLocal {
+		read := chat(ctx, caller.Account)
+		if setupSelectsLocal(read, pick.Family) {
 			return applications.SetupOutcomeAlreadySetUp, "Apps use " + pick.Title + " on this computer.", true
 		}
 		return 0, "", false
 	}
 }
 
+func setupSelectsLocal(read iwire.SelectionReadV2, family string) bool {
+	return read.Outcome == iwire.SelectionReadOutcomeFound && read.Policy != nil && len(read.Policy.Candidates) > 0 &&
+		read.Policy.Candidates[0].Model == family && read.Policy.Candidates[0].Placement == iwire.CandidatePlacementLocal
+}
+
+// imageSetupCheck handles the caller's effective local picture model when its
+// built-in Setup offer identifies a missing engine installer. No selection
+// means the existing picture setup flow still makes the choice.
+func imageSetupCheck(selected func(context.Context, inference.Subject, string) iwire.SelectionReadV2, missing func(string) bool) setupCheck {
+	return func(ctx context.Context, caller rights.Subject, use string) (applications.SetupOutcome, string, bool) {
+		if use != "image" {
+			return 0, "", false
+		}
+		read := selected(ctx, inference.Subject{Account: caller.Account, Program: caller.Program}, setupImagePolicy)
+		if read.Outcome != iwire.SelectionReadOutcomeFound || read.Policy == nil || len(read.Policy.Candidates) == 0 {
+			return 0, "", false
+		}
+		choice := read.Policy.Candidates[0]
+		if choice.Placement != iwire.CandidatePlacementLocal {
+			return 0, "", false
+		}
+		_, engine, known := product.PictureSetupEngine(choice.Model)
+		if !known {
+			return 0, "", false
+		}
+		installer, ok := product.EngineInstallerOf(engine)
+		if !ok || !missing(engine) {
+			return 0, "", false
+		}
+		return applications.SetupOutcomeCannotRun, product.EngineInstallerSentence(installer.Title), true
+	}
+}
+
 // videoSetupCheck answers RequestSetup for use video from the reviewed
 // video model set (architect ruling 2026-11-11, Setup use video):
-// already_set_up when the router serves it on this computer, cannot_run
+// already_set_up when the router serves it and the account selects it, cannot_run
 // when this platform has no reviewed engine for it or the memory free for
-// models (catalog@1 Fit's pool) is below the set's need. A Fit that cannot be
-// read leaves the answer to the person's question.
-func videoSetupCheck(set modelhost.VideoModelSet, engine bool, served func(context.Context, string) bool, fit func(context.Context, modelwire.CatalogUse) modelwire.FitResult) setupCheck {
+// models (catalog@1 Fit's pool) is below the set's need. A served set that
+// is not selected and a Fit that cannot be read leave the person to answer.
+func videoSetupCheck(set modelhost.VideoModelSet, engine bool, served func(context.Context, string) bool, selected func(context.Context, string) iwire.SelectionReadV2, fit func(context.Context, modelwire.CatalogUse) modelwire.FitResult) setupCheck {
 	title, _, _ := strings.Cut(set.DisplayTitle(), " (")
-	return func(ctx context.Context, _, use string) (applications.SetupOutcome, string, bool) {
+	return func(ctx context.Context, caller rights.Subject, use string) (applications.SetupOutcome, string, bool) {
 		if use != "video" {
 			return 0, "", false
 		}
@@ -74,7 +109,10 @@ func videoSetupCheck(set modelhost.VideoModelSet, engine bool, served func(conte
 			return applications.SetupOutcomeCannotRun, title + " has no reviewed engine for this computer yet.", true
 		}
 		if served != nil && served(ctx, set.Name) {
-			return applications.SetupOutcomeAlreadySetUp, title + " makes video with sound on this computer.", true
+			if selected != nil && setupSelectsLocal(selected(ctx, caller.Account), set.Name) {
+				return applications.SetupOutcomeAlreadySetUp, title + " makes video with sound on this computer.", true
+			}
+			return 0, "", false
 		}
 		if result := fit(ctx, modelwire.CatalogUseCode); result.Outcome == modelwire.FitOutcomeFitted && result.PoolBytes < set.PeakBytes {
 			return applications.SetupOutcomeCannotRun, asks.SetupCannotRunSentence(result.PoolBytes, title, set.PeakBytes), true
@@ -85,9 +123,9 @@ func videoSetupCheck(set modelhost.VideoModelSet, engine bool, served func(conte
 
 // setupChecks answers a use from the first check that answers it.
 func setupChecks(checks ...setupCheck) setupCheck {
-	return func(ctx context.Context, account, use string) (applications.SetupOutcome, string, bool) {
+	return func(ctx context.Context, caller rights.Subject, use string) (applications.SetupOutcome, string, bool) {
 		for _, check := range checks {
-			if outcome, reason, ok := check(ctx, account, use); ok {
+			if outcome, reason, ok := check(ctx, caller, use); ok {
 				return outcome, reason, true
 			}
 		}
@@ -146,5 +184,9 @@ func bindSetupCheck(h *applicationsHost, r *router.Router, table *resourceservic
 			func(ctx context.Context, account string) iwire.SelectionReadV2 {
 				return o.readSelectionScopeV2(ctx, inference.Subject{Account: account}, setupChatPolicy)
 			}),
-		videoSetupCheck(modelhost.LTX25, engine, routerServesVideo(r), fit)))
+		imageSetupCheck(o.ReadEffective, product.PictureEngineMissing),
+		videoSetupCheck(modelhost.LTX25, engine, routerServesVideo(r),
+			func(ctx context.Context, account string) iwire.SelectionReadV2 {
+				return o.readSelectionScopeV2(ctx, inference.Subject{Account: account}, setupVideoPolicy)
+			}, fit)))
 }

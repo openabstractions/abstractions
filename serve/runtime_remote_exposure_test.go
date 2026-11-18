@@ -7,7 +7,6 @@ import (
 	"net/netip"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 func TestRemoteExposureNumericAddress(t *testing.T) {
@@ -99,7 +98,7 @@ func TestRemoteExposureEventClosesOnlyRemote(t *testing.T) {
 		if !errors.Is(err, errRemoteExposure) {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-testWait(t):
 		t.Fatal("Accept not interrupted")
 	}
 	if err := l.Close(); err != nil {

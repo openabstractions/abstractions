@@ -36,7 +36,7 @@ func TestMessagesReceiptNotWatchingWhileCodexWakeUnconfirmed(t *testing.T) {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(3 * time.Second):
+		case <-testWait(t):
 			t.Error("headers watcher did not join")
 		}
 	}()
@@ -48,7 +48,7 @@ func TestMessagesReceiptNotWatchingWhileCodexWakeUnconfirmed(t *testing.T) {
 		t.Helper()
 		request := msg.SendRequest{To: "app:oa-codex-integration", Context: "chat", Kind: msg.KindNote, Subject: key, Body: "note " + key, IdempotencyKey: key, ExpiresUnixMs: f.now.Add(time.Hour).UnixMilli()}
 		for range 20 {
-			for deadline := time.Now().Add(3 * time.Second); !f.reader.host.messageIsWatching(f.run.ctx, f.self.Account, f.otherProgram, "chat"); time.Sleep(5 * time.Millisecond) {
+			for deadline := testWaitDeadline(t); !f.reader.host.messageIsWatching(f.run.ctx, f.self.Account, f.otherProgram, "chat"); time.Sleep(5 * time.Millisecond) {
 				if time.Now().After(deadline) {
 					t.Fatal("receiver watch not held")
 				}

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -59,7 +60,7 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	if len(os.Args) > 2 && os.Args[1] == "owner" {
-		h, err := Start(context.Background(), Options{Executable: os.Args[0], Args: []string{"tree", os.Args[2]}})
+		h, err := Start(context.Background(), Options{Executable: os.Args[0], Args: []string{"tree", os.Args[2]}, ForceTimeout: forceTimeout})
 		if err != nil {
 			panic(err)
 		}
@@ -70,7 +71,7 @@ func TestMain(m *testing.M) {
 	os.Exit(personfolders.Main(m))
 }
 func options(mode string) Options {
-	return Options{Executable: os.Args[0], Args: []string{mode}, StartupTimeout: 10 * time.Second, ShutdownTimeout: 10 * time.Second, ForceTimeout: 3 * time.Second}
+	return Options{Executable: os.Args[0], Args: []string{mode}, StartupTimeout: 10 * time.Second, ShutdownTimeout: 10 * time.Second, ForceTimeout: forceTimeout}
 }
 func TestReadyCloseWait(t *testing.T) {
 	h, err := Start(context.Background(), options("ready"))
@@ -297,5 +298,22 @@ func TestExplicitInvalidDiagnosticsRefused(t *testing.T) {
 			h.Close()
 		}
 		t.Fatal("invalid supplied stderr accepted")
+	}
+}
+
+// forceTimeout is the tests' named limit for process-tree termination.
+const forceTimeout = 3 * time.Second
+
+// TestCallerOwnsEveryLimit: without startup and shutdown limits the
+// readiness wait ends on the child's line, and Close terminates at once.
+func TestCallerOwnsEveryLimit(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h, err := Start(ctx, Options{Executable: os.Args[0], Args: []string{"stuck"}, ForceTimeout: forceTimeout})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = h.Close(); !errors.Is(err, ErrForced) || strings.Contains(err.Error(), "not observed") {
+		t.Fatalf("close result: %v", err)
 	}
 }

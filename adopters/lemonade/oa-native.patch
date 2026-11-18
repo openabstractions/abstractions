@@ -601,7 +601,7 @@ diff --git a/src/cpp/include/lemon/openabstractions.h b/src/cpp/include/lemon/op
 new file mode 100644
 --- /dev/null
 +++ b/src/cpp/include/lemon/openabstractions.h
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,70 @@
 +#pragma once
 +
 +#include "lemon/utils/aixlog.hpp"
@@ -664,6 +664,10 @@ new file mode 100644
 +                              const std::string& expected_hash,
 +                              const std::string& expected_hash_algorithm,
 +                              const std::function<bool(size_t, size_t)>& progress);
++
++// Ends every pending download_file wait on the runtime. utils::cancel_downloads
++// calls it after setting g_download_cancelled.
++void cancel_download_waits();
 +
 +std::shared_ptr<AixLog::Sink> make_log_sink(const AixLog::Filter& filter);
 +
@@ -754,7 +758,7 @@ index 1628d514cd3ac2bf6ce7a0ee7cbedf34df12f5c3..27b53d5dbb9b6f61271a6492bb2a24b4
      bool process_and_close_socket(socket_t sock) override {
          if (!lemon::utils::configure_tcp_keepalive(sock)) {
 diff --git a/src/cpp/include/lemon/utils/http_client.h b/src/cpp/include/lemon/utils/http_client.h
-index 6e472f30e28fc6d13670e9086edb5cebb2feecc8..c4128b297756475c17b5df2a06f150133812850c 100644
+index 6e472f30e28fc6d13670e9086edb5cebb2feecc8..3e7668995b92179d4fc4f1dd57486a914c672dd3 100644
 --- a/src/cpp/include/lemon/utils/http_client.h
 +++ b/src/cpp/include/lemon/utils/http_client.h
 @@ -1,4 +1,5 @@
@@ -775,6 +779,16 @@ index 6e472f30e28fc6d13670e9086edb5cebb2feecc8..c4128b297756475c17b5df2a06f15013
      // Download file to disk with automatic retry and resume support
      static DownloadResult download_file(const std::string& url,
                                          const std::string& output_path,
+@@ -273,5 +279,9 @@ inline ProgressCallback create_throttled_progress_callback(size_t resume_offset
+ // Checked by the libcurl progress callback during transfer.
+ extern std::atomic<bool> g_download_cancelled;
+ 
++// Sets g_download_cancelled and ends every Open Abstractions download wait.
++// Shutdown paths call it to stop model downloads.
++void cancel_downloads();
++
+ } // namespace utils
+ } // namespace lemon
 diff --git a/src/cpp/installer/Product.wxs.in b/src/cpp/installer/Product.wxs.in
 index 4482d3ddbf7419e23ea1d3360713aa7b60bf5173..295811398ecd004d6cf39ddec4457df351d4d526 100644
 --- a/src/cpp/installer/Product.wxs.in
@@ -1222,7 +1236,7 @@ index 499cbe1de592e1ad22dc783b6a42af6218f3ef9f..128bc9e1184143ad51b21235df326ab5
      return sinks;
  }
 diff --git a/src/cpp/server/main.cpp b/src/cpp/server/main.cpp
-index 655e6a654de21a339000254dd2064761f21340f5..e82699b99a8692eb344423c07fbe238d83ce4948 100644
+index 655e6a654de21a339000254dd2064761f21340f5..715606018f0154f52f08f281bcbf748b204faf69 100644
 --- a/src/cpp/server/main.cpp
 +++ b/src/cpp/server/main.cpp
 @@ -94,7 +94,9 @@ bool configure_glibc_mmap_threshold() noexcept {
@@ -1287,7 +1301,7 @@ index 655e6a654de21a339000254dd2064761f21340f5..e82699b99a8692eb344423c07fbe238d
 +        std::thread watcher([&]() {
 +            while (!watcher_done.load()) {
 +                if (g_shutdown_requested.load()) {
-+                    utils::g_download_cancelled.store(true);
++                    utils::cancel_downloads();
 +                    server.set_shutdown_requested(true);
 +                }
  #ifdef SIGHUP
@@ -1386,7 +1400,7 @@ diff --git a/src/cpp/server/openabstractions.cpp b/src/cpp/server/openabstractio
 new file mode 100644
 --- /dev/null
 +++ b/src/cpp/server/openabstractions.cpp
-@@ -0,0 +1,436 @@
+@@ -0,0 +1,475 @@
 +#include "lemon/openabstractions.h"
 +
 +#include "lemon/utils/path_utils.h"
@@ -1402,7 +1416,7 @@ new file mode 100644
 +#endif
 +#include <abstraction/download/request/rec.h>
 +#include <abstraction/facade/jobs.hpp>
-+#include <abstraction/facade/logging.hpp>
++#include <abstraction/facade/client.hpp>
 +#include <abstraction/logging/async_handler.hpp>
 +
 +#include <algorithm>
@@ -1413,7 +1427,6 @@ new file mode 100644
 +#include <map>
 +#include <mutex>
 +#include <optional>
-+#include <thread>
 +#include <streambuf>
 +#include <vector>
 +#endif
@@ -1469,6 +1482,8 @@ new file mode 100644
 +        "(configure with -DLEMONADE_OPENABSTRACTIONS=ON)";
 +    return outcome;
 +}
++
++void cancel_download_waits() {}
 +
 +std::shared_ptr<AixLog::Sink> make_log_sink(const AixLog::Filter&) {
 +    std::fputs("[OpenAbstractions] LEMONADE_OA_LOGGING=1 ignored: built without "
@@ -1545,6 +1560,16 @@ new file mode 100644
 +
 +const std::vector<std::string> kGuarantees = {"abstraction.job/reconciliation@1"};
 +
++// One FollowWork read waits at most this long for the job to change (JOB-N2's
++// bound). Its call deadline is the IPC call budget on top of the wait.
++constexpr std::int64_t kFollowWaitMs = 30000;
++
++// Shutdown cancels this source once; every pending and later download wait ends.
++abstraction::ipc::CancellationSource& download_waits() {
++    static abstraction::ipc::CancellationSource source;
++    return source;
++}
++
 +oa::ResolutionClient make_resolver() {
 +    reject_ambient_runtime();
 +    auto& selected = runtime_selection();
@@ -1609,6 +1634,10 @@ new file mode 100644
 +
 +} // namespace
 +
++void cancel_download_waits() {
++    download_waits().cancel();
++}
++
 +std::optional<RuntimeRefusal> admit_runtime() {
 +#ifdef LEMONADE_OA_DEFAULT_ON
 +    for (const char* name : {"LEMONADE_OA_DOWNLOADS", "LEMONADE_OA_LOGGING"}) {
@@ -1616,7 +1645,7 @@ new file mode 100644
 +    }
 +#endif
 +    try {
-+        if (logging_enabled()) oa::resolve_log(make_resolver());
++        if (logging_enabled()) oa::resolve_logging_sink(make_resolver());
 +        if (downloads_enabled()) oa::resolve_job_operations(make_resolver(), kGuarantees, oa::Scope::Local);
 +    } catch (const oa::ResolutionError& e) {
 +        return RuntimeRefusal{e.status, e.what()};
@@ -1706,15 +1735,40 @@ new file mode 100644
 +            }
 +            return true;
 +        };
++        // FollowWork answers at each change of state or progress, and after
++        // kFollowWaitMs without one; the next read carries the cursor it returned.
++        const auto follower = jobs->with_cancellation(download_waits().token());
++        std::string after;
++        std::uint64_t done = 0;
 +        for (;;) {
 +            if (utils::g_download_cancelled.load()) { outcome.cancelled = true; return outcome; }
-+            const auto observed = jobs->observe_work(identity);
-+            if (observed.outcome != "observed" || !observed.snapshot) {
++            oa::job_api::WorkObservation observed;
++            try {
++                const auto deadline = abstraction::ipc::Clock::now() +
++                    std::chrono::milliseconds(abstraction::ipc::kDefaultCallBudgetMs + kFollowWaitMs);
++                observed = follower.with_deadline(deadline).follow_work(identity, after, kFollowWaitMs);
++            } catch (const abstraction::ipc::FrameError& e) {
++                if (e.status == abstraction::ipc::Status::Cancelled && utils::g_download_cancelled.load()) {
++                    outcome.cancelled = true;
++                    return outcome;
++                }
++                throw;
++            }
++            if (observed.outcome == "unchanged") {
++                after = observed.next;
++                if (!keep_going(done)) return outcome;
++                continue;
++            }
++            // A restarted provider answers gap; a fresh empty-cursor read starts over.
++            if (observed.outcome == "gap") { after.clear(); continue; }
++            if (observed.outcome != "changed" || !observed.snapshot) {
 +                throw std::runtime_error("download job observation returned " + std::string(wire_name(observed.outcome)));
 +            }
++            after = observed.next;
 +            const auto& snapshot = *observed.snapshot;
 +            total = static_cast<std::uint64_t>(snapshot.progress.total);
-+            if (!keep_going(static_cast<std::uint64_t>(snapshot.progress.done))) return outcome;
++            done = static_cast<std::uint64_t>(snapshot.progress.done);
++            if (!keep_going(done)) return outcome;
 +            if (snapshot.state == "complete") break;
 +            if (snapshot.state == "failed" || snapshot.state == "cancelled") {
 +                fs::remove(sidecar, ec);
@@ -1722,7 +1776,6 @@ new file mode 100644
 +                if (snapshot.failure && !snapshot.failure->cause.empty()) detail += " [" + snapshot.failure->cause + "]";
 +                throw std::runtime_error("download job " + std::string(wire_name(snapshot.state)) + (detail.empty() ? "" : ": " + detail));
 +            }
-+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
 +        }
 +
 +        {
@@ -1772,7 +1825,7 @@ new file mode 100644
 +        if (options.program.empty()) options.program = "lemond";
 +        const auto token = cancellation_.token();
 +        auto resolve = [token] {
-+            return oa::resolve_log(make_resolver().with_cancellation(token));
++            return oa::resolve_logging_sink(make_resolver().with_cancellation(token));
 +        };
 +        // First binding runs on the delivery thread, outside AixLog's lock.
 +        // AsyncHandler copies Writer into each bounded attempt. Retain one
@@ -1825,7 +1878,7 @@ new file mode 100644
 +} // namespace lemon::openabstractions
 
 diff --git a/src/cpp/server/server.cpp b/src/cpp/server/server.cpp
-index 3622f9d4e1e29226bec220b34a71e89e5a1d36e7..2db55f21af880c29ae0ac0804225f53e0eb2f0f9 100644
+index 3622f9d4e1e29226bec220b34a71e89e5a1d36e7..18cb016c87de87fe3588d6d449cef9dfe85d26ce 100644
 --- a/src/cpp/server/server.cpp
 +++ b/src/cpp/server/server.cpp
 @@ -899,6 +899,7 @@ void Server::setup_http_servers() {
@@ -2059,14 +2112,14 @@ index 3622f9d4e1e29226bec220b34a71e89e5a1d36e7..2db55f21af880c29ae0ac0804225f53e
 +            return sink.write(body->data() + offset, length);
 +        },
 +        [this](bool) {
-+            utils::g_download_cancelled.store(true);
++            utils::cancel_downloads();
 +            set_shutdown_requested(true);
 +        });
  }
  
  void Server::handle_config_set(const httplib::Request& req, httplib::Response& res) {
 diff --git a/src/cpp/server/utils/http_client.cpp b/src/cpp/server/utils/http_client.cpp
-index fbf05a3461a78f352291c072386cc51da5a2f5b2..87010f6111e86c3889e35c721c9e45482996d287 100644
+index fbf05a3461a78f352291c072386cc51da5a2f5b2..3eed44e2e6c2d0423b59cb79cc5365eceafd7831 100644
 --- a/src/cpp/server/utils/http_client.cpp
 +++ b/src/cpp/server/utils/http_client.cpp
 @@ -1,4 +1,5 @@
@@ -2075,7 +2128,19 @@ index fbf05a3461a78f352291c072386cc51da5a2f5b2..87010f6111e86c3889e35c721c9e4548
  #include <lemon/utils/path_utils.h>
  #include <lemon/utils/aixlog.hpp>
  #include <curl/curl.h>
-@@ -1148,14 +1149,8 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
+@@ -26,6 +27,11 @@ namespace utils {
+ 
+ std::atomic<bool> g_download_cancelled{false};
+ 
++void cancel_downloads() {
++    g_download_cancelled.store(true);
++    openabstractions::cancel_download_waits();
++}
++
+ std::atomic<long> HttpClient::default_timeout_seconds_{300};
+ 
+ std::atomic<int64_t> HttpClient::download_rate_limit_bytes_per_second_{0};
+@@ -1148,14 +1154,8 @@ DownloadResult HttpClient::download_attempt(const std::string& url,
      return result;
  }
  
@@ -2091,7 +2156,7 @@ index fbf05a3461a78f352291c072386cc51da5a2f5b2..87010f6111e86c3889e35c721c9e4548
      const ExpectedHash expected_hash = parse_expected_hash(options);
  
      if (!options.expected_hash.empty() && !expected_hash.present()) {
-@@ -1227,6 +1222,33 @@ DownloadResult HttpClient::download_file(const std::string& url,
+@@ -1227,6 +1227,33 @@ DownloadResult HttpClient::download_file(const std::string& url,
          }
      }
  
@@ -2212,7 +2277,7 @@ index 207e495cd9fa392cc601d454e0972bbe45d1e037..ad78ec7008ae29d759f5b6b11eb4ce7a
  
      std::string get_legacy_cache_dir() override {
 diff --git a/src/cpp/tray/main.cpp b/src/cpp/tray/main.cpp
-index 6a9440886843b6b1b2317c0a953ad9370e60615c..2fd24d0cbddeb15a0d552725c152b588d7033bc9 100644
+index 6a9440886843b6b1b2317c0a953ad9370e60615c..23a0e12b62725c3bd93528c0610d5378f48e843b 100644
 --- a/src/cpp/tray/main.cpp
 +++ b/src/cpp/tray/main.cpp
 @@ -18,6 +18,8 @@
@@ -2356,7 +2421,7 @@ index 6a9440886843b6b1b2317c0a953ad9370e60615c..2fd24d0cbddeb15a0d552725c152b588
 +            server_done.store(true);
 +        });
 +        auto shutdown_and_join = [&]() {
-+            lemon::utils::g_download_cancelled.store(true);
++            lemon::utils::cancel_downloads();
 +            server.set_shutdown_requested(true);
 +            if (server_thread.joinable()) server_thread.join();
 +        };
@@ -3405,16 +3470,16 @@ index 0000000000000000000000000000000000000000..56d7135b1416a6e888ec68c5e6cfae0b
 +raise SystemExit(0 if packet['status'].startswith('PASS') else 1)
 diff --git a/tests/oa_runtime_fixture.py b/tests/oa_runtime_fixture.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..441b058bad1408c4396b5b8409792e36a4b0fc4c
+index 0000000000000000000000000000000000000000..19239615c209d41bdb5ae3fb1ec280e66cb30f5c
 --- /dev/null
 +++ b/tests/oa_runtime_fixture.py
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,109 @@
 +"""Emit actual adapter bodies with inert receivers; never link or call IPC."""
 +from pathlib import Path
 +import sys
 +root = Path(__file__).resolve().parents[1]
 +s = (root/'src/cpp/server/openabstractions.cpp').read_text(encoding='utf-8')
-+helpers = s[s.index('const std::vector<std::string> kGuarantees'):s.index('} // namespace\n\nDownloadOutcome download_file')]
++helpers = s[s.index('const std::vector<std::string> kGuarantees'):s.index('} // namespace\n\nvoid cancel_download_waits()')]
 +download = s[s.index('DownloadOutcome download_file',s.index('class StoppableResultBuffer')):s.index('namespace {\n\nstd::int64_t oa_level')]
 +prelude = r'''
 +#include <atomic>
@@ -3445,12 +3510,15 @@ index 0000000000000000000000000000000000000000..441b058bad1408c4396b5b8409792e36
 +struct HttpClient {static std::optional<Cache> prepare_cached_download(const std::string&p,const DownloadOptions&){if(fs::exists(p))return Cache{};return {};}};
 +}
 +struct DownloadOutcome {bool success=false,cancelled=false;std::string error_message;std::uint64_t bytes=0;};
-+namespace fake {int mode=0,observed=0,cancelled=0,copies=0,submitted=0;std::atomic<int> log_calls{0};}
++namespace fake {int mode=0,observed=0,cancelled=0,copies=0,submitted=0;std::atomic<int> log_calls{0};std::vector<std::string> afters;std::function<void()> shutdown;}
 +namespace abstraction {
 +namespace download::request {struct Request {struct Source{std::string scheme,locator;};struct Artifact{std::string digest;}artifact;std::vector<Source>sources;};std::string encode(const Request&){return "request";}}
 +namespace ipc {
 +using CancellationToken=std::shared_ptr<std::atomic<bool>>;
 +class CancellationSource {CancellationToken v=std::make_shared<std::atomic<bool>>(false);public:CancellationToken token()const{return v;}void cancel()const{v->store(true);}};
++using Clock=std::chrono::steady_clock;using Deadline=Clock::time_point;constexpr std::uint32_t kDefaultCallBudgetMs=5000;
++enum class Status{Timeout,Cancelled};
++struct FrameError:std::runtime_error{Status status;FrameError(const char*text,Status s):std::runtime_error(text),status(s){}};
 +}
 +namespace facade {
 +enum class Scope{Local};
@@ -3463,13 +3531,25 @@ index 0000000000000000000000000000000000000000..441b058bad1408c4396b5b8409792e36
 +struct Progress{std::int64_t done=1,total=8;};
 +struct Failure{std::string message,cause;};
 +struct Snapshot{Progress progress;std::string state="complete";std::optional<Failure>failure;};
-+struct Observation{std::string outcome="observed";std::optional<Snapshot>snapshot=Snapshot{};};
++struct WorkObservation{std::string outcome="changed",next="c";std::optional<Snapshot>snapshot=Snapshot{};};
 +}
-+class JobsClient {public:JobsClient(std::string="endpoint",int=5000,std::vector<std::string> = {},std::string={}){}JobsClient with_server_expectation(int)const{return *this;}std::string endpoint()const{return "endpoint";}job_api::History get_history_window(){return {};}
++class JobsClient {ipc::CancellationToken token;ipc::Deadline deadline{};public:JobsClient(std::string="endpoint",int=5000,std::vector<std::string> = {},std::string={}){}JobsClient with_server_expectation(int)const{return *this;}std::string endpoint()const{return "endpoint";}job_api::History get_history_window(){return {};}
 +job_api::Acceptance submit(const job_api::Submission&){++fake::submitted;return {};}
 +job_api::Acceptance reconcile(const job_api::RequestIdentity&){return {};}
 +void cancel_work(const job_api::RequestIdentity&){++fake::cancelled;}
-+job_api::Observation observe_work(const job_api::RequestIdentity&){++fake::observed;auto r=job_api::Observation{};if(fake::mode==1){r.snapshot->state="running";utils::g_download_cancelled=true;}return r;}
++JobsClient with_cancellation(ipc::CancellationToken t)const{auto c=*this;c.token=t;return c;}
++JobsClient with_deadline(ipc::Deadline d)const{auto c=*this;c.deadline=d;return c;}
++job_api::WorkObservation follow_work(const job_api::RequestIdentity&,const std::string&after,const std::int64_t&wait_ms){
++ ++fake::observed;fake::afters.push_back(after);
++ assert(wait_ms==30000&&token&&deadline>=ipc::Clock::now()+std::chrono::milliseconds(wait_ms));
++ if(fake::mode==4){fake::shutdown();if(*token)throw ipc::FrameError("cancelled",ipc::Status::Cancelled);}
++ auto r=job_api::WorkObservation{};
++ if(fake::mode==1){r.snapshot->state="running";utils::g_download_cancelled=true;}
++ if(fake::mode==3)switch(fake::observed){
++  case 1:r.next="c1";r.snapshot->state="running";r.snapshot->progress.done=2;break;
++  case 2:case 3:r.outcome=fake::observed==2?"unchanged":"gap";r.next=after;r.snapshot.reset();break;
++  default:r.next="c2";r.snapshot->progress.done=8;}
++ return r;}
 +struct Copy{std::exception_ptr error;std::uint64_t confirmed=0;};
 +Copy copy_result(const job_api::RequestIdentity&,std::ostream&out){Copy r;for(int i=0;i<2;++i){++fake::copies;auto n=out.rdbuf()->sputn("data",4);r.confirmed+=n;if(n!=4){r.error=std::make_exception_ptr(std::runtime_error("short fixture write"));break;}if(i==0&&fake::mode==2)utils::g_download_cancelled=true;}return r;}
 +};
@@ -3488,14 +3568,18 @@ index 0000000000000000000000000000000000000000..441b058bad1408c4396b5b8409792e36
 +}
 +'''
 +main = r'''
-+void reset(int mode){fake::mode=mode;fake::observed=fake::cancelled=fake::copies=fake::submitted=0;utils::g_download_cancelled=false;}
++void reset(int mode){fake::mode=mode;fake::observed=fake::cancelled=fake::copies=fake::submitted=0;fake::afters.clear();utils::g_download_cancelled=false;}
 +int main(int argc,char**argv){assert(argc==2);fs::path dir=argv[1];fs::create_directories(dir);
-+ reset(1);auto p=(dir/"observe").string();auto r=download_file("url",p,"hash","sha256",{});assert(r.cancelled&&!r.success&&fake::cancelled==0&&fs::exists(p+".oa-job"));
++ fake::shutdown=[]{utils::g_download_cancelled=true;download_waits().cancel();};
++ reset(3);auto p=(dir/"follow").string();std::vector<size_t> seen;auto r=download_file("url",p,"hash","sha256",[&](size_t done,size_t){seen.push_back(done);return true;});
++ assert(r.success&&fake::observed==4&&(fake::afters==std::vector<std::string>{"","c1","c1",""})&&seen.size()>=3&&seen[0]==2&&seen[1]==2&&seen[2]==8&&!fs::exists(p+".oa-job"));
++ reset(1);p=(dir/"follow-shutdown-flag").string();r=download_file("url",p,"hash","sha256",{});assert(r.cancelled&&!r.success&&fake::cancelled==0&&fs::exists(p+".oa-job"));
 + reset(2);p=(dir/"copy").string();r=download_file("url",p,"hash","sha256",{});assert(r.cancelled&&!r.success&&fake::copies==2&&fake::cancelled==0&&fs::exists(p+".oa-job")&&!fs::exists(p));
 + reset(0);p=(dir/"user").string();r=download_file("url",p,"hash","sha256",[](size_t,size_t){return false;});assert(r.cancelled&&fake::cancelled==1&&fs::exists(p+".oa-job"));
 + reset(0);p=(dir/"user-copy").string();int progress=0;r=download_file("url",p,"hash","sha256",[&](size_t,size_t){return ++progress<3;});assert(r.cancelled&&fake::cancelled==1&&fake::copies==2&&fs::exists(p+".oa-job")&&!fs::exists(p));
 + reset(0);p=(dir/"cached").string();std::ofstream(p)<<"valid";std::ofstream(p+".oa-job")<<"malformed";r=download_file("url",p,"hash","sha256",{});assert(!r.success&&fake::submitted==0&&fake::observed==0&&fs::file_size(p+".oa-job")==9);
-+ fs::remove_all(dir);std::cout<<"PASS pending Observe, mid-copy shutdown/user cancel, cached malformed identity, download-only fixture\n";
++ reset(4);p=(dir/"shutdown").string();r=download_file("url",p,"hash","sha256",{});assert(r.cancelled&&!r.success&&fake::observed==1&&fake::cancelled==0&&fs::exists(p+".oa-job"));
++ fs::remove_all(dir);std::cout<<"PASS one follow per change with its cursor, shutdown ends a pending follow, mid-copy shutdown/user cancel, cached malformed identity, download-only fixture\n";
 +}
 +'''
 +Path(sys.argv[1]).write_text(prelude+helpers+download+main,encoding='utf-8')

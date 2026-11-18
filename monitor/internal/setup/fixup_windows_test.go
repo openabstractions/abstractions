@@ -3,6 +3,7 @@
 package setup
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -13,7 +14,46 @@ import (
 
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/placetest"
+	watch "github.com/openabstractions/abstraction-watch/go"
+	"golang.org/x/sys/windows"
 )
+
+func TestVerifiedFolderProcessReportsMissingNativeExitCoverage(t *testing.T) {
+	pid := uint32(os.Getpid())
+	waitable, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(waitable)
+	for _, mode := range []struct {
+		name        string
+		arm         bool
+		handle      windows.Handle
+		wantCovered bool
+	}{
+		{name: "query_only"},
+		{name: "duplicate_failed", arm: true},
+		{name: "native", arm: true, handle: waitable, wantCovered: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var source *watch.ExitSource
+			pids, covered, err := observeScannedExits(ctx, func(arm func(windows.Handle)) ([]uint32, error) {
+				if mode.arm {
+					arm(mode.handle)
+				}
+				return []uint32{pid}, nil
+			}, func(armed *watch.ExitSource) { source = armed })
+			if source != nil {
+				defer source.Close()
+			}
+			if err != nil || len(pids) != 1 || pids[0] != pid || covered != mode.wantCovered || (source != nil) != mode.wantCovered {
+				t.Fatalf("pids=%v covered=%v armed=%v err=%v", pids, covered, source != nil, err)
+			}
+		})
+	}
+}
 
 func TestFolderProgramRunning(t *testing.T) {
 	program, err := os.Executable()

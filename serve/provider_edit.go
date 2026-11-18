@@ -115,6 +115,13 @@ func providerMutator(ctx context.Context, admit func() error) providerMutation {
 // commitAdmission is called with p.mu held. Rights reads release their policy
 // locks before their post-change callbacks; no child retirement runs here.
 func (p *runtimeProviders) commitAdmission(ctx context.Context, expected, name string, paired bool, admit func() error) func() error {
+	return p.commitAdmissionWithRevision(ctx, expected, name, paired, admit, func() (string, error) {
+		_, revision, _, err := p.readWithDisabled(false)
+		return revision, err
+	})
+}
+
+func (p *runtimeProviders) commitAdmissionWithRevision(ctx context.Context, expected, name string, paired bool, admit func() error, read func() (string, error)) func() error {
 	return func() error {
 		if err := providerAdmit(ctx, admit); err != nil {
 			return err
@@ -124,7 +131,7 @@ func (p *runtimeProviders) commitAdmission(ctx context.Context, expected, name s
 				return err
 			}
 		}
-		_, revision, _, err := p.readWithDisabled(false)
+		revision, err := read()
 		if err != nil {
 			return err
 		}
@@ -168,26 +175,52 @@ func (p *runtimeProviders) editFailureLocked(err error) wire.DeclarationChange {
 func (p *runtimeProviders) beginRetirementLocked(name string) *providerSupervisor {
 	old := p.supervisors[name]
 	delete(p.supervisors, name)
-	if old != nil {
-		if p.retiring == nil {
-			p.retiring = map[string]*providerSupervisor{}
-		}
-		p.retiring[name] = old
+	// A later projection can discard the staged successor, but the first
+	// retirement keeps custody of the launched child until it is confirmed gone.
+	if old == nil || p.retiring[name] != nil {
+		return nil
 	}
+	if p.retiring == nil {
+		p.retiring = map[string]*providerSupervisor{}
+	}
+	p.retiring[name] = old
 	return old
 }
 
 func (p *runtimeProviders) finishRetirement(name string, old, next *providerSupervisor) {
 	if old != nil {
-		old.halt()
+		if err := old.halt(); err != nil {
+			return
+		}
+		p.mu.Lock()
+		if p.retiring[name] != old {
+			p.mu.Unlock()
+			return
+		}
+		delete(p.retiring, name)
+		next = p.supervisors[name]
+		p.mu.Unlock()
+		p.requestProgramReview()
+	}
+	p.startCurrentSupervisor(name, next)
+	if old != nil && next != nil {
+		p.notify()
+	}
+}
+
+func (p *runtimeProviders) startCurrentSupervisor(name string, next *providerSupervisor) {
+	if next == nil {
+		return
 	}
 	p.mu.Lock()
-	if p.retiring[name] == old {
-		delete(p.retiring, name)
-	}
-	start := next != nil && p.supervisors[name] == next && p.serving && !p.closed
-	p.mu.Unlock()
-	if start {
+	defer p.mu.Unlock()
+	if p.supervisors[name] == next && p.retiring[name] == nil && p.serving && !p.closingLocked() {
 		next.start()
+	}
+}
+
+func (p *runtimeProviders) requestProgramReview() {
+	if p.programReviewChanged != nil {
+		p.programReviewChanged()
 	}
 }

@@ -98,14 +98,14 @@ func TestCardHolderTitleComesFromTheRegisteredDescriptor(t *testing.T) {
 		{Descriptor: fwire.ApplicationDescriptor{Name: "picture", Program: program, Title: "Picture App"}, Scope: fwire.ScopeLocal},
 	}
 	resources := holders()
-	titles := (&servicePanel{comfyApps: &setupApplicationsFake{page: fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomePage, Applications: entries}}}).titleCardHolders(context.Background(), resources)
+	titles := (&servicePanel{setupApps: &setupApplicationsFake{page: fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomePage, Applications: entries}}}).titleCardHolders(context.Background(), resources)
 	// A registered app without a title reads by its registered name, as on
 	// every other page (programTitler).
 	if got := titles; got[program] != "Picture App" || got[other] != "untitled" || got["host:picture"] != "" {
 		t.Fatalf("titles %+v", got)
 	}
 	resources = holders()
-	titles = (&servicePanel{comfyApps: &setupApplicationsFake{page: fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomeForbidden, Applications: entries}}}).titleCardHolders(context.Background(), resources)
+	titles = (&servicePanel{setupApps: &setupApplicationsFake{page: fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomeForbidden, Applications: entries}}}).titleCardHolders(context.Background(), resources)
 	if got := titles; len(got) != 0 {
 		t.Fatalf("an unreadable directory titled a holder: %+v", got)
 	}
@@ -116,7 +116,7 @@ func TestCardTableReadsEveryResourceAndRow(t *testing.T) {
 	panelCardRuntime(t, func(context.Context, *identity.Peer, string, string) error { return nil })
 	h := newTestPanel(t).handler("test-key")
 
-	if r := panelRequest(t, h, "/card?k=wrong", nil); r.Code != 403 {
+	if r := panelNavigate(t, h, "/card?k=wrong"); r.Code != 403 {
 		t.Fatalf("page without the key: %d", r.Code)
 	}
 	view := decodeCardTable(t, 200, panelRequest(t, h, "/card/table", nil).Body.Bytes())

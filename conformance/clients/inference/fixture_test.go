@@ -26,7 +26,7 @@ import (
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	iclient "github.com/openabstractions/abstraction-inference/go/client"
 	inferenceservice "github.com/openabstractions/abstraction-inference/go/service"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
@@ -202,7 +202,7 @@ func TestResolvedInference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink, err := logging.OpenFileSink(filepath.Join(dir, "runtime-log.jsonl"))
+	sink, err := logstore.OpenFileSink(filepath.Join(dir, "runtime-log.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestResolvedInference(t *testing.T) {
 
 	// Go: the fixture process is the application.
 	machine := client.NewUnverified(o.Endpoint)
-	if _, err := client.NewUnverified(absent.Endpoint).ResolveInference(ctx, client.Requirements{Scope: client.ScopeLocal}); err == nil {
+	if _, err := client.NewUnverified(absent.Endpoint).ResolveInferenceChat(ctx, client.Requirements{Scope: client.ScopeLocal}); err == nil {
 		t.Fatal("go: a runtime without inference resolved chat@1")
 	} else {
 		var resolution *client.ResolutionError
@@ -245,7 +245,7 @@ func TestResolvedInference(t *testing.T) {
 			t.Fatalf("go absence: %v", err)
 		}
 	}
-	chat, err := machine.ResolveInference(ctx, client.Requirements{Scope: client.ScopeLocal})
+	chat, err := machine.ResolveInferenceChat(ctx, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}

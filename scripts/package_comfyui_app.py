@@ -1133,7 +1133,7 @@ def build_native_control(descriptor: Path, descriptor_sha256: str, integration: 
                          integration_options: dict, adapter: Path,
                          public_sources: dict[str, Path] | None,
                          private_context: dict | None = None) -> dict:
-    """Build the complete selected PBS/SDK control root through existing owners.
+    """Build the complete selected Python/SDK control root.
 
     The complete Python distribution is retained. AMD/Torch wheels are never
     installed into this root. The existing public integration owner authenticates
@@ -1191,7 +1191,8 @@ def build_native_control(descriptor: Path, descriptor_sha256: str, integration: 
                 python_executable=python,**options)
         wheels={work/'integration/wheels'/row['filename']:row['sha256'] for row in manifest['wheels']}
         _fill_wheel_records(python_root/'Lib/site-packages',wheels)
-        _seal_private_python(portable,work,embedded=False,backend_bootstrap=True)
+        _seal_private_python(portable,work,embedded=False,backend_bootstrap=True,
+                            bootstrap_psf=_backend_uses_psf(value))
         (python_root/'oa_native_host.py').write_bytes(adapter_raw)
         with _selected_python_executable(python_root/'python.exe',python_pins['python/python.exe'],_sha256) as python:
             proof = _native_control_appmodel_check(python, python_root, work)
@@ -1246,7 +1247,7 @@ assert library.is_relative_to(root/'Lib/site-packages/abstraction_facade_native'
 spec = importlib.util.spec_from_file_location('packaged_comfy_control', root/'oa_native_host.py')
 adapter = importlib.util.module_from_spec(spec); spec.loader.exec_module(adapter)
 registry = adapter.native_registry('packaged-control-fixture', Registry, rec, Refuse)
-assert registry._lib.abi_version() == 2
+assert registry._lib.abi_version() == 3
 requests = []
 canvas = dict(nodes=[dict(id='7', type='KSampler', title='KSampler', mode='always',
     widgets=[dict(name='steps', type='int', value=20, min=1, max=10000)], inputs=[], outputs=[])],
@@ -1296,7 +1297,7 @@ assert len(requests) == count
 assert str(registry.call('graph.edit', edit(20, after, 'restore')).outcome) == 'applied'
 assert read(20) != after
 graph.close(); registry.close(); registry.dispose()
-print(json.dumps(dict(abi=2, library_sha256=hashlib.sha256(library.read_bytes()).hexdigest(),
+print(json.dumps(dict(abi=registry._lib.abi_version(), library_sha256=hashlib.sha256(library.read_bytes()).hexdigest(),
     describe=True, read=True, apply=True, replay=True, refusal=True, restore=True, closed=True)))
 '''
     result = subprocess.run([str(python), '-I', '-S', '-B', '-c', source, str(_plain(root))],
@@ -1305,7 +1306,7 @@ print(json.dumps(dict(abi=2, library_sha256=hashlib.sha256(library.read_bytes())
     if result.returncode or len(result.stdout) > 4096 or len(result.stderr) > 4096:
         raise ValueError('sealed native control AppModel receiving failed: ' + result.stderr[:4096])
     proof = json.loads(result.stdout)
-    if proof.get('abi') != 2 or not all(proof.get(key) is True for key in
+    if proof.get('abi') != 3 or not all(proof.get(key) is True for key in
             ('describe','read','apply','replay','refusal','restore','closed')):
         raise ValueError('sealed native control AppModel receiving is incomplete')
     print(json.dumps({'control_appmodel_receiving': proof}, sort_keys=True))
@@ -1634,7 +1635,8 @@ def _check_launcher(folder, inputs):
             raise ValueError("staged launcher/helper differs from selected source")
 
 
-def _remove_installers(portable: Path, work: Path, *, backend_bootstrap: bool = False) -> list[str]:
+def _remove_installers(portable: Path, work: Path, *, backend_bootstrap: bool = False,
+                       bootstrap_psf: bool = False) -> list[str]:
     """Remove pip and ensurepip: no install or build step may run in this Python.
 
     Security review rocm-7.2.1-pytorch-2.9.1-python-3.12.10, condition 2. pip
@@ -1645,7 +1647,7 @@ def _remove_installers(portable: Path, work: Path, *, backend_bootstrap: bool = 
     site = python_root / "Lib" / "site-packages"
     removed: list[str] = []
     pip_dists = {path.name for path in site.glob("*.dist-info") if path.name.casefold().startswith("pip-")}
-    omissions = _backend_bootstrap_omissions(python_root) if backend_bootstrap else None
+    omissions = _backend_bootstrap_omissions(python_root, psf=bootstrap_psf) if backend_bootstrap else None
     if pip_dists:
         receipt = _remove_paths(portable, _recorded_files(portable, pip_dists, "pip", missing_bytecode_ok=True,
                                                        bootstrap_omissions=omissions))
@@ -1733,9 +1735,9 @@ def _start_without_site(portable: Path, work: Path) -> str:
 
 
 def _seal_private_python(portable: Path, work: Path, *, embedded: bool = True,
-                         backend_bootstrap: bool = False) -> dict[str, object]:
+                         backend_bootstrap: bool = False, bootstrap_psf: bool = False) -> dict[str, object]:
     """Leave a private Python the launch check accepts, prove it here and pin its RECORD set."""
-    removed = _remove_installers(portable, work, backend_bootstrap=backend_bootstrap)
+    removed = _remove_installers(portable, work, backend_bootstrap=backend_bootstrap, bootstrap_psf=bootstrap_psf)
     root = portable / "python_embeded"
     site = root / "Lib" / "site-packages"
     sealed = _seal_bytecode_records(site)
@@ -2816,6 +2818,10 @@ BACKEND_BUILDER_COMMIT = "8ffa11095bf56eeef5d1697e0cf7d2a8e2c08265"
 BACKEND_COMFY_COMMIT = "63be2f9b82ad0dac88a7ceaa28a9cf3154125a18"
 BACKEND_BUILDER_SHA256 = "9862d7b9562da554b7cc702cae58b37ec42184bf2be0c9da6ee1ff38173292fe"
 BACKEND_POLICY = Path(__file__).resolve().parents[1] / "adopters/comfyui/upstream/backend-amd-v1.json"
+BACKEND_PSF_PYTHON_PROVENANCE = 'sources/cpython-3.12.10-psf-provenance.json'
+BACKEND_PSF_PYTHON_ORIGIN = 'python.org'
+BACKEND_PSF_DESCRIPTOR_SHA256 = 'd640abaa49c0140d5222cae625389adc1645d55cb80d73188ad7e4c9d82d53b1'
+BACKEND_LEGACY_DESCRIPTOR_SHA256 = '5bfc69d20471d8ebefd3370ddad43fe34e145a0ce0c4b4b2687e8048fd8d6667'
 # ComfyUI's site-packages names the shared PyTorch engine component's
 # site-packages in this file. Setup writes the line at install time; the
 # backend ships the inert comment template the launch helper replaces.
@@ -3053,6 +3059,8 @@ def _backend_input_descriptor(descriptor: Path, expected_sha256: str) -> tuple[d
         if any(record[key] not in value["source_files"] for key in ("source", "license", "provenance")):
             raise ValueError("backend runtime lacks corresponding source/licence/provenance")
     policy = json.loads(BACKEND_POLICY.read_bytes())
+    if _backend_uses_psf(value) and policy.get('python_origin') != BACKEND_PSF_PYTHON_ORIGIN:
+        raise ValueError('backend policy does not select python.org CPython')
     if (value["runtime_provenance"]["python"]["version"] != policy["python_version"]
             or value["runtime_provenance"]["uv"]["version"] != "0.13.4"
             or value["runtime_provenance"]["builder"]["version"] != BACKEND_BUILDER_COMMIT
@@ -3083,6 +3091,11 @@ def _backend_input_descriptor(descriptor: Path, expected_sha256: str) -> tuple[d
         raise ValueError("backend requires the exact Windows CPython " + policy["python_version"] + " layout")
     if referenced != set(pins):
         raise ValueError("backend file roster has unknown or missing members")
+    if _backend_uses_psf(value):
+        if expected_sha256 != BACKEND_PSF_DESCRIPTOR_SHA256:
+            raise ValueError('PSF Python requires its exact selected descriptor')
+    elif expected_sha256 != BACKEND_LEGACY_DESCRIPTOR_SHA256:
+        raise ValueError('legacy PBS Python requires its exact retained descriptor')
     return value, pins
 
 
@@ -3095,6 +3108,10 @@ def _receive_backend_files(descriptor: Path, pins: dict, selected) -> dict[str, 
             raise ValueError('backend input differs from frozen closure: ' + name)
         files[name] = path
     return files
+
+
+def _backend_uses_psf(value):
+    return value.get('runtime_provenance', {}).get('python', {}).get('provenance') == BACKEND_PSF_PYTHON_PROVENANCE
 
 
 def _backend_python_policy(value, files):
@@ -3126,7 +3143,8 @@ def _native_control_python_inputs(descriptor: Path, expected_sha256: str) -> tup
     selected.add('builder/scripts/build_local.py')
     files = _receive_backend_files(descriptor, pins, sorted(selected))
     _backend_python_policy(value, files)
-    _backend_bootstrap_omissions(files['python/python.exe'].parent, admitted=set(value['python_files']))
+    _backend_bootstrap_omissions(files['python/python.exe'].parent, admitted=set(value['python_files']),
+                                psf=_backend_uses_psf(value))
     return value, files
 
 
@@ -3282,12 +3300,16 @@ def _backend_manifest_bytes(manifest: dict) -> bytes:
 # pip 26.2.2 as PBS 20250409 CPython 3.12.10 installs it (--no-compile); the
 # input descriptor carries the resulting RECORD and omits the three launchers.
 BACKEND_BOOTSTRAP_RECORD_SHA256 = "1be71e364864e622bb0e5dde0625123395921a120a7527702c96bea760a11e9e"
+# The PSF profile copies the verified pip wheel's package files and starts
+# it with -m pip. No installer creates the three interpreter-path wrappers.
+# Its record keeps each non-wrapper row of the previous admitted pip build.
+BACKEND_PSF_BOOTSTRAP_RECORD_SHA256 = "a9efc49e327d9d105689c2d3ea8b8ab7406bd6b9265b7424092f26553096bf92"
 BACKEND_BOOTSTRAP_LAUNCHERS = {
     f"../../Scripts/{name}": ["sha256=ULFCEAF0rfGMdxbyVP77i61Oc8XdVGk2hEZa6lBlVy0", "108461"]
     for name in ("pip.exe", "pip3.exe", "pip3.12.exe")}
 
 
-def _backend_bootstrap_omissions(python_root: Path, *, admitted: set[str] | None = None) -> dict:
+def _backend_bootstrap_omissions(python_root: Path, *, admitted: set[str] | None = None, psf: bool = False) -> dict:
     """Authenticate the selected pip's three deliberately absent console tools.
 
     The build uses -m pip and removes this distribution after its last install.
@@ -3312,7 +3334,8 @@ def _backend_bootstrap_omissions(python_root: Path, *, admitted: set[str] | None
     if metadata["Name"] != "pip" or metadata["Version"] != "26.2.2":
         raise ValueError("backend bootstrap pip metadata differs from selected 26.2.2")
     raw = (folder / "RECORD").read_bytes()
-    if hashlib.sha256(raw).hexdigest() != BACKEND_BOOTSTRAP_RECORD_SHA256:
+    record_pin = BACKEND_PSF_BOOTSTRAP_RECORD_SHA256 if psf else BACKEND_BOOTSTRAP_RECORD_SHA256
+    if hashlib.sha256(raw).hexdigest() != record_pin:
         raise ValueError(f"{dist}/RECORD differs from the selected bootstrap record pin")
     parser = configparser.ConfigParser(interpolation=None)
     parser.read_string((folder / "entry_points.txt").read_text(encoding="utf-8"))
@@ -3320,6 +3343,13 @@ def _backend_bootstrap_omissions(python_root: Path, *, admitted: set[str] | None
             {"pip": "pip._internal.cli.main:main", "pip3": "pip._internal.cli.main:main"}):
         raise ValueError("backend bootstrap pip console entry points differ from selected source")
     tools = BACKEND_BOOTSTRAP_LAUNCHERS
+    if psf:
+        scripts = root / "Scripts"
+        if os.path.lexists(scripts) and (not scripts.is_dir() or scripts.is_symlink() or scripts.is_junction()):
+            raise ValueError("linked bootstrap Scripts directory")
+        if any(os.path.lexists(scripts / name.rsplit('/', 1)[1]) for name in tools):
+            raise ValueError("PSF bootstrap must not carry generated pip launchers")
+        tools = {}
     found, listed, issues = set(), set(), []
     for row in csv.reader(io.StringIO(raw.decode("utf-8"))):
         if len(row) != 3:
@@ -3373,7 +3403,8 @@ def _backend_finalization_preflight(value: dict, files: dict) -> None:
     complete runtime roster and serialized manifest retain their own bounds.
     """
     if "python_files" in value:
-        _backend_bootstrap_omissions(files["python/python.exe"].parent, admitted=set(value["python_files"]))
+        _backend_bootstrap_omissions(files["python/python.exe"].parent, admitted=set(value["python_files"]),
+                                    psf=_backend_uses_psf(value))
     owners = set()
     for wheel in value["wheels"]:
         with zipfile.ZipFile(files[wheel["file"]]) as archive:
@@ -3937,12 +3968,13 @@ def build_backend(descriptor: Path, expected_sha256: str, output: Path, source_o
         site = portable / "python_embeded/Lib/site-packages"
         removed_tools = _discard_backend_entrypoints(portable, work, wheel_pins)
         _fill_wheel_records(site, wheel_pins)
-        # Preserve PBS/uv virtualenv semantics. Embedded ._pth isolation is not
+        # Preserve the standalone interpreter and uv layout. Embedded ._pth isolation is not
         # interchangeable with a genuine Desktop-created .venv. The Desktop
         # spawn owner must use the recorded before-import startup requirement.
         if list((portable / "python_embeded").glob("*._pth")):
             raise ValueError("backend Python already carries an unreviewed path policy")
-        seal = _seal_private_python(portable, work, embedded=False, backend_bootstrap=True)
+        seal = _seal_private_python(portable, work, embedded=False, backend_bootstrap=True,
+                                    bootstrap_psf=_backend_uses_psf(value))
         launcher_target = portable / "ComfyUI" / LAUNCHER_NAME
         launcher_inputs = _stage_launcher(launcher_target.parent)
         if launcher_inputs != source_plan['launcher_inputs']:
@@ -3959,7 +3991,12 @@ def build_backend(descriptor: Path, expected_sha256: str, output: Path, source_o
                     BACKEND_COMFY_COMMIT, versions, "requirements-amd-win.txt",
                     {"vendor": lock_path.read_text(encoding="utf-8"), "comfyui": "", "manager": ""})
         selected_recipe=json.loads(BACKEND_POLICY.read_bytes())
-        manifest.update(python_version=selected_recipe['python_version'],pbs_release=selected_recipe['pbs_release'],
+        if _backend_uses_psf(value):
+            manifest.pop('pbs_release', None)
+            manifest['python_origin'] = selected_recipe['python_origin']
+        else:
+            manifest['pbs_release'] = selected_recipe['legacy_pbs_release']
+        manifest.update(python_version=selected_recipe['python_version'],
                         manager=False, input_descriptor_sha256=expected_sha256, private_python_seal=seal,
                         removed_generated_tools=removed_tools,
                         oa_launcher={"name": "ComfyUI/" + LAUNCHER_NAME, "bytes": launcher_target.stat().st_size,

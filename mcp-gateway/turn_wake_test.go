@@ -96,4 +96,29 @@ func TestGatewayTurnWakeCalls(t *testing.T) {
 	if !slices.Equal(probe.turnWakes, []string{"0001", "0003", "", ""}) {
 		t.Fatal("turn signals", probe.turnWakes)
 	}
+	want := []string{"wake:0001", "wake:0003", "wake:", "wake:", "person:owned:" + chat}
+	if !slices.Equal(probe.turnSignals, want) {
+		t.Fatal("person turn did not follow the keyed empty TurnWake", probe.turnSignals)
+	}
+	for _, wrongKey := range []string{"", strings.Repeat("cd", 16)} {
+		if out, err := b.MessagesWatch(ctx, gateway.MessagesWatchInput{AdapterKey: wrongKey, Turn: "person"}); err != nil || out.Reason != "adapter_key" {
+			t.Fatal("unkeyed or foreign-key signal", out, err)
+		}
+	}
+	if !slices.Equal(probe.turnSignals, want) {
+		t.Fatal("a refused signal reached the native endpoint", probe.turnSignals)
+	}
+	probe.personTurnErr = &wire.ServiceError{Code: wire.ServiceErrorCodeUnknownMethod}
+	if out, err := b.MessagesWatch(ctx, gateway.MessagesWatchInput{AdapterKey: key, Turn: "person"}); err != nil || out.Outcome != wire.OutcomePage {
+		t.Fatal("older runtime lost its watch", out, err)
+	}
+	want = append(want, "wake:", "person:owned:"+chat)
+	b.application = "oa-opencode-integration"
+	if out, err := b.MessagesWatch(ctx, gateway.MessagesWatchInput{AdapterKey: key, Turn: "person"}); err != nil || out.Outcome != wire.OutcomePage {
+		t.Fatal("OpenCode watch", out, err)
+	}
+	want = append(want, "wake:")
+	if !slices.Equal(probe.turnSignals, want) {
+		t.Fatal("OpenCode could reset a reply-loop count", probe.turnSignals)
+	}
 }

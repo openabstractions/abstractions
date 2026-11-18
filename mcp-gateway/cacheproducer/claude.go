@@ -30,11 +30,19 @@ const claudeMarkerLimit = 32 << 10
 const claudePayloadLimit = 128 << 10
 const claudeProjectLimit = 1 << 20
 
-type claudeEntry struct {
+const ClaudeMCPToolTimeoutMs = 86_400_000
+
+type ClaudeMCPEntry struct {
 	Type    string            `json:"type"`
 	Command string            `json:"command"`
 	Args    []string          `json:"args"`
 	Env     map[string]string `json:"env"`
+	Timeout int               `json:"timeout,omitempty"`
+}
+
+func NewClaudeMCPEntry(program, state string) ClaudeMCPEntry {
+	return ClaudeMCPEntry{Type: "stdio", Command: program, Args: []string{"--state-dir", state},
+		Env: map[string]string{}, Timeout: ClaudeMCPToolTimeoutMs}
 }
 
 // Plugin configuration uses the vendor CLI exclusively. These private files
@@ -174,10 +182,6 @@ func ClaudeBackgroundModule(ctx context.Context, state, cli, stateID string) ([]
 	return bytes.Replace(module, []byte("const backgroundDisabled = {messages: false, asks: false};"), append(append([]byte("const backgroundDisabled = "), projection...), ';'), 1), nil
 }
 
-func claudePluginFiles(market, self, state string) map[string][]byte {
-	return ClaudeFilesForScope(market, self, state, "local")
-}
-
 func ClaudeFilesForScope(market, self, state, scope string) map[string][]byte {
 	module, _ := hooks.ProjectRegister(claudePluginModule)
 	if scope != "user" {
@@ -185,7 +189,7 @@ func ClaudeFilesForScope(market, self, state, scope string) map[string][]byte {
 	}
 	files := map[string][]byte{
 		".claude-plugin/marketplace.json":   PluginJSON(map[string]any{"name": market, "owner": map[string]string{"name": "OpenAbstractions"}, "plugins": []any{map[string]string{"name": "openabstractions", "source": "./plugin"}}}),
-		"plugin/.claude-plugin/plugin.json": PluginJSON(map[string]any{"name": "openabstractions", "displayName": "OpenAbstractions", "version": "0.8.0", "description": "OpenAbstractions native MCP integration", "author": map[string]string{"name": "OpenAbstractions"}, "mcpServers": map[string]any{"OpenAbstractions": claudeEntry{Type: "stdio", Command: self, Args: []string{"--state-dir", state}, Env: map[string]string{}}}}),
+		"plugin/.claude-plugin/plugin.json": PluginJSON(map[string]any{"name": "openabstractions", "displayName": "OpenAbstractions", "version": "0.8.0", "description": "OpenAbstractions native MCP integration", "author": map[string]string{"name": "OpenAbstractions"}, "mcpServers": map[string]any{"OpenAbstractions": NewClaudeMCPEntry(self, state)}}),
 		"plugin/README.md":                  []byte("# OpenAbstractions\n\nPersonal project native MCP integration (local scope). The native module observes its own admitted inbox and submits only a fixed OA pointer. Actual Desktop session association and idle wake require separate receiving.\n"),
 		"plugin/hooks/hooks.json":           []byte("{\"modules\":[\"./register.js\"]}\n"),
 		// Module source acceptance and native configuration are separate from

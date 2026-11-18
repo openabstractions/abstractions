@@ -69,6 +69,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 const ServiceErrorCodeStorageUnavailable
 const ServiceErrorCodeCallerUnavailable
 const ServiceErrorCodeIdentityRequired
@@ -95,19 +96,19 @@ const ValueKindTextMap
 const ValueKindUnlimited
 func ValueKindValues() []ValueKind
 func ParseValueKind(word string) (ValueKind, bool)
-type RefusalAsk contract1.RefusalAsk
+type RefusalDetail contract1.RefusalDetail
+type RefusalAsk contract2.RefusalAsk
 const RefusalAskAvailable
 const RefusalAskNone
 func RefusalAskValues() []RefusalAsk
 func ParseRefusalAsk(word string) (RefusalAsk, bool)
-type RefusalDecision contract1.RefusalDecision
+type RefusalDecision contract2.RefusalDecision
 const RefusalDecisionDenied
 const RefusalDecisionNotGranted
 const RefusalDecisionPersonOnly
 func RefusalDecisionValues() []RefusalDecision
 func ParseRefusalDecision(word string) (RefusalDecision, bool)
-type RefusalDetail contract1.RefusalDetail
-type RefusalSource contract1.RefusalSource
+type RefusalSource contract2.RefusalSource
 const RefusalSourceRights
 const RefusalSourceCredentials
 const RefusalSourceLicense

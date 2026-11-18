@@ -105,6 +105,7 @@ class ServiceErrorCode(_StrEnum):
     UNKNOWN_SERVICE = "unknown_service"
     UNKNOWN_METHOD = "unknown_method"
     WRONG_MODE = "wrong_mode"
+    INTERNAL = "internal"
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -141,6 +142,7 @@ class _ServiceFrame:
     service: str = ""
     method: str = ""
     arguments: bytes | str = ""
+    timeout_ms: int | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -235,6 +237,8 @@ def _write_oa_voice_probe_observe_arguments(out, v, depth):
 
 
 def _write_oa_service_frame(out, v, depth):
+    if v.timeout_ms is not None and type(v.timeout_ms) is not int: raise Refusal("wrong_type", 0)
+    if v.timeout_ms is not None and not (-9223372036854775808 <= v.timeout_ms <= 9223372036854775807): raise Refusal("number_spelling", 0)
     out += b"{"
     out += b"\n"
     _pad(out, depth + 1)
@@ -259,6 +263,13 @@ def _write_oa_service_frame(out, v, depth):
     _esc(out, "arguments")
     out += b": "
     out += v.arguments.encode("utf-8") if isinstance(v.arguments, str) else v.arguments
+    if v.timeout_ms is not None:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "timeout_ms")
+        out += b": "
+        _num(out, v.timeout_ms)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -866,6 +877,11 @@ def _read_oa_service_frame(r):
                     raise r.refuse("duplicate_field")
                 seen |= 8
                 v.arguments = r.raw_value()
+            elif key == "timeout_ms":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.timeout_ms = r.integer(-9223372036854775808, 9223372036854775807)
             else:
                 raise r.refuse("unknown_field")
             r.ws()
@@ -1160,11 +1176,30 @@ def _service_encode(encoder, value, depth):
     return bytes(out)
 
 
-def _service_request(service, method, arguments):
-    v = _ServiceFrame(version=1, service=service, method=method, arguments=arguments)
+def _service_payload(frame):
+    value = _service_decode(_read_oa_service_frame, frame)
+    if value.version != 1:
+        raise DispatchError("unknown_version")
+    return value
+
+
+def _service_request(service, method, arguments, timeout_ms=None):
+    v = _ServiceFrame(version=1, service=service, method=method, arguments=arguments, timeout_ms=timeout_ms)
     frame = _service_encode(_write_oa_service_frame, v, 0)
     _service_decode(_read_oa_service_frame, frame)
     return frame
+
+
+def _service_exchange(transport, service, method, arguments):
+    frame = _service_request(service, method, arguments)
+    exchange = getattr(transport, "_exchange_frame_timed", None)
+    if exchange is None:
+        return transport.exchange_frame(frame)
+    timed = _service_request(service, method, arguments, timeout_ms=0)
+    # The encoder writes timeout_ms last. Split its known final zero only.
+    if not timed.endswith(b'"timeout_ms": 0\n}'):
+        raise Refusal("missing_field", 0)
+    return exchange(frame, timed[:-3], timed[-2:])
 
 
 def _service_check(kind, value, depth=0):
@@ -1235,12 +1270,186 @@ def _service_response(frame, service, method):
         raise ServiceError(error.code, error.message)
     return reply.payload
 
+
+import contextvars as _contextvars
+
+
+class CallContext:
+    """The context a handler call runs under (abstraction-ipc IPC-A1, IPC-D5).
+
+    deadline is a time.monotonic() value, the caller's remaining time the frame
+    carried as timeout_ms, or None when it carried none. closed is a
+    threading.Event the receiver sets when the caller's connection closes."""
+
+    def __init__(self, deadline=None, closed=None):
+        import threading
+        self.deadline = deadline
+        self.closed = closed if closed is not None else threading.Event()
+
+    def remaining(self):
+        """Seconds until the deadline, never below zero, or None without one."""
+        if self.deadline is None:
+            return None
+        import time
+        return max(0.0, self.deadline - time.monotonic())
+
+    def done(self):
+        """Whether the caller's deadline passed or its connection closed."""
+        left = self.remaining()
+        return self.closed.is_set() or (left is not None and left <= 0)
+
+    def wait(self, timeout=None):
+        """Blocks until done() or timeout seconds pass, and answers done()."""
+        import threading
+        left = self.remaining()
+        if left is not None and (timeout is None or left < timeout):
+            timeout = left
+        if timeout is not None:
+            timeout = min(timeout, threading.TIMEOUT_MAX)
+        self.closed.wait(timeout)
+        return self.done()
+
+
+_CALL = _contextvars.ContextVar("call")
+
+
+def call_context():
+    """The CallContext of the handler call running now; outside one, a context
+    with no deadline that never closes."""
+    return _CALL.get(None) or CallContext()
+
+
+def _call_context(request, closed):
+    # A timeout_ms above 100 years reads as absent (abstraction-ipc IPC-A1).
+    deadline = None
+    if request.timeout_ms is not None and request.timeout_ms <= 100 * 365 * 24 * 3600 * 1000:
+        import time
+        deadline = time.monotonic() + max(0, request.timeout_ms) / 1000.0
+    return CallContext(deadline, closed)
+
+
+def _service_reply(request, payload, error=None):
+    # The reply to request: payload on success, else error's code. Even an
+    # error's diagnostic is validated before it reaches the wire.
+    reply = _ServiceReply(version=1, service=request.service, method=request.method,
+                          ok=error is None, payload=payload)
+    if error is not None:
+        if isinstance(error, ServiceError):
+            if error.code:
+                failure = _ServiceError(code=error.code, message=error.message or "")
+            else:
+                failure = _ServiceError(code="internal", message="handler failed")
+        elif isinstance(error, Refusal):
+            failure = _ServiceError(code=error.word)
+        else:
+            failure = _ServiceError(code=error.code)
+        reply.payload = _service_encode(_write_oa_service_error, failure, 1)
+    frame = _service_encode(_write_oa_service_reply, reply, 0)
+    _service_decode(_read_oa_service_reply, frame)
+    return frame
+
+
+def _service_result(cls, writer, reader, kind, result):
+    # A handler's result as the reply payload; a result the contract refuses
+    # reads invalid_result.
+    try:
+        if kind is None:
+            value = cls()
+        else:
+            _service_check(kind, result)
+            value = cls(value=result)
+        payload = _service_encode(writer, value, 1)
+        _service_decode(reader, payload, 1)
+    except Exception:
+        raise ServiceError("invalid_result", "") from None
+    return payload
+
+
+def _handler_failed(service, method):
+    # The reply stays internal; the exception goes to standard error,
+    # which the runtime keeps as the process log.
+    import sys
+    import traceback
+    try:
+        sys.stderr.write("%s %s: handler failed\n%s" % (service, method, traceback.format_exc()))
+    except Exception:
+        pass
+
+
+def _describe_endpoint(request, program, version, services):
+    if request.method != "Describe":
+        return _service_reply(request, "", DispatchError("unknown_method"))
+    arguments = request.arguments.encode("utf-8") if isinstance(request.arguments, str) else bytes(request.arguments)
+    inner = arguments.strip(bytes(_WS))
+    if inner[:1] != b"{" or inner[-1:] != b"}" or inner[1:-1].strip(bytes(_WS)):
+        return _service_reply(request, "", Refusal("unknown_field", 0))
+    out = bytearray(b'{"value":{"outcome":"described","program":')
+    _esc(out, program)
+    out += b',"version":'
+    _esc(out, version)
+    out += b',"services":['
+    for i, service in enumerate(services):
+        contract, ready, why = service.describe_service()
+        guarantees, capabilities = service.describe_service_metadata()
+        if i:
+            out += b","
+        out += b'{"contract":'
+        _esc(out, contract)
+        out += b',"readiness":"ready","why":' if ready else b',"readiness":"not_ready","why":'
+        _esc(out, "" if ready else why)
+        out += b',"guarantees":['
+        for j, guarantee in enumerate(guarantees or []):
+            if j:
+                out += b","
+            _esc(out, guarantee)
+        out += b'],"capabilities":{'
+        for j, key in enumerate(sorted(capabilities or {}, key=lambda k: k.encode("utf-8"))):
+            if j:
+                out += b","
+            _esc(out, key)
+            out += b":"
+            _esc(out, capabilities[key])
+        out += b"}}"
+    out += b"]}}"
+    return _service_reply(request, bytes(out))
+
+
+def serve_endpoint(frame, program, version, *services, closed=None):
+    """Answer one request-response frame for an endpoint hosting services,
+    each a generated dispatcher of any package. An abstraction.facade/endpoint@1
+    Describe frame lists them in the order given, with program and version as
+    the provider's own display name and version, never authority. Any other
+    frame goes to the dispatcher of the service it names; a frame naming none
+    reads unknown_service, and a service that takes only one-way frames reads
+    wrong_mode. A malformed envelope raises Refusal or DispatchError. closed,
+    a threading.Event the receiver sets when the caller's connection closes,
+    reaches each dispatcher that takes it (CallContext)."""
+    request = _service_payload(frame)
+    if request.service == "abstraction.facade/endpoint@1":
+        return _describe_endpoint(request, program, version, services)
+    for service in services:
+        if service.service_contract() != request.service:
+            continue
+        exchange = getattr(service, "exchange_frame", None)
+        if exchange is None:
+            return _service_reply(request, "", DispatchError("wrong_mode"))
+        if closed is not None:
+            import inspect
+            try:
+                takes = "closed" in inspect.signature(exchange).parameters
+            except (TypeError, ValueError):
+                takes = False
+            if takes:
+                return exchange(frame, closed=closed)
+        return exchange(frame)
+    return _service_reply(request, "", DispatchError("unknown_service"))
+
 _SERVICE_RECORDS = {
     "Frame": (Frame, [("sequence", "i64", "never"), ("audio", "binary", "never"), ]),
     "Sample": (Sample, [("sequence", "i64", "never"), ("audio", "binary", "never"), ("wait_ns", "i64", "never"), ]),
     "OAVoiceProbeAppendArguments": (_VoiceProbeAppendArguments, [("frame", "Frame", "never"), ]),
     "OAVoiceProbeObserveArguments": (_VoiceProbeObserveArguments, [("sequence", "i64", "never"), ]),
-    "OAServiceFrame": (_ServiceFrame, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("arguments", "json", "never"), ]),
+    "OAServiceFrame": (_ServiceFrame, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("arguments", "json", "never"), ("timeout_ms", "i64", "absent"), ]),
     "OAServiceReply": (_ServiceReply, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("ok", "bool", "never"), ("payload", "json", "never"), ]),
     "OAServiceError": (_ServiceError, [("code", "string", "never"), ("message", "string", "never"), ]),
     "OAVoiceProbeAppendResult": (_VoiceProbeAppendResult, [("value", "Sample", "never"), ]),
@@ -1271,8 +1480,7 @@ class VoiceProbeClient(VoiceProbe):
         _args.frame = frame
         _arguments = _service_encode(_write_oa_voice_probe_append_arguments, _args, 1)
         _service_decode(_read_oa_voice_probe_append_arguments, _arguments, 1)
-        _request = _service_request("oa.test/livevoice-probe@1", "Append", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "oa.test/livevoice-probe@1", "Append")
+        _payload = _service_response(_service_exchange(self._transport, "oa.test/livevoice-probe@1", "Append", _arguments), "oa.test/livevoice-probe@1", "Append")
         _result = _service_decode(_read_oa_voice_probe_append_result, _payload, 1)
         return _result.value
 
@@ -1282,7 +1490,94 @@ class VoiceProbeClient(VoiceProbe):
         _args.sequence = sequence
         _arguments = _service_encode(_write_oa_voice_probe_observe_arguments, _args, 1)
         _service_decode(_read_oa_voice_probe_observe_arguments, _arguments, 1)
-        _request = _service_request("oa.test/livevoice-probe@1", "Observe", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "oa.test/livevoice-probe@1", "Observe")
+        _payload = _service_response(_service_exchange(self._transport, "oa.test/livevoice-probe@1", "Observe", _arguments), "oa.test/livevoice-probe@1", "Observe")
         _result = _service_decode(_read_oa_voice_probe_observe_result, _payload, 1)
         return _result.value
+
+
+class VoiceProbeDispatcher:
+    """Answers oa.test/livevoice-probe@1 frames with handler, an object with VoiceProbe's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "oa.test/livevoice-probe@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "oa.test/livevoice-probe@1", True, ""
+        ok, why = ready()
+        return "oa.test/livevoice-probe@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "oa.test/livevoice-probe@1":
+            raise DispatchError("unknown_service")
+        if request.method == "Append":
+            raise DispatchError("wrong_mode")
+        if request.method == "Observe":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "oa.test/livevoice-probe@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "Append":
+                args = _service_decode(_read_oa_voice_probe_append_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_append(args))
+            if request.method == "Observe":
+                args = _service_decode(_read_oa_voice_probe_observe_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_observe(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_append(self, args):
+        try:
+            result = self.handler.append(args.frame)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("oa.test/livevoice-probe@1", "Append")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_VoiceProbeAppendResult, _write_oa_voice_probe_append_result, _read_oa_voice_probe_append_result, "Sample", result)
+        return payload
+
+    def _invoke_observe(self, args):
+        try:
+            result = self.handler.observe(args.sequence)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("oa.test/livevoice-probe@1", "Observe")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_VoiceProbeObserveResult, _write_oa_voice_probe_observe_result, _read_oa_voice_probe_observe_result, "Sample", result)
+        return payload

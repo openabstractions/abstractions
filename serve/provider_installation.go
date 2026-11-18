@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+
+	cas "github.com/openabstractions/abstraction-cas/go"
 )
 
 // Installation declarations: the declaration files the installation places in
@@ -72,41 +74,76 @@ var installationDeclarationPath = func() (string, error) {
 func (p *runtimeProviders) disabledDeclarations() (map[string]bool, []byte, error) {
 	raw, err := os.ReadFile(p.disabledPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return map[string]bool{}, nil, nil
+		if _, statErr := os.Lstat(p.disabledPath); errors.Is(statErr, os.ErrNotExist) {
+			return map[string]bool{}, nil, nil
+		}
 	}
 	if err != nil {
 		return nil, nil, err
 	}
+	names, err := decodeDisabledDeclarations(raw)
+	return names, raw, err
+}
+
+func (p *runtimeProviders) readOfferDisabledDeclarations(ctx context.Context) (map[string]bool, error) {
+	raw, err := cas.ReadLimitContext(ctx, p.disabledPath, registrationRecordFileLimit)
+	if err != nil {
+		return nil, err
+	}
+	if raw == nil {
+		if _, err := os.Lstat(p.disabledPath); errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, errOffersUnreadable
+	}
+	return decodeDisabledDeclarations(raw)
+}
+
+func decodeDisabledDeclarations(raw []byte) (map[string]bool, error) {
 	var names []string
 	if err := json.Unmarshal(raw, &names); err != nil {
-		return nil, raw, err
+		return nil, err
 	}
-	out := map[string]bool{}
+	out := make(map[string]bool, len(names))
 	for _, name := range names {
 		out[name] = true
 	}
-	return out, raw, nil
+	return out, nil
 }
 
 func (p *runtimeProviders) setDisabledObserved(ctx context.Context, name string, disabled bool, base []byte, admit func() error) error {
-	var names []string
+	return p.setDisabledNamesObserved(ctx, []string{name}, disabled, base, admit)
+}
+
+func (p *runtimeProviders) setDisabledNamesObserved(ctx context.Context, names []string, disabled bool, base []byte, admit func() error) error {
+	var current []string
 	if len(base) > 0 {
-		if err := json.Unmarshal(base, &names); err != nil {
+		if err := json.Unmarshal(base, &current); err != nil {
 			return err
 		}
 	}
-	current := slices.Contains(names, name)
-	if current == disabled {
+	size := len(current)
+	if disabled {
+		for _, name := range names {
+			if !slices.Contains(current, name) {
+				current = append(current, name)
+			}
+		}
+	} else {
+		current = slices.DeleteFunc(current, func(name string) bool { return slices.Contains(names, name) })
+	}
+	if len(current) == size {
 		return nil
 	}
-	if disabled {
-		names = append(names, name)
-	} else {
-		names = slices.DeleteFunc(names, func(n string) bool { return n == name })
+	finish := p.reserveStartupHostMutation()
+	if finish == nil {
+		return errHostAdoptionActive
 	}
-	sort.Strings(names)
-	var value any = names
-	if len(names) == 0 {
+	defer finish()
+	p.recordDirectHostWrite(ctx)
+	sort.Strings(current)
+	var value any = current
+	if len(current) == 0 {
 		value = nil
 	}
 	return providerMutator(ctx, admit)(p.disabledPath, base, value)
@@ -139,10 +176,14 @@ func (p *runtimeProviders) installedDeclarations(digest io.Writer) []providerFil
 	return files
 }
 func (p *runtimeProviders) readInstalledDeclarations(digest io.Writer) ([]providerFile, error) {
+	return p.readInstalledDeclarationsObserved(digest, nil)
+}
+
+func (p *runtimeProviders) readInstalledDeclarationsObserved(digest io.Writer, evidence *providerReadEvidence) ([]providerFile, error) {
 	if p.installation == "" {
 		return nil, nil
 	}
-	files, err := p.readDeclarationDir(p.installation, digest, true)
+	files, err := p.readDeclarationDirObserved(p.installation, digest, true, evidence)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +208,12 @@ func resolveBundledProgram(declarationsDir string, d providerDeclaration) (resol
 	}
 	resolved = filepath.Join(filepath.Dir(declarationsDir), program)
 	if _, err := os.Stat(resolved); err != nil {
-		return resolved, true, fmt.Errorf("%s not found at %s", program, resolved)
+		if errors.Is(err, os.ErrNotExist) {
+			if _, linkErr := os.Lstat(resolved); !errors.Is(linkErr, os.ErrNotExist) {
+				return resolved, true, fmt.Errorf("%s cannot be resolved at %s", program, resolved)
+			}
+		}
+		return resolved, true, fmt.Errorf("%s cannot be read at %s: %w", program, resolved, err)
 	}
 	return resolved, true, nil
 }

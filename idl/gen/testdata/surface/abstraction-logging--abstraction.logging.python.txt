@@ -3,13 +3,34 @@ class ApplicationHistoryObserver
 class ApplicationHistoryObserverClient(ApplicationHistoryObserver)
   __init__(transport)
   observe(target: ApplicationLogTarget, cursor: str, max_records: int, max_bytes: int, wait_ms: int) -> ApplicationLogPage
+class ApplicationHistoryObserverDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class ApplicationHistoryReader
   read(target: ApplicationLogTarget, cursor: str, max_records: int, max_bytes: int) -> ApplicationLogPage
+  read_complete(target: ApplicationLogTarget, cursor: str, max_records: int, max_bytes: int) -> CompleteLogPage
   read_about_caller(since: str, cursor: str, max_records: int, max_bytes: int) -> ApplicationLogPage
+  observe_about_caller(since: str, cursor: str, max_records: int, max_bytes: int, wait_ms: int) -> ApplicationLogPage
+  read_memory(target: ApplicationLogTarget, cursor: str, max_records: int, max_bytes: int, memory_only: bool, wait_ms: int) -> ApplicationMemoryPage
 class ApplicationHistoryReaderClient(ApplicationHistoryReader)
   __init__(transport)
   read(target: ApplicationLogTarget, cursor: str, max_records: int, max_bytes: int) -> ApplicationLogPage
+  read_complete(target: ApplicationLogTarget, cursor: str, max_records: int, max_bytes: int) -> CompleteLogPage
   read_about_caller(since: str, cursor: str, max_records: int, max_bytes: int) -> ApplicationLogPage
+  observe_about_caller(since: str, cursor: str, max_records: int, max_bytes: int, wait_ms: int) -> ApplicationLogPage
+  observe_about_caller_pages(since: str, cursor: str, max_records: int, max_bytes: int, wait_ms: int)
+  read_memory(target: ApplicationLogTarget, cursor: str, max_records: int, max_bytes: int, memory_only: bool, wait_ms: int) -> ApplicationMemoryPage
+class ApplicationHistoryReaderDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass ApplicationLogPage
   outcome: HistoryPageOutcome | None
   records: list[Record]
@@ -24,6 +45,12 @@ enum ApplicationLogSelection
 dataclass ApplicationLogTarget
   selection: ApplicationLogSelection | None
   program: str
+dataclass ApplicationMemoryPage
+  outcome: HistoryPageOutcome | None
+  records: list[Record]
+  next: str
+  at_end: bool
+  missed: bool
 dataclass Attestation
   by: str
   verified: bool
@@ -37,7 +64,62 @@ dataclass Attestation
   pid: int
   key: str
   mac: str
+const CRASH_FLUSH_TIMEOUT_MS
+const CRASH_LEVEL
+const CRASH_REPORT_TIMEOUT_MS
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
+enum CompleteLogOutcome
+  PAGE = 'page'
+  GAP = 'gap'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
+  RECORD_TOO_LARGE = 'record_too_large'
+  CORRUPT = 'corrupt'
+  UNSUPPORTED = 'unsupported'
+  FORBIDDEN = 'forbidden'
+  NOT_PERMITTED = 'not_permitted'
+  OS_AUTHORIZATION_REQUIRED = 'os_authorization_required'
+  OS_AUTHORIZATION_PENDING = 'os_authorization_pending'
+  INCOMPLETE = 'incomplete'
+dataclass CompleteLogPage
+  outcome: CompleteLogOutcome | None
+  records: list[Record]
+  next: str
+  at_end: bool
+dataclass Crash
+  kind: CrashKind | str
+  stack: str
+  value: str
+  thread: str
+  program: str
+  time: str
+enum CrashKind
+  PANIC = 'panic'
+  EXCEPTION = 'exception'
+  FATAL = 'fatal'
+enum CrashOutcome
+  RECORDED = 'recorded'
+  UNAVAILABLE = 'unavailable'
+  FORBIDDEN = 'forbidden'
+  INVALID = 'invalid'
+class CrashReporter
+  report(crash: Crash) -> CrashOutcome | str
+class CrashReporterClient(CrashReporter)
+  __init__(transport)
+  report(crash: Crash) -> CrashOutcome | str
+class CrashReporterDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 const DEFAULT_ASYNC_CAPACITY
+const DEFAULT_CLOSE_TIMEOUT_MS
 const DEFAULT_INITIAL_BACKOFF_MS
 const DEFAULT_MAX_BACKOFF_MS
 const DEFAULT_WRITE_TIMEOUT_MS
@@ -46,11 +128,22 @@ class DispatchError(ValueError)
 const HISTORY_CURSOR_WORDS
 const HISTORY_ERROR_CODES
 const HISTORY_IDENTITY_ERROR_CODES
+const HISTORY_MAX_BYTES
+const HISTORY_MAX_RECORDS
+const HISTORY_MAX_WAIT_MS
+const HISTORY_MEMORY_MAX_BYTES
 class HistoryObserver
   observe(cursor: str, max_records: int, max_bytes: int, wait_ms: int) -> Page
 class HistoryObserverClient(HistoryObserver)
   __init__(transport)
   observe(cursor: str, max_records: int, max_bytes: int, wait_ms: int) -> Page
+class HistoryObserverDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 enum HistoryPageOutcome
   PAGE = 'page'
   GAP = 'gap'
@@ -70,6 +163,13 @@ class HistoryReaderClient(HistoryReader)
   __init__(transport)
   usage() -> HistoryUsageResult
   read(cursor: str, max_records: int, max_bytes: int) -> Page
+class HistoryReaderDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass HistoryUsage
   retained_bytes: int
   oldest: str
@@ -84,6 +184,90 @@ enum HistoryUsageOutcome
 dataclass HistoryUsageResult
   outcome: HistoryUsageOutcome | None
   usage: HistoryUsage | None
+const LEVEL_DEBUG
+const LEVEL_ERROR
+const LEVEL_INFO
+const LEVEL_WARN
+const MAX_MESSAGE_BYTES
+const NATIVE_RECHECK_INTERVAL_MS
+const PACKAGE_CHUNK_BYTES
+const PACKAGE_FORMAT
+const PACKAGE_FORMAT_VERSION
+const PACKAGE_KEPT_MS
+const PACKAGE_WINDOW_MS
+dataclass PackageChunk
+  outcome: PackageReadOutcome | None
+  offset: int
+  total: int
+  data: bytes
+  eof: bool
+dataclass PackageCount
+  kind: str
+  count: int
+dataclass PackageItem
+  name: str
+  state: PackageItemState | str
+  count: int
+enum PackageItemState
+  INCLUDED = 'included'
+  REFUSED = 'refused'
+  UNAVAILABLE = 'unavailable'
+dataclass PackageManifest
+  format: str
+  version: int
+  since: str
+  until: str
+  prepared: str
+  runtime_version: str
+  os: str
+  programs: list[PackageItem]
+  sources: list[PackageItem]
+  counts: list[PackageCount]
+  gaps: list[str]
+  redactions: list[PackageCount]
+  members: list[PackageMember]
+dataclass PackageMember
+  name: str
+  size: int
+  sha256: str
+enum PackageOutcome
+  ACCEPTED = 'accepted'
+  INVALID = 'invalid'
+  BUSY = 'busy'
+  UNAVAILABLE = 'unavailable'
+  FORBIDDEN = 'forbidden'
+dataclass PackagePreparation
+  outcome: PackageOutcome | None
+  id: str
+enum PackageReadOutcome
+  DATA = 'data'
+  PREPARING = 'preparing'
+  FAILED = 'failed'
+  UNKNOWN = 'unknown'
+  INVALID = 'invalid'
+  UNAVAILABLE = 'unavailable'
+  FORBIDDEN = 'forbidden'
+dataclass PackageRequest
+  programs: list[str]
+  all_programs: bool
+  since: str
+  until: str
+  sources: list[str]
+  private_values: bool
+class Packager
+  prepare(request: PackageRequest) -> PackagePreparation
+  read(id: str, offset: int, wait_ms: int) -> PackageChunk
+class PackagerClient(Packager)
+  __init__(transport)
+  prepare(request: PackageRequest) -> PackagePreparation
+  read(id: str, offset: int, wait_ms: int) -> PackageChunk
+class PackagerDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass Page
   outcome: PageOutcome | None
   records: list[Record]
@@ -124,6 +308,7 @@ enum ServiceErrorCode
   UNKNOWN_SERVICE = 'unknown_service'
   UNKNOWN_METHOD = 'unknown_method'
   WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
   CALLER_UNAVAILABLE = 'caller_unavailable'
   IDENTITY_REQUIRED = 'identity_required'
   WRONG_USER = 'wrong_user'
@@ -134,6 +319,12 @@ class Sink
 class SinkClient(Sink)
   __init__(transport)
   write(record: Record) -> None
+class SinkDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
 enum SourceAvailability
   AVAILABLE = 'available'
   PERMISSION_DENIED = 'permission_denied'
@@ -167,24 +358,90 @@ class SourceReader
   sources() -> SourceCatalog
   read(source_id: str, cursor: str, max_records: int, max_bytes: int) -> SourcePage
   start_at_end(source_id: str) -> SourcePage
+  follow_source(cursor: str, wait_ms: int) -> SourcePage
 class SourceReaderClient(SourceReader)
   __init__(transport)
   sources() -> SourceCatalog
   read(source_id: str, cursor: str, max_records: int, max_bytes: int) -> SourcePage
   start_at_end(source_id: str) -> SourcePage
+  follow_source(cursor: str, wait_ms: int) -> SourcePage
+  follow_source_pages(cursor: str, wait_ms: int)
+class SourceReaderDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass SourceRecord
   source_id: str
   record: Record
   producer: ProducerClaim | None
+enum ViewOutcome
+  PAGE = 'page'
+  INVALID = 'invalid'
+  UNAVAILABLE = 'unavailable'
+  FORBIDDEN = 'forbidden'
+dataclass ViewPage
+  outcome: ViewOutcome | None
+  rows: list[ViewRow]
+  next: str
+  follow: str
+  at_end: bool
+  gaps: list[str]
+  refused: list[str]
+class ViewReader
+  read(selection: ViewSelection, cursor: str, max_rows: int) -> ViewPage
+  observe(selection: ViewSelection, cursor: str, max_rows: int, wait_ms: int) -> ViewPage
+class ViewReaderClient(ViewReader)
+  __init__(transport)
+  read(selection: ViewSelection, cursor: str, max_rows: int) -> ViewPage
+  observe(selection: ViewSelection, cursor: str, max_rows: int, wait_ms: int) -> ViewPage
+class ViewReaderDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
+dataclass ViewRow
+  source: str
+  record: Record
+  producer: ProducerClaim | None
+  tier: ViewTier | str
+  program: str
+dataclass ViewSelection
+  programs: list[str]
+  sources: list[str]
+  include_oa: bool
+  min_level: int | None
+  text: str
+  since: str
+  until: str
+enum ViewTier
+  MEMORY = 'memory'
+  DISK = 'disk'
+  NATIVE = 'native'
 const WRITER_BACKOFF_JITTER_PERCENT
 const WRITER_GAP_MESSAGE
+def call_context()
 def decode(data)
 def decode_application_log_page(data)
 def decode_application_log_resource(data)
 def decode_application_log_target(data)
+def decode_application_memory_page(data)
 def decode_attestation(data)
+def decode_complete_log_page(data)
+def decode_crash(data)
 def decode_history_usage(data)
 def decode_history_usage_result(data)
+def decode_package_chunk(data)
+def decode_package_count(data)
+def decode_package_item(data)
+def decode_package_manifest(data)
+def decode_package_member(data)
+def decode_package_preparation(data)
+def decode_package_request(data)
 def decode_page(data)
 def decode_producer_claim(data)
 def decode_record(data)
@@ -192,13 +449,26 @@ def decode_source_catalog(data)
 def decode_source_descriptor(data)
 def decode_source_page(data)
 def decode_source_record(data)
+def decode_view_page(data)
+def decode_view_row(data)
+def decode_view_selection(data)
 def encode(v)
 def encode_application_log_page(v)
 def encode_application_log_resource(v)
 def encode_application_log_target(v)
+def encode_application_memory_page(v)
 def encode_attestation(v)
+def encode_complete_log_page(v)
+def encode_crash(v)
 def encode_history_usage(v)
 def encode_history_usage_result(v)
+def encode_package_chunk(v)
+def encode_package_count(v)
+def encode_package_item(v)
+def encode_package_manifest(v)
+def encode_package_member(v)
+def encode_package_preparation(v)
+def encode_package_request(v)
 def encode_page(v)
 def encode_producer_claim(v)
 def encode_record(v)
@@ -206,6 +476,11 @@ def encode_source_catalog(v)
 def encode_source_descriptor(v)
 def encode_source_page(v)
 def encode_source_record(v)
+def encode_view_page(v)
+def encode_view_row(v)
+def encode_view_selection(v)
 def from_json(kind, data)
+def install_crash_hook(client, program)
+def serve_endpoint(frame, program, version, *services, closed)
 def service_name(frame)
 def to_json(value)

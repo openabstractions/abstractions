@@ -1,0 +1,6 @@
+pub use abstraction_resource_client as resource
+pub const RESOURCE_TABLE_CONTRACT: &str
+pub const RESOURCE_LEASES_CONTRACT: &str
+pub trait ResourceMachine<C: abstraction_facade_service::Connector>
+  fn resolve_resource_table(
+  fn resolve_resource_leases(

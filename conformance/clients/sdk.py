@@ -26,7 +26,9 @@ def installed_sdk(cmake, profile="aggregate", env=None, keep=None):
         # noconfig target file, which an install for --config Release skips.
         flags = ["-DBUILD_SHARED_LIBS=OFF", "-DABSTRACTION_IPC_BUILD_TESTS=OFF", "-DCMAKE_BUILD_TYPE=Release"]
         flags += ["-DCMAKE_DISABLE_FIND_PACKAGE_abstraction_" + name + "=TRUE" for name in
-                  ("logging", "config", "router", "model", "download_request", "ipc", "job_acceptance")]
+                  ("logging", "config", "router", "model", "download_request", "ipc", "job_acceptance",
+                   "asks", "rights", "storage_content", "download_operators", "credentials_api",
+                   "inference_api", "resource")]
         if profile in ("jobs", "jobs+request"):
             flags += ["-DABSTRACTION_FACADE_BUILD_AGGREGATE=OFF", "-DABSTRACTION_FACADE_BUILD_JOBS=ON"]
         subprocess.run([str(x) for x in [cmake,"-S",source,"-B",native,*flags]], cwd=root.parent, env=env, check=True, timeout=180)

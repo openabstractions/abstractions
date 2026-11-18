@@ -172,7 +172,7 @@ export const OpenHandleState = Object.freeze({
 
 export const versions = ["appmodel@1"];
 
-export const extensions = ["collection_delta", "undo", "proposal", "async"];
+export const extensions = ["collection_delta", "undo", "proposal", "async", "by_person", "detail"];
 
 export const bindingTools = ["app_describe", "app_contexts", "app_read", "app_changes", "app_reveal", "app_undo", "app_job"];
 
@@ -1361,6 +1361,30 @@ function writeGatewayCall(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeApplicationCause(out, v, depth) {
+  { const n = ENC.encode(v.reason).length; if (n < 5 || n > 68) throw new Refusal("bad_value",0); }
+  if (/[^a-z0-9_.:-]/.test(v.reason)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.detail).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.detail)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
+  if (v.detail !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "detail");
+    out.ascii(": ");
+    esc(out, v.detail);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeCallRecord(out, v, depth) {
     if (v.class !== null) {
     if (typeof v.class !== "string") throw new Refusal("wrong_type",0);
@@ -2342,12 +2366,29 @@ export function newCommandListing() {
 // ReadRequest, app_changes a ChangesRequest, app_reveal a Reveal, app_undo an
 // UndoRequest and app_job a JobRequest; for app_describe and app_contexts the
 // empty object. Members 5 to 9 are empty for a binding tool.
-// require_read_permit is accepted only for app_read. When true it requires a
-// current read permit at authorization and dispatch without admitting a consent
-// question. Only the opaque members inside arguments stay unread. Every
-// instance a ContextRef or JobRequest in arguments names equals instance.
+// require_read_permit is accepted on the binding tools of class read:
+// app_describe, app_contexts, app_read, app_changes and app_job; a command,
+// app_reveal and app_undo answer invalid with reason require_read_permit. When
+// true it requires a current read permit at authorization and again at reply
+// without admitting a consent question; a permit withdrawn while app_changes
+// waits answers not_permitted and releases no ChangeBatch. Only the opaque
+// members inside arguments stay unread. Every instance a ContextRef or
+// JobRequest in arguments names equals instance. A kept agent's apply of an
+// edit command carries its own expected_revision and otherwise reads invalid
+// with reason expected_revision; the kept manifest's class decides it
+// (architect rulings 2026-11-22 review item 2 and 2026-11-24 item 37).
 export function newGatewayCall() {
   return { application: "", instance: "", tool: "", arguments: "", mode: null, expectedRevision: "", idempotencyKey: "", context: "", proposal: "", requireReadPermit: undefined };
+}
+
+// The cause of a context the application closed with context_close_cause
+// (FAC-M11). reason is app:<word>, where word is 1..64 bytes of a-z 0-9 _
+// starting with a letter. detail is the application's one sentence, at most 256
+// bytes of UTF-8 with no control characters, from its own fixed wording. For
+// the rest of the context's epoch the core answers a call naming that context
+// unavailable with this reason and detail.
+export function newApplicationCause() {
+  return { reason: "", detail: "" };
 }
 
 // One record per call of oa_applications_command_call (FAC-M24). subject is the
@@ -4096,6 +4137,49 @@ function readGatewayCall(r) {
   return v;
 }
 
+function readApplicationCause(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newApplicationCause();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "reason") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.reason = r.string();
+      } else if (key === "detail") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.detail = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.reason).length; if (n < 5 || n > 68) throw r.refuse("bad_value"); }
+  if (/[^a-z0-9_.:-]/.test(v.reason)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.detail).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.detail)) throw r.refuse("bad_value");
+  return v;
+}
+
 function readCallRecord(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -4294,6 +4378,7 @@ export function decode(data) {
   const v = readEnvelope(r);
   r.ws();
   if (r.pos < r.buf.length) throw r.refuse("trailing_bytes");
+  if ((v.description != null ? 1 : 0) + (v.contexts != null ? 1 : 0) + (v.read != null ? 1 : 0) + (v.snapshot != null ? 1 : 0) + (v.changesRequest != null ? 1 : 0) + (v.changes != null ? 1 : 0) + (v.invocation != null ? 1 : 0) + (v.result != null ? 1 : 0) + (v.reveal != null ? 1 : 0) + (v.undo != null ? 1 : 0) + (v.job != null ? 1 : 0) + (v.declaration != null ? 1 : 0) + (v.record != null ? 1 : 0) + (v.applicationsQuery != null ? 1 : 0) + (v.applications != null ? 1 : 0) + (v.commandsQuery != null ? 1 : 0) + (v.commands != null ? 1 : 0) + (v.call != null ? 1 : 0) !== 1) { r.pos = 0; throw r.refuse("member_count"); }
   return v;
 }
 
@@ -4333,6 +4418,7 @@ const JSON_RECORDS = Object.freeze({
   CommandsQuery: [writeCommandsQuery, readCommandsQuery],
   CommandListing: [writeCommandListing, readCommandListing],
   GatewayCall: [writeGatewayCall, readGatewayCall],
+  ApplicationCause: [writeApplicationCause, readApplicationCause],
   CallRecord: [writeCallRecord, readCallRecord],
   Envelope: [writeEnvelope, readEnvelope],
 });
@@ -4356,11 +4442,14 @@ export function fromJson(kind, data) {
   const v = codec[1](r);
   r.ws();
   if (r.pos < r.buf.length) throw r.refuse("trailing_bytes");
+  if (kind === "Envelope") {
+    if ((v.description != null ? 1 : 0) + (v.contexts != null ? 1 : 0) + (v.read != null ? 1 : 0) + (v.snapshot != null ? 1 : 0) + (v.changesRequest != null ? 1 : 0) + (v.changes != null ? 1 : 0) + (v.invocation != null ? 1 : 0) + (v.result != null ? 1 : 0) + (v.reveal != null ? 1 : 0) + (v.undo != null ? 1 : 0) + (v.job != null ? 1 : 0) + (v.declaration != null ? 1 : 0) + (v.record != null ? 1 : 0) + (v.applicationsQuery != null ? 1 : 0) + (v.applications != null ? 1 : 0) + (v.commandsQuery != null ? 1 : 0) + (v.commands != null ? 1 : 0) + (v.call != null ? 1 : 0) !== 1) { r.pos = 0; throw r.refuse("member_count"); }
+  }
   return v;
 }
 
 // refusals is in the order two of them are chosen between.
-const refusals = ["malformed", "bad_string", "number_spelling", "wrong_type", "depth_exceeded", "duplicate_key", "duplicate_field", "unknown_field", "missing_field", "bad_enum", "bad_value", "encoded_size", "trailing_bytes"];
+const refusals = ["malformed", "bad_string", "number_spelling", "wrong_type", "depth_exceeded", "duplicate_key", "duplicate_field", "unknown_field", "missing_field", "bad_enum", "bad_value", "encoded_size", "trailing_bytes", "member_count"];
 
 function refusalRank(word) {
   return refusals.indexOf(word);
@@ -4402,6 +4491,7 @@ _namedRecords["ApplicationListing"] = [["outcome","string","never"],["applicatio
 _namedRecords["CommandsQuery"] = [["application","string","never"],["instance","string","never"],];
 _namedRecords["CommandListing"] = [["outcome","string","never"],["application","string","never"],["instance","string","never"],["commands","list<CommandSpec>","never"],["reason","string","never"],];
 _namedRecords["GatewayCall"] = [["application","string","never"],["instance","string","never"],["tool","string","never"],["arguments","json","never"],["mode","string","absent"],["expectedRevision","string","zero"],["idempotencyKey","string","zero"],["context","string","zero"],["proposal","string","zero"],["requireReadPermit","bool","absent"],];
+_namedRecords["ApplicationCause"] = [["reason","string","never"],["detail","string","zero"],];
 _namedRecords["CallRecord"] = [["subject","string","never"],["clientLabel","string","never"],["application","string","never"],["instance","string","never"],["context","ContextRef","absent"],["command","string","never"],["class","string","absent"],["revisionBefore","string","never"],["revisionAfter","string","never"],["outcome","string","never"],["reason","string","never"],["idempotencyKey","string","never"],["argumentsDigest","string","never"],["resultDigest","string","never"],];
 _namedRecords["Envelope"] = [["description","DescriptionResult","absent"],["contexts","ContextPage","absent"],["read","ReadRequest","absent"],["snapshot","ContextSnapshot","absent"],["changesRequest","ChangesRequest","absent"],["changes","ChangeBatch","absent"],["invocation","Invocation","absent"],["result","CommandResult","absent"],["reveal","Reveal","absent"],["undo","UndoRequest","absent"],["job","JobRequest","absent"],["declaration","CommandDeclaration","absent"],["record","CallRecord","absent"],["applicationsQuery","ApplicationsQuery","absent"],["applications","ApplicationListing","absent"],["commandsQuery","CommandsQuery","absent"],["commands","CommandListing","absent"],["call","GatewayCall","absent"],];
 function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
@@ -4578,6 +4668,10 @@ export function checkCommandListing(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkGatewayCall(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("GatewayCall", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkApplicationCause(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ApplicationCause", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkCallRecord(v, depth = 0, limit = DEPTH_LIMIT) {
@@ -5883,6 +5977,43 @@ export function decodeGatewayCall(data) {
   return v;
 }
 
+export function decodeApplicationCauseAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readApplicationCause(r);
+  return [v, r.pos];
+}
+
+export function encodeApplicationCauseAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkApplicationCause(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeApplicationCause(out, v, depth);
+  const bytes = out.bytes();
+  decodeApplicationCauseAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeApplicationCause(v) {
+  const bytes = encodeApplicationCauseAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeApplicationCause(data) {
+  const [v, n] = decodeApplicationCauseAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
 export function decodeCallRecordAt(data, depth, limit) {
   const r = new Reader(data);
   if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
@@ -5954,5 +6085,6 @@ export function decodeEnvelope(data) {
   r.pos = n;
   r.ws();
   if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  if ((v.description != null ? 1 : 0) + (v.contexts != null ? 1 : 0) + (v.read != null ? 1 : 0) + (v.snapshot != null ? 1 : 0) + (v.changesRequest != null ? 1 : 0) + (v.changes != null ? 1 : 0) + (v.invocation != null ? 1 : 0) + (v.result != null ? 1 : 0) + (v.reveal != null ? 1 : 0) + (v.undo != null ? 1 : 0) + (v.job != null ? 1 : 0) + (v.declaration != null ? 1 : 0) + (v.record != null ? 1 : 0) + (v.applicationsQuery != null ? 1 : 0) + (v.applications != null ? 1 : 0) + (v.commandsQuery != null ? 1 : 0) + (v.commands != null ? 1 : 0) + (v.call != null ? 1 : 0) !== 1) { r.pos = 0; throw r.refuse("member_count"); }
   return v;
 }

@@ -183,7 +183,7 @@ func TestQuestionsCommandAnswersThroughRuntimeOperator(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	app, err := client.NewVerified(options.endpoint, runtimeExpectation(t)).ResolveAsks(ctx, local)
+	app, err := client.NewVerified(options.endpoint, runtimeExpectation(t)).ResolveAsksApplication(ctx, local)
 	if err != nil {
 		t.Fatal(err)
 	}

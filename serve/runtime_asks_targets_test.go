@@ -147,7 +147,7 @@ func assertLegacyDelegationFixture(t *testing.T, program string) {
 	}
 }
 
-func TestResponderAuthorityComesFromPinnedPermissionRatherThanWording(t *testing.T) {
+func TestPreviewLeavesPinnedPermissionWithThePersonDespiteAnExactGrant(t *testing.T) {
 	f := newAnswererFixture(t)
 	a := f.a
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), []string{asks.AnswerAction, host.ModelLookupAction})
@@ -178,9 +178,11 @@ func TestResponderAuthorityComesFromPinnedPermissionRatherThanWording(t *testing
 		t.Fatal(edit, err)
 	}
 	record := asks.Record{ID: "pinned-question", Key: asks.FirstUseKey, About: "A display label", Text: "Allow this application to look up a model?", Options: []string{"allow", "refuse", "never"}, Permission: &permission}
-	effect, err := a.authorizeAnswerer(context.Background(), answerer{subject: responder}, record, a.scope, "allow")
-	if err != nil || effect == nil {
-		t.Fatalf("wording selected authority: %v", err)
+	if grant, err := a.exactDelegation(responder, target, host.ModelLookupAction, "hf", "allow"); err != nil || grant == nil {
+		t.Fatal("missing exact grant", err)
+	}
+	if effect, err := a.authorizeAnswerer(context.Background(), answerer{subject: responder}, record, a.scope, "allow"); err == nil || effect != nil {
+		t.Fatalf("an exact grant could answer the pinned permission: %v", err)
 	}
 	// Even a valid exact grant cannot make the target answer its own question.
 	if _, err := a.authorizeAnswerer(context.Background(), answerer{subject: rwire.Subject{Account: "foreign", Program: responder.Program}}, record, a.scope, "allow"); err == nil {

@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 	"unsafe"
 
@@ -26,15 +25,10 @@ import (
 // 2026-11-07, R6 to R7: tools\openabstractions.exe "is being held in use"
 // 0.6 s after the stop, and the upgrade required a restart).
 //
-// A running image can still be renamed within its volume. Inside the
-// installer transaction, begin-upgrade therefore moves each installed OA
-// image into tools\.upgrade-previous\<record>, named for the exclusion record
-// that the transaction's commit and rollback read back. Windows Installer then
-// writes each new file under a free name, and a launch in the meantime finds
-// no file and starts nothing. Commit (end-upgrade) deletes each moved image
-// whose name received a new file and returns the others; rollback (start)
-// moves every one back. Burn's early begin-upgrade moves nothing, because
-// Burn may run it without executing the core package.
+// A running image can still be renamed within its volume. The core MSI
+// moves the proved previous programs under the v2 record in the one shared
+// tools folder. Mapped DLLs keep the separate v1 record and directory. Burn's
+// early begin-upgrade moves neither because it may never run the core MSI.
 
 const upgradeAsideFolder = ".upgrade-previous"
 
@@ -62,16 +56,7 @@ func moveFile(from, to string, flags uint32) error {
 	return windows.MoveFileEx(source, target, flags)
 }
 
-func regularFileExists(path string) bool {
-	info, err := os.Lstat(path)
-	return err == nil && info.Mode().IsRegular()
-}
-
-// moveUpgradeImagesAside settles directories an earlier transaction left,
-// then moves every installed OA image of each folder into this record's
-// directory. A failure leaves that image in place for Windows Installer's own
-// in-use handling and is reported as a note.
-func moveUpgradeImagesAside(folders []string, record *upgradeExclusion, ledger *upgradeLibraryLedger, recoverTools *os.File) []string {
+func recoverUpgradeLibraries(folders []string, record *upgradeExclusion, ledger *upgradeLibraryLedger, recoverTools *os.File) []string {
 	var notes []string
 	name := upgradeAsideName(record)
 	for _, folder := range folders {
@@ -85,36 +70,8 @@ func moveUpgradeImagesAside(folders []string, record *upgradeExclusion, ledger *
 				notes = append(notes, settleUpgradeAsideDir(folder, filepath.Join(root, entry.Name()), ledger, recoverTools, false, true)...)
 			}
 		}
-		dir := filepath.Join(root, name)
-		for _, image := range upgradeProcessNames {
-			installed := filepath.Join(folder, "tools", image)
-			if !regularFileExists(installed) {
-				continue
-			}
-			note, directoryFailed := moveUpgradeAsideFile(installed, filepath.Join(dir, image))
-			if note != "" {
-				notes = append(notes, note)
-			}
-			if directoryFailed {
-				break
-			}
-		}
 	}
 	return notes
-}
-
-func moveUpgradeAsideFile(installed, aside string) (note string, directoryFailed bool) {
-	if _, err := os.Lstat(aside); err == nil {
-		return fmt.Sprintf("kept %s in place: %s already holds this transaction's previous image", installed, aside), false
-	}
-	dir := filepath.Dir(aside)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Sprintf("create %s: %v", dir, err), true
-	}
-	if err := moveFile(installed, aside, windows.MOVEFILE_WRITE_THROUGH); err != nil {
-		return fmt.Sprintf("move %s aside: %v", installed, err), false
-	}
-	return "", false
 }
 
 // movePredecessorLibrariesAside transfers only a same-root upgrade's
@@ -302,7 +259,7 @@ func settleUpgradeLibrary(asideDir *os.File, installed, name string, ledger *upg
 	if rollback || abandoned {
 		// The old installer can no longer settle. Return its exact original
 		// only to a vacant name. A new install may already own that name.
-		return renameUpgradeLibrary(source, tools, name, rollback)
+		return renameUpgradeLibrary(source, tools, name, false)
 	}
 	// Read access makes the replacement's share restrictions effective.
 	// Keep that exact installed entry in place while retiring the predecessor.
@@ -359,35 +316,20 @@ func settleUpgradeAsideDir(folder, dir string, ledger *upgradeLibraryLedger, rec
 			}
 			continue
 		}
-		if !slices.Contains(upgradeProcessNames, entry.Name()) {
-			notes = append(notes, fmt.Sprintf("left %s: outside the upgrade image roles", aside))
-			continue
-		}
-		switch {
-		case !entry.Type().IsRegular():
-			notes = append(notes, fmt.Sprintf("left %s: not a regular file", aside))
-		case rollback:
-			if err := moveFile(aside, installed, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH); err != nil {
-				notes = append(notes, fmt.Sprintf("restore %s: %v", installed, err))
-			}
-		case regularFileExists(installed):
-			if err := os.Remove(aside); err != nil {
-				notes = append(notes, fmt.Sprintf("delete previous image %s: %v", aside, err))
-			}
-		default:
-			if err := moveFile(aside, installed, windows.MOVEFILE_WRITE_THROUGH); err != nil {
-				notes = append(notes, fmt.Sprintf("return %s: %v", installed, err))
-			}
-		}
+		notes = append(notes, "left an entry outside the v1 library roles")
 	}
 	// Open the held tools directory before releasing the transaction folders.
 	// Best-effort empty-directory cleanup stays inside that tools directory.
 	toolsPath := filepath.Join(folder, "tools")
 	prune := ledger != nil && ledger.ownsDirectories(toolsPath, asideDir)
+	if !prune {
+		release()
+		return notes
+	}
 	tools, err := os.OpenRoot(toolsPath)
 	release()
 	if err == nil {
-		if err := tools.Remove(filepath.Join(upgradeAsideFolder, filepath.Base(dir))); err == nil && prune {
+		if err := tools.Remove(filepath.Join(upgradeAsideFolder, filepath.Base(dir))); err == nil {
 			ledger.remove(filepath.Base(dir))
 		}
 		_ = tools.Remove(upgradeAsideFolder)
@@ -399,7 +341,8 @@ func settleUpgradeAsideDir(folder, dir string, ledger *upgradeLibraryLedger, rec
 // moveUpgradeImagesAsideFor names the directory by the scope's stored record,
 // which a joined Burn chain keeps from its first holder, so commit and
 // rollback find the same directory.
-func moveUpgradeImagesAsideFor(env exclusionEnv, scope string, folders []string, tools *os.File, caller processIdentity) []string {
+func moveUpgradeImagesAsideFor(env exclusionEnv, scope string, folders []string, tools *os.File, caller processIdentity,
+	earlier upgradeProgramOrigins) []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	path, unlock, err := env.lockScope(ctx, scope)
@@ -423,11 +366,15 @@ func moveUpgradeImagesAsideFor(env exclusionEnv, scope string, folders []string,
 	if tools != nil && (unverified || !containsFolder(record.Folders, filepath.Dir(tools.Name())) || !env.alive(caller, record.Begun)) {
 		tools = nil
 	}
-	notes := moveUpgradeImagesAside(folders, record, &ledger, tools)
+	notes := recoverUpgradeLibraries(folders, record, &ledger, tools)
 	if unverified {
 		notes = append(notes, "keeping predecessor DLLs at their installed names: the MSI parent's creation time is unavailable")
 	}
 	if tools != nil {
+		if len(earlier) != 0 {
+			programs := upgradeProgramLedger{env: env, scope: scope, path: path}
+			notes = append(notes, moveOwnedUpgradePrograms(ctx, tools, record, caller, programs, earlier)...)
+		}
 		notes = append(notes, movePredecessorLibrariesAside(filepath.Dir(tools.Name()), tools, record, caller, ledger)...)
 	}
 	return notes
@@ -478,6 +425,13 @@ func isUpgradeAsideLibrary(name string) bool {
 // Resolve, settle and release one admitted installer occurrence under the same
 // scope lock. A delayed action cannot reopen or release a successor's record.
 func settleUpgradeAsideOperation(env exclusionEnv, scope string, rollback bool, caller processIdentity, release bool) (notes, releaseNotes []string, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return settleUpgradeAsideBeforeRelease(ctx, env, scope, rollback, caller, release, nil, nil)
+}
+
+func settleUpgradeAsideBeforeRelease(ctx context.Context, env exclusionEnv, scope string, rollback bool, caller processIdentity, release bool,
+	verify, prepare func(*upgradeExclusion) error) (notes, releaseNotes []string, err error) {
 	// A completed removal may already have removed the scope directory. An
 	// absent record has no custody to settle; do not recreate its admission lock.
 	record, _, err := env.load(scope)
@@ -490,17 +444,17 @@ func settleUpgradeAsideOperation(env exclusionEnv, scope string, rollback bool, 
 		}
 		return nil, releaseNotes, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
 	path, unlock, err := env.lockScope(ctx, scope)
 	if err != nil {
 		return nil, nil, fmt.Errorf("upgrade library custody lock: %w", err)
 	}
+	var proofErr error
 	defer func() {
 		unlock()
 		if err == nil && release && scope == "machine" && env.retire != nil {
 			err = env.retire(ctx, path, scope)
 		}
+		err = errors.Join(err, proofErr)
 	}()
 	ledger := upgradeLibraryLedger{env: env, scope: scope, path: path}
 	record, _, err = env.load(scope)
@@ -517,8 +471,29 @@ func settleUpgradeAsideOperation(env exclusionEnv, scope string, rollback bool, 
 	if err != nil {
 		return nil, nil, err
 	}
-	if !sameUpgradeInstaller(admitted, caller) && !env.canRollbackJoinedUpgrade(record, admitted, caller, rollback) {
+	programs := upgradeProgramLedger{env: env, scope: scope, path: path}
+	strictStart := rollback && release && prepare != nil
+	if strictStart {
+		if err := checkCurrentUpgradeProgramOwner(ctx, programs, record, caller, true); err != nil {
+			return nil, nil, err
+		}
+	} else if !sameUpgradeInstaller(admitted, caller) && !env.canRollbackJoinedUpgrade(record, admitted, caller, rollback) {
 		return nil, nil, fmt.Errorf("installer occurrence no longer holds the %s upgrade exclusion", scope)
+	}
+	if verify != nil {
+		if err := verify(record); err != nil {
+			return nil, nil, err
+		}
+	}
+	var restoredLibraries func() error
+	if strictStart {
+		restoredLibraries, err = ledger.checkRollbackLibraries(record, admitted)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := settleCurrentUpgradePrograms(ctx, record, caller, programs, rollback); err != nil {
+		return nil, nil, err
 	}
 	for _, folder := range record.Folders {
 		dir := filepath.Join(upgradeAsideRoot(folder), upgradeAsideName(record))
@@ -529,6 +504,35 @@ func settleUpgradeAsideOperation(env exclusionEnv, scope string, rollback bool, 
 		notes = append(notes, settleUpgradeAsideDir(folder, dir, custody, nil, rollback, false)...)
 	}
 	if release {
+		if len(notes) != 0 {
+			return notes, nil, errors.New("the staged library files could not be settled")
+		}
+		if restoredLibraries != nil {
+			if err := restoredLibraries(); err != nil {
+				return notes, nil, err
+			}
+		}
+		if strictStart {
+			if err := checkCurrentUpgradeProgramOwner(ctx, programs, record, caller, true); err != nil {
+				return notes, nil, err
+			}
+		}
+		if prepare != nil {
+			if err := prepare(record); err != nil {
+				if !rollback {
+					return notes, nil, err
+				}
+				proofErr = err
+			}
+		}
+		if strictStart {
+			if err := checkSettledUpgradeProgramHomes(record, programs); err != nil {
+				return notes, nil, err
+			}
+			if err := checkCurrentUpgradeProgramOwner(ctx, programs, record, caller, true); err != nil {
+				return notes, nil, err
+			}
+		}
 		releaseNotes, err = env.removeLocked(path, scope)
 	}
 	return notes, releaseNotes, err

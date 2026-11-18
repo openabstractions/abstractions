@@ -3,9 +3,10 @@ package main
 import (
 	"context"
 	"errors"
-	"time"
+	"path/filepath"
 
 	identity "github.com/openabstractions/abstraction-identity"
+	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
 // errRuntimeImageReplaced ends a supervised runtime whose own program file is
@@ -19,12 +20,6 @@ import (
 // next preview's install put a new file at the path). Exiting lets the
 // supervisor start the installed file.
 var errRuntimeImageReplaced = errors.New("runtime: its program file was replaced or removed; the supervisor starts the installed program")
-
-// runtimeImageCheckEvery is how often a supervised runtime compares its image
-// with its path. The supervisor's restart limit (SUPERVISION.md: three
-// restarts, then the host exits) bounds a runtime that keeps finding a
-// mismatch.
-var runtimeImageCheckEvery = 15 * time.Second
 
 // runtimeImageWatch compares the file this process runs from (current, the
 // operating system's present name for the image) with the path it was started
@@ -53,19 +48,37 @@ func (w runtimeImageWatch) replaced() bool {
 	return !same(now, w.launched)
 }
 
-// run checks every interval until ctx ends, and calls stop with
-// errRuntimeImageReplaced at the first mismatch.
-func (w runtimeImageWatch) run(ctx context.Context, every time.Duration, stop func(error)) {
-	ticker := time.NewTicker(every)
-	defer ticker.Stop()
+// arm watches the launch folder before checking the image. A change during
+// the initial read stays available to run. If the folder cannot be watched,
+// there is still one launch check.
+func (w runtimeImageWatch) arm() (*watch.DirSource, error) {
+	source, _ := watch.NewDirSource([]string{filepath.Dir(w.launched)}, nil, 0)
+	if !w.replaced() {
+		return source, nil
+	}
+	if source != nil {
+		source.Close()
+	}
+	return nil, errRuntimeImageReplaced
+}
+
+// run owns the armed source. A root loss gets one final image check before
+// the watch ends.
+func (w runtimeImageWatch) run(ctx context.Context, source *watch.DirSource) error {
+	defer source.Close()
 	for {
 		select {
 		case <-ctx.Done():
-			return
-		case <-ticker.C:
+			return nil
+		case _, ok := <-source.Changes():
+			if ctx.Err() != nil || (!ok && !errors.Is(source.Err(), watch.ErrRootGone)) {
+				return nil
+			}
 			if w.replaced() {
-				stop(errRuntimeImageReplaced)
-				return
+				return errRuntimeImageReplaced
+			}
+			if !ok {
+				return nil
 			}
 		}
 	}

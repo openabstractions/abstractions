@@ -39,7 +39,9 @@ func TestMessagesDeliveryExpiredPageDoesNotHideNewBody(t *testing.T) {
 	}
 }
 
-func TestMessagesDeliveryExpiredCursorRequiresFreshSnapshot(t *testing.T) {
+// Ruling 2026-11-28, 4: acknowledging a page whose entries expired since it
+// was read skips them and answers the next page; the cursor never turns gap.
+func TestMessagesDeliveryExpiredCursorStillAcknowledges(t *testing.T) {
 	for _, event := range []bool{false, true} {
 		for _, collected := range []bool{false, true} {
 			t.Run(fmt.Sprintf("event=%t/collected=%t", event, collected), func(t *testing.T) {
@@ -84,14 +86,17 @@ func TestMessagesDeliveryExpiredCursorRequiresFreshSnapshot(t *testing.T) {
 					t.Fatal(later)
 				}
 				allowed = messagesPermitted(t, s, a, "receiver", request.Context)
+				// The same cursor again is an acknowledged position: a no-op.
+				next := ""
 				for i := 0; i < 2; i++ {
-					gap := s.bodyPage(ctx, a.Account, "receiver", request.Context, "native", page.Cursor, allowed)
-					if gap.Outcome != msg.OutcomeGap || len(gap.Messages) != 0 || gap.Cursor != "" {
-						t.Fatal(gap)
+					got := s.bodyPage(ctx, a.Account, "receiver", request.Context, "native", page.Cursor, allowed)
+					if got.Outcome != msg.OutcomePage || len(got.Messages) != 1 || got.Messages[0].Header.MessageID != later.MessageID || got.Cursor == "" || next != "" && got.Cursor != next {
+						t.Fatal(got)
 					}
+					next = got.Cursor
 				}
 				fresh := s.bodyPage(ctx, a.Account, "receiver", request.Context, "native", "", allowed)
-				if fresh.Outcome != msg.OutcomePage || len(fresh.Messages) != 1 || fresh.Messages[0].Header.MessageID != later.MessageID {
+				if fresh.Outcome != msg.OutcomePage || len(fresh.Messages) != 1 || fresh.Messages[0].Header.MessageID != later.MessageID || fresh.Cursor != next {
 					t.Fatal(fresh)
 				}
 				newRecord, err := s.readRecord(ctx, s.key(a, request.IdempotencyKey))
@@ -210,6 +215,8 @@ func TestMessagesDeliveryLostPageAndAckReply(t *testing.T) {
 	}
 }
 
+// Ruling 2026-11-28, 3: a body cursor lives as long as its inbox. A new native
+// occurrence of the same chat acknowledges the page its predecessor read.
 func TestMessagesDeliveryConcurrentAndFreshOccurrenceCursor(t *testing.T) {
 	s, _, a, request := messagesStoreFixture(t)
 	if got := s.accept(context.Background(), a, "receiver", request, false, ""); got.Outcome != msg.OutcomeSent {
@@ -234,16 +241,16 @@ func TestMessagesDeliveryConcurrentAndFreshOccurrenceCursor(t *testing.T) {
 		}
 		cursor = page.Cursor
 	}
-	if got := s.bodyPage(context.Background(), a.Account, "receiver", request.Context, "new-native", cursor, allowed); got.Outcome != msg.OutcomeGap {
-		t.Fatal("new occurrence acknowledged old cursor", got)
+	// The new owner's first read replays the live page under its cursor.
+	if page := s.bodyPage(context.Background(), a.Account, "receiver", request.Context, "new-native", "", allowed); page.Outcome != msg.OutcomePage || len(page.Messages) != 1 || page.Cursor != cursor {
+		t.Fatal("new owner lost the live page", page)
 	}
-	page := s.bodyPage(context.Background(), a.Account, "receiver", request.Context, "new-native", "", allowed)
-	if page.Outcome != msg.OutcomePage || len(page.Messages) != 1 || page.Cursor == cursor {
-		t.Fatal("new owner did not receive its own page", page)
+	if got := s.bodyPage(context.Background(), a.Account, "receiver", request.Context, "new-native", cursor, allowed); got.Outcome != msg.OutcomePage || len(got.Messages) != 0 {
+		t.Fatal("new occurrence could not acknowledge the chat's cursor", got)
 	}
 	r, err := s.readRecord(context.Background(), s.key(a, request.IdempotencyKey))
-	if err != nil || r.Acked {
-		t.Fatal("occurrence change acknowledged old body", r, err)
+	if err != nil || !r.Acked {
+		t.Fatal("cursor acknowledgement lost across the occurrence change", r, err)
 	}
 }
 
@@ -313,5 +320,71 @@ func TestMessagesDeliveryEarlierReplayCursorAcknowledgesOnlyWhatItShowed(t *test
 	}
 	if r, _, err := s.readByID(ctx, second.MessageID); err != nil || r.Acked {
 		t.Fatal("unshown body acknowledged", r, err)
+	}
+}
+
+// Ruling 2026-11-28, 5 (MSG-WAIT-CURSOR-GAP): the last 8 acknowledged cursors
+// stay no-op positions. An unknown cursor answers gap carrying the live page
+// under its cursor and acknowledges nothing; that cursor then answers ok.
+func TestMessagesDeliveryStaleAndUnknownCursors(t *testing.T) {
+	s, now, a, request := messagesStoreFixture(t)
+	ctx := context.Background()
+	read := func(after string) msg.Page {
+		t.Helper()
+		return s.bodyPage(ctx, a.Account, "receiver", request.Context, "native", after, messagesPermitted(t, s, a, "receiver", request.Context))
+	}
+	send := func(i int) string {
+		t.Helper()
+		next := request
+		next.IdempotencyKey, next.Body, next.ExpiresUnixMs = fmt.Sprintf("note-%d", i), fmt.Sprintf("note %d", i), now.Add(time.Hour).UnixMilli()
+		got := s.accept(ctx, a, "receiver", next, false, "")
+		if got.Outcome != msg.OutcomeSent {
+			t.Fatal(got)
+		}
+		return got.MessageID
+	}
+	var acked []string
+	after := ""
+	for i := 0; i < 10; i++ {
+		id := send(i)
+		page := read(after)
+		if page.Outcome != msg.OutcomePage || len(page.Messages) != 1 || page.Messages[0].Header.MessageID != id || page.Cursor == "" {
+			t.Fatal("chained read", i, page)
+		}
+		after = page.Cursor
+		acked = append(acked, after)
+	}
+	if page := read(after); page.Outcome != msg.OutcomePage || len(page.Messages) != 0 {
+		t.Fatal("last acknowledgement", page)
+	}
+	pending := send(10)
+	// Each of the last 8 acknowledged cursors is a no-op position.
+	live := ""
+	for _, cursor := range acked[len(acked)-messageAckedCursors:] {
+		page := read(cursor)
+		if page.Outcome != msg.OutcomePage || len(page.Messages) != 1 || page.Messages[0].Header.MessageID != pending || live != "" && page.Cursor != live {
+			t.Fatal("acknowledged position", page)
+		}
+		live = page.Cursor
+	}
+	// An older cursor and a foreign one are unknown: gap with the live page.
+	for _, cursor := range []string{acked[0], "not-a-cursor"} {
+		page := read(cursor)
+		if page.Outcome != msg.OutcomeGap || len(page.Messages) != 1 || page.Messages[0].Header.MessageID != pending || page.Cursor != live {
+			t.Fatal("unknown cursor", cursor, page)
+		}
+		r, _, err := s.readByID(ctx, pending)
+		if err != nil || r == nil || r.Acked {
+			t.Fatal("unknown cursor acknowledged the live page", r, err)
+		}
+	}
+	if page := read(live); page.Outcome != msg.OutcomePage || len(page.Messages) != 0 {
+		t.Fatal("gap page cursor", page)
+	}
+	if r, _, err := s.readByID(ctx, pending); err != nil || r == nil || !r.Acked {
+		t.Fatal("gap page cursor did not acknowledge", r, err)
+	}
+	if page := read("not-a-cursor"); page.Outcome != msg.OutcomeGap || len(page.Messages) != 0 || page.Cursor != "" {
+		t.Fatal("empty gap page", page)
 	}
 }

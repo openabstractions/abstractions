@@ -22,3 +22,46 @@ check. Build outputs and temporary service state stay under `.build/`.
 Maintainer manifests bind results to source and toolchain inputs in the private
 tree. Recorded results describe their stated scenario; they do not establish
 whole-provider conformance or installed-service crash recovery.
+
+## Logging
+
+The [logging quickstart](https://github.com/openabstractions/abstraction-logging#adopt-in-one-line)
+has examples for Go, Python, JavaScript, Rust and C++. This command uses the
+same logging entry points, builds the five clients, and checks their first
+records in an isolated runtime:
+
+```console
+python logging_adoption/run.py --language go --language python --language javascript --language rust --language cpp
+```
+
+Run it from this directory. The C++ client needs a C++ toolchain. See
+`python logging_adoption/run.py --help` for the runner's requirements.
+The installed five-minute journey is a separate timed run from the public page.
+
+## Framed caller budgets
+
+`ipc_budget/run.py` runs the common IPC-D1 vectors against a Unix listener.
+It prints each binding's observed `timeout_ms` and its reply or timeout.
+The Rust probe also resolves a service through `NativeConnector` and captures
+the resolver and provider budgets over separate native sessions.
+From the source root, build the existing C++ session fixture and the Rust
+probe against the static IPC prefix, plus the shared library for Python.
+These commands use only local source and a private build directory.
+
+```sh
+ipc=openabstractions-flat/abstraction-identity/cpp
+dir="$PWD/.build/ipc-budget"
+cmake -S "$ipc" -B "$dir/static" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$dir/static" --target abstraction_fileid abstraction_ipc ipc_session_client
+cmake --install "$dir/static" --prefix "$dir/prefix"
+cmake -S "$ipc" -B "$dir/shared" -DBUILD_SHARED_LIBS=ON -DABSTRACTION_IPC_BUILD_TESTS=OFF
+cmake --build "$dir/shared" --target abstraction_ipc
+OA_IPC_PREFIX="$dir/prefix" CARGO_TARGET_DIR="$dir/cargo" cargo build --offline --locked --manifest-path conformance/clients/ipc_budget/Cargo.toml
+python3 -B conformance/clients/ipc_budget/run.py \
+  --native-library "$dir/shared/libabstraction_ipc.so" \
+  --cpp-client "$dir/static/ipc_session_client" \
+  --rust-client "$dir/cargo/debug/ipc-caller-budget-probe"
+```
+
+The shared library uses `.dylib` on macOS. Run `SessionClient` separately
+through MSVC CTest for the Windows named-pipe transport.

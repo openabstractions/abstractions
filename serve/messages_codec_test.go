@@ -59,7 +59,15 @@ func (o *messagesCodecOwner) StopForPerson(string) (msg.StopResult, error) {
 	return msg.StopResult{Outcome: msg.OutcomeForbidden}, nil
 }
 
+func (o *messagesCodecOwner) RequestFullTools(string, string, msg.FullToolsRequest) (msg.FullToolsResult, error) {
+	return msg.FullToolsResult{Outcome: msg.FullToolsOutcomeForbidden}, nil
+}
+
 func (o *messagesCodecOwner) TurnWake(string, string, string) (msg.TurnWakeResult, error) {
+	return msg.TurnWakeResult{Outcome: msg.OutcomeForbidden}, nil
+}
+
+func (o *messagesCodecOwner) PersonTurn(string, string) (msg.TurnWakeResult, error) {
 	return msg.TurnWakeResult{Outcome: msg.OutcomeForbidden}, nil
 }
 

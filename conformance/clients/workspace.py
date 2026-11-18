@@ -477,7 +477,7 @@ def go_template_binary(template, work, name, requires, replaces=(), env=None, go
     if build_env.get('GOPROXY') == 'off':
         build_env.pop('GOPROXY')
     binary = work / (name + '-bin' + ('.exe' if os.name == 'nt' else ''))
-    result = subprocess.run(['go', 'build', '-o', str(binary), '.'], cwd=str(module), env=build_env,
+    result = subprocess.run(['go', 'build', '-buildvcs=false', '-o', str(binary), '.'], cwd=str(module), env=build_env,
                             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=900)
     if result.returncode:
         raise SystemExit('go build of ' + str(template) + ' failed:\n' + result.stdout + result.stderr)

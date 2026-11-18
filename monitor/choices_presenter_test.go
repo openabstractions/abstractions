@@ -23,6 +23,7 @@ func choiceFixture() askclient.ChoiceRecord {
 }
 
 type fakeChoiceOperator struct {
+	fakeFeed
 	mu             sync.Mutex
 	record         askclient.ChoiceRecord
 	err            error
@@ -98,7 +99,7 @@ func choiceTestPresenter(t *testing.T, operator *fakeChoiceOperator, surface *fa
 	t.Helper()
 	return &questionPresenter{session: unlockedSession(), surface: surface,
 		choices: func(context.Context) (presenterChoiceOperator, error) { return operator, nil },
-		rules:   func() grants.RuleOperator { t.Fatal("ordinary choice called Rights"); return nil }, watchEvery: 10 * time.Millisecond}
+		rules:   func() grants.RuleOperator { t.Fatal("ordinary choice called Rights"); return nil }}
 }
 
 func TestChoicePresenterKeepsAppOptionsSeparateFromCloseAndPermissionChrome(t *testing.T) {
@@ -205,8 +206,9 @@ func TestChoicePresenterClosesStaleAndExpiredDialogsWithoutDismissal(t *testing.
 			if !expired {
 				surface.during = func() {
 					operator.mu.Lock()
-					defer operator.mu.Unlock()
 					operator.record.State = askclient.ChoiceStateExpired
+					operator.mu.Unlock()
+					operator.note(record.ID, askclient.OccurrenceStateExpired)
 				}
 			}
 			result := choiceTestPresenter(t, operator, surface).presentChoice(context.Background(), record)

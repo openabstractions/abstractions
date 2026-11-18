@@ -153,7 +153,11 @@ class Lifecycle:
                      {"no_forbidden_tokens_in_source": not leaked, "no_forbidden_tokens_in_python_client": not python_leaked,
                       "no_forbidden_tokens_in_go_client": not go_leaked,
                       "links_only_installed_prefix_packages": set(self.report["application"]["prefix_packages"]) <=
-                      {"abstraction_facade", "abstraction_facade_resolution", "abstraction_ipc", "abstraction_download_request", "abstraction_job_acceptance"}},
+                      {"abstraction_facade", "abstraction_facade_resolution", "abstraction_ipc", "abstraction_download_request", "abstraction_job_acceptance",
+                       # The generated facade client carries every capability client it resolves.
+                       "abstraction_asks", "abstraction_config", "abstraction_credentials_api", "abstraction_download_operators",
+                       "abstraction_inference_api", "abstraction_logging", "abstraction_model", "abstraction_model_api",
+                       "abstraction_resource", "abstraction_rights", "abstraction_router", "abstraction_storage_content"}},
                      **self.report["application"])
 
     def run(self, argv, timeout):

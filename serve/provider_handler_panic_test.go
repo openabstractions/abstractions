@@ -15,9 +15,9 @@ import (
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 )
 
-// A provider whose handler panics answers the call handler_error "handler
-// failed", and the runtime's log of that provider holds the service, method,
-// panic value and stack the generated dispatcher wrote to standard error.
+// A provider whose handler panics answers the call internal "handler
+// failed", and the provider's records hold the service, method, panic value
+// and stack the generated dispatcher wrote to standard error.
 // The supervisor launches the fixture provider as a child and captures its
 // output the way it captures every launched provider's.
 func TestAProviderHandlerPanicReachesTheProviderLog(t *testing.T) {
@@ -35,6 +35,8 @@ func TestAProviderHandlerPanicReachesTheProviderLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sink := crashTestStore(t)
+	p.useOutputRecords(providerOutputRecorder(sink, func(err error) { t.Error(err) }))
 	const name = "panics"
 	f := providerFile{Declaration: providerDeclaration{Name: name, Program: program, Endpoint: name, Transport: transportNative,
 		Contracts: []string{inference.Contract}, Activation: wire.ActivationOnDemand.String(),
@@ -45,7 +47,7 @@ func TestAProviderHandlerPanicReachesTheProviderLog(t *testing.T) {
 	p.mu.Unlock()
 	s.start()
 	defer s.halt()
-	if _, why := p.awaitReady(t.Context(), time.Minute, func() (*providerSupervisor, string) { return s, "" }); why != "" {
+	if _, why := p.awaitReady(t.Context(), func() (*providerSupervisor, string) { return s, "" }); why != "" {
 		t.Fatalf("the provider did not read ready: %q %+v", why, s.state())
 	}
 	address, err := os.ReadFile(filepath.Join(pidDir, "endpoint"))
@@ -57,16 +59,18 @@ func TestAProviderHandlerPanicReachesTheProviderLog(t *testing.T) {
 	_, err = iwire.NewChatClient(transport).Start(iwire.Request{Model: "fixture-model",
 		Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "hello"}}}}})
 	var refusal *iwire.ServiceError
-	if !errors.As(err, &refusal) || refusal.Code != iwire.ServiceErrorCodeHandlerError || refusal.Message != "handler failed" {
+	if !errors.As(err, &refusal) || refusal.Code != iwire.ServiceErrorCodeInternal || refusal.Message != "handler failed" {
 		t.Fatalf("Start of a panicking handler: %#v", err)
 	}
 
-	logPath := providerLogPath(p.dir, name)
 	var log string
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		raw, _ := os.ReadFile(logPath)
-		log = string(raw)
+		var text strings.Builder
+		for _, line := range (exitedProvider{program: program, sink: sink}).lines() {
+			text.WriteString(line.Msg + "\n")
+		}
+		log = text.String()
 		if strings.Contains(log, "fixtureChat.Start(") || time.Now().After(deadline) {
 			break
 		}
@@ -74,7 +78,7 @@ func TestAProviderHandlerPanicReachesTheProviderLog(t *testing.T) {
 	}
 	for _, want := range []string{" Start: handler panic: fixture chat start broke\n", "goroutine ", "runtime/debug.Stack()", "fixtureChat.Start("} {
 		if !strings.Contains(log, want) {
-			t.Fatalf("provider log %s lacks %q:\n%s", logPath, want, log)
+			t.Fatalf("the provider's records lack %q:\n%s", want, log)
 		}
 	}
 }

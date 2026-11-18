@@ -116,6 +116,51 @@ func TestProviderConfigMultiKeySystemRemovalCanRestore(t *testing.T) {
 	}
 }
 
+func TestProviderConfigRestoreRequiresCurrentMarker(t *testing.T) {
+	ctx := t.Context()
+	r := testRights(t, t.TempDir())
+	t.Cleanup(r.close)
+	r.beginAutomaticPermissionAdoption(ctx)
+	if err := r.policy.RegisterAction(host.ConfigKeyReadAction); err != nil {
+		t.Fatal(err)
+	}
+	program := filepath.Join(t.TempDir(), "provider.exe")
+	key := "logging.enabled"
+	if err := r.keepProviderConfig(ctx, program, []string{key}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.removeProviderConfig(ctx, program); err != nil {
+		t.Fatal(err)
+	}
+	marker := readMarker(t, r)
+	if len(marker.ConfigRemoved) != 1 {
+		t.Fatalf("the factory removal recorded %d receipts", len(marker.ConfigRemoved))
+	}
+	removed := marker.ConfigRemoved[0]
+	if err := r.markConfigRemoved(removed.Rule, removed.Revision, removed.Revision, removed.Revision); err != nil {
+		t.Fatal(err)
+	}
+	subject := rwire.Subject{Account: r.owner, Program: program}
+	if read := r.policy.ReadRule(subject, host.ConfigKeyReadAction, key); read.Revision != removed.Revision || read.Outcome != rwire.RuleReadOutcomeUnknown {
+		t.Fatalf("the receipt changed the policy before the test edit: %+v", read)
+	}
+	if err := r.restoreProviderConfig(ctx, removed); !errors.Is(err, errProviderConfigCustodyChanged) {
+		t.Fatalf("stale removal receipt: %v", err)
+	}
+	if read := r.policy.ReadRule(subject, host.ConfigKeyReadAction, key); read.Outcome != rwire.RuleReadOutcomeUnknown {
+		t.Fatalf("the stale restore brought back the permission: %+v", read)
+	}
+	if err := os.Remove(r.marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.keepProviderConfig(ctx, program, []string{key}); err == nil {
+		t.Fatal("Keep proceeded after the active runtime lost its marker")
+	}
+	if _, err := os.Stat(r.marker); !os.IsNotExist(err) {
+		t.Fatalf("Keep recreated the missing marker: %v", err)
+	}
+}
+
 func TestProviderConfigRetirementPreservesIndependentOperatorDefaults(t *testing.T) {
 	for _, mode := range []string{"unowned", "overlap", "denied", "revoked"} {
 		t.Run(mode, func(t *testing.T) {
@@ -127,7 +172,7 @@ func TestProviderConfigRetirementPreservesIndependentOperatorDefaults(t *testing
 			program := r.operators[0]
 			key := "logging.enabled"
 			subject := rwire.Subject{Account: r.owner, Program: program}
-			if err := r.installFor([]string{program}, []installationRule{{host.ConfigKeyReadAction, key}}); err != nil {
+			if err := r.installFor(context.Background(), []string{program}, []installationRule{{host.ConfigKeyReadAction, key}}); err != nil {
 				t.Fatal(err)
 			}
 			if mode != "unowned" {
@@ -215,6 +260,79 @@ func TestProviderConfigRemovePreservesOtherProviderBeforeAppliedMarker(t *testin
 	}
 }
 
+func TestProviderConfigStaleRetirementPreservesUnchangedFactoryPermit(t *testing.T) {
+	ctx := t.Context()
+	d := registration1459Directory(t, t.TempDir())
+	r := testRights(t, t.TempDir())
+	if err := r.policy.RegisterAction(host.ConfigKeyReadAction); err != nil {
+		t.Fatal(err)
+	}
+	const key = "logging.enabled"
+	program := filepath.Join(t.TempDir(), "provider.exe")
+	if err := os.WriteFile(program, []byte("inert provider"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.keepProviderConfig(ctx, program, []string{key}); err != nil {
+		t.Fatal(err)
+	}
+	subject := rwire.Subject{Account: r.owner, Program: program}
+	target := appliedRule{program, host.ConfigKeyReadAction, key}
+	factory := r.policy.ReadRule(subject, target.Action, key)
+	if factory.Outcome != rwire.RuleReadOutcomeFound || factory.Record.Why != installationWhy {
+		t.Fatalf("missing factory control: %+v", factory)
+	}
+	d.programKeepImage = registry3SyntheticKeepImage
+	d.programConfigKeyKnown = func(k string) bool { return k == key }
+	d.programConfigKeep = r.keepProviderConfig
+	d.programConfigRemove = r.removeProviderConfig
+	d.askKeep = func(string) error {
+		entry, _, _, ok := d.programSelfEntry(program)
+		if !ok || !d.setProgramQuestion(ctx, program, program, "current-keep", entry.Revision) {
+			t.Fatal("current Keep question was not bound")
+		}
+		return nil
+	}
+	var published, refused bool
+	d.programConfigReconcile = func(ctx context.Context, keep map[appliedRule]bool, current func() error) error {
+		if published {
+			return r.retireProviderConfigChecked(ctx, keep, current)
+		}
+		published = true
+		if keep[target] {
+			t.Fatal("the obsolete snapshot already contained the new Keep")
+		}
+		candidate := registry3Candidate(t, "config-current")
+		candidate.Key, candidate.Spec.Program = program, program
+		candidate.State = registration.StatePendingApproval
+		candidate.Spec.Providers[0].ConfigKeys = []string{key}
+		source := applicationV3Source{Program: program, FileKey: identity.ProgramKey(program),
+			Code: identity.Code{Trusted: true, Subject: "synthetic test provenance"}, Proof: identity.ProofBound}
+		result := d.publishProgramRegistration(ctx, "", true, candidate, &source, "operator")
+		if result.Outcome != registration.OutcomeApplied || !d.keepProgramOwned(ctx, program, program, "current-keep") {
+			t.Fatalf("the newer Keep could not publish during retirement: %+v", result)
+		}
+		after := r.policy.ReadRule(subject, target.Action, key)
+		if after.Outcome != rwire.RuleReadOutcomeFound || after.Revision != factory.Revision || *after.Record != *factory.Record {
+			t.Fatalf("fresh preparation should observe the same factory permit: %+v", after)
+		}
+		err := r.retireProviderConfigChecked(ctx, keep, current)
+		if !errors.Is(err, errProviderConfigCustodyChanged) {
+			t.Fatalf("obsolete registry custody reached the Rights change: %v", err)
+		}
+		refused = true
+		return err
+	}
+	defer d.followProviderConfig(ctx)()
+	if err := d.reconcileProviderConfigGrants(ctx); err != nil || !published || !refused {
+		t.Fatalf("reconciliation did not retry from the current registry: %v", err)
+	}
+	after := r.policy.ReadRule(subject, target.Action, key)
+	if after.Outcome != rwire.RuleReadOutcomeFound || after.Revision != factory.Revision || *after.Record != *factory.Record ||
+		len(readMarker(t, r).ConfigRemoved) != 0 {
+		t.Fatalf("stale retirement changed the retained factory permit: %+v", after)
+	}
+}
+
 func TestProviderConfigKeepReplacementAndRestartCleanup(t *testing.T) {
 	state := t.TempDir()
 	d := registration1459Directory(t, state)
@@ -233,12 +351,12 @@ func TestProviderConfigKeepReplacementAndRestartCleanup(t *testing.T) {
 	oldKey, newKey := "logging.enabled", "logging.retention_days"
 	candidate.Spec.Providers[0].ConfigKeys = []string{oldKey}
 	source := applicationV3Source{Program: program, FileKey: identity.ProgramKey(program), Code: identity.Code{Trusted: true, Subject: "synthetic test provenance"}, Proof: identity.ProofBound}
-	connect := func(d *applicationDirectory) {
+	connect := func(d *applicationDirectory) func() {
 		d.programKeepImage = registry3SyntheticKeepImage
 		d.programConfigKeyKnown = func(k string) bool { return k == oldKey || k == newKey }
 		d.programConfigKeep = r.keepProviderConfig
 		d.programConfigRemove = r.removeProviderConfig
-		d.programConfigReconcile = r.retireProviderConfig
+		d.programConfigReconcile = r.retireProviderConfigChecked
 		d.askKeep = func(string) error {
 			record, _, _, ok := d.programSelfEntry(program)
 			if !ok {
@@ -249,8 +367,10 @@ func TestProviderConfigKeepReplacementAndRestartCleanup(t *testing.T) {
 			}
 			return nil
 		}
+		return d.followProviderConfig(t.Context())
 	}
-	connect(d)
+	stop := connect(d)
+	defer stop()
 	first := d.publishProgramRegistration(t.Context(), "", true, candidate, &source, "operator")
 	if first.Outcome != registration.OutcomeApplied {
 		t.Fatal(first)
@@ -275,8 +395,9 @@ func TestProviderConfigKeepReplacementAndRestartCleanup(t *testing.T) {
 	if _, err := d.providerConfigCandidates(t.Context(), program, newKey); err == nil {
 		t.Fatal("replacement pending proof accepted")
 	}
+	stop()
 	reopened := registration1459Directory(t, state)
-	connect(reopened)
+	defer connect(reopened)()
 	if err := reopened.reconcileProviderConfigGrants(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +481,10 @@ func TestProviderConfigRemoveBeforeDelayedKeepGrantRetiresOrphan(t *testing.T) {
 			source := applicationV3Source{Program: program, FileKey: identity.ProgramKey(program), Code: identity.Code{Trusted: true, Subject: "synthetic test provenance"}, Proof: identity.ProofBound}
 			d.programKeepImage = registry3SyntheticKeepImage
 			d.programConfigKeyKnown = func(k string) bool { return k == key }
-			d.programConfigReconcile = r.retireProviderConfig
+			d.programConfigReconcile = r.retireProviderConfigChecked
+			reconciled := make(chan struct{}, 1)
+			defer d.followProviderConfig(t.Context())()
+			d.providerConfigSettle.After = func() { reconciled <- struct{}{} }
 			d.askKeep = func(string) error {
 				record, _, _, _ := d.programSelfEntry(program)
 				if !d.setProgramQuestion(t.Context(), program, program, "question", record.Revision) {
@@ -403,6 +527,15 @@ func TestProviderConfigRemoveBeforeDelayedKeepGrantRetiresOrphan(t *testing.T) {
 			}
 			if d.keepProgramOwned(attempt, program, program, "question") {
 				t.Fatal("removed registration accepted stale Keep")
+			}
+			if mode == "cancelled" {
+				wait, cancelWait := runtimeTestContext(t, t.Context())
+				defer cancelWait()
+				select {
+				case <-reconciled:
+				case <-wait.Done():
+					t.Fatal("the runtime worker did not retire the cancelled Keep's grant")
+				}
 			}
 			if got := r.policy.ReadRule(rwire.Subject{Account: r.owner, Program: program}, host.ConfigKeyReadAction, key); got.Outcome != rwire.RuleReadOutcomeUnknown {
 				t.Fatal("failed Keep retained orphan row", got)

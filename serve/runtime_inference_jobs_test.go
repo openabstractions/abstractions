@@ -49,22 +49,26 @@ func TestServeInferenceWorkersCancelsAndJoinsSibling(t *testing.T) {
 	}
 }
 
-// Exercise the real job admission owner with the native submitter peer. Its
-// independent ten-second planning context carries no active framed collector.
+// Exercise the real job admission owner with the native submitter peer. It
+// plans under the Submit call's context, which carries no active framed
+// collector.
 func assertJobFirstUseDoesNotOwnNativeWait(t *testing.T, r *runtimeRights, subject inference.Subject, peer *identity.Peer, base string) {
 	t.Helper()
 	routes := router.New(router.NewHosted("native1447-job", base, router.WireReplicatePredictions, "fixture"))
 	routes.UseCredentials(func(context.Context, string, string, string) (map[string]string, error) { return nil, nil })
 	routes.Survey() // Replicate's existing catalogue is local static DATA.
 	called := false
+	submit, stopSubmit := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stopSubmit()
+	submitDeadline, _ := submit.Deadline()
 	provider, err := inference.New(inference.Config{Router: routes, SurveyAge: time.Hour,
 		Decide: func(ctx context.Context, s inference.Subject, action, resource string) (string, error) {
 			called = true
 			if inference.PeerFromContext(ctx) != peer {
 				t.Error("job lost bound submitter")
 			}
-			if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 10*time.Second {
-				t.Error("job did not use its own planning budget")
+			if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(submitDeadline) {
+				t.Error("job did not plan under the Submit call's deadline")
 			}
 			if r.nativeAdmissionQuestions(ctx, rwire.Subject{Account: s.Account, Program: s.Program}) != nil {
 				t.Error("job acquired framed native wait")
@@ -84,7 +88,7 @@ func assertJobFirstUseDoesNotOwnNativeWait(t *testing.T, r *runtimeRights, subje
 		return inference.Subject{}, inference.ContentForbidden
 	}, nil)
 	spec := jobwire.Encode(&jobwire.Document{Request: &jobwire.Request{Profile: jobwire.ProfileImageBatch, Image: jobwire.ImageRequest{Model: "black-forest-labs/flux-schnell", Mode: jobwire.ModeGenerate, Prompt: "inert", Size: "1024x1024", Count: 1, Guarantees: []jobwire.RequestGuarantee{jobwire.RequestGuaranteeHostedAllowed}, Credential: "fixture", Extensions: map[string]string{}}}})
-	outcome, reason := executor.CheckAdmissionForSubject("native1447-job", inference.InferenceJobKind, spec, []string{inference.RecoverableUpstreamGuarantee}, subject, peer)
+	outcome, reason := executor.CheckAdmissionForSubject(submit, "native1447-job", inference.InferenceJobKind, spec, []string{inference.RecoverableUpstreamGuarantee}, subject, peer)
 	if !called || outcome.String() != "forbidden" || reason != "rights:not_granted" {
 		t.Fatalf("job first-use admission: called=%t %s %s", called, outcome, reason)
 	}
@@ -132,14 +136,42 @@ func TestRuntimeInferenceJobsPreservesExistingPreparationAndProfile(t *testing.T
 	}
 }
 
+type migrationAwareJobExecutor struct{ preservedJobExecutor }
+
+func (e *migrationAwareJobExecutor) ServeWithMigrationLookup(_ context.Context, _ job.Store, subject acceptanceprovider.SubjectLookup, migration acceptanceprovider.MigrationLookup) error {
+	if _, found, err := subject("migrated", "scope"); err != nil || !found {
+		return errors.New("subject lookup differed across the wrapper")
+	}
+	if migrated, err := migration("migrated"); err != nil || !migrated {
+		return errors.New("migration lookup differed across the wrapper")
+	}
+	return errMigrationLookupForwarded
+}
+
+var errMigrationLookupForwarded = errors.New("download received both checked lookups")
+
+func TestRuntimeInferenceJobsPreservesMigrationLookup(t *testing.T) {
+	store, err := job.NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	combined := &runtimeInferenceJobExecutor{base: &migrationAwareJobExecutor{}, inference: inference.NewJobExecution(nil, nil, nil)}
+	err = combined.ServeWithMigrationLookup(t.Context(), store,
+		func(id, scope string) (*acceptanceprovider.AuthenticatedSubject, bool, error) {
+			return nil, id == "migrated" && scope == "scope", nil
+		},
+		func(id string) (bool, error) { return id == "migrated", nil },
+	)
+	if !errors.Is(err, errMigrationLookupForwarded) {
+		t.Fatal(err)
+	}
+}
+
 // JOB-A17: the runtime's job service names the download kind's result file
 // for a hard link through the executor it wraps; an inference job's result
 // document is no file, and its link is unsupported.
 func TestRuntimeJobsNameTheDownloadResultForALink(t *testing.T) {
-	base, err := newDownloadExecutor(downloadBackendNative, "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := newDownloadExecutor(nil)
 	combined := &runtimeInferenceJobExecutor{base: base, inference: inference.NewJobExecution(nil, nil, nil)}
 	var namer acceptanceprovider.ResultNamer = combined
 	name, err := namer.OperationResultName(&job.Record{ID: "operation123", Kind: "download", State: job.StateComplete})
@@ -152,6 +184,23 @@ func TestRuntimeJobsNameTheDownloadResultForALink(t *testing.T) {
 	unnamed := &runtimeInferenceJobExecutor{base: &preservedJobExecutor{}, inference: inference.NewJobExecution(nil, nil, nil)}
 	if _, err := unnamed.OperationResultName(&job.Record{ID: "operation123", Kind: "download", State: job.StateComplete}); !errors.Is(err, acceptanceprovider.ErrResultNotNamed) {
 		t.Fatalf("a base without names named a result file: %v", err)
+	}
+}
+
+// The composed runtime executor declares downloads pausable through every
+// wrapper the runtime adds, and inference not
+// (abstraction-job JOB-A21).
+func TestRuntimeJobsDeclarePauseForDownloadsAlone(t *testing.T) {
+	native := withOwnRequests(withProvenHook(newDownloadExecutor(nil), nil), nil, nil)
+	for name, base := range map[string]acceptanceprovider.Executor{"native": native} {
+		var combined acceptanceprovider.Executor = &runtimeInferenceJobExecutor{base: base, inference: inference.NewJobExecution(nil, nil, nil)}
+		h, ok := combined.(acceptanceprovider.PauseHonourer)
+		if !ok || !h.HonoursPause("download") {
+			t.Fatalf("%s: the runtime declares downloads unpausable", name)
+		}
+		if h.HonoursPause(inference.InferenceJobKind) {
+			t.Fatalf("%s: the runtime declares inference pausable", name)
+		}
 	}
 }
 
@@ -288,7 +337,7 @@ func TestImageJobFirstUseRecordsTheSubmittersPublisher(t *testing.T) {
 		{remoteProgram, acceptanceprovider.Binding{Scope: "remote-scope", Origin: "remote", Evidence: strings.Repeat("ab", 32),
 			Subject: &acceptanceprovider.AuthenticatedSubject{AccountKind: "windows", Account: bound.Account, Program: remoteProgram}}, asks.Publisher{}},
 	} {
-		outcome, reason := executor.CheckSubjectAdmission(c.binding, inference.InferenceJobKind, spec, []string{inference.RecoverableUpstreamGuarantee})
+		outcome, reason := executor.CheckSubjectAdmission(context.Background(), c.binding, inference.InferenceJobKind, spec, []string{inference.RecoverableUpstreamGuarantee})
 		if outcome.String() != "forbidden" || reason != "rights:not_granted" {
 			t.Fatalf("admission for %s: %s %s", c.program, outcome, reason)
 		}
@@ -325,9 +374,20 @@ func TestImageJobFirstUseRefusalNamesPendingQuestions(t *testing.T) {
 	}
 	a, book := firstUseBook(t)
 	r := &runtimeRights{policy: policy, owner: a.rights.owner, firstUse: a.admitFirstUse, pairedInput: a.admitPairedInput, pendingQuestions: a.pendingQuestions}
+	// The hosted server serves under its registered binding, as the
+	// runtime's host view publishes it. A host Allow is saved on it.
+	const hostBinding = "fixture-replicate"
+	bindings := &runtimeHostBindings{}
+	bindings.current.Store(&hostBindingPublication{view: hostBindingView{"replicate": {binding: hostBinding, serving: true}}})
+	policy.CurrentHostBinding = bindings.currentHostBinding
+	if err := policy.AdoptHostBindings(t.Context(), map[string]string{"replicate": hostBinding}); err != nil {
+		t.Fatal(err)
+	}
 	content := &runtimeContent{rights: r}
 	allowed := false
-	routes := router.New(router.NewHosted("replicate", "https://api.replicate.com", router.WireReplicatePredictions, "replicate"))
+	replicate := router.NewHosted("replicate", "https://api.replicate.com", router.WireReplicatePredictions, "replicate")
+	replicate.BindingID = hostBinding
+	routes := router.New(replicate)
 	routes.UseCredentials(func(context.Context, string, string, string) (map[string]string, error) {
 		return map[string]string{"Authorization": "Bearer fixture"}, nil
 	})
@@ -357,7 +417,7 @@ func TestImageJobFirstUseRefusalNamesPendingQuestions(t *testing.T) {
 	binding := acceptanceprovider.Binding{Scope: "agent-scope", Origin: "local",
 		Subject: &acceptanceprovider.AuthenticatedSubject{AccountKind: "windows", Account: r.owner, Program: program}}
 	submit := func() (string, string) {
-		outcome, reason := executor.CheckSubjectAdmission(binding, inference.InferenceJobKind, spec, []string{inference.RecoverableUpstreamGuarantee})
+		outcome, reason := executor.CheckSubjectAdmission(context.Background(), binding, inference.InferenceJobKind, spec, []string{inference.RecoverableUpstreamGuarantee})
 		return outcome.String(), reason
 	}
 	outcome, reason := submit()

@@ -2,90 +2,189 @@ package main
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 
 	"github.com/openabstractions/abstraction-facade/go-core/redact"
 )
 
-// A launched provider's standard output and error go to one log file per
-// declaration under the runtime's state, beside the declarations folder, so
-// a provider that exits before it answers leaves its reason where the
-// operator can read it. The file is bounded: past providerLogLimit bytes the
-// file becomes <name>.log.1, replacing the one before, and a new file starts.
-// A line is cut at providerLineLimit bytes. Each line in the file starts
-// with the UTC time the runtime read it (providerLineStamp), so a refusal
-// logged before a registration or rights change reads as before it; the
-// exit reason's last line carries no stamp.
+// A launched provider's standard output and error come through two pipes
+// the runtime creates, and each line becomes a record of the provider's own
+// program in the logging service (designs/0.9.0/logging.md 3.1, ruling A9 of
+// 2026-11-22): the emitter comes from the launch, the declaration's program,
+// and never from the line. stdout lines are INFO and stderr lines WARN, so a
+// provider that exits before it answers leaves its reason in persisted
+// history. The service redacts each record before its ring (LOG-S19) and
+// applies the provider's tiers and budgets. No file is written.
 const (
-	providerLogsDir   = "provider-logs"
-	providerLogLimit  = 1 << 20
+	// providerLineLimit cuts one line; the service cuts records again.
 	providerLineLimit = 4 << 10
 	// providerTailLimit bounds the last line an exit reason carries.
 	providerTailLimit = 240
 	// providerTailWait bounds how long an exit waits for the reader.
 	providerTailWait = 500 * time.Millisecond
-	// providerLineStamp is the time format a log line starts with.
-	providerLineStamp = "2006-01-02T15:04:05.000Z"
+	// providerCrashDir holds the providers' private crash output files
+	// beside the declarations folder.
+	providerCrashDir = "provider-crash"
 )
 
-// providerLogPath is the log file of the declaration name in the runtime
-// state whose declarations live in providersDir, or "" with no state.
-func providerLogPath(providersDir, name string) string {
-	if providersDir == "" {
-		return ""
-	}
-	return filepath.Join(filepath.Dir(providersDir), providerLogsDir, name+".log")
+// The attribute keys a captured output line carries: the stream, the
+// launched program, the launch and its process id. The adopters' launchers
+// use the same keys.
+const (
+	attrOutputStream  = "output.stream"
+	attrOutputProgram = "output.program"
+	attrOutputLaunch  = "output.launch"
+	attrOutputPID     = "output.pid"
+)
+
+// providerLaunch names one launch of a provider: its declaration, its
+// program, the emitter its lines carry, made from that program when the
+// launch starts, a fresh launch id and, once started, its process.
+type providerLaunch struct {
+	name    string
+	program string
+	id      string
+	pid     atomic.Int64
+	emitter logstore.Emitter
+	// emitterErr is why the program has no emitter; its lines are dropped.
+	emitterErr error
+	// reported is set once this launch reported a lost line.
+	reported atomic.Bool
 }
 
-// providerOutput reads one launched child's output into its log file and
+// providerOutputLine admits one captured line of a launch.
+type providerOutputLine func(launch *providerLaunch, stream, line string)
+
+// newProviderLaunch names a launch of program from declaration name. The
+// emitter comes from the program as this launch starts it (ruling A9), so a
+// program updated in place carries its new identity from its next launch.
+func newProviderLaunch(name, program string) *providerLaunch {
+	var id [8]byte
+	//unchecked: crypto/rand.Read never fails on supported platforms (Go 1.24)
+	rand.Read(id[:])
+	launch := &providerLaunch{name: name, program: program, id: hex.EncodeToString(id[:])}
+	launch.emitter, launch.emitterErr = programLogEmitter(program)
+	return launch
+}
+
+// lost reports, once per launch, a line that could not be admitted.
+func (l *providerLaunch) lost(report func(error), err error) {
+	if report != nil && !l.reported.Swap(true) {
+		report(fmt.Errorf("provider %s output launch %s: %w", l.name, l.id, err))
+	}
+}
+
+// providerOutputRecorder admits each captured line as a record of the
+// launched provider's program, under this runtime's account. A store that
+// takes no attributed writes keeps no output.
+func providerOutputRecorder(sink logstore.Sink, report func(error)) providerOutputLine {
+	store, ok := sink.(interface {
+		AdmitAttributed(logstore.Record, logstore.Emitter) error
+	})
+	if !ok {
+		return nil
+	}
+	return func(launch *providerLaunch, stream, line string) {
+		if launch.emitterErr != nil {
+			launch.lost(report, launch.emitterErr)
+			return
+		}
+		level := logstore.LevelInfo
+		if stream == "stderr" {
+			level = logstore.LevelWarn
+		}
+		attrs := map[string]string{attrOutputStream: stream, attrOutputProgram: launch.program, attrOutputLaunch: launch.id}
+		if pid := launch.pid.Load(); pid > 0 {
+			attrs[attrOutputPID] = strconv.FormatInt(pid, 10)
+		}
+		record := logstore.Record{Schema: 1, Time: logstore.At(time.Now()), Level: level, Msg: line, Attrs: attrs}
+		if err := store.AdmitAttributed(record, launch.emitter); err != nil {
+			launch.lost(report, err)
+		}
+	}
+}
+
+// useOutputRecords sets where a provider's captured output is admitted.
+func (p *runtimeProviders) useOutputRecords(record providerOutputLine) {
+	p.mu.Lock()
+	p.outputRecord = record
+	p.mu.Unlock()
+}
+
+// providerOutput reads one launched child's standard output and error and
 // keeps the last non-empty line.
 type providerOutput struct {
-	path string
-	// write is the end the child writes; the runtime closes its own copy
-	// once the child has started.
-	write *os.File
+	launch *providerLaunch
+	// stdout and stderr are the ends the child writes; the runtime closes
+	// its own copies once the child has started.
+	stdout, stderr *os.File
 
-	mu   sync.Mutex
-	last string
-	done chan struct{}
+	mu      sync.Mutex
+	last    string
+	done    chan struct{}
+	readers sync.WaitGroup
 }
 
-// openProviderOutput makes the pipe a child's output goes through and starts
-// reading it. A log file that cannot be opened loses the lines but never the
-// launch; the last line is still kept.
-func openProviderOutput(path string, report func(error)) (*providerOutput, error) {
-	read, write, err := os.Pipe()
+// openProviderOutput makes the two pipes a child's output goes through and
+// starts reading them into record, which may be nil: the lines are then
+// dropped and the last line is still kept.
+func openProviderOutput(launch *providerLaunch, record providerOutputLine) (*providerOutput, error) {
+	o := &providerOutput{launch: launch, done: make(chan struct{})}
+	outRead, outWrite, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	o := &providerOutput{path: path, write: write, done: make(chan struct{})}
-	go o.drain(read, report)
+	errRead, errWrite, err := os.Pipe()
+	if err != nil {
+		//unchecked: the second pipe failed; the first is closed unread
+		outRead.Close()
+		//unchecked: as above
+		outWrite.Close()
+		return nil, err
+	}
+	o.stdout, o.stderr = outWrite, errWrite
+	o.readers.Add(2)
+	go o.drain(outRead, "stdout", record)
+	go o.drain(errRead, "stderr", record)
+	go func() {
+		o.readers.Wait()
+		close(o.done)
+	}()
 	return o, nil
 }
 
-// started closes the runtime's copy of the write end, so the reader ends
-// when the child and every process it handed the pipe to have exited.
+// started closes the runtime's copies of the write ends, so the readers end
+// when the child and every process it handed the pipes to have exited.
 func (o *providerOutput) started() {
 	//unchecked: the child holds its own copy of the pipe; closing ours only lets the reader see the end
-	o.write.Close()
+	o.stdout.Close()
+	//unchecked: as above
+	o.stderr.Close()
 }
 
 // safeTail is a provider's output line as an exit reason may carry it: one
 // line made safe by redact.Line, the owner of the rules for showing provider
 // and engine text, cut to providerTailLimit bytes on a character boundary.
-// The whole line stays only in the provider's log file.
+// The whole line is in the provider's records.
 func safeTail(line string) string {
 	return redact.Line(line, providerTailLimit)
 }
 
-// tail is the last non-empty line the child wrote, made safe, once the reader
-// has finished or after a short wait for it: a process the child started can
-// hold the pipe open after the child itself exited.
+// tail is the last non-empty line the child wrote, made safe, once the
+// readers have finished or after a short wait for them: a process the child
+// started can hold the pipes open after the child itself exited.
 func (o *providerOutput) tail() string {
 	timer := time.NewTimer(providerTailWait)
 	select {
@@ -98,22 +197,24 @@ func (o *providerOutput) tail() string {
 	return o.last
 }
 
-func (o *providerOutput) drain(read *os.File, report func(error)) {
-	defer close(o.done)
+// drain reads one stream to its end. A line past providerLineLimit is cut
+// there and its rest, up to the next newline, dropped: the reader never
+// stops on a long line, and a credential straddling the cut never becomes a
+// record of its own the service cannot recognise.
+func (o *providerOutput) drain(read *os.File, stream string, record providerOutputLine) {
+	defer o.readers.Done()
 	defer read.Close()
-	log := &boundedLog{path: o.path}
-	defer log.close()
-	scanner := bufio.NewScanner(read)
-	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
-	reported := false
-	for scanner.Scan() {
-		line := strings.TrimRight(scanner.Text(), "\r")
+	reader := bufio.NewReaderSize(read, providerLineLimit)
+	var pending []byte
+	skipping := false
+	emit := func() {
+		line := strings.TrimRight(string(pending), "\r\n")
+		pending = pending[:0]
 		if len(line) > providerLineLimit {
 			line = line[:providerLineLimit]
 		}
-		if err := log.writeLine(time.Now().UTC().Format(providerLineStamp) + " " + line); err != nil && !reported && report != nil {
-			reported = true
-			report(fmt.Errorf("provider log %s: %w", o.path, err))
+		if record != nil && strings.TrimSpace(line) != "" {
+			record(o.launch, stream, line)
 		}
 		if safe := safeTail(line); safe != "" {
 			o.mu.Lock()
@@ -121,56 +222,89 @@ func (o *providerOutput) drain(read *os.File, report func(error)) {
 			o.mu.Unlock()
 		}
 	}
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		if skipping {
+			if err == nil {
+				skipping = false
+			} else if !errors.Is(err, bufio.ErrBufferFull) {
+				return
+			}
+			continue
+		}
+		pending = append(pending, chunk...)
+		switch {
+		case err == nil:
+			emit()
+		case errors.Is(err, bufio.ErrBufferFull):
+			emit()
+			skipping = true
+		default:
+			if len(pending) > 0 {
+				emit()
+			}
+			return
+		}
+	}
 }
 
-// boundedLog appends lines to one file and rotates it once at
-// providerLogLimit.
-type boundedLog struct {
-	path string
-	file *os.File
-	size int64
+// legacyProviderLogs is the folder where launched providers' output files
+// were kept before the output became records.
+const legacyProviderLogs = "provider-logs"
+
+// removeLegacyLogs removes the output files and crash files earlier
+// runtimes kept beside the declarations folder, then the folder once empty,
+// and the crash files they named by path in the crash folder. Only regular
+// files with those names go; anything else stays.
+func (p *runtimeProviders) removeLegacyLogs() {
+	if p.dir == "" {
+		return
+	}
+	// Crash output files an earlier runtime named by path are removed
+	// unread; this runtime's crash files have no name another process opens.
+	if crash := providerCrashFolder(p.dir); plainFolder(crash) {
+		named, _ := filepath.Glob(filepath.Join(crash, "*.crash"))
+		for _, path := range named {
+			if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+				//unchecked: a file that stays is read by no launch
+				_ = os.Remove(path)
+			}
+		}
+	}
+	dir := filepath.Join(filepath.Dir(p.dir), legacyProviderLogs)
+	// A link or junction in the folder's place is never followed.
+	if !plainFolder(dir) {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.Type().IsRegular() || !(strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".log.1") || strings.HasSuffix(name, ".crash")) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && p.report != nil {
+			p.report(fmt.Errorf("earlier provider output %s: %w", name, err))
+		}
+	}
+	//unchecked: a folder that still holds anything else stays
+	_ = os.Remove(dir)
 }
 
-func (l *boundedLog) writeLine(line string) error {
-	if l.path == "" {
-		return nil
-	}
-	if l.file == nil {
-		if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
-			return err
-		}
-		f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-		if err != nil {
-			return err
-		}
-		info, err := f.Stat()
-		if err != nil {
-			//unchecked: the Stat error is the one reported
-			f.Close()
-			return err
-		}
-		l.file, l.size = f, info.Size()
-	}
-	if l.size > 0 && l.size+int64(len(line))+1 > providerLogLimit {
-		//unchecked: the file is rotated next; a failed close loses at most its last lines
-		l.file.Close()
-		l.file = nil
-		older := l.path + ".1"
-		//unchecked: a missing earlier rotation is the usual case; Rename below reports what matters
-		os.Remove(older)
-		if err := os.Rename(l.path, older); err != nil {
-			return err
-		}
-		return l.writeLine(line)
-	}
-	n, err := l.file.WriteString(line + "\n")
-	l.size += int64(n)
-	return err
+// plainFolder reports whether path is a folder itself: no symbolic link,
+// junction or other reparse point.
+func plainFolder(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.IsDir() && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0
 }
 
-func (l *boundedLog) close() {
-	if l.file != nil {
-		//unchecked: the log is append-only text; a failed close loses at most its last lines
-		l.file.Close()
+// providerCrashFolder holds the providers' private crash output files in the
+// runtime state whose declarations live in providersDir, or "" with no state.
+func providerCrashFolder(providersDir string) string {
+	if providersDir == "" {
+		return ""
 	}
+	return filepath.Join(filepath.Dir(providersDir), providerCrashDir)
 }

@@ -70,7 +70,7 @@ func updateHeldAgentImage(ctx context.Context, old *EnrolledAgentImage, source *
 		return nil, false, "", errors.Join(err, closeErr)
 	}
 	if stagePin.Hash != sourcePin.Hash || stagePin.Bytes != sourcePin.Bytes {
-		return nil, false, "", errors.New("staged integration differs from installed component")
+		return nil, false, "", AgentStop(ErrAgentStopCheck, errors.New("staged integration differs from installed component"))
 	}
 	if err := errors.Join(old.Check(ctx), source.Check(ctx), verify(ctx, old.Program(), old.FileKey())); err != nil {
 		return nil, false, "", err
@@ -82,10 +82,8 @@ func updateHeldAgentImage(ctx context.Context, old *EnrolledAgentImage, source *
 	replaced, err := replace(ctx, target, oldPin, stagePath, stagePin)
 	backupPath := replaced.Backup
 	if err != nil {
-		return nil, replaced.Published, backupPath, fmt.Errorf("integration update stopped. Recovery files preserved (previous image: %s, staged image: %s): %w", backupPath, stagePath, err)
+		return nil, replaced.Published, backupPath, AgentStop(ErrAgentStopSave, fmt.Errorf("integration update stopped. Recovery files preserved (previous image: %s, staged image: %s): %w", backupPath, stagePath, err))
 	}
-	// Copies earlier updates moved aside go; this update's stays for its caller.
-	removeSetAsideAgentImages(ctx, root, nil, backupPath)
 	image, err := holdAgentImageForReview(ctx, root, party)
 	if err != nil {
 		return nil, true, backupPath, fmt.Errorf("integration update requires inspection; previous image retained at %s; current image path %s; staged image path %s: %w", backupPath, target, stagePath, err)

@@ -16,11 +16,11 @@ const maxApplicationsOutputBytes = 256 << 10
 // The native Applications service binds Observe to the gateway executable; MCP
 // metadata cannot select a different subject.
 func (o *OA) Applications(ctx context.Context, _ ApplicationsInput) (ApplicationsOutput, error) {
-	c, err := o.machine.ResolveApplications(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	c, err := o.machine.ResolveApplicationsV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return ApplicationsOutput{}, err
 	}
-	page, err := c.Observe(ctx, "", 0)
+	page, err := c.WithContext(ctx).Observe("", 0)
 	if err != nil {
 		return ApplicationsOutput{}, err
 	}

@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,18 +18,18 @@ import (
 	downloadserve "github.com/openabstractions/abstraction-download/go/serve"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
+	"github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 )
 
 func panelServiceRuntime(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "darwin" {
-		t.Skip("Program proof unavailable")
-	}
+	skipWithoutProgramProof(t, "Program proof on macOS needs XPC (ruling 11)")
 	dir := t.TempDir()
 	prefix := fixtureName("panel-service")
 	o := host.Options{Endpoint: listen.Endpoint(prefix), LogEndpoint: listen.Endpoint(prefix + "l"), ConfigEndpoint: listen.Endpoint(prefix + "c"), JobEndpoint: listen.Endpoint(prefix + "j"), JobRoot: filepath.Join(dir, "private-provider"), JobOwner: "panel-service-owner", JobExecutor: downloadserve.HTTPExecution{}}
+	onFixtureNamespace(t, &o)
 	h, err := host.Listen(o)
 	if err != nil {
 		t.Fatal(err)
@@ -50,6 +49,17 @@ func panelServiceRuntime(t *testing.T) {
 	t.Setenv("ABSTRACTION_RUNTIME_ENDPOINT", o.Endpoint)
 	trustPanelRuntime(t, o.Endpoint)
 }
+
+// panelNavigate is a document navigation: the key only in the URL.
+func panelNavigate(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest("GET", path, nil)
+	r.Host = "127.0.0.1:8734"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
 func panelRequest(t *testing.T, h http.Handler, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	var b byteutil.Buffer
@@ -151,6 +161,40 @@ func TestServicePanelRealSubmitInventoryReconcileAndResult(t *testing.T) {
 	if r.Code != 200 || !byteutil.Equal(r.Body.Bytes(), body) {
 		t.Fatalf("result: %d %q", r.Code, r.Body.Bytes())
 	}
+	// The desktop page fetches those same bytes through the cookie-free
+	// browser owner. The session does not replace the saved operation binding.
+	run := &panelRun{panel: p, start: panelStartPage{path: "/work"}}
+	local := identity.User{Kind: "posix", UID: 1234}
+	access := newDesktopPanelAccess(desktopTestHost, run, local.UID, func(*http.Request) (identity.User, error) {
+		return local, nil
+	})
+	desktop := access.handler(p.handler(desktopPanelRouteKey))
+	opening := httptest.NewRequest(http.MethodGet, access.openingURL(), nil)
+	desktopPanelNavigation(opening)
+	boot := httptest.NewRecorder()
+	desktop.ServeHTTP(boot, opening)
+	start := readDesktopPanelStart(t, boot.Body.String())
+	if boot.Code != http.StatusOK || start == nil || len(boot.Result().Cookies()) != 0 {
+		t.Fatal("the desktop bootstrap did not issue its header session")
+	}
+	desktopResult := func(endpoint string) *httptest.ResponseRecorder {
+		q.Set("endpoint", endpoint)
+		q.Set("k", desktopPanelRouteKey)
+		request := httptest.NewRequest(http.MethodGet, "http://"+desktopTestHost+"/result?"+q.Encode(), nil)
+		request.Header.Set("Sec-Fetch-Site", "same-origin")
+		request.Header.Set("Authorization", "Bearer "+start.Session)
+		request.Header.Set("X-Panel-Key", desktopPanelRouteKey)
+		answer := httptest.NewRecorder()
+		desktop.ServeHTTP(answer, request)
+		return answer
+	}
+	if got := desktopResult(action.Endpoint); got.Code != http.StatusOK || !byteutil.Equal(got.Body.Bytes(), body) ||
+		got.Header().Get("Content-Type") != "application/octet-stream" || got.Header().Get("Content-Disposition") != `attachment; filename="operation-result.bin"` {
+		t.Fatalf("desktop result failed to deliver the bound attachment, status %d", got.Code)
+	}
+	if got := desktopResult("untrusted-other-endpoint"); got.Code != http.StatusConflict {
+		t.Fatalf("the desktop session could retarget a saved result, status %d", got.Code)
+	}
 	t.Setenv("ABSTRACTION_RUNTIME_ENDPOINT", listen.Endpoint("now-missing-panel-runtime"))
 	action.Action = "observe"
 	r = panelRequest(t, h, "/action", action)
@@ -177,7 +221,7 @@ func TestServicePanelBrowserBoundary(t *testing.T) {
 // TestSetupMutatingRoutesRefuseAnUnkeyedOrForeignCaller walks every mutating
 // /setup route through the real mux. Each is refused with 403, and the
 // Applications client sees no call, for no key, a wrong key, a foreign Origin
-// and a non-loopback Host. The keyed same-origin Remove succeeds.
+// and a non-loopback Host.
 func TestSetupMutatingRoutesRefuseAnUnkeyedOrForeignCaller(t *testing.T) {
 	const key = "test-key"
 	routes := []string{
@@ -186,9 +230,9 @@ func TestSetupMutatingRoutesRefuseAnUnkeyedOrForeignCaller(t *testing.T) {
 		"/setup/feature/add",
 		"/setup/modelhost/feature/add", "/setup/modelhost/engine", "/setup/modelhost/root/preview", "/setup/modelhost/root",
 		"/setup/model/start", "/setup/model/advance", "/setup/model/retry", "/setup/model/configure", "/setup/model/reconcile",
-		"/setup/comfy/register", "/setup/comfy/activate", "/setup/comfy/remove",
+		"/setup/settle-removal", "/setup/engine/remove",
 	}
-	entry := fwire.ApplicationDescriptor{Name: "comfyui", Program: `C:\OA\python.exe`, Title: "ComfyUI"}
+	entry := fwire.ApplicationDescriptor{Name: "app.example", Program: `C:\Apps\example.exe`, Title: "Example"}
 	newFake := func() *setupApplicationsFake {
 		return &setupApplicationsFake{
 			page:        fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomePage, Applications: []fwire.ApplicationEntry{{Descriptor: entry}}},
@@ -207,7 +251,7 @@ func TestSetupMutatingRoutesRefuseAnUnkeyedOrForeignCaller(t *testing.T) {
 	for _, route := range routes {
 		for _, caller := range callers {
 			fake := newFake()
-			h := (&servicePanel{comfyApps: fake}).handler(key)
+			h := (&servicePanel{setupApps: fake}).handler(key)
 			r := httptest.NewRequest("POST", route, strings.NewReader(`{"confirm":true,"setup_plan_id":"x"}`))
 			r.Host = caller.host
 			if caller.origin != "" {
@@ -226,16 +270,5 @@ func TestSetupMutatingRoutesRefuseAnUnkeyedOrForeignCaller(t *testing.T) {
 					route, caller.name, fake.removed, fake.registerCalls, fake.activateCalls)
 			}
 		}
-	}
-	fake := newFake()
-	h := (&servicePanel{comfyApps: fake}).handler(key)
-	r := httptest.NewRequest("POST", "/setup/comfy/remove", strings.NewReader(`{"confirm":true}`))
-	r.Host = "127.0.0.1:8734"
-	r.Header.Set("Origin", "http://127.0.0.1:8734")
-	r.Header.Set("X-Panel-Key", key)
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	if w.Code != 200 || len(fake.removed) != 1 || fake.removed[0] != "comfyui" {
-		t.Fatalf("keyed same-origin Remove: status %d removed=%v body=%s", w.Code, fake.removed, w.Body.String())
 	}
 }

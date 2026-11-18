@@ -106,7 +106,7 @@ func chooseDirectory(ctx context.Context, owner *Window) (string, error) {
 	// FOS_PICKFOLDERS | FORCEFILESYSTEM | NOCHANGEDIR | PATHMUSTEXIST |
 	// DONTADDTORECENT, preserving the dialog's existing default options.
 	if int32(dialog.vtbl.SetOptions.call(self, uintptr(options|0x20|0x40|0x8|0x800|0x02000000))) < 0 ||
-		int32(dialog.vtbl.SetTitle.call(self, uintptr(unsafe.Pointer(utf16("Choose a folder"))))) < 0 {
+		int32(dialog.vtbl.SetTitle.call(self, uintptr(unsafe.Pointer(utf16(DirectoryTitle(ctx)))))) < 0 {
 		return "", errors.New("the folder picker could not be prepared")
 	}
 	var active, closeFailed atomic.Bool

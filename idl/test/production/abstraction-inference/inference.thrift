@@ -296,6 +296,8 @@ enum ChatProgressPhase {
  1: queued
  2: loading
  3: warming
+ 4: activating
+ 5: authorizing
 }(unknown="grant",reader="display",doc="Ordered provider-reported lifecycle phases. Unknown phases are display information and confer no authority. Repeating a phase or emitting a timer heartbeat establishes no progress.")
 enum ChatPartKind {
  1: text
@@ -320,7 +322,8 @@ struct ChatProgress {
  2: optional i64 done(omit="absent",range="0..9223372036854775807")
  3: optional i64 total(omit="absent",range="0..9223372036854775807")
  4: optional string unit(omit="absent",length="1..1048576",pattern="no_control")
-}(unknown_fields="grant",max_encoded="1048576",doc="Provider-reported progress for one accepted chat request. done and total are absent when unreported; reported zero stays zero. unit is the provider's display label and is present with numeric progress. Its byte ceiling derives from IPC-F1's one control frame; the whole encoded record must fit that frame. Numbers and heartbeats are never synthesized.")
+ 5: optional string waiting(omit="absent",length="1..128",pattern="no_control")
+}(unknown_fields="grant",max_encoded="1048576",doc="Provider-reported progress for one accepted chat request. done and total are absent when unreported; reported zero stays zero. unit is the provider's display label and is present with numeric progress. waiting is a word from abstraction-job's waiting-word catalogue (JOB-A15) naming what holds this request, such as card:held_by:another-app. It is present only while that wait lasts; the provider sends the next progress record without it when the wait ends. Its byte ceiling derives from IPC-F1's one control frame; the whole encoded record must fit that frame. Numbers and heartbeats are never synthesized.")
 struct ChatUsage {
  1: optional i64 input(omit="absent",range="0..9223372036854775807")
  2: optional i64 output(omit="absent",range="0..9223372036854775807")
@@ -565,7 +568,7 @@ struct ChatHistoryRead {
 }(unknown_fields="grant",max_encoded="1048576",doc="Read result for the unchanged Job-owned HistoryWindow. A successful result carries the window; every refusal omits it. The common refusal names an authority refusal. No new durability or recovery promise is implied.")
 service ChatV3 {
  ChatHistoryRead GetHistoryWindow()(readonly="true",remote="call",result_present="window",result_when="outcome",result_is="available",doc="Read the existing Job-owned epoch/retention record before first send; creates no work. Every runtime start issues a never-reused 128-bit epoch. Rotation of the bounded key table closes its old epoch before dropping evidence. An old or foreign epoch never admits unseen work. No durable Job or downstream recovery guarantee is added.")
- ChatAdmission Start(1:RequestV3 request)(idempotency_key="request.identity.key",remote="call",doc="Admit one request after shape, required support, router selection, rights, content, credentials, budget and capacity checks. Same current epoch/key/equal canonical body replays admission; another body is conflict. Closed/restarted/foreign epochs are unknown and never resubmitted automatically. An explicit attempt is eligible only after its predecessor failed terminally. The relay derives a T3 key from local subject, caller key and caller epoch, retains the remote epoch and never resubmits on remote unknown.")
+ ChatAdmission Start(1:RequestV3 request)(idempotency_key="request.identity.key",remote="call",doc="Admit one request after shape, required support, router selection, rights, content, credentials, budget and capacity checks. Same current epoch/key/equal canonical body replays admission; another body is conflict. Closed/restarted/foreign epochs are unknown and never resubmitted automatically. An explicit attempt is eligible only after its predecessor failed terminally. The relay derives a T3 key from local subject, caller key and caller epoch, retains the remote epoch and never resubmits on remote unknown. `accepted` names an operation and grants nothing. A valid request whose provider is activating, or whose Rights decision is unavailable, is accepted. The request waits inside the operation (`activating`, `authorizing`), and nothing runs before the final decision.")
  ChatPage Observe(1:string request(length="1..128",pattern="no_control"),2:i64 cursor(range="0..9223372036854775807"),3:i64 max_deltas(range="1..256"),4:i64 max_bytes(range="1..65536"),5:i64 wait_ms(range="0..30000"))(readonly="true",remote="call",doc="Observe the attested caller's accepted chat@3 request without selection or resubmission. A wait deadline or disconnect ends only this wait. Cursor/gap/retention and 10-second unobserved cancellation retain their existing operation owner. The remote relay passes progress, reasoning, seals, usage and terminal events through unchanged.")
  ChatCancellation Cancel(1:string request(length="1..128",pattern="no_control"))(idempotent="true",remote="call",doc="Explicitly cancel this caller's accepted chat@3 request and propagate upstream. An acknowledgement timeout does not prove closure. Never invoked implicitly because an Observe wait expired, a cursor has a gap, or a page was refused.")
 }(wire_name="abstraction.inference/chat@3",doc="The final-form chat seat, native or paired through the same capability API. Discovery/select/fallback happens before dispatch; an accepted operation, possible send or partial stream never authorizes retry or weaker fallback. New events and types are reachable only through this version; native chat@1/@2 receiving is unchanged. The receiving native subject or certificate-mapped remote runtime owns authority; claimed-program is audit data and never a decision subject.")
@@ -665,6 +668,7 @@ struct TranscriptionReply {
 }(unknown_fields="refuse",doc="The terminal result of one transcription operation. completed carries the detected or requested language and input duration in milliseconds. Other outcomes carry the common Reply outcome and reason words. unavailable reports malformed or inconsistent upstream results. host and model name what served the call, and are empty when nothing did.")
 service Transcription {
  Admission Start(1:TranscriptionRequest request)(doc="Admit one prerecorded transcription for the bound caller. Admission follows chat order for profile transcription: arguments, host and wire/format support, complete rights, authorized bounded content resolution and verification, ceiling, capacity, then the profile-scoped hosted credential. Nothing leaves the service before all checks pass.")
+ Admission StartByPolicy(1:string selection_policy(length="1..64",pattern="no_control"),2:TranscriptionRequest request)(idempotent="false",doc="Admit one prerecorded transcription on the model the caller's stored selection policy chooses. selection_policy names a Chooser of modality transcription in the caller's kept declaration; any other name refuses invalid with reason selection:undeclared. request.model is empty, and a nonempty one refuses invalid with reason model. The policy resolves as chat@2's Target selection_policy does, then admission follows Start's order. The reply's host and model name what served. An earlier transcription@1 service answers unknown_method.")
  DeltaPage Observe(1:string operation,2:i64 cursor,3:i64 max_deltas,4:i64 max_bytes,5:i64 wait_ms)(idempotent="true",doc="Read retained segment and terminal deltas with the shared operation cursor, page, reconnect, wait and idle semantics.")
  Cancellation Cancel(1:string operation)(idempotent="true",doc="Stop a transcription operation and close its upstream request, using the shared operation cancellation outcomes.")
 }(wire_name="abstraction.inference/transcription@1",doc="Prerecorded speech-to-text over an authorized content digest. Operations use the shared retained-delta lifecycle and are visible only through this profile to the account and program that started them.")
@@ -708,6 +712,7 @@ struct SpeechReply {
 }(unknown_fields="refuse",doc="The terminal result of one speech operation. completed carries the exact concatenated audio as a typed delivery and the Unicode scalar count charged. Other outcomes carry an empty delivery. host and model name what served the call.")
 service Speech {
  Admission Start(1:SpeechRequest request)(doc="Admit text-to-speech for the bound caller. Admission follows chat order for profile speech: arguments, host and wire/format support, complete rights, authorized output-write preflight, ceiling, capacity, then the profile-scoped hosted credential. Nothing leaves the service before every check passes.")
+ Admission StartByPolicy(1:string selection_policy(length="1..64",pattern="no_control"),2:SpeechRequest request)(idempotent="false",doc="Admit text-to-speech on the model the caller's stored selection policy chooses. selection_policy names a Chooser of modality speech in the caller's kept declaration; any other name refuses invalid with reason selection:undeclared. request.model is empty, and a nonempty one refuses invalid with reason model. The policy resolves as chat@2's Target selection_policy does, then admission follows Start's order. An empty voice takes the chosen alias's first listed voice, or the host's default when the alias lists none. A voice missing from the alias's listed voices refuses invalid with reason voice. The reply's host and model name what served. An earlier speech@1 service answers unknown_method.")
  DeltaPage Observe(1:string operation,2:i64 cursor,3:i64 max_deltas,4:i64 max_bytes,5:i64 wait_ms)(idempotent="true",doc="Read retained audio and terminal deltas with the shared operation cursor, page, reconnect, wait and idle semantics.")
  Cancellation Cancel(1:string operation)(idempotent="true",doc="Stop a speech operation and close its upstream request, using the shared operation cancellation outcomes.")
 }(wire_name="abstraction.inference/speech@1",doc="Streaming text-to-speech with bounded audio deltas and a final storage reference. Operations are visible only through this profile to the account and program that started them.")
@@ -948,7 +953,7 @@ struct LocalKey {
  4: required i64 issued_unix_ms
  5: required string issued_by
  6: required KeyState state
-}(unknown_fields="refuse",doc="A local key minted for one program. program is the normalized absolute executable path the window requires of the bound peer presenting the key. name is the abstraction.credentials record holding it as kind openabstractions/local-key@1. credential, when present, is the hosted credential name the window's requests may spend under; without it the window's requests are local-only. issued_unix_ms is when it was minted, in milliseconds since the Unix epoch. issued_by is the operator program that issued it. lost means the platform store no longer holds the key. Metadata only; no field derives from the key.")
+}(unknown_fields="refuse",doc="A local key minted for one program. program is the normalized absolute executable path the window requires of the bound peer presenting the key, or msix:<package family> for a program inside an installed package, which the window compares with the family of the packaged peer presenting the key. name is the abstraction.credentials record holding it as kind openabstractions/local-key@1. credential, when present, is the hosted credential name the window's requests may spend under; without it the window's requests are local-only. issued_unix_ms is when it was minted, in milliseconds since the Unix epoch. issued_by is the operator program that issued it. lost means the platform store no longer holds the key. Metadata only; no field derives from the key.")
 struct KeyList {
  1: required ListOutcome outcome
  2: required list<LocalKey> keys
@@ -958,7 +963,7 @@ struct KeyIssued {
  2: required string reason
  3: optional string key(omit="zero")
  4: optional LocalKey record(omit="absent")
-}(unknown_fields="refuse",doc="applied carries the key, once, and its record. The key is the only secret operator@1 ever returns: the runtime minted it, it authorizes nothing by itself, and no later call reads it back. The operator gives it to the program, for example as that program's API key setting. conflict means the program holds an active key; revoke it first. invalid carries the field in reason. no_secure_store means the runtime has no platform store to hold it. Other outcomes carry no key and no record.")
+}(unknown_fields="refuse",doc="applied carries the key, once, and its record. The key is the only secret operator@1 ever returns: the runtime minted it, it authorizes nothing by itself, and no later call reads it back. The operator gives it to the program, for example as that program's API key setting. On applied, reason is empty, or for a key minted for a script host it is the script-host warning the person reads beside the key. conflict means the program holds an active key; revoke it first. invalid carries the field in reason. no_secure_store means the runtime has no platform store to hold it. Other outcomes carry no key and no record.")
 struct KeyRevoked {
  1: required EditOutcome outcome
 }(unknown_fields="refuse",doc="applied destroys the key in the platform store; the window refuses it from the next request. unknown means the program holds no active key.")
@@ -1031,6 +1036,21 @@ struct GatewayChange {
  2: required string revision
  3: required string reason
 }(unknown_fields="refuse",doc="applied carries the new setting revision; the runtime has opened or closed the window before replying. conflict means expected_revision is not current and carries the current revision. invalid carries the field in reason: address when it is not 127.0.0.1:<port>. unavailable carries listen:<detail> in reason when the setting was written and the window could not listen. Other outcomes carry an empty revision.")
+typedef string ExtensionOrigin(length="1..128")
+struct OllamaState {
+ 1: required ListOutcome outcome
+ 2: required string revision(length="0..128")
+ 3: required bool standard_port
+ 4: required bool port_free
+ 5: required bool listening
+ 6: required list<ExtensionOrigin> extension_origins(length="0..16")
+ 7: required string why(length="0..1024")
+}(unknown_fields="grant",doc="page carries the Ollama surface setting kept in the runtime state at revision, and the port in this runtime now. standard_port is the person's switch: the gateway also answers Ollama's API on 127.0.0.1:11434. port_free is true when nothing else listens on 11434; listening is true when OA holds it now. extension_origins are the browser extension origins the /api routes answer, each exactly chrome-extension://<id> or moz-extension://<uuid>. why names the failure when standard_port is set and the port is not held, as listen:<detail>. Refusals carry an empty revision, origins and why, and every flag false.")
+struct OllamaChange {
+ 1: required EditOutcome outcome
+ 2: required string revision(length="0..128")
+ 3: required string reason(length="0..1024")
+}(unknown_fields="refuse",doc="applied carries the new setting revision; the runtime has opened or closed the standard port before replying. conflict means expected_revision is not current and carries the current revision. invalid carries the field in reason: extension_origins when an entry is not exactly one chrome-extension://<id> or moz-extension://<uuid>. unavailable carries listen:<detail> in reason when the setting was written and the port could not be held. Other outcomes carry an empty revision.")
 struct ProgramBudget {
  1: optional i64 tokens_per_day(omit="zero",range="0..9223372036854775807")
  2: optional i64 micros_per_day(omit="zero",range="0..9223372036854775807")
@@ -1078,6 +1098,18 @@ struct ProgramBudgetChange {
  3: required string program(length="0..4096")
  4: optional ProgramBudget budget(omit="absent")
 }(unknown_fields="refuse",doc="One conditional budget choice for a receiving-account native program. Absent budget removes the configured choice without erasing usage; a present all-zero budget records explicit No limit. The native presenter supplies the program from the stored question's proven target.")
+enum OperatorObservationOutcome {
+ 1: changed
+ 2: unchanged
+ 3: gap
+ 4: forbidden
+ 5: unavailable
+ 6: invalid
+}(unknown="refuse",reader="act")
+struct OperatorObservation {
+ 1: required OperatorObservationOutcome outcome
+ 2: required string next(length="0..256",pattern="no_control")
+}(unknown_fields="refuse",doc="Signal-only invalidation of operator@1 Hosts, Keys, Requests, Gateway and the standard-port read (INF-P6). Changed and unchanged carry the next cursor; an empty after answers changed at once with the current cursor. Gap carries the supplied cursor; restart with an empty after. Forbidden, unavailable and invalid carry an empty next. It carries no records: the caller reads again through the reads it invalidates.")
 service Operator {
  HostList Hosts()(readonly="true",doc="Read the configured hosts, their router state and each hosted credential's spend today, from the registry's declarations of role host. Gated by abstraction.inference/host.manage on resource account.")
  HostChange AddHost(1:string expected_revision,2:HostEntry host)(idempotent="true",doc="Conditionally add one host, kept as a registry declaration of role host. Gated by host.manage. For the bound operator program and the runtime's other operator programs it also writes the permit rule abstraction.inference/complete on host:<name>, and for a hosted host with a credential it writes the runtime's own permit rule abstraction.credentials/apply on credential:<name>, which the router's listing reads need. Existing rules are left as they are.")
@@ -1089,6 +1121,9 @@ service Operator {
  RequestPage Requests(1:i64 cursor,2:i64 max_entries)(readonly="true",doc="Read retained inference requests from both routes with recorded selection and placement. Uses the Audit journal, cursor and retention. Gated by abstraction.inference/audit.read on resource account. cursor 0 starts at the oldest retained entry; max_entries is 1..256.")
  GatewayState Gateway()(readonly="true",doc="Read the gateway window setting and whether the window listens now. Gated by abstraction.inference/host.manage on resource account.")
  GatewayChange SetGateway(1:string expected_revision,2:bool open,3:string address)(idempotent="true",doc="Conditionally write the gateway window setting to the runtime state and apply it to the running runtime: open listens on address, and closed stops the listener and every window connection. address is 127.0.0.1:<port>; empty keeps the recorded address when opening, and 127.0.0.1:8793 when none is recorded. The setting survives a restart. Gated by host.manage.")
+ OllamaState Ollama()(readonly="true",doc="Read the Ollama surface setting, whether port 11434 is free and whether OA holds it now. Gated by abstraction.inference/host.manage on resource account.")
+ OperatorObservation ObserveOperator(1:string after(length="0..256",pattern="no_control"),2:i64 wait_ms(range="0..30000"))(readonly="true",observe="after",doc="Wait up to wait_ms milliseconds for anything the Hosts, Keys, Requests, Gateway or standard-port read would answer differently: a key change, a gateway or standard-port setting, a host reading or a new request record (INF-P6). Each read counts only when the caller holds that read's rule, rechecked after every read and wake; a caller holding none of them is forbidden. Runtime restart or a foreign caller cursor gives gap. An earlier operator@1 answers unknown_method.")
+ OllamaChange SetOllama(1:string expected_revision(length="0..128"),2:bool standard_port,3:list<ExtensionOrigin> extension_origins(length="0..16"))(idempotent="true",doc="Conditionally write the Ollama surface setting to the runtime state and apply it to the running runtime: standard_port listens on 127.0.0.1:11434 for Ollama's API, and off stops that listener and its connections. extension_origins replaces the list of browser extension origins the /api routes answer; a web origin is never accepted. The setting survives a restart. Gated by host.manage.")
  ProgramBudgetPage ProgramBudgets(1:string credential(length="0..64"))(readonly="true",doc="Read one credential's durable per-program budgets and observed usage in the existing ceiling owner. Gated by abstraction.inference/host.manage on resource account for the native bound operator.")
  ProgramBudgetResult SetProgramBudget(1:ProgramBudgetChange request)(idempotent="true",doc="Conditionally set one receiving-account native program's budget for credential in the existing ceiling state. Absent budget removes its configured limit while retaining usage; a present all-zero budget records explicit No limit. Gated by host.manage. The native presenter supplies the question's bound program; this operation grants no credential use or inference authority.")
 }(wire_name="abstraction.inference/operator@1",doc="Administer the runtime's inference hosts, the gateway window and its local keys, and read the inference audit. Each call is a rights decision for the bound operator subject; same-account identity alone grants nothing. A decision point that cannot answer reads unavailable.")

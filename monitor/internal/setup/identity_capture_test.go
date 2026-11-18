@@ -19,7 +19,7 @@ var planIdentities = map[string]string{
 	"saved [comfyui thenoise]":         "ffb9f79c312148e70fd6b630ba5882ba007a2bfece345fdc70fe86bff4101e42",
 	"FLUX.2 Klein 4B compact":          "fb55c30b3a2033b9d15f2c3b892110684189c0381cd33110532dc585736ef707",
 	"FLUX.2 Klein 4B full precision":   "efce852a5085946e4eb4d4f61e520b81e5dbb3bef8c5d3d042f39bb89e572553",
-	"Z-Image-Turbo":                    "fac481977fec914568d09fe8124c6774867b9fc9f95e9fbb4850c6a8131227a5",
+	"Z-Image-Turbo":                    "abe1df7d66d0f02cd06db171475efa8a2b2ac5627ae3910b5e350e8da3d049a5",
 	"coding":                           "66bd7252ddae9808c545e9458b8edb7f856f37c9db4f7f09c13613059f1df472",
 	"lemonade starter":                 "11e0b867586694b78900ab8ecba79f824b8370e7dd096a3fa71e1bf107ed5aeb",
 	"thenoise starter":                 "055c5c156bb3f1610b956b33357c78a0eac86945ecbb29778562bab8f4836a11",

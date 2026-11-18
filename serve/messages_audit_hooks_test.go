@@ -11,7 +11,7 @@ import (
 	"time"
 
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
 
 func TestMessagesAuditCanonicalCrashReplayExpiry(t *testing.T) {
@@ -103,7 +103,7 @@ func TestMessagesAuditExistingFileSinkAndFailedAppend(t *testing.T) {
 	ctx := context.Background()
 	s, _, actor, request := messagesStoreFixture(t)
 	path := filepath.Join(t.TempDir(), "history.jsonl")
-	sink, err := logging.OpenFileSink(path)
+	sink, err := logstore.OpenFileSink(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestMessagesAuditExistingFileSinkAndFailedAppend(t *testing.T) {
 	if r.AuditDone {
 		t.Fatal("lost pending metadata")
 	}
-	reopened, err := logging.OpenFileSink(path)
+	reopened, err := logstore.OpenFileSink(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,16 +213,30 @@ func TestMessagesAuditWorkerRecoversAfterProgressError(t *testing.T) {
 		t.Helper()
 		select {
 		case ticks <- time.Now():
-		case <-time.After(5 * time.Second):
+		case <-testWait(t):
 			t.Fatal("worker stopped")
 		}
 		select {
 		case <-reports:
-		case <-time.After(5 * time.Second):
+		case <-testWait(t):
 			t.Fatal("progress did not finish")
 		}
 	}
-	step()
+	// Live progress reads no expiry head: a damaged head leaves its pass
+	// unreported. The worker accepts a tick only after it finished the
+	// previous pass.
+	for range 2 {
+		select {
+		case ticks <- time.Now():
+		case <-testWait(t):
+			t.Fatal("worker stopped")
+		}
+	}
+	select {
+	case err := <-reports:
+		t.Fatal("live progress reported the expiry head", err)
+	default:
+	}
 	if err := os.Remove(head); err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +256,7 @@ func TestMessagesAuditWorkerRecoversAfterProgressError(t *testing.T) {
 	for range 2 {
 		select {
 		case ticks <- time.Now():
-		case <-time.After(5 * time.Second):
+		case <-testWait(t):
 			t.Fatal("worker stopped")
 		}
 	}

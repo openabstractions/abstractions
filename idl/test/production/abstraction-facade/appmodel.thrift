@@ -30,6 +30,7 @@ refusal {
  11: bad_value(stage="structure")
  12: encoded_size(stage="structure")
  13: trailing_bytes(stage="document")
+ 14: member_count(stage="document")
 }
 
 // The binding version an application serves (FAC-M1). An MCP server carries
@@ -39,9 +40,12 @@ refusal {
 // abstraction.facade/appmodel@1.
 const list<string> versions = ["appmodel@1"]
 
-// The optional extensions a description may declare (FAC-M14). A reader
-// ignores an extension name it does not know.
-const list<string> extensions = ["collection_delta", "undo", "proposal", "async"]
+// The optional extensions a description may declare (FAC-M14), and detail,
+// which the gateway lists in its initialize (FAC-M1, FAC-M11). by_person and
+// detail travel in _meta["org.openabstractions/appmodel"] of a tools/call
+// request and response, never in a record. A reader ignores an extension
+// name it does not know.
+const list<string> extensions = ["collection_delta", "undo", "proposal", "async", "by_person", "detail"]
 
 // The binding's own tools (FAC-M15). No tool name OA defines contains the word
 // model, which names machine-learning weights (oa_models_list).
@@ -430,7 +434,13 @@ struct GatewayCall {
  8: optional string context(omit="zero",length="..64")
  9: optional string proposal(omit="zero",length="..262144")
  10: optional bool require_read_permit(omit="absent")
-}(unknown_fields="refuse",doc="The arguments of oa_applications_command_call (FAC-M32). tool is a command the kept manifest declares or a member of binding_tools. For a command, arguments is the command's input_schema object exactly as oa_applications_commands_list shows it, and the gateway builds the Invocation the application's tool takes (FAC-M9, FAC-M10): mode defaults to apply and is propose when the command's class is propose; context names one context of instance and defaults to the instance's current context, the first app_contexts lists, whose epoch the gateway reads there; expected_revision defaults to that context's current revision; idempotency_key is the caller's key, and the gateway generates one when it is empty and echoes the key in the CommandResult; proposal names a proposal to apply, with arguments the empty object. The gateway checks arguments against input_schema before it sends the call and answers invalid with reason field:<path>:<missing|unknown|type|bound>. For a binding tool, arguments is that tool's own record, decoded with the generated codec: app_read a ReadRequest, app_changes a ChangesRequest, app_reveal a Reveal, app_undo an UndoRequest and app_job a JobRequest; for app_describe and app_contexts the empty object. Members 5 to 9 are empty for a binding tool. require_read_permit is accepted only for app_read. When true it requires a current read permit at authorization and dispatch without admitting a consent question. Only the opaque members inside arguments stay unread. Every instance a ContextRef or JobRequest in arguments names equals instance.")
+}(unknown_fields="refuse",doc="The arguments of oa_applications_command_call (FAC-M32). tool is a command the kept manifest declares or a member of binding_tools. For a command, arguments is the command's input_schema object exactly as oa_applications_commands_list shows it, and the gateway builds the Invocation the application's tool takes (FAC-M9, FAC-M10): mode defaults to apply and is propose when the command's class is propose; context names one context of instance and defaults to the instance's current context, the first app_contexts lists, whose epoch the gateway reads there; expected_revision defaults to that context's current revision; idempotency_key is the caller's key, and the gateway generates one when it is empty and echoes the key in the CommandResult; proposal names a proposal to apply, with arguments the empty object. The gateway checks arguments against input_schema before it sends the call and answers invalid with reason field:<path>:<missing|unknown|type|bound>. For a binding tool, arguments is that tool's own record, decoded with the generated codec: app_read a ReadRequest, app_changes a ChangesRequest, app_reveal a Reveal, app_undo an UndoRequest and app_job a JobRequest; for app_describe and app_contexts the empty object. Members 5 to 9 are empty for a binding tool. require_read_permit is accepted on the binding tools of class read: app_describe, app_contexts, app_read, app_changes and app_job; a command, app_reveal and app_undo answer invalid with reason require_read_permit. When true it requires a current read permit at authorization and again at reply without admitting a consent question; a permit withdrawn while app_changes waits answers not_permitted and releases no ChangeBatch. Only the opaque members inside arguments stay unread. Every instance a ContextRef or JobRequest in arguments names equals instance. A kept agent's apply of an edit command carries its own expected_revision and otherwise reads invalid with reason expected_revision; the kept manifest's class decides it (architect rulings 2026-11-22 review item 2 and 2026-11-24 item 37).")
+
+// The cause an application names when it closes a context (FAC-M11).
+struct ApplicationCause {
+ 1: required string reason(length="5..68",pattern="ascii_lower_token")
+ 2: optional string detail(length="0..256",pattern="no_control",omit="zero")
+}(unknown_fields="refuse",doc="The cause of a context the application closed with context_close_cause (FAC-M11). reason is app:<word>, where word is 1..64 bytes of a-z 0-9 _ starting with a letter. detail is the application's one sentence, at most 256 bytes of UTF-8 with no control characters, from its own fixed wording. For the rest of the context's epoch the core answers a call naming that context unavailable with this reason and detail.")
 
 // The gateway's audit record of one routed call (FAC-M24).
 struct CallRecord {
@@ -452,9 +462,9 @@ struct CallRecord {
 
 // One envelope of the application model. Exactly one member is present
 // (FAC-M33): the definition language has no union (idl/LANGUAGE.md DEF-F2),
-// so a reader checks the member count after the codec accepts a document, and
-// the JSON Schema of this document states it as minProperties = maxProperties
-// = 1.
+// so members = "one" has every generated decoder check the member count after
+// the codec accepts a document and refuse member_count at offset 0, and the
+// JSON Schema of this document states it as minProperties = maxProperties = 1.
 struct Envelope {
  1: optional DescriptionResult description(omit="absent")
  2: optional ContextPage contexts(omit="absent")
@@ -474,4 +484,103 @@ struct Envelope {
  16: optional CommandsQuery commands_query(omit="absent")
  17: optional CommandListing commands(omit="absent")
  18: optional GatewayCall call(omit="absent")
-}(document="true",schema_members="1..1",unknown_fields="refuse",doc="One application-model record. Exactly one member is present; a reader refuses a document with none or more than one with the word member_count (FAC-M33). The MCP binding and the gateway carry the member record itself, so no tool reads an envelope; the envelope names which record a document is in the conformance session's transcript and in fixtures (FAC-M30).")
+}(document="true",members="one",schema_members="1..1",unknown_fields="refuse",doc="One application-model record. Exactly one member is present; a reader refuses a document with none or more than one with the word member_count (FAC-M33). The MCP binding and the gateway carry the member record itself, so no tool reads an envelope; the envelope names which record a document is in the conformance session's transcript and in fixtures (FAC-M30).")
+
+// The C ABI of the application-local core in cpp/src (DEF-C1; E3, rulings
+// 2026-11-24 generated-only 1 and appmodel-abi). appmodel.h and
+// appmodel_mcp.h declare it, and the Go and Python bindings are generated
+// from this block. A span (bytes) is borrowed for the call and copied when
+// retained. A buffer is caller-owned; status buffer reports the size it needs
+// and leaves the output unchanged. error is written on status invalid. No
+// callback runs inside a call. The handles confer no OA identity or authority.
+abi Core {
+  enum Status { 0: ok 1: empty 2: buffer 3: invalid 4: closed 5: internal 6: not_found 7: busy }
+  enum EventKind {
+    1: reply
+    2: command (record = "Invocation")
+    3: reveal (record = "Reveal")
+    4: undo
+    5: updated
+    6: contexts
+    7: tools
+    8: release
+    9: activate (record = "json", doc = "One registration.HostActivationVerb payload.")
+    10: proposals (record = "CommandResult")
+    11: read (record = "ReadRequest")
+    12: context_retired
+    13: fault
+  }
+  handle Model (c.name = "oa_appmodel")
+  handle Session
+  typedef uint64_t Context
+  typedef uint64_t Call
+  struct Event { 1: EventKind kind 2: Context context 3: Call call 4: uint64_t request 5: uint64_t callback }
+  struct Projection {
+    1: bytes entities (record = "list<Entity>")
+    2: bytes collections (record = "list<Collection>")
+  }
+  struct Completion {
+    1: bytes outcome 2: bytes reason 3: bytes summary 4: bytes effects (record = "json")
+    5: uint64_t undo 6: uint64_t job 7: Projection projection 8: bytes detail
+  }
+
+  uint32_t abi_version()
+  Status default_bounds(1: buffer bounds (record = "ContextBounds"))
+  uint64_t request_id(1: Model model)
+  uint64_t pending(1: Model model)
+  Status create(1: bytes instance, 2: bytes bounds (record = "ContextBounds"), 3: bytes extensions (record = "list<string>"), 4: out Model out, 5: out error error)
+  Status destroy(1: Model model)
+  Status kind(1: Model model, 2: bytes generated_kind (record = "Kind"), 3: out error error)
+  Status command(1: Model model, 2: bytes generated_spec (record = "CommandSpec"), 3: uint64_t callback, 4: out error error)
+  Status declaration_prefix(1: Model model, 2: bytes name, 3: bytes class_word, 4: out error error)
+  Status withdraw_kind(1: Model model, 2: bytes name, 3: out error error)
+  Status withdraw_command(1: Model model, 2: bytes name, 3: out error error)
+  Status session_activation(1: Session session, 2: bytes application, 3: bytes generated_verb (record = "json", doc = "One registration.HostActivationVerb."), 4: uint64_t callback, 5: out error error)
+  Status session_tool_kind(1: Session session, 2: bytes name, 3: buffer kind)
+  Status callback_fault(1: Model model, 2: Call call, 3: out error error)
+  Status context_open(1: Model model, 2: bytes name, 3: bytes title, 4: Projection projection, 5: out Context context, 6: out error error)
+  Status context_ref(1: Model model, 2: Context context, 3: buffer ref (record = "ContextRef"), 4: out error error)
+  Status context_entry(1: Model model, 2: Context context, 3: buffer entry (record = "ContextEntry"), 4: out error error)
+  Status proposal_at(1: Model model, 2: Context context, 3: size_t index, 4: buffer command, 5: buffer generated_invocation (record = "Invocation"), 6: buffer generated_result (record = "CommandResult"), 7: out error error)
+  Status apply_proposal(1: Model model, 2: Context context, 3: uint64_t request, 4: bytes proposal, 5: out error error)
+  Status commit(1: Model model, 2: Context context, 3: Call call, 4: Projection projection, 5: out error error)
+  Status commit_patch(1: Model model, 2: Context context, 3: Call call, 4: Projection projection, 5: buffer patch (record = "json"), 6: out error error)
+  Status replace(1: Model model, 2: Context context, 3: Projection projection, 4: out error error)
+  Status set_selections(1: Model model, 2: Context context, 3: Call call, 4: bytes selections (record = "list<Selection>"), 5: out error error)
+  Status select(1: Model model, 2: Context context, 3: bytes generated_selection (record = "Selection"), 4: out error error)
+  Status context_close(1: Model model, 2: Context context, 3: out error error)
+  Status context_close_cause(1: Model model, 2: Context context, 3: bytes cause (record = "ApplicationCause", doc = "ABI3: close the context with the application's cause; calls naming it read unavailable with that reason and detail for the rest of its epoch, for the 64 latest such contexts."), 4: out error error)
+  Status context_release(1: Model model, 2: Context context, 3: out error error)
+  Status submit(1: Model model, 2: uint64_t request, 3: bytes method, 4: bytes record (record = "json"), 5: out error error)
+  Status submit_from_call(1: Model model, 2: Call parent, 3: uint64_t request, 4: bytes method, 5: bytes record (record = "json"), 6: out error error)
+  Status resource(1: Model model, 2: uint64_t request, 3: bytes context, 4: bytes entity, 5: out error error)
+  Status next(1: Model model, 2: out Event event, 3: buffer body, 4: out error error)
+  Status wait_handle(1: Model model, 2: out uint64_t handle (doc = "ABI3: a Windows manual-reset event HANDLE or a POSIX readable fd, signalled while next has work. The model owns it until destroy; the caller only waits on it."))
+  Status complete(1: Model model, 2: Call call, 3: ref Completion completion, 4: out error error)
+  Status complete_activation(1: Model model, 2: Call call, 3: bytes generated_result (record = "json", doc = "One applications.HostActivationResult."), 4: out error error)
+  Status complete_read(1: Model model, 2: Call call, 3: Projection projection, 4: out error error)
+  Status refuse_read(1: Model model, 2: Call call, 3: bytes generated_snapshot_refusal (record = "ContextSnapshot"), 4: out error error)
+  Status job_start(1: Model model, 2: Context context, 3: out uint64_t job, 4: buffer generated_id, 5: out error error)
+  Status job_finish(1: Model model, 2: uint64_t job, 3: bytes effects (record = "json"), 4: bytes failure_reason, 5: out error error)
+  Status job_release(1: Model model, 2: uint64_t job, 3: out error error)
+  Status end_proposal(1: Model model, 2: Context context, 3: bytes proposal, 4: out error error)
+  Status end_undo_group(1: Model model, 2: Context context, 3: bytes group, 4: out error error)
+  Status close(1: Model model, 2: out error error)
+  Status session_create(1: Model model, 2: bytes name, 3: bytes version, 4: out Session session)
+  Status session_receive(1: Session session, 2: uint64_t ticket, 3: bytes frame, 4: out int responding)
+  Status session_accept(1: Session session, 2: ref Event event, 3: bytes canonical, 4: out int consumed, 5: out uint64_t host_ticket)
+  Status session_next(1: Session session, 2: out uint64_t ticket, 3: buffer frame)
+  Status session_retire(1: Session session)
+  Status session_destroy(1: Session session)
+  Status create_p(1: ref bytes instance, 2: ref bytes bounds (record = "ContextBounds"), 3: ref bytes extensions (record = "list<string>"), 4: out Model out, 5: out error error)
+  Status session_activation_p(1: Session session, 2: ref bytes application, 3: ref bytes generated_verb (record = "json", doc = "One registration.HostActivationVerb."), 4: uint64_t callback, 5: out error error)
+  Status complete_activation_p(1: Model model, 2: uint64_t call, 3: ref bytes generated_result (record = "json", doc = "One applications.HostActivationResult."), 4: out error error)
+  Status session_create_p(1: Model model, 2: ref bytes name, 3: ref bytes version, 4: out Session session)
+  Status session_receive_p(1: Session session, 2: uint64_t ticket, 3: ref bytes frame, 4: out int responding)
+  Status session_accept_p(1: Session session, 2: ref Event event, 3: ref bytes canonical, 4: out int consumed, 5: out uint64_t host_ticket)
+  Status annotations(1: bytes command_class, 2: int idempotent, 3: buffer hints (record = "json"))
+  Status protocol_versions(1: buffer versions (record = "list<string>"))
+  Status tool_classes(1: buffer classes (record = "json"))
+  Status tool_result(1: bytes record_kind, 2: bytes canonical_record, 3: buffer result (record = "json"))
+  Status call_by_person(1: Model model, 2: Call call, 3: out int by_person (doc = "ABI3: 1 when the gateway marked this command call as the person's, in the by_person member of its tools/call _meta org.openabstractions/appmodel (FAC-M9), else 0."), 4: out error error)
+} (prefix = "oa_appmodel_", version = "3")

@@ -39,7 +39,7 @@ func buildLocalStoresInventoryd(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	build := exec.Command("go", "-C", module, "build", "-o", target, "./cmd/inventoryd")
+	build := exec.Command("go", "-C", module, "build", "-buildvcs=false", "-o", target, "./cmd/inventoryd")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build inventoryd: %v\n%s", err, out)
 	}

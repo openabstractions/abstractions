@@ -112,7 +112,7 @@ func TestProgramReviewRepairUsesNormalSetupAndPreservesRuntimeBinding(t *testing
 }
 
 func TestProgramReviewFencesStaleDisabledPendingAndUnsupportedRecords(t *testing.T) {
-	for _, mode := range []string{"stale-revision", "disabled", "pending", "application-facet", "replace-conflict", "stale-image-readback"} {
+	for _, mode := range []string{"stale-revision", "disabled", "pending", "application-facet", "no-provider-facet", "replace-conflict", "stale-image-readback"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newProgramReviewFixture()
 			request := programReviewRequest{Action: "review", Key: f.record.Key, Revision: f.record.Revision}
@@ -129,6 +129,9 @@ func TestProgramReviewFencesStaleDisabledPendingAndUnsupportedRecords(t *testing
 				want = "pending"
 			case "application-facet":
 				f.record.Spec.Applications = []registration.ApplicationFacet{{Name: "native-app"}}
+				want = "unsupported"
+			case "no-provider-facet":
+				f.record.Spec.Providers = nil
 				want = "unsupported"
 			case "replace-conflict":
 				f.conflict = true

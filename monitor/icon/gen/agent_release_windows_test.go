@@ -99,7 +99,7 @@ func TestCompiledAgentReleaseResource(t *testing.T) {
 						}
 					}
 					linked := filepath.Join(dir, "linked.exe")
-					build := exec.Command(goBinary, "build", "-o", linked, ".")
+					build := exec.Command(goBinary, "build", "-buildvcs=false", "-o", linked, ".")
 					build.Dir = dir
 					build.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0", "GOOS=windows", "GOARCH="+arch)
 					if out, err := build.CombinedOutput(); err != nil {

@@ -8,7 +8,8 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	identity "github.com/openabstractions/abstraction-identity"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
 
 func applicationV3AuditAnswer(record *appmodel.CallRecord, result applications.CallResult) {
@@ -61,8 +62,8 @@ const applicationV3AuditPhysicalCap = 24 * 1024 * 1024
 // Leave room for two complete frame-derived fields after pre-send admission.
 const applicationV3AuditReplyReserve = 7*(2*1024*1024+256) + 16384
 
-func applicationV3AuditWriter(sink logging.Sink, report func(error)) (func(context.Context, appmodel.CallRecord, string) error, func(appmodel.CallRecord, string) error, error) {
-	rawSink, ok := sink.(*logging.FileSink)
+func applicationV3AuditWriter(sink logstore.Sink, report func(error)) (func(context.Context, appmodel.CallRecord, string) error, func(appmodel.CallRecord, string) error, error) {
+	rawSink, ok := sink.(*logstore.FileSink)
 	if !ok || rawSink == nil {
 		return nil, nil, errors.New("application audit: unavailable")
 	}
@@ -70,16 +71,16 @@ func applicationV3AuditWriter(sink logging.Sink, report func(error)) (func(conte
 	if err != nil {
 		return nil, nil, err
 	}
-	exact, err := logging.WithExactEmitter(rawSink, emitter, applicationV3AuditPhysicalCap)
+	exact, err := logstore.WithExactEmitter(rawSink, emitter, applicationV3AuditPhysicalCap)
 	if err != nil {
 		return nil, nil, err
 	}
-	row := func(record appmodel.CallRecord, regarding string) (logging.Record, error) {
+	row := func(record appmodel.CallRecord, regarding string) (logstore.Record, error) {
 		raw, err := appmodel.ToJSON(&record)
 		if err != nil {
-			return logging.Record{}, err
+			return logstore.Record{}, err
 		}
-		return logging.Record{Time: logging.At(time.Now()), Level: logging.LevelInfo, Msg: "abstraction.facade/appmodel@1", Attrs: map[string]string{"operation": "application.command", "call_record": string(raw), "regarding": regarding}}, nil
+		return logstore.Record{Time: logstore.At(time.Now()), Level: logstore.LevelInfo, Msg: "abstraction.facade/appmodel@1", Attrs: map[string]string{"operation": "application.command", "call_record": string(raw), "regarding": regarding}}, nil
 	}
 	check := func(record appmodel.CallRecord, regarding string) error {
 		r, err := row(record, regarding)
@@ -91,7 +92,7 @@ func applicationV3AuditWriter(sink logging.Sink, report func(error)) (func(conte
 	}
 	// Reuse the runtime's existing finite logging writer. A blocked sink keeps
 	// its single slot until completion; no second log or receipt store is made.
-	writer := &remoteAudit{sink: exact, slot: make(chan struct{}, 1), report: report}
+	writer := &remoteAudit{sink: exact, slot: make(chan struct{}, 1), report: report, queue: true}
 	return func(ctx context.Context, record appmodel.CallRecord, regarding string) error {
 		if record.ResultDigest == "" {
 			return errors.New("application audit: missing digest")
@@ -106,16 +107,16 @@ func applicationV3AuditWriter(sink logging.Sink, report func(error)) (func(conte
 		}
 		// The proven caller the call was decided for is the record's private
 		// subject (LOG-P9), so ReadAboutCaller returns it to that caller.
-		about, err := logging.WithExactEmitter(rawSink, stamped, applicationV3AuditPhysicalCap)
+		about, err := logstore.WithExactEmitter(rawSink, stamped, applicationV3AuditPhysicalCap)
 		if err != nil {
 			return err
 		}
-		return (&remoteAudit{sink: about, slot: writer.slot, report: writer.report}).write(ctx, r)
+		return (&remoteAudit{sink: about, slot: writer.slot, report: writer.report, queue: true}).write(ctx, r)
 	}, check, nil
 }
 
 // auditEmitter stamps the runtime's emitter with the proven caller program.
-func auditEmitter(e logging.Emitter, subject string) logging.Emitter {
+func auditEmitter(e logstore.Emitter, subject string) logstore.Emitter {
 	if identity.ValidSubjectProgram(subject) {
 		e.Subject = identity.NormalizeSubjectProgram(subject)
 	}

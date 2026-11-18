@@ -63,7 +63,7 @@ function fixture(pathname,value) {
   });
   return {...value,resources,titles};
  }
- if(route==='/card/storage/logs'&&typeof value!=='string')return nativeJSON('logging','HistoryUsageResult',value);
+ if(route==='/storage/logs'&&typeof value!=='string')return nativeJSON('logging','HistoryUsageResult',value);
  if(route==='/identity'&&value&&value.runtime&&value.runtime.outcome&&!value.runtime.record){
   const {absent,error,accountName,...record}=value.runtime;
   return {...value,runtime:{absent,error,accountName,record:nativeJSON('facade','CallerObservation',record)}};

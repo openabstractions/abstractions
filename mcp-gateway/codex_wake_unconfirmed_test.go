@@ -20,11 +20,14 @@ func TestCodexWakeUnconfirmedReachesPresenceStatus(t *testing.T) {
 	b := &messagesBackend{application: "oa-codex-integration", instance: "own-instance", contextName: "native-11111111111111111111111111111111", status: status, native: func(context.Context) (nativeMessages, error) { return p, nil }}
 	ctx := context.Background()
 	b.publishWakeBusy(ctx, true)
+	status.wakeOpens.Wait()
 	b.publishWakeUnconfirmed(ctx, "queue_unknown")
+	status.wakeOpens.Wait()
 	if got := p.statuses[len(p.statuses)-1]; got != "Watching | queued; Codex did not confirm the wake | receiver:busy" {
 		t.Fatal("unconfirmed wake missing from presence status", got)
 	}
 	b.publishWakeConfirmed(ctx)
+	status.wakeOpens.Wait()
 	if got := p.statuses[len(p.statuses)-1]; got != "Watching" {
 		t.Fatal("a confirmed read kept the claim", got)
 	}
@@ -42,7 +45,9 @@ func TestCodexWakeUnconfirmedMarkerSurvivesLongStatus(t *testing.T) {
 	b := &messagesBackend{application: "oa-codex-integration", instance: "own-instance", contextName: "native-11111111111111111111111111111111", status: status, native: func(context.Context) (nativeMessages, error) { return p, nil }}
 	ctx := context.Background()
 	b.publishWakeUnconfirmed(ctx, "queue_unknown")
+	status.wakeOpens.Wait()
 	b.publishWakeBusy(ctx, true)
+	status.wakeOpens.Wait()
 	got := p.statuses[len(p.statuses)-1]
 	if !strings.HasSuffix(got, " | "+messagesWakeUnconfirmedText+" | receiver:busy") || len([]rune(got)) > 200 {
 		t.Fatal("marker truncated", len([]rune(got)), got)

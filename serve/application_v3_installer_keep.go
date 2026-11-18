@@ -56,7 +56,7 @@ func (r installerKeepReservation) carry(application string, expected connectExpe
 func sameApplicationV3Candidate(left, right applicationV3ManifestFile) bool {
 	return left.Source == right.Source && left.Digest == right.Digest &&
 		left.Image == right.Image && left.ImageSize == right.ImageSize &&
-		bytes.Equal(left.Raw, right.Raw)
+		bytes.Equal(left.Raw, right.Raw) && bytes.Equal(left.Panel, right.Panel)
 }
 
 type installerKeepPending struct {
@@ -129,7 +129,7 @@ func (d *applicationDirectory) reconcileInstallerKeepReceipts(ctx context.Contex
 	return d.withRegistrationReadLocked(ctx, func(map[string]wire.ApplicationDescriptor) error {
 		for name, entry := range d.v3.entries {
 			receipt := entry.KeepReceipt
-			if receipt.ID == "" || entry.State != "enabled" || entry.Source != "self" {
+			if receipt.ID == "" || entry.State != "enabled" || entry.Source != "self" || !entry.servesApplication(name) {
 				continue
 			}
 			file := d.v3.files[name]

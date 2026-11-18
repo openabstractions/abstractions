@@ -22,6 +22,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode
 func (ServiceErrorCode) IsKnown() bool
 func (ServiceErrorCode) Known() bool
@@ -113,6 +114,9 @@ type WaitingPage struct
   IDs []string
   Next string
   Complete bool
+type WaitingChange struct
+  Outcome Outcome
+  Next string
 type EndpointRefusalDetail struct
   Source EndpointRefusalSource
   Decision EndpointRefusalDecision
@@ -158,6 +162,8 @@ type FrameWriter interface
   WriteFrame(frame []byte) error
 type DispatchError string
 func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 type FrameExchanger interface
   ExchangeFrame(frame []byte) ([]byte, error)
 type ServiceError struct
@@ -175,21 +181,31 @@ type ServedService interface
   ServiceContract() string
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
+func ParkedServiceMethod(frame []byte) (service, method string, parked bool, err error)
 type ResponderWait interface
   ListWaiting(cursor string, limit int64) (WaitingPage, error)
+  Observe(cursor string, waitMs int64) (WaitingChange, error)
 type ResponderWaitTransport interface
   FrameExchanger
 type ResponderWaitClient struct
 func NewResponderWaitClient(t ResponderWaitTransport) *ResponderWaitClient
 type ResponderWaitDispatcher struct
   Handler ResponderWait
+  HandlerFor func(ctx context.Context) ResponderWait
+func (ResponderWaitClient) WithContext(ctx context.Context) *ResponderWaitClient
 func (ResponderWaitDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ResponderWaitClient) ListWaiting(cursor string, limit int64) (result WaitingPage, err error)
+func (ResponderWaitClient) Observe(cursor string, waitMs int64) (result WaitingChange, err error)
+func (ResponderWaitClient) ObservePages(cursor string, waitMs int64) func(func(WaitingChange, error) bool)
 func (ResponderWaitDispatcher) DescribeService() (contract string, ready bool, why string)
 func (ResponderWaitDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (ResponderWaitDispatcher) ServiceContract() string
 func (ResponderWaitDispatcher) DescribeServiceDefinitionHash() string
 func (ResponderWaitDispatcher) WriteFrame(frame []byte) error
 func (ResponderWaitDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ResponderWaitDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+func (ResponderWaitDispatcher) PreflightParkedFrame(frame []byte) error
+func (ResponderWaitDispatcher) ExchangeParkedFrame(frame []byte, admit func(*int64) (context.Context, context.CancelFunc, error)) ([]byte, error)

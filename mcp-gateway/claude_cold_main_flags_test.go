@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
@@ -12,7 +11,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestClaudeColdMainFlagsRefuseBeforeMCPSession(t *testing.T) {
@@ -21,7 +19,7 @@ func TestClaudeColdMainFlagsRefuseBeforeMCPSession(t *testing.T) {
 	}
 	folder := t.TempDir()
 	image := filepath.Join(folder, "oa-claude-integration.exe")
-	build := exec.Command("go", "build", "-o", image, ".")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", image, ".")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build actual helper: %v\n%s", err, output)
 	}
@@ -58,8 +56,9 @@ func TestClaudeColdMainFlagsRefuseBeforeMCPSession(t *testing.T) {
 	}
 	for index, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
+			// The first start of a freshly written image waits on a file scan;
+			// the bound is the test run's own deadline.
+			ctx := t.Context()
 			args := append([]string{"--state-dir", filepath.Join(folder, fmt.Sprint(index))}, tc.args...)
 			command := exec.CommandContext(ctx, images[tc.image], args...)
 			command.Env = append(os.Environ(), fmt.Sprintf(`ABSTRACTION_RUNTIME_ENDPOINT=\\.\pipe\oa-cold-flags-%d-%d-absent`, os.Getpid(), index))
@@ -70,7 +69,7 @@ func TestClaudeColdMainFlagsRefuseBeforeMCPSession(t *testing.T) {
 			err := command.Run()
 			var exit *exec.ExitError
 			if ctx.Err() != nil || !errors.As(err, &exit) || exit.ExitCode() != 2 || stdout.Len() != 0 {
-				t.Fatalf("flag refusal: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+				t.Fatalf("flag refusal: err=%v ctx=%v stdout=%q stderr=%q", err, ctx.Err(), stdout.String(), stderr.String())
 			}
 		})
 	}

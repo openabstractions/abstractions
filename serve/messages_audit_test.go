@@ -3,15 +3,15 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"testing"
 
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
-	logging "github.com/openabstractions/abstraction-logging/go"
 )
 
-type messageAuditSink struct{ records []logging.Record }
+type messageAuditSink struct{ records []logstore.Record }
 
-func (s *messageAuditSink) Write(record logging.Record) error {
+func (s *messageAuditSink) Write(record logstore.Record) error {
 	s.records = append(s.records, record)
 	return nil
 }

@@ -55,6 +55,8 @@ var helpAnchors = []helpEntry{
 	{"status", "service-check", helpSite + "reference.html#api-applications"},
 	{"status", "apps-services", helpSite + "reference.html#panel-status-apps-services"},
 	{"work", "account-work", helpSite + "reference.html#panel-work-account-work"},
+	// Downloads lists the download rows of the same units of work.
+	{"downloads", "downloads", helpSite + "reference.html#panel-work-account-work"},
 	{"work", "work", helpSite + "reference.html#panel-work-work"},
 	{"work", "notifications", helpSite + "reference.html#panel-work-notifications"},
 	{"work", "messages", helpSite + "reference.html#panel-work-messages"},
@@ -63,6 +65,8 @@ var helpAnchors = []helpEntry{
 	{"work", "timeline", helpSite + "reference.html#panel-work-account-work"},
 	{"work", "model-requests", helpSite + "reference.html#panel-work-model-requests"},
 	{"work", "logging", helpSite + "reference.html#panel-logging-logging"},
+	// Logs reads the same records, with this computer's system logs.
+	{"logs", "logs-records", helpSite + "reference.html#panel-logging-logging"},
 	{"rights", "questions", helpSite + "reference.html#panel-rights-questions"},
 	{"rights", "app-questions", helpSite + "reference.html#panel-rights-questions"},
 	{"rights", "assistant", helpSite + "reference.html#panel-rights-answer-delegation"},
@@ -79,7 +83,10 @@ var helpAnchors = []helpEntry{
 
 	{"card", "holders", helpSite + "reference.html#panel-card-holders"},
 	{"card", "awake-section", helpSite + "reference.html#panel-card-awake"},
-	{"card", "storage-section", helpSite + "reference.html#panel-card-storage"},
+	{"storage", "storage-disk", helpSite + "reference.html#panel-card-storage"},
+	{"storage", "storage-apps", helpSite + "reference.html#panel-card-storage"},
+	{"storage", "storage-models", helpSite + "reference.html#panel-card-storage"},
+	{"storage", "storage-section", helpSite + "reference.html#panel-card-storage"},
 
 	{"inference", "models-local", helpSite + "reference.html#api-router"},
 	{"inference", "models-running", helpSite + "reference.html#api-router"},
@@ -160,7 +167,6 @@ func pageHelpFloat(page string) string {
 
 var (
 	firstHeading = regexp.MustCompile(`(?s)(<h[1-6][^>]*>)(.*?)(</h[1-6]>)`)
-	firstPara    = regexp.MustCompile(`(?s)<p[^>]*>.*?</p>`)
 )
 
 // sectionBlock finds the "<section id=\"id\">...</section>" block, or, for a

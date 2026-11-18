@@ -167,13 +167,7 @@ func extractSevenZipWith(ctx context.Context, in sevenZipArchive, command sevenZ
 	if err = outputHold.Release(); err != nil {
 		return err
 	}
-	if err = absent(in.Destination); err != nil {
-		return err
-	}
-	if err = os.Rename(output, in.Destination); err != nil {
-		return err
-	}
-	return nil
+	return renameArchiveOutput(ctx, output, in.Destination)
 }
 
 func sumSevenZip(data []byte) []byte { sum := sha256.Sum256(data); return sum[:] }

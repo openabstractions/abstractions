@@ -31,12 +31,47 @@ type shape struct {
 	maxEncoded int64             // aggregate record value-span ceiling; zero is unrestricted
 }
 
+type argumentShape struct {
+	id       int
+	line     string
+	optional bool
+}
+
+type methodShape struct {
+	header string
+	args   []argumentShape
+}
+
+func (was methodShape) accepts(now methodShape) bool {
+	if was.header != now.header || len(was.args) > len(now.args) {
+		return false
+	}
+	for i, arg := range now.args {
+		if i < len(was.args) {
+			if was.args[i] != arg {
+				return false
+			}
+		} else if !arg.optional {
+			return false
+		}
+	}
+	return true
+}
+
+func (m methodShape) canonical() string {
+	args := make([]string, len(m.args))
+	for i, arg := range m.args {
+		args[i] = arg.line
+	}
+	return m.header + " args=[" + strings.Join(args, "; ") + "]"
+}
+
 // serviceShape is one service version in canonical form.
 type serviceShape struct {
 	wire     string
 	encoding string
 	errors   []string // the declared error codes, sorted
-	methods  map[string]string
+	methods  map[string]methodShape
 	decls    map[string]*shape
 	bounds   map[string]Field     // "<method>.<argument>" for each argument that declares a bound
 	refusals map[string][]Refusal // owning definition prefix -> refusal precedence
@@ -124,7 +159,7 @@ func resolve(def *Definition, prefix, name string) (reach, bool) {
 }
 
 func shapeOf(svc Service, def *Definition) serviceShape {
-	out := serviceShape{wire: svc.WireName, encoding: encodingLine(def.Encoding), methods: map[string]string{}, decls: map[string]*shape{}, bounds: map[string]Field{}}
+	out := serviceShape{wire: svc.WireName, encoding: encodingLine(def.Encoding), methods: map[string]methodShape{}, decls: map[string]*shape{}, bounds: map[string]Field{}}
 	out.refusals = map[string][]Refusal{"": def.Refusals}
 	out.errors = append([]string(nil), svc.ErrorCodes...)
 	sort.Strings(out.errors)
@@ -140,10 +175,10 @@ func shapeOf(svc Service, def *Definition) serviceShape {
 	}
 	rootQualify := func(n string) string { return n }
 	for _, m := range svc.Methods {
-		var args []string
+		var args []argumentShape
 		for _, a := range m.Args {
 			// Declaration order: a call writes its arguments in it.
-			args = append(args, fieldLine(a, rootQualify))
+			args = append(args, argumentShape{a.ID, fieldLine(a, rootQualify), a.Omit == "absent"})
 			out.bounds[m.Name+"."+a.Name] = a
 			visit(def, "", a.Type)
 		}
@@ -153,7 +188,7 @@ func shapeOf(svc Service, def *Definition) serviceShape {
 		if m.Result.Grammar.Named() {
 			result += " read=" + m.Result.Grammar.Read + " write=" + m.Result.Grammar.Write
 		}
-		out.methods[m.Name] = fmt.Sprintf("method %s oneway=%t result=%s args=[%s]", m.Name, m.Oneway, result, strings.Join(args, "; "))
+		out.methods[m.Name] = methodShape{fmt.Sprintf("method %s oneway=%t result=%s", m.Name, m.Oneway, result), args}
 	}
 	for len(queue) > 0 {
 		r := queue[0]
@@ -208,7 +243,7 @@ func shapeOf(svc Service, def *Definition) serviceShape {
 func (s serviceShape) canonical() string {
 	lines := []string{"service " + s.wire, s.encoding, "errors " + strings.Join(s.errors, ",")}
 	for _, name := range sortedKeys(s.methods) {
-		lines = append(lines, s.methods[name])
+		lines = append(lines, s.methods[name].canonical())
 	}
 	for _, name := range sortedKeys(s.bounds) {
 		if declaresBound(s.bounds[name]) {
@@ -316,7 +351,7 @@ func compatibility(published, candidate *Definition) []string {
 			switch {
 			case !ok:
 				problems = append(problems, fmt.Sprintf("%s: method %s was removed", w, name))
-			case now != was.methods[name]:
+			case !was.methods[name].accepts(now):
 				problems = append(problems, fmt.Sprintf("%s: method %s changed its arguments or result", w, name))
 			}
 		}

@@ -159,16 +159,12 @@ func TestWakeSenderNamesAgentsOnlyForSetupConnectors(t *testing.T) {
 	if err := os.WriteFile(connector, []byte("connector"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	// Setup ships native agent connectors on Windows and Darwin.
-	wantConnector := ""
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		wantConnector = "Claude"
-	}
+	// Setup ships native agent connectors on Windows, macOS and Linux.
 	for _, tc := range []struct {
 		app  gateway.Application
 		want string
 	}{
-		{gateway.Application{Name: "oa-claude-integration", Title: "Anything", Scope: "local", Program: connector}, wantConnector},
+		{gateway.Application{Name: "oa-claude-integration", Title: "Anything", Scope: "local", Program: connector}, "Claude"},
 		{gateway.Application{Name: "oa-claude-integration", Title: "Claude", Scope: "local", Program: connector, SelfRegistered: true}, ""},
 		{gateway.Application{Name: "oa-claude-integration", Title: "Claude", Scope: "local", Program: filepath.Join(t.TempDir(), filepath.Base(connector))}, ""},
 		{gateway.Application{Name: "spoof", Title: "Claude", Scope: "local", Program: connector}, ""},

@@ -33,15 +33,16 @@ func TestSetupOpenCodeIntegrationUsesOneCatalogStep(t *testing.T) {
 		t.Skip("OpenCode integration is a Windows x64 catalog asset")
 	}
 	p := &servicePanel{setupJournal: &journal}
+	declareTestDesktopApp(t, setup.OpenCode)
 	const path = "/setup/desktop-integration"
 	post := installHandlerFor(p.handler("setup-test-key"))
-	verifyCatalogDesktopHost = func(setup.AppID) error { return errors.New("Unverified publisher.") }
+	verifyCatalogDesktopHost = func(setup.OfficialProgram) error { return errors.New("Unverified publisher.") }
 	readCatalogDesktopPackage = func(setup.DesktopIntegration) (string, error) { return "update", nil }
-	desktopProgramPresent = func(setup.AppID) bool { return true }
+	desktopProgramPresent = func(setup.OfficialProgram) bool { return true }
 	if got := post("POST", path, `{"confirm":true}`); got.Code != http.StatusConflict || !strings.Contains(got.Body.String(), "Unverified publisher.") {
 		t.Fatalf("unverified host: %d %s", got.Code, got.Body.String())
 	}
-	verifyCatalogDesktopHost = func(setup.AppID) error { return nil }
+	verifyCatalogDesktopHost = func(setup.OfficialProgram) error { return nil }
 	check := readOverview(t, p).DesktopIntegration
 	if check.App != setup.OpenCode || !check.Installed || check.Action != "update" || check.Reason != "" {
 		t.Fatalf("catalog facts: %+v", check)
@@ -113,7 +114,8 @@ func TestDesktopReconnectOffersOneNoticeAndNoInstallOnRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pin := journal.Catalog().DesktopIntegration
+	host := declareTestDesktopApp(t, setup.OpenCode)
+	pin := journal.Catalog().WithDeclaredHosts(map[setup.AppID]setup.OfficialProgram{setup.OpenCode: host}).DesktopIntegration
 	if pin == nil {
 		t.Skip("desktop integration requires Windows x64")
 	}
@@ -130,9 +132,9 @@ func TestDesktopReconnectOffersOneNoticeAndNoInstallOnRead(t *testing.T) {
 		return out
 	}
 	action, installed, verified := "install", false, false
-	desktopProgramPresent = func(setup.AppID) bool { return installed }
+	desktopProgramPresent = func(setup.OfficialProgram) bool { return installed }
 	readCatalogDesktopPackage = func(setup.DesktopIntegration) (string, error) { return action, nil }
-	verifyCatalogDesktopHost = func(setup.AppID) error {
+	verifyCatalogDesktopHost = func(setup.OfficialProgram) error {
 		if verified {
 			return nil
 		}
@@ -183,8 +185,9 @@ func TestCatalogLeavesAnUnsupportedOpenCodeReleaseAsItIs(t *testing.T) {
 		t.Skip("OpenCode integration is a Windows x64 catalog asset")
 	}
 	p := &servicePanel{setupJournal: &journal}
-	desktopProgramPresent = func(setup.AppID) bool { return true }
-	verifyCatalogDesktopHost = func(setup.AppID) error { return nil }
+	declareTestDesktopApp(t, setup.OpenCode)
+	desktopProgramPresent = func(setup.OfficialProgram) bool { return true }
+	verifyCatalogDesktopHost = func(setup.OfficialProgram) error { return nil }
 	readCatalogDesktopPackage = func(setup.DesktopIntegration) (string, error) { return "install", nil }
 	applyCatalogDesktopPackage = func(setup.DesktopIntegration, context.Context, string, setup.Transfer) error {
 		t.Fatal("an unsupported release ran the integration installer")

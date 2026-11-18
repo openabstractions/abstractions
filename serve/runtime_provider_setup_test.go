@@ -121,6 +121,11 @@ func TestProviderSetupAnswerCommitsBothTargetsOnlyAfterGuard(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.policy.Definitions = definitions
+			// The runtime always serves Rights over the registry's host view.
+			r.policy.CurrentHostBinding = func(string) (string, bool) { return "provider-setup-binding", true }
+			if err := r.policy.AdoptHostBindings(t.Context(), map[string]string{}); err != nil {
+				t.Fatal(err)
+			}
 			subject := rwire.Subject{Account: r.owner, Program: appProgram("requester")}
 			panel := rwire.Subject{Account: r.owner, Program: appProgram("Panel")}
 			binding, err := hostedcatalogue.Select("deepseek")

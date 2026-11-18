@@ -1,81 +1,100 @@
 package main
 
 import (
-	"bufio"
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
-	"os"
-	"path/filepath"
-	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
+	facade "github.com/openabstractions/abstraction-facade/go"
+	"github.com/openabstractions/abstraction-identity"
+	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 )
 
 // The Activity timeline's Memory lines (architect rulings 3 and 5,
 // 2026-11-12): one line per confirmed yield names the holder, requested
 // model and asker. One line per blocked load names the unmanaged holder
 // and tells the person how to free that memory.
-// The resource service writes both to its lease audit, one JSON object per
-// line under the runtime's state folder (serve runtime_resources.go,
-// <state>/resources/audit.jsonl). This Panel runs as the same account and
-// reads that file; it is display data, so a missing or unreadable audit
-// lists nothing and logs one line.
+// The resource service writes both as records of its own program in the
+// runtime's log (resource RES-L10, architect ruling 2026-11-27 item 2). This
+// Panel reads them through logging reader@2. The programs, leases, labels and
+// amounts are private values, which reach the person's own log viewer alone
+// (logging LOG-P12). They are display data: a read that fails lists nothing
+// and logs one line.
 
-// memoryAuditLines and memoryAuditBytes bound one read. The audit rolls at
-// one megabyte (abstraction-resource service.MaxAudit) into one previous
-// file, audit.jsonl.1; a read takes at most memoryAuditBytes of each file
-// and keeps the last memoryAuditLines lines of the two.
+// The oa_event values of the resource service's Memory records (resource
+// RES-L10).
 const (
-	memoryAuditLines = 1 << 15
-	memoryAuditBytes = 4 << 20
+	memoryEventLabel   = "resource.label"
+	memoryEventFreed   = "resource.freed"
+	memoryEventForeign = "resource.foreign"
 )
 
 // memoryActivityEvents is the most lines one answer carries, newest kept.
-const memoryActivityEvents = 512
+// memoryActivityPages bounds the reader@2 pages one answer reads; each page
+// is at most 256 records and 64 KiB. memoryLabelsKept bounds the lease
+// labels kept between answers.
+const (
+	memoryActivityEvents = 512
+	memoryActivityPages  = 64
+	memoryLabelsKept     = 4096
+)
 
-// memoryAuditPath is the lease audit of the runtime this Panel serves: under
-// the -runtime-state-dir it was given, else under this account's installed
-// runtime state (modelplace.RuntimeStateFor, the folder serve's own
-// "resources audit" reads). A named runtime without a state folder has no
-// audit here. Tests replace it.
-var memoryAuditPath = func() (string, error) {
-	state := ""
-	if panelExplicit != nil {
-		if panelExplicit.StateDir == "" {
-			return "", fmt.Errorf("the runtime at %s was named without its state folder", panelExplicit.Endpoint)
-		}
-		state = panelExplicit.StateDir
-	} else {
-		resolved, err := modelplace.RuntimeStateFor(runtime.GOOS, os.Getenv, os.UserHomeDir)
-		if err != nil {
-			return "", err
-		}
-		state = resolved
+// memoryActivityTarget is the log the Memory lines come from: the records of
+// the program serving abstraction.resource/leases@1, which is the runtime.
+// The Activity page's /activity/changes waits on logging observer@2 Observe
+// with this target. Tests replace it.
+var memoryActivityTarget = func(ctx context.Context) (logwire.ApplicationLogTarget, error) {
+	binding, err := panelMachine().ResolveService(ctx, facade.ResourceLeasesContract, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		return logwire.ApplicationLogTarget{}, err
 	}
-	return filepath.Join(state, "resources", "audit.jsonl"), nil
+	t := binding.Transport()
+	if t.Server == nil || t.Server.Program == "" {
+		return logwire.ApplicationLogTarget{}, errors.New("the resource service's program is unknown")
+	}
+	// The trusted installation expectation names the program, never a record.
+	return logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: t.Server.Program}, nil
 }
 
-// memoryAuditRecord is the part of one audit line the Memory lines read.
-type memoryAuditRecord struct {
-	At     string `json:"at"`
-	Event  string `json:"event"`
-	Asker  string `json:"asker"`
-	Holder string `json:"holder"`
-	// Lease is decoded from "lease": the json package matches field names
-	// case-insensitively.
-	Lease      string
-	Label      string `json:"label"`
-	AskerLease string `json:"asker_lease"`
-	Resource   string `json:"resource"`
-	Amount     int64  `json:"amount"`
+// memoryActivityReader is reader@2's Read, bound to the request's context.
+var memoryActivityReader = func(ctx context.Context) (messageHistoryReader, error) {
+	reader, err := panelMachine().ResolveLoggingReaderV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		return nil, err
+	}
+	return reader.WithContext(ctx), nil
 }
+
+// memoryRecord is the part of one Memory record the lines read.
+type memoryRecord struct {
+	At         int64
+	Event      string
+	Asker      string
+	Holder     string
+	Lease      string
+	Label      string
+	AskerLease string
+	Amount     int64
+}
+
+// memoryHistory is what this Panel has read of the Memory records: the
+// reader@2 cursor, the newest freed and foreign records and the lease
+// labels. Each answer reads on from the cursor, so a long log is read once.
+type memoryHistory struct {
+	mu      sync.Mutex
+	program string
+	cursor  string
+	records []memoryRecord
+	labels  map[string]string
+}
+
+var memoryLines memoryHistory
 
 // activityMemory answers GET with the retained Memory lines.
 func (p *servicePanel) activityMemory(w http.ResponseWriter, r *http.Request) {
@@ -84,83 +103,127 @@ func (p *servicePanel) activityMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := activityPage{Outcome: "page", Events: []activityEvent{}, Complete: true}
-	path, err := memoryAuditPath()
-	if err != nil {
-		log.Printf("activity: memory lines unavailable: %v", err)
-		panelJSON(w, out)
-		return
-	}
-	lines, err := readMemoryAudit(path)
-	if err != nil {
-		log.Printf("activity: memory lines unavailable: %v", err)
-		panelJSON(w, out)
-		return
-	}
 	ctx, cancel := panelCall(r)
 	defer cancel()
-	out.Events = memoryActivityLines(lines, p.programTitler(ctx))
+	records, labels, err := memoryLines.read(ctx)
+	if err != nil {
+		log.Printf("activity: memory lines unavailable: %v", err)
+		panelJSON(w, out)
+		return
+	}
+	out.Events = memoryActivityLines(records, labels, p.programTitler(ctx))
 	panelJSON(w, out)
 }
 
-// readMemoryAudit is the last memoryAuditLines non-empty lines of the audit
-// at path and its previous file, oldest first. A missing file adds nothing.
-func readMemoryAudit(path string) ([]string, error) {
-	var lines []string
-	for _, name := range []string{path + ".1", path} {
-		file, err := os.Open(name)
-		if errors.Is(err, os.ErrNotExist) {
+// read reads the runtime's log on from the cursor and returns the retained
+// records and labels. A gap starts again from the earliest record.
+func (h *memoryHistory) read(ctx context.Context) ([]memoryRecord, map[string]string, error) {
+	target, err := memoryActivityTarget(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	reader, err := memoryActivityReader(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.program != target.Program || h.labels == nil {
+		h.restart(target.Program)
+	}
+	restarted := false
+	for range memoryActivityPages {
+		page, err := reader.Read(target, h.cursor, 256, 65536)
+		if err != nil {
+			return nil, nil, err
+		}
+		if page.Outcome == logwire.HistoryPageOutcomeGap && !restarted {
+			h.restart(target.Program)
+			restarted = true
 			continue
 		}
-		if err != nil {
-			return nil, err
+		if page.Outcome != logwire.HistoryPageOutcomePage {
+			return nil, nil, fmt.Errorf("the runtime log read %s", page.Outcome)
 		}
-		scanner := bufio.NewScanner(io.LimitReader(file, memoryAuditBytes))
-		scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
-		for scanner.Scan() {
-			if line := strings.TrimSpace(scanner.Text()); line != "" {
-				lines = append(lines, line)
-			}
+		for _, record := range page.Records {
+			h.add(record)
 		}
-		err = scanner.Err()
-		//unchecked: a read-only file; the scan's own error is the one reported
-		file.Close()
-		if err != nil {
-			return nil, err
+		if page.Next == "" || page.Next == h.cursor {
+			break
+		}
+		h.cursor = page.Next
+		if page.AtEnd {
+			break
 		}
 	}
-	if len(lines) > memoryAuditLines {
-		lines = lines[len(lines)-memoryAuditLines:]
+	labels := make(map[string]string, len(h.labels))
+	for lease, label := range h.labels {
+		labels[lease] = label
 	}
-	return lines, nil
+	return append([]memoryRecord(nil), h.records...), labels, nil
 }
 
-// memoryActivityLines words the freed and foreign records of lines, oldest
-// first. A lease's label comes from the latest label record for that lease
-// anywhere in lines, since an asker labels its lease after the yield it
-// asked for; a freed record's own label wins for its holder.
-func memoryActivityLines(lines []string, names *programTitler) []activityEvent {
-	records := make([]memoryAuditRecord, 0, len(lines))
-	labels := map[string]string{}
-	for _, line := range lines {
-		var record memoryAuditRecord
-		if json.Unmarshal([]byte(line), &record) != nil {
-			continue
+// restart forgets what was read, for program's log from its earliest record.
+func (h *memoryHistory) restart(program string) {
+	h.program, h.cursor, h.records, h.labels = program, "", nil, map[string]string{}
+}
+
+// add keeps one record: a label by its lease, and a freed or foreign record
+// among the newest memoryActivityEvents. Other records are left out.
+func (h *memoryHistory) add(record logwire.Record) {
+	a := record.Attrs
+	private := func(key string) string { return a[key+".private"] }
+	switch a["oa_event"] {
+	case memoryEventLabel:
+		if lease := private("lease"); lease != "" {
+			h.labels[lease] = private("label")
+			h.pruneLabels()
 		}
-		if record.Event == "label" && record.Lease != "" {
-			labels[record.Lease] = record.Label
-			continue
-		}
-		records = append(records, record)
+		return
+	case memoryEventFreed, memoryEventForeign:
+	default:
+		return
 	}
+	at, err := time.Parse(time.RFC3339Nano, record.Time)
+	if err != nil {
+		return
+	}
+	amount, _ := strconv.ParseInt(private("amount"), 10, 64)
+	h.records = append(h.records, memoryRecord{At: at.UnixMilli(), Event: a["oa_event"], Asker: private("asker"), Holder: private("holder"),
+		Lease: private("lease"), Label: private("label"), AskerLease: private("asker_lease"), Amount: amount})
+	if len(h.records) > 2*memoryActivityEvents {
+		h.records = append([]memoryRecord(nil), h.records[len(h.records)-memoryActivityEvents:]...)
+	}
+}
+
+// pruneLabels keeps the labels of leases the retained records name once more
+// than memoryLabelsKept are held.
+func (h *memoryHistory) pruneLabels() {
+	if len(h.labels) <= memoryLabelsKept {
+		return
+	}
+	named := map[string]bool{}
+	for _, record := range h.records {
+		named[record.Lease], named[record.AskerLease] = true, true
+	}
+	for lease := range h.labels {
+		if !named[lease] {
+			delete(h.labels, lease)
+		}
+	}
+}
+
+// memoryActivityLines words the freed and foreign records, oldest first, at
+// most memoryActivityEvents of them, newest kept. A lease's label comes from
+// labels, the latest label record for that lease, since an asker labels its
+// lease after the yield it asked for; a freed record's own label wins for its
+// holder.
+func memoryActivityLines(records []memoryRecord, labels map[string]string, names *programTitler) []activityEvent {
 	events := []activityEvent{}
 	for _, record := range records {
-		at, err := time.Parse(time.RFC3339Nano, record.At)
-		if err != nil {
-			continue
-		}
-		event := activityEvent{At: at.UnixMilli(), App: "Memory"}
+		event := activityEvent{At: record.At, App: "Memory"}
 		switch record.Event {
-		case "freed":
+		case memoryEventFreed:
 			holderLabel := record.Label
 			if holderLabel == "" {
 				holderLabel = labels[record.Lease]
@@ -171,7 +234,7 @@ func memoryActivityLines(lines []string, names *programTitler) []activityEvent {
 			}
 			event.What = freedSentence(names, record.Holder, holderLabel, record.Asker, askerLabel)
 			event.Program, event.Also = record.Asker, record.Holder
-		case "foreign":
+		case memoryEventForeign:
 			event.What = foreignMemorySentence(memoryProgramName(names, record.Holder), record.Amount)
 			if event.What == "" {
 				continue
@@ -238,14 +301,14 @@ func foreignMemorySentence(name string, amount int64) string {
 	return fmt.Sprintf("%s holds %d GB that OpenAbstractions doesn't manage. Unload it in %s, or close %s.", name, gb, name, name)
 }
 
-// unknownProgramWords names a program the audit gives no path for.
+// unknownProgramWords names a program a record gives no path for.
 const unknownProgramWords = "a program on this computer"
 
 // memoryProgramName names a program in a Memory line by the Device page's
 // rule (programTitler.deviceName, architect ruling R35 item 5): its
 // registered or product title, else its signed FileDescription. The file
 // name is the last resort and logs one line per program
-// (programFileTitle). An empty program reads unknownProgramWords.
+// (identity.ProgramFileTitle). An empty program reads unknownProgramWords.
 // memoryAppName names a lease's program in a Memory line. A program with a
 // registered title or a signed file description is named by it, whatever its
 // label says. A program without either is
@@ -271,35 +334,11 @@ func memoryProgramName(names *programTitler, program string) string {
 	if name := names.deviceName(program); name != "" {
 		return name
 	}
-	name := programFileTitle(program)
+	name := identity.ProgramFileTitle(program)
 	if name == "" {
 		return unknownProgramWords
 	}
 	logNameFallback(program)
-	return name
-}
-
-// programFileTitle is the provider kit refusal's file-name rule (refusal
-// programTitle): the file name without .exe, an all-lowercase name
-// capitalized as a product name, and a
-// package family by its package name.
-func programFileTitle(program string) string {
-	name := program
-	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
-		name = name[i+1:]
-	}
-	if len(name) > len(".exe") && strings.EqualFold(name[len(name)-len(".exe"):], ".exe") {
-		name = name[:len(name)-len(".exe")]
-	}
-	if !strings.ContainsAny(program, `/\`) {
-		name = strings.TrimPrefix(name, "msix:")
-		if i := strings.LastIndexByte(name, '_'); i > 0 {
-			name = name[:i]
-		}
-	}
-	if name != "" && name == strings.ToLower(name) && name[0] >= 'a' && name[0] <= 'z' {
-		name = string(name[0]-('a'-'A')) + name[1:]
-	}
 	return name
 }
 

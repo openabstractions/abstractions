@@ -24,7 +24,7 @@ func TestApplicationV3SDKRequestKey(t *testing.T) {
 	store.now = time.Now
 	for _, method := range []string{"Call", "Activate", "Announce", "Announce"} {
 		before := time.Now().UnixMilli()
-		key, err := applications.NewRequestKey()
+		key, err := applications.NewIdempotencyKey()
 		if err != nil {
 			t.Fatal(err)
 		}

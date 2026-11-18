@@ -15,6 +15,11 @@ import (
 // TestMain runs this package's tests with the person's per-user folders
 // inside a temporary folder (personfolders.Main).
 func TestMain(m *testing.M) {
+	// The product waits for tool admission by the call's own context. This
+	// test binary, and every fixture process it starts, bounds that wait so
+	// a test observes the unavailable answer; a test that needs the product's
+	// own wait sets zero.
+	agentToolAdmissionWait = testAdmissionWait
 	// No fixture reads the person's own Codex: its loaded threads, locks or
 	// session index. Restore tests supply their own threads and folders.
 	codexParentThreads = func(string) ([]string, error) { return nil, errors.New("Codex loaded threads are not read in tests") }
@@ -75,3 +80,8 @@ func TestMain(m *testing.M) {
 	durabletemp.Leave(temp)
 	os.Exit(code)
 }
+
+// testAdmissionWait is the tool admission bound of this test binary: the
+// product's earlier fixed wait, which the fixtures that observe unavailable
+// answers were measured against.
+const testAdmissionWait = 10 * time.Second

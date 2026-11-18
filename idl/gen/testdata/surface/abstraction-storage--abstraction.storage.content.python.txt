@@ -18,6 +18,10 @@ enum AppendOutcome
 dataclass AppendResult
   outcome: AppendOutcome | None
   received: int
+dataclass ApplicationUsage
+  holder: Holder
+  bytes: int
+  count: int
 enum Attestation
   DECLARED = 'declared'
   OBSERVED = 'observed'
@@ -43,6 +47,11 @@ dataclass BeginResult
   upload: Upload | None
   stored: Stored | None
   limit: int
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
 dataclass Change
   sequence: int
   kind: ChangeKind | None
@@ -91,31 +100,65 @@ class ContentChangesClient(ContentChanges)
   __init__(transport)
   observe(cursor: str, max_changes: int, wait_ms: int) -> ChangePage
   list(continuation: str, limit: int) -> ListingPage
+class ContentChangesDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class ContentReader
   open(digest: str) -> OpenResult
   read(handle: str, offset: int, max_bytes: int) -> ReadResult
   close(handle: str) -> CloseResult
+  missing(digests: list[str]) -> MissingResult
 class ContentReaderClient(ContentReader)
   __init__(transport)
   open(digest: str) -> OpenResult
   read(handle: str, offset: int, max_bytes: int) -> ReadResult
   close(handle: str) -> CloseResult
+  missing(digests: list[str]) -> MissingResult
+class ContentReaderDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class ContentRemover
   remove(target: str) -> RemoveResult
+  usage() -> StoreUsageResult
 class ContentRemoverClient(ContentRemover)
   __init__(transport)
   remove(target: str) -> RemoveResult
+  usage() -> StoreUsageResult
+class ContentRemoverDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class ContentWriter
   begin(request: str, digest: str, size: int) -> BeginResult
   append(handle: str, offset: int, data: bytes) -> AppendResult
   commit(handle: str) -> CommitResult
   abort(handle: str) -> AbortResult
+  usage() -> WriterUsageResult
 class ContentWriterClient(ContentWriter)
   __init__(transport)
   begin(request: str, digest: str, size: int) -> BeginResult
   append(handle: str, offset: int, data: bytes) -> AppendResult
   commit(handle: str) -> CommitResult
   abort(handle: str) -> AbortResult
+  usage() -> WriterUsageResult
+class ContentWriterDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass Dangling
   holder: Holder
   basis: Basis
@@ -184,6 +227,13 @@ class HoldsClient(Holds)
   hold(request: str, target: str, purpose: str, lifetime: Lifetime | None, lease_ms: int) -> HoldResult
   release(hold: str) -> ReleaseResult
   renew(hold: str, lease_ms: int) -> RenewResult
+class HoldsDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 const INVENTORY_SOURCE_ERROR_CODES
 class Inventory
   list(continuation: str, limit: int) -> InventoryPage
@@ -198,6 +248,13 @@ class InventoryClient(Inventory)
   holders(target: str) -> InventoryPage
   unheld(continuation: str, limit: int) -> InventoryPage
   find(digest: str) -> InventoryPage
+class InventoryDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 enum InventoryOutcome
   PAGE = 'page'
   GAP = 'gap'
@@ -228,6 +285,13 @@ class InventorySourceClient(InventorySource)
   observe(cursor: str, max_changes: int, wait_ms: int) -> SourcePage
   verify(target: str) -> SourcePage
   remove(target: str) -> RemoveResult
+class InventorySourceDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 enum Lifetime
   UNTIL_RELEASED = 'until_released'
   LEASE = 'lease'
@@ -267,6 +331,21 @@ class ManifestsClient(Manifests)
   __init__(transport)
   describe(id: str) -> DescribeResult
   publish(request: str, manifest: Manifest) -> PublishResult
+class ManifestsDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
+enum MissingOutcome
+  ANSWERED = 'answered'
+  FORBIDDEN = 'forbidden'
+  INVALID = 'invalid'
+  UNAVAILABLE = 'unavailable'
+dataclass MissingResult
+  outcome: MissingOutcome | None
+  missing: list[str]
 dataclass Name
   scheme: str
   name: str
@@ -364,6 +443,7 @@ enum ServiceErrorCode
   UNKNOWN_SERVICE = 'unknown_service'
   UNKNOWN_METHOD = 'unknown_method'
   WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
   CALLER_UNAVAILABLE = 'caller_unavailable'
   IDENTITY_REQUIRED = 'identity_required'
 dataclass SourceChange
@@ -424,6 +504,20 @@ enum StoreErrorKind
   UNREADABLE_INDEX = 'unreadable_index'
   UNREADABLE_TREE = 'unreadable_tree'
   UNREADABLE_CONFIGURATION = 'unreadable_configuration'
+dataclass StoreUsage
+  free: int
+  floor: int
+  applications: list[ApplicationUsage]
+  unattributed: int
+  budget: int | None
+enum StoreUsageOutcome
+  AVAILABLE = 'available'
+  FORBIDDEN = 'forbidden'
+  INVALID = 'invalid'
+  UNAVAILABLE = 'unavailable'
+dataclass StoreUsageResult
+  outcome: StoreUsageOutcome | None
+  usage: StoreUsage | None
 dataclass Stored
   digest: str
   size: int
@@ -435,9 +529,24 @@ dataclass Upload
   received: int
 enum Verification
   UNVERIFIED = 'unverified'
+dataclass WriterUsage
+  free: int
+  floor: int
+  used: int
+  budget: int | None
+enum WriterUsageOutcome
+  AVAILABLE = 'available'
+  FORBIDDEN = 'forbidden'
+  INVALID = 'invalid'
+  UNAVAILABLE = 'unavailable'
+dataclass WriterUsageResult
+  outcome: WriterUsageOutcome | None
+  usage: WriterUsage | None
+def call_context()
 def decode(data)
 def decode_abort_result(data)
 def decode_append_result(data)
+def decode_application_usage(data)
 def decode_basis(data)
 def decode_begin_result(data)
 def decode_change(data)
@@ -456,6 +565,7 @@ def decode_listed_object(data)
 def decode_listing_page(data)
 def decode_manifest(data)
 def decode_manifest_holders(data)
+def decode_missing_result(data)
 def decode_name(data)
 def decode_object(data)
 def decode_object_holders(data)
@@ -471,11 +581,16 @@ def decode_source_description(data)
 def decode_source_page(data)
 def decode_store(data)
 def decode_store_error(data)
+def decode_store_usage(data)
+def decode_store_usage_result(data)
 def decode_stored(data)
 def decode_upload(data)
+def decode_writer_usage(data)
+def decode_writer_usage_result(data)
 def encode(v)
 def encode_abort_result(v)
 def encode_append_result(v)
+def encode_application_usage(v)
 def encode_basis(v)
 def encode_begin_result(v)
 def encode_change(v)
@@ -494,6 +609,7 @@ def encode_listed_object(v)
 def encode_listing_page(v)
 def encode_manifest(v)
 def encode_manifest_holders(v)
+def encode_missing_result(v)
 def encode_name(v)
 def encode_object(v)
 def encode_object_holders(v)
@@ -509,8 +625,14 @@ def encode_source_description(v)
 def encode_source_page(v)
 def encode_store(v)
 def encode_store_error(v)
+def encode_store_usage(v)
+def encode_store_usage_result(v)
 def encode_stored(v)
 def encode_upload(v)
+def encode_writer_usage(v)
+def encode_writer_usage_result(v)
 def from_json(kind, data)
+def new_idempotency_key()
+def serve_endpoint(frame, program, version, *services, closed)
 def service_name(frame)
 def to_json(value)

@@ -69,6 +69,8 @@ const (
 	permissionDetailsLabelID = 24
 	permissionOverflowLabel  = 25
 	permissionTimerID        = 1
+	// permissionResultTimerID advances a committed answer's result.
+	permissionResultTimerID = 2
 	permissionDMSetDefID     = 0x0401
 	permissionDMGetDefID     = 0x0400
 	permissionDIP            = 96
@@ -141,6 +143,7 @@ type permissionDialog struct {
 	credential                      *credentialControls
 	prompt                          QuestionPrompt
 	result                          bool
+	answer                          *inWindowResult
 	footer                          string
 	hwnd                            uintptr
 	start                           time.Time
@@ -273,6 +276,10 @@ func permissionDialogDispatch(hwnd, msg, wparam, lparam uintptr) uintptr {
 		}
 		switch id {
 		case idcCancel:
+			if d.answer != nil {
+				d.closeResult()
+				return 1
+			}
 			d.cancelCredential()
 			permissionEndDialog.Call(hwnd, idcCancel)
 		case permissionDetailsID:
@@ -284,6 +291,9 @@ func permissionDialogDispatch(hwnd, msg, wparam, lparam uintptr) uintptr {
 			setWindowText.Call(d.detailToggle, uintptr(unsafe.Pointer(utf16(label))))
 			d.layout(nil)
 		default:
+			if d.answer != nil {
+				return 1
+			}
 			index := int(id) - firstQuestionButton
 			if permissionAnswerAllowed(d.result, time.Since(d.start), index, len(d.prompt.Choices)) {
 				if !d.result && !realInputAnswer(d.prompt, realInputTargetOn(hwnd, d.buttons[index],
@@ -298,12 +308,20 @@ func permissionDialogDispatch(hwnd, msg, wparam, lparam uintptr) uintptr {
 					}
 					return 1
 				}
+				if !d.result && questionCommits(d.prompt, index) {
+					d.beginResult(id, index)
+					return 1
+				}
 				d.cancelCredential()
 				permissionEndDialog.Call(hwnd, uintptr(id))
 			}
 		}
 		return 1
 	case permissionWMClose:
+		if d.answer != nil {
+			d.closeResult()
+			return 1
+		}
 		d.cancelCredential()
 		permissionEndDialog.Call(hwnd, idcCancel)
 		return 1
@@ -313,6 +331,10 @@ func permissionDialogDispatch(hwnd, msg, wparam, lparam uintptr) uintptr {
 		}
 		return 1
 	case permissionWMTimer:
+		if wparam == permissionResultTimerID && d.answer != nil {
+			d.resultStep()
+			return 1
+		}
 		if wparam == permissionTimerID && time.Since(d.start) >= questionArmDelay*time.Millisecond {
 			armRealInput()
 			for _, button := range d.buttons {
@@ -377,6 +399,7 @@ func permissionDialogDispatch(hwnd, msg, wparam, lparam uintptr) uintptr {
 	case permissionWMNCDestroy:
 		d.cancelCredential()
 		permissionKillTimer.Call(hwnd, permissionTimerID)
+		permissionKillTimer.Call(hwnd, permissionResultTimerID)
 		d.freeResources()
 		activePermissionDialog.CompareAndSwap(hwnd, 0)
 		permissionDialogs.Lock()
@@ -536,6 +559,63 @@ func (d *permissionDialog) freeRequesterIcon() {
 		permissionDestroyIcon.Call(d.requesterIcon)
 	}
 	d.requesterIcon, d.iconOwned = 0, false
+}
+
+// beginResult commits the answer at index while the window stays open: every
+// button is disabled, and the result timer shows the sentence and closes.
+func (d *permissionDialog) beginResult(id int32, index int) {
+	d.answer = beginInWindowResult(d.prompt, id, d.prompt.Choices[index].Value, time.Now())
+	for _, button := range d.buttons {
+		permissionEnableWindow.Call(button, 0)
+	}
+	if cancel := d.cancelButton(); cancel != 0 {
+		permissionEnableWindow.Call(cancel, 0)
+	}
+	// Focus stays in the window, so Escape reaches it once the result shows.
+	setFocus.Call(d.hwnd)
+	permissionSetTimer.Call(d.hwnd, permissionResultTimerID, 100, 0)
+}
+
+// resultStep shows the result sentence in the question line's place, or
+// closes the window with the person's choice.
+func (d *permissionDialog) resultStep() {
+	step, sentence := d.answer.step(time.Now())
+	switch step {
+	case inWindowShow:
+		d.showResult(sentence)
+	case inWindowClose:
+		d.endResult()
+	}
+}
+
+// closeResult is Escape, the close box or a dismissal after an answer: it
+// closes once the result shows and is ignored while the answer commits.
+func (d *permissionDialog) closeResult() {
+	if d.answer.closable() {
+		d.endResult()
+	}
+}
+
+func (d *permissionDialog) endResult() {
+	permissionKillTimer.Call(d.hwnd, permissionResultTimerID)
+	permissionEndDialog.Call(d.hwnd, uintptr(d.answer.button))
+}
+
+func (d *permissionDialog) showResult(sentence string) {
+	if len(d.blocks) == 0 {
+		return
+	}
+	index := 0
+	for i, b := range d.blocks {
+		if b.header {
+			index = i
+			break
+		}
+	}
+	b := &d.blocks[index]
+	b.text = sentence
+	setWindowText.Call(b.hwnd, uintptr(unsafe.Pointer(utf16(sentence))))
+	d.layout(nil)
 }
 
 func permissionAnswerAllowed(result bool, elapsed time.Duration, index, count int) bool {

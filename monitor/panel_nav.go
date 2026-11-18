@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"time"
+	"unicode/utf8"
 
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	facade "github.com/openabstractions/abstraction-facade/go"
@@ -77,6 +79,79 @@ var panelWaitingCount = func(ctx context.Context) (int, bool) {
 	return waiting, true
 }
 
+// navBadge is GET /panel/badge.json: the waiting count on the item id and
+// the cursor of the asks operator's changes it was counted at. A reply with
+// a cursor and no badge says nothing changed during the wait. A reply with
+// no cursor says the runtime could not tell.
+type navBadge struct {
+	ID     string `json:"id"`
+	Badge  *int   `json:"badge,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
+}
+
+// navBadgeHandler serves the sidebar badge to Panel pages. Without a cursor
+// it counts the waiting questions at once. With the cursor a reply returned
+// and wait_ms, it waits on the asks operator's Observe (ASK-O18) for a change
+// after the cursor and counts again only when one arrives.
+func navBadgeHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET required", http.StatusMethodNotAllowed)
+		return
+	}
+	cursor, wait := r.URL.Query().Get("cursor"), int64(0)
+	if raw := r.URL.Query().Get("wait_ms"); raw != "" {
+		var err error
+		if wait, err = strconv.ParseInt(raw, 10, 64); err != nil || wait < 0 || wait > observeLimit.Milliseconds() {
+			http.Error(w, "invalid wait_ms", http.StatusBadRequest)
+			return
+		}
+	}
+	if len(cursor) > 256 || !utf8.ValidString(cursor) {
+		http.Error(w, "invalid cursor", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(wait)*time.Millisecond+navBadgeBudget)
+	defer cancel()
+	w.Header().Set("Cache-Control", "no-store")
+	panelJSON(w, followWaitingCount(ctx, cursor, wait))
+}
+
+// followWaitingCount waits up to wait milliseconds for a change after cursor
+// to the questions, permissions and choices the operator lists, then counts
+// the pending ones. An empty cursor counts at once. A gap counts again from
+// the present.
+func followWaitingCount(ctx context.Context, cursor string, wait int64) navBadge {
+	seen := navBadge{ID: navBadgeID}
+	observe, err := resolvePanelQuestionChanges(ctx)
+	if err != nil {
+		return seen
+	}
+	if cursor != "" {
+		page, err := observe(ctx, cursor, wait)
+		switch {
+		case err != nil:
+			return seen
+		case page.Outcome == askclient.OperatorPageOutcomePage && len(page.Changes) == 0:
+			seen.Cursor = page.Next
+			return seen
+		case page.Outcome != askclient.OperatorPageOutcomePage && page.Outcome != askclient.OperatorPageOutcomeGap:
+			return seen
+		}
+	}
+	present, err := observe(ctx, "", 0)
+	if err != nil || present.Outcome != askclient.OperatorPageOutcomePage {
+		return seen
+	}
+	waiting := 0
+	for _, change := range present.Changes {
+		if change.State == askclient.OccurrenceStatePending {
+			waiting++
+		}
+	}
+	seen.Badge, seen.Cursor = &waiting, present.Next
+	return seen
+}
+
 // navTable builds the contract's item list; badge is the waiting count, or
 // negative for none.
 func navTable(badge int, selected string) navJSON {
@@ -145,9 +220,10 @@ func (p *servicePanel) landing(w http.ResponseWriter, r *http.Request) {
 	redirectAlias(p.landingPath(ctx))(w, r)
 }
 
-// navRoutes registers the shell contract's routes, both behind the Panel
-// key (guard: the X-Panel-Key header or ?k=, compared in constant time).
+// navRoutes registers the shell's header-authenticated reads and its initial
+// document navigation.
 func (p *servicePanel) navRoutes(mux *http.ServeMux, key string) {
 	mux.HandleFunc("/panel/nav.json", guard(key, p.navJSONHandler))
-	mux.HandleFunc("/start", guard(key, p.landing))
+	mux.HandleFunc("/panel/badge.json", guard(key, navBadgeHandler))
+	mux.HandleFunc("/start", panelDocumentGuard(key, p.landing))
 }

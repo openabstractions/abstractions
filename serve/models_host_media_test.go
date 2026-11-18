@@ -124,7 +124,7 @@ func buildPytorchd(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	build := exec.Command("go", "-C", module, "build", "-o", target, "./cmd/pytorchd")
+	build := exec.Command("go", "-C", module, "build", "-buildvcs=false", "-o", target, "./cmd/pytorchd")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build pytorchd: %v\n%s", err, out)
 	}
@@ -133,10 +133,10 @@ func buildPytorchd(t *testing.T) string {
 
 // declarationsNamed reads the registry's declarations of the model host and
 // the PyTorch provider.
-func declarationsNamed(t *testing.T, w *waiting, registry *client.Registry) (host, torch *wire.Declaration) {
+func declarationsNamed(t *testing.T, w *waiting, registry *wire.RegistryClient) (host, torch *wire.Declaration) {
 	t.Helper()
 	call, done := w.call()
-	list, err := registry.Declarations(call)
+	list, err := registry.WithContext(call).Declarations()
 	done()
 	if err != nil {
 		t.Fatal(err)
@@ -177,7 +177,7 @@ func TestModelsHostSetsUpVideoAndImageIdempotently(t *testing.T) {
 		t.Fatal(err)
 	}
 	call, done = w.call()
-	list, err := registry.Declarations(call)
+	list, err := registry.WithContext(call).Declarations()
 	done()
 	if err != nil {
 		t.Fatal(err)
@@ -191,7 +191,7 @@ func TestModelsHostSetsUpVideoAndImageIdempotently(t *testing.T) {
 		Endpoint: "modelhost-video", Transport: wire.DeclarationTransportNative, Contracts: []string{inference.VideoContract, storageInventorySource},
 		Resources: []string{"profile:video", "store:ollama"}, Models: []string{"video:fastwan2.2-ti2v-5b"}, Activation: wire.ActivationAttach}
 	call, done = w.call()
-	change, err := registry.Declare(call, list.Revision, handMade)
+	change, err := registry.WithContext(call).Declare(list.Revision, handMade)
 	done()
 	if err != nil || change.Outcome != wire.DeclarationEditOutcomeApplied {
 		t.Fatalf("hand-made declaration %+v %v", change, err)
@@ -333,7 +333,7 @@ func TestModelsHostSplitsADeclarationThatCarriedThePyTorchEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	call, done = w.call()
-	list, err := registry.Declarations(call)
+	list, err := registry.WithContext(call).Declarations()
 	done()
 	if err != nil {
 		t.Fatal(err)
@@ -345,7 +345,7 @@ func TestModelsHostSplitsADeclarationThatCarriedThePyTorchEngine(t *testing.T) {
 		Resources: []string{"card:0", "profile:chat", "profile:image"}, Models: []string{"chat:tiny", "image:flux2-klein-4b"},
 		Activation: wire.ActivationAttach, Role: wire.DeclarationRoleProvider}
 	call, done = w.call()
-	change, err := registry.Declare(call, list.Revision, legacy)
+	change, err := registry.WithContext(call).Declare(list.Revision, legacy)
 	done()
 	if err != nil || change.Outcome != wire.DeclarationEditOutcomeApplied {
 		t.Fatalf("legacy declaration %+v %v", change, err)
@@ -475,7 +475,7 @@ func TestModelsHostRefusedReplacementKeepsTheDeclaration(t *testing.T) {
 	listed := func() wire.DeclarationList {
 		t.Helper()
 		call, done := w.call()
-		list, err := registry.Declarations(call)
+		list, err := registry.WithContext(call).Declarations()
 		done()
 		if err != nil {
 			t.Fatal(err)
@@ -488,7 +488,7 @@ func TestModelsHostRefusedReplacementKeepsTheDeclaration(t *testing.T) {
 		Endpoint:  "modelhost-video", Transport: wire.DeclarationTransportNative, Contracts: []string{inference.VideoContract},
 		Resources: []string{"profile:video"}, Models: []string{"video:fastwan2.2-ti2v-5b"}, Activation: wire.ActivationAttach}
 	call, done = w.call()
-	change, err := registry.Declare(call, listed().Revision, handMade)
+	change, err := registry.WithContext(call).Declare(listed().Revision, handMade)
 	done()
 	if err != nil || change.Outcome != wire.DeclarationEditOutcomeApplied {
 		t.Fatalf("hand-made declaration %+v %v", change, err)
@@ -584,27 +584,58 @@ func TestModelsHostImageSetRunsOnTheRealPytorchProvider(t *testing.T) {
 			args[i] = fmt.Sprintf("oa-models-host-image-%d", os.Getpid())
 		}
 	}
-	serve := exec.Command(pytorchd, args...)
-	stdout, err := serve.StdoutPipe()
+	// The runtime's own provider start hands it a runtime leaf, which its
+	// designated channel serves on.
+	leaf, err := newProviderLeaf()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stderr bytes.Buffer
-	serve.Stderr = &stderr
-	if err := serve.Start(); err != nil {
+	t.Cleanup(func() {
+		if err := leaf.close(); err != nil {
+			t.Error(err)
+		}
+	})
+	stdoutRead, stdoutWrite, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdoutRead.Close()
+	stderrFile, err := os.Create(filepath.Join(t.TempDir(), "pytorchd.stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stderrFile.Close()
+	stderr := func() string {
+		out, _ := os.ReadFile(stderrFile.Name())
+		return string(out)
+	}
+	child, err := startProviderChild(pytorchd, args, os.Environ(), stdoutWrite, stderrFile, &crashLaunch{}, leaf)
+	//unchecked: the child holds its own copy of the pipe's write end
+	stdoutWrite.Close()
+	var job identity.TreeContains
+	if err == nil {
+		job = leafJob(child)
+	}
+	if handErr := leaf.started(job); handErr != nil {
+		t.Error(handErr)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	exited := make(chan error, 1)
-	go func() { exited <- serve.Wait() }()
+	go func() {
+		_, err := child.Wait()
+		exited <- err
+	}()
 	t.Cleanup(func() {
 		// Only the process this test started, by its own handle.
 		//unchecked: the process may already have exited
-		_ = serve.Process.Kill()
+		child.Stop()
 		<-exited
 	})
 	lines := make(chan string, 16)
 	go func() {
-		scanner := bufio.NewScanner(stdout)
+		scanner := bufio.NewScanner(stdoutRead)
 		for scanner.Scan() {
 			lines <- scanner.Text()
 		}
@@ -613,12 +644,12 @@ func TestModelsHostImageSetRunsOnTheRealPytorchProvider(t *testing.T) {
 	select {
 	case line, ok := <-lines:
 		if !ok || !strings.Contains(line, "pytorchd serving flux2-klein-4b (image@1)") {
-			t.Fatalf("pytorchd serve %q said %q; stderr %s", args, line, stderr.String())
+			t.Fatalf("pytorchd serve %q said %q; stderr %s", args, line, stderr())
 		}
 	case err := <-exited:
-		t.Fatalf("pytorchd serve %q exited: %v\n%s", args, err, stderr.String())
+		t.Fatalf("pytorchd serve %q exited: %v\n%s", args, err, stderr())
 	case <-time.After(60 * time.Second):
-		t.Fatalf("pytorchd serve %q did not start within 60 s\n%s", args, stderr.String())
+		t.Fatalf("pytorchd serve %q did not start within 60 s\n%s", args, stderr())
 	}
 }
 
@@ -887,7 +918,7 @@ func TestModelsHostConflictBeforeAnyWriteIsRetryable(t *testing.T) {
 		t.Fatal(err)
 	}
 	call, done = w.call()
-	stale, err := registry.Declarations(call)
+	stale, err := registry.WithContext(call).Declarations()
 	done()
 	if err != nil {
 		t.Fatal(err)
@@ -897,7 +928,7 @@ func TestModelsHostConflictBeforeAnyWriteIsRetryable(t *testing.T) {
 		Endpoint: "other-provider", Transport: wire.DeclarationTransportNative, Contracts: []string{inference.ImageContract},
 		Resources: []string{"profile:image"}, Models: []string{"image:other"}, Activation: wire.ActivationAttach, Role: wire.DeclarationRoleProvider}
 	call, done = w.call()
-	change, err := registry.Declare(call, stale.Revision, other)
+	change, err := registry.WithContext(call).Declare(stale.Revision, other)
 	done()
 	if err != nil || change.Outcome != wire.DeclarationEditOutcomeApplied {
 		t.Fatalf("another declaration %+v %v", change, err)
@@ -927,7 +958,7 @@ func (r modelHostRegistryOwnerFixture) ReplacePinned(ctx context.Context, expect
 	return r.registry.ReplacePinned(ctx, r.caller, expected, d), nil
 }
 
-func pinnedModelHostEditor(t *testing.T, w *waiting, options runtimeFlags) *client.RegistryV2 {
+func pinnedModelHostEditor(t *testing.T, w *waiting, options runtimeFlags) modelHostRegistryEditor {
 	t.Helper()
 	call, done := w.call()
 	defer done()
@@ -935,7 +966,7 @@ func pinnedModelHostEditor(t *testing.T, w *waiting, options runtimeFlags) *clie
 	if err != nil {
 		t.Fatal(err)
 	}
-	return r
+	return registryV2Editor{r}
 }
 
 func (r modelHostRegistryOwnerFixture) Withdraw(ctx context.Context, expected, name string) (wire.DeclarationChange, error) {
@@ -1027,7 +1058,7 @@ func TestModelsHostSaysToRunAgainWhenTheSecondDeclarationFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	call, done = w.call()
-	list, err := registry.Declarations(call)
+	list, err := registry.WithContext(call).Declarations()
 	done()
 	if err != nil {
 		t.Fatal(err)

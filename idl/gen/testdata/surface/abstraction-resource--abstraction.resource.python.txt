@@ -27,11 +27,28 @@ dataclass AnswerCallResult
   answer: AnswerResult | None
 dataclass AnswerResult
   recorded: bool
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
 class DispatchError(ValueError)
   __init__(code)
 enum Evidence
   VERIFIED = 'verified'
   CLAIMED = 'claimed'
+enum GroupChangeOutcome
+  APPLIED = 'applied'
+  UNKNOWN_LEASE = 'unknown_lease'
+  NOT_PERMITTED = 'not_permitted'
+  OTHER_POOL = 'other_pool'
+  FULL = 'full'
+  INVALID = 'invalid'
+  UNAVAILABLE = 'unavailable'
+  FORBIDDEN = 'forbidden'
+dataclass GroupChangeResult
+  outcome: GroupChangeOutcome | None
+  borrowers: int
 dataclass Holder
   program: str
   account: str
@@ -60,6 +77,8 @@ dataclass LeaseChangeResult
 class Leases
   acquire_for(subject: _dependency_rights.Subject, resource: str, amount: int, wait_ms: int) -> AcquireResult
   acquire(resource: str, amount: int, wait_ms: int) -> AcquireResult
+  acquire_request(request: str, resource: str, amount: int, wait_ms: int) -> AcquireResult
+  observe_pending(request: str, revision: int, wait_ms: int) -> PendingAcquire
   acquire_free(resource: str, amount: int) -> AcquireFreeResult
   renew(lease: str) -> LeaseChangeResult
   release(lease: str) -> LeaseChangeResult
@@ -67,10 +86,15 @@ class Leases
   answer(request: str, answer: YieldAnswer | None, reason: str) -> AnswerCallResult
   bind_process(lease: str, pid: int) -> ProcessBindResult
   label(lease: str, text: str) -> LeaseChangeResult
+  add_borrower(holding: str, borrower_lease: str, borrower_program: str) -> GroupChangeResult
+  remove_borrower(holding: str, borrower_lease: str) -> GroupChangeResult
+  yield_borrowers(holding: str, reason: str) -> GroupChangeResult
 class LeasesClient(Leases)
   __init__(transport)
   acquire_for(subject: _dependency_rights.Subject, resource: str, amount: int, wait_ms: int) -> AcquireResult
   acquire(resource: str, amount: int, wait_ms: int) -> AcquireResult
+  acquire_request(request: str, resource: str, amount: int, wait_ms: int) -> AcquireResult
+  observe_pending(request: str, revision: int, wait_ms: int) -> PendingAcquire
   acquire_free(resource: str, amount: int) -> AcquireFreeResult
   renew(lease: str) -> LeaseChangeResult
   release(lease: str) -> LeaseChangeResult
@@ -78,9 +102,29 @@ class LeasesClient(Leases)
   answer(request: str, answer: YieldAnswer | None, reason: str) -> AnswerCallResult
   bind_process(lease: str, pid: int) -> ProcessBindResult
   label(lease: str, text: str) -> LeaseChangeResult
+  add_borrower(holding: str, borrower_lease: str, borrower_program: str) -> GroupChangeResult
+  remove_borrower(holding: str, borrower_lease: str) -> GroupChangeResult
+  yield_borrowers(holding: str, reason: str) -> GroupChangeResult
+class LeasesDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass ObserveResult
   outcome: ResourceCallOutcome | None
   page: YieldPage | None
+dataclass PendingAcquire
+  outcome: PendingOutcome | None
+  word: str
+  revision: int
+enum PendingOutcome
+  WAITING = 'waiting'
+  NONE = 'none'
+  INVALID = 'invalid'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
 enum ProcessBindOutcome
   BOUND = 'bound'
   UNVERIFIABLE = 'unverifiable'
@@ -134,6 +178,13 @@ class TableClient(Table)
   __init__(transport)
   resources() -> ResourcesResult
   holders(resource: str, fresh: bool) -> HoldersResult
+class TableDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 enum YieldAnswer
   YIELDED = 'yielded'
   REFUSED = 'refused'
@@ -152,17 +203,20 @@ dataclass YieldRequest
   reason: str
   at: str
   lease: str
+def call_context()
 def decode(data)
 def decode_acquire_free_result(data)
 def decode_acquire_result(data)
 def decode_answer_call_result(data)
 def decode_answer_result(data)
+def decode_group_change_result(data)
 def decode_holder(data)
 def decode_holders_result(data)
 def decode_lease(data)
 def decode_lease_change(data)
 def decode_lease_change_result(data)
 def decode_observe_result(data)
+def decode_pending_acquire(data)
 def decode_process_bind_result(data)
 def decode_resource_list(data)
 def decode_resource_state(data)
@@ -175,12 +229,14 @@ def encode_acquire_free_result(v)
 def encode_acquire_result(v)
 def encode_answer_call_result(v)
 def encode_answer_result(v)
+def encode_group_change_result(v)
 def encode_holder(v)
 def encode_holders_result(v)
 def encode_lease(v)
 def encode_lease_change(v)
 def encode_lease_change_result(v)
 def encode_observe_result(v)
+def encode_pending_acquire(v)
 def encode_process_bind_result(v)
 def encode_resource_list(v)
 def encode_resource_state(v)
@@ -189,5 +245,6 @@ def encode_yield_page(v)
 def encode_yield_record(v)
 def encode_yield_request(v)
 def from_json(kind, data)
+def serve_endpoint(frame, program, version, *services, closed)
 def service_name(frame)
 def to_json(value)

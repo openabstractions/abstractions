@@ -73,7 +73,7 @@ func TestMessagesReceiverCatalogueAndDispatch(t *testing.T) {
 		t.Fatal(out, err, b.admissions)
 	}
 	instructions := cs.InitializeResult().Instructions
-	if strings.Contains(instructions, "trusted-context") || !strings.Contains(instructions, "omit context") || !strings.Contains(instructions, "untrusted") || strings.Contains(instructions, "oa_applications_list") || strings.Contains(instructions, "Asks") {
+	if strings.Contains(instructions, "trusted-context") || !strings.Contains(instructions, "take context only from a choice") || !strings.Contains(instructions, "untrusted") || strings.Contains(instructions, "oa_applications_list") || strings.Contains(instructions, "Asks") {
 		t.Fatal(instructions)
 	}
 	copy := MessagesReceiverToolNames()

@@ -14,7 +14,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -68,98 +67,74 @@ func TestCodingModelUnreservedConsentDoesNotClaimBackgroundWork(t *testing.T) {
 // Run the page's real initial reads against the real saved
 // Install/coding receivers. Only DOM presentation and unrelated engine preview
 // are stand-ins; no app journal or fresh Review is supplied.
-func TestModelOnlyPageReopensSavedInstallInEitherInitialReadOrder(t *testing.T) {
+func TestModelOnlyPageReopensSavedInstall(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
 	}
-	for _, order := range []string{"state-first", "copies-first"} {
-		t.Run(order, func(t *testing.T) {
-			root := t.TempDir()
-			journal := setup.Journal{Path: filepath.Join(root, "apps", "plan.json")}
-			model := setup.CodingModelPlan()
-			transfer := &codingPageRunningTransfer{codingPanelTransfer: &codingPanelTransfer{panelTransfer: &panelTransfer{}}}
-			controller := setup.ModelController{Plan: &model, JournalPath: filepath.Join(root, "coding.json"), StageDir: root, ProviderRoot: root, Transfer: transfer, LocalResults: true, FreeBytes: func(string) (uint64, error) { return 1 << 50, nil }}
-			panel := &servicePanel{setupJournal: &journal, codingController: &controller}
-			stubOverviewMachine(t)
-			handler := panel.handler("setup-test-key")
-			review, _ := codingOnlyReview(model.ID)
-			raw, _ := json.Marshal(setupChoiceRequest{PlanID: review.ID, CodingModelPlanID: model.ID, Confirm: true})
-			if got := installHandlerFor(handler)("POST", "/setup/install", string(raw)); got.Code != 200 {
-				t.Fatalf("initial approval: %d %s", got.Code, got.Body.String())
-			}
-			work := transfer.work
-			before := transfer.submits
-			stateDone, copiesDone := make(chan struct{}), make(chan struct{})
-			var stateOnce, copiesOnce sync.Once
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/setup/state":
-					if order == "copies-first" {
-						select {
-						case <-copiesDone:
-						case <-r.Context().Done():
-							return
-						}
-					}
-					handler.ServeHTTP(w, r)
-					stateOnce.Do(func() { close(stateDone) })
-				case "/setup/other-copies":
-					if order == "state-first" {
-						select {
-						case <-stateDone:
-						case <-r.Context().Done():
-							return
-						}
-					}
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write([]byte(`{"copies":[]}`))
-					copiesOnce.Do(func() { close(copiesDone) })
-				case "/setup/modelhost/chat":
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write([]byte(`{}`))
-				default:
-					handler.ServeHTTP(w, r)
-				}
-			}))
-			t.Cleanup(server.Close)
-			input, _ := json.Marshal(map[string]string{"base": server.URL})
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, node, "-e", modelOnlyResumePageProbe)
-			cmd.Stdin = bytes.NewReader(input)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("actual page resume: %v\n%s", err, out)
-			}
-			var report struct {
-				Calls    []string `json:"calls"`
-				Sentence string   `json:"sentence"`
-				Button   string   `json:"button"`
-				Line     string   `json:"line"`
-			}
-			if json.Unmarshal(out, &report) != nil {
-				t.Fatalf("page result: %s", out)
-			}
-			// The page shows the saved install as stopped (owner,
-			// 2026-11-09): the coding download the job service keeps shows
-			// its bytes, and Install continues it; nothing is approved,
-			// planned or started on opening.
-			if report.Sentence != "Finish installing Qwen3.6 35B." || report.Button != "Install" || !strings.HasPrefix(report.Line, "Downloading · ") || !strings.HasSuffix(report.Line, " of 21.3 GB") {
-				t.Fatalf("reopened background state is unclear: %s", out)
-			}
-			for _, call := range report.Calls {
-				if strings.HasPrefix(call, "POST ") {
-					t.Fatalf("reopen invented a fresh setup action: %s", out)
-				}
-			}
-			if transfer.reserves != 1 || transfer.submits != before || !reflect.DeepEqual(transfer.work, work) {
-				t.Fatalf("reopen changed work: %s reserves=%d submits=%d", out, transfer.reserves, transfer.submits)
-			}
-			if _, err := os.Stat(journal.Path); !os.IsNotExist(err) {
-				t.Fatalf("page created an app plan: %v", err)
-			}
-		})
+	root := t.TempDir()
+	journal := setup.Journal{Path: filepath.Join(root, "apps", "plan.json")}
+	model := setup.CodingModelPlan()
+	transfer := &codingPageRunningTransfer{codingPanelTransfer: &codingPanelTransfer{panelTransfer: &panelTransfer{}}}
+	controller := setup.ModelController{Plan: &model, JournalPath: filepath.Join(root, "coding.json"), StageDir: root, ProviderRoot: root, Transfer: transfer, LocalResults: true, FreeBytes: func(string) (uint64, error) { return 1 << 50, nil }}
+	panel := &servicePanel{setupJournal: &journal, codingController: &controller}
+	stubOverviewMachine(t)
+	handler := panel.handler("setup-test-key")
+	review, _ := codingOnlyReview(model.ID)
+	raw, _ := json.Marshal(setupChoiceRequest{PlanID: review.ID, CodingModelPlanID: model.ID, Confirm: true})
+	if got := installHandlerFor(handler)("POST", "/setup/install", string(raw)); got.Code != 200 {
+		t.Fatalf("initial approval: %d %s", got.Code, got.Body.String())
+	}
+	work := transfer.work
+	before := transfer.submits
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/setup/modelhost/chat":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			handler.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	input, _ := json.Marshal(map[string]string{"base": server.URL})
+	ctx, cancel := context.WithTimeout(context.Background(), testWait(t))
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, "-e", modelOnlyResumePageProbe)
+	cmd.Stdin = bytes.NewReader(input)
+	// The page's console warnings go to stderr; stdout carries the report.
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("actual page resume: %v\n%s%s", err, out, stderr.String())
+	}
+	var report struct {
+		Calls    []string `json:"calls"`
+		Sentence string   `json:"sentence"`
+		Button   string   `json:"button"`
+		Line     string   `json:"line"`
+	}
+	if json.Unmarshal(out, &report) != nil {
+		t.Fatalf("page result: %s", out)
+	}
+	// The page shows the saved install as stopped (owner,
+	// 2026-11-09): the coding download the job service keeps shows
+	// its bytes, and Install continues it; nothing is approved,
+	// planned or started on opening.
+	if report.Sentence != "Finish installing Qwen3.6 35B." || report.Button != "Install" || !strings.HasPrefix(report.Line, "Downloading · ") || !strings.HasSuffix(report.Line, " of 21.3 GB") {
+		t.Fatalf("reopened background state is unclear: %s", out)
+	}
+	for _, call := range report.Calls {
+		if strings.HasPrefix(call, "POST ") {
+			t.Fatalf("reopen invented a fresh setup action: %s", out)
+		}
+	}
+	if transfer.reserves != 1 || transfer.submits != before || !reflect.DeepEqual(transfer.work, work) {
+		t.Fatalf("reopen changed work: %s reserves=%d submits=%d", out, transfer.reserves, transfer.submits)
+	}
+	if _, err := os.Stat(journal.Path); !os.IsNotExist(err) {
+		t.Fatalf("page created an app plan: %v", err)
 	}
 }
 
@@ -188,7 +163,7 @@ func TestGetStartedPageIsRoutedAndOffersFixedGoals(t *testing.T) {
 	}
 	for _, text := range []string{
 		"Setup", "Install apps and models built for OpenAbstractions.", "<h2>Apps</h2>", "<h2>Models</h2>", "Chat and coding", "Pictures", "Engines",
-		"Create pictures", "Coding assistant", "Chosen for this computer: llama.cpp for chat.",
+		"Coding assistant", "Chosen for this computer: llama.cpp for chat.",
 		"Checking what is installed…", `class="oa-primary"`, "Tick to install. Clear a tick to remove.",
 	} {
 		if !strings.Contains(got.Body.String(), text) {
@@ -225,7 +200,7 @@ func TestGetStartedStatesUseTheSharedComponents(t *testing.T) {
 			t.Fatalf("%s does not follow %s", order[i], order[i-1])
 		}
 	}
-	for _, heading := range []string{`id="setup-choices" class="oa-group"><h2>Apps</h2>`, `id="setup-models" class="oa-group"><h2>Models</h2>`,
+	for _, heading := range []string{`id="setup-choices" class="oa-group" hidden><h2>Apps</h2>`, `id="setup-models" class="oa-group"><h2>Models</h2>`,
 		`<section id="setup-engines" class="oa-group"><h2>Engines</h2><p id="setup-engine-choice" class="oa-caption">`} {
 		if !strings.Contains(setupPage, heading) {
 			t.Errorf("Setup lacks the section heading %q", heading)
@@ -258,7 +233,7 @@ func TestSetupDiscoveryFromApps(t *testing.T) {
 	if strings.Index(servicePage, `id="apps-setup"`) > strings.Index(servicePage, `id="apps"`) {
 		t.Fatal("Setup must be visible before the apps list")
 	}
-	if !strings.Contains(setupPage, `<section id="setup-choices" class="oa-group"><h2>Apps</h2>`) {
+	if !strings.Contains(setupPage, `<section id="setup-choices" class="oa-group" hidden><h2>Apps</h2>`) {
 		t.Fatal("Setup must lead with the apps Apps links to")
 	}
 	if !strings.Contains(setupPage, `<span id="setup-status" class="oa-row-label" role="status"`) {
@@ -369,6 +344,42 @@ func TestSetupModelReviewAndApprovalAreBoundToFixedPlan(t *testing.T) {
 	}
 }
 
+func TestCatalogPictureModelReportsMissingProgramWithoutMutation(t *testing.T) {
+	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
+	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.ComfyUI, setup.Lemonade})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := journal.SavePlan(context.Background(), plan); err != nil {
+		t.Fatal(err)
+	}
+	model := &setupModelControllerFake{
+		status: setup.ModelStatus{Plan: setup.ApprovedBF16Plan(), Approved: true, ProviderConfigured: true, Ready: true},
+		disk:   setup.ModelDiskStatus{Enough: true},
+	}
+	missing := "Install Lemonade Image for OpenAbstractions from its own installer."
+	panel := &servicePanel{
+		setupJournal: &journal, modelController: model,
+		setupFeatureCheck: func() (setup.FeatureStatus, error) { return setup.FeatureStatus{Reason: missing}, nil },
+	}
+	got := installHandlerFor(panel.handler("setup-test-key"))("GET", "/setup/model", "")
+	if got.Code != http.StatusOK {
+		t.Fatalf("model status: %d %s", got.Code, got.Body.String())
+	}
+	var reply setupModelReply
+	if err := json.Unmarshal(got.Body.Bytes(), &reply); err != nil {
+		t.Fatal(err)
+	}
+	status := reply.Status
+	if reply.SetupPlanID != plan.ID || reply.Engine != setup.Lemonade || !status.ProviderConfigured ||
+		status.Ready || status.ReadinessState != "program_missing" || status.ReadinessReason != missing {
+		t.Fatalf("Catalog lost the plan or took saved preparation for readiness: %+v", reply)
+	}
+	if model.starts != 0 || !model.status.Ready {
+		t.Fatalf("reading the Catalog changed model preparation: %+v", model)
+	}
+}
+
 func TestSetupComponentActionPhasesAreConstrained(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -397,22 +408,9 @@ func TestSetupComponentActionPhasesAreConstrained(t *testing.T) {
 			}
 		})
 	}
-	retired := []setup.Artifact{{Version: "1.0.0"}}
-	for _, test := range []struct {
-		effect setup.Effect
-		want   bool
-	}{
-		{setup.Effect{Phase: setup.Installed, Retired: retired}, true},
-		{setup.Effect{Phase: setup.Failed, Retired: retired}, true},
-		{setup.Effect{Phase: setup.Installed}, false},
-		{setup.Effect{Phase: setup.Requested, Retired: retired}, true},
-	} {
-		if got := setupEffectAllowsAction(test.effect, false, false); got != test.want {
-			t.Fatalf("advance of %+v allowed=%t, want %t", test.effect, got, test.want)
-		}
-	}
+
 	if setupActionTimeout(setup.Checked, false) != 90*time.Minute || setupActionTimeout(setup.Installed, false) != 90*time.Minute {
-		t.Fatal("activation rehash and earlier-version removal need the long deadline")
+		t.Fatal("activation and the installed-state recheck use the long deadline")
 	}
 }
 
@@ -493,7 +491,7 @@ func TestSetupPlanAndExplicitSavedIntentUseFixedCatalog(t *testing.T) {
 	}
 	plainPreview := post("/setup/plan", `{"selected":["comfyui"]}`)
 	var plainReview setupPlanReview
-	if plainPreview.Code != 200 || json.Unmarshal(plainPreview.Body.Bytes(), &plainReview) != nil || plainReview.PictureModel == nil || len(plainReview.Permissions) != 1 {
+	if plainPreview.Code != 200 || json.Unmarshal(plainPreview.Body.Bytes(), &plainReview) != nil || plainReview.PictureModel == nil {
 		t.Fatalf("ComfyUI alone lacks its included engine's starter model: %d %+v", plainPreview.Code, plainReview)
 	}
 	if engine, _ := setup.PictureEngineOf(plainReview.Plan); plainReview.PictureModel.PictureEngine() != engine {
@@ -629,7 +627,7 @@ func TestSetupStateExposesCurrentCatalogBeforeAnySelection(t *testing.T) {
 	// x64 its pinned package, elsewhere the sentence of what it needs.
 	offered := runtime.GOOS == "windows" && runtime.GOARCH == "amd64"
 	for _, component := range state.Catalog.Components {
-		if component.ID == "lemonade-engine" && (offered != (component.Artifact != nil && component.Artifact.Version == "v2026.39.1") || offered == (component.Pending != "")) {
+		if component.ID == "lemonade-engine" && (offered != (component.Artifact != nil && component.Artifact.Version == "v2026.39.1+oa.0.9.0") || offered == (component.Pending != "")) {
 			t.Fatalf("fresh catalogue's Lemonade engine row: %+v", component)
 		}
 	}
@@ -648,4 +646,9 @@ func TestGetStartedWordingIsForThePerson(t *testing.T) {
 			t.Fatalf("catalogue pending text is release wording: %q", component.Pending)
 		}
 	}
+}
+
+func (f *codingPageRunningTransfer) Follow(ctx context.Context, work setup.WorkIdentity, _ string, _ int64) (setup.TransferObservation, string, error) {
+	observation, err := f.Observe(ctx, work)
+	return observation, "next", err
 }

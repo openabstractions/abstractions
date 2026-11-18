@@ -30,6 +30,9 @@ var errMessageWakeFuture = errors.New("messages: wake key past the durable seque
 type messageWakeTarget struct {
 	key, token string
 	expires    int64
+	// An undelivered report's key carries the chain its notice recorded.
+	notice, chained bool
+	chain           []string
 }
 
 // parseMessageWakeKey splits a projected key into its binding and order, the
@@ -86,6 +89,21 @@ func (s *messageStore) scanWakeOrder(ctx context.Context, binding string, order 
 		return messageWakeTarget{}, false, err
 	}
 	for _, entry := range entries {
+		if name, ok := strings.CutSuffix(entry.Name(), "-notice.json"); ok {
+			key, token, ok := strings.Cut(name, "-")
+			if !ok || !messageTargetValid(key, token) || key == "" {
+				continue
+			}
+			raw, err := cas.ReadLimitContext(ctx, s.noticePath(key, token), messageNoticeLimit)
+			if err != nil || raw == nil {
+				continue
+			}
+			n, err := readMessageNoticeWake(raw)
+			if err != nil || n.Binding != binding || n.Order != order {
+				continue
+			}
+			return messageWakeTarget{key: key, token: token, notice: true, chain: n.Chain, chained: n.Chained}, true, nil
+		}
 		name, ok := strings.CutSuffix(entry.Name(), "-wake.json")
 		if !ok {
 			continue
@@ -134,6 +152,14 @@ func (s *messageStore) wakeChainFor(ctx context.Context, wake, binding string, o
 		if target, found, err = s.scanWakeOrder(ctx, binding, order); err != nil {
 			return nil, err
 		}
+	}
+	if found && target.notice {
+		// An undelivered report's turn carries the sending turn's chain; a
+		// notice without one carries the hop limit.
+		if !target.chained {
+			return messageWakeLimitChain(wake), nil
+		}
+		return slices.Clone(target.chain), nil
 	}
 	if found {
 		r, err := s.readRecord(ctx, target.key)
@@ -202,4 +228,23 @@ func (r *messagesReceiver) TurnWake(instance, sourceContext, wake string) (msg.T
 	}
 	d.messageWakes.turn(actor.Application, actor.Context, chain, d.now())
 	return result(msg.OutcomePage)
+}
+
+// PersonTurn resets only the exact chat admitted by the retained native inbox.
+func (r *messagesReceiver) PersonTurn(instance, sourceContext string) (msg.TurnWakeResult, error) {
+	if r.remote != nil || r.call == nil || r.selectedPeer != "" {
+		return msg.TurnWakeResult{Outcome: msg.OutcomeForbidden}, nil
+	}
+	if r.host == nil || r.host.messages == nil || r.host.directory == nil {
+		return msg.TurnWakeResult{Outcome: msg.OutcomeUnavailable}, nil
+	}
+	actor, _, _, ok := r.owner(instance, sourceContext)
+	if !ok {
+		return msg.TurnWakeResult{Outcome: msg.OutcomeForbidden}, nil
+	}
+	if err := r.host.messages.resetMessageLoopsForChat(r.ctx, actor.Account, actor.Program, actor.Context); err != nil {
+		r.reportMessageError("person turn", err)
+		return msg.TurnWakeResult{Outcome: msg.OutcomeUnavailable}, nil
+	}
+	return msg.TurnWakeResult{Outcome: msg.OutcomePage}, nil
 }

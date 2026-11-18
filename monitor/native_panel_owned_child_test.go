@@ -55,7 +55,7 @@ func TestNativeOwnedChildUsesReturnedInstanceAndSharedFrames(t *testing.T) {
 	if err := bridge.accept(nativeAsksReply{Kind: "owned-input", Body: base64.StdEncoding.EncodeToString(input.Bytes())}, nil); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(testWait(t))
 	forwarded := false
 	for time.Now().Before(deadline) {
 		bridge.outMu.Lock()

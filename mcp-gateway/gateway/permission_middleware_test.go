@@ -47,7 +47,7 @@ func (b *permissionCorpusBackend) AwaitPermissionQuestions(ctx context.Context, 
 func TestPermissionMiddlewareAllToolCatalogue(t *testing.T) {
 	b := &permissionCorpusBackend{}
 	_, session := connected(t, b, "permission-corpus", "2025-11-25")
-	listed, err := session.ListTools(t.Context(), nil)
+	listed, err := listAllTools(t.Context(), session)
 	if err != nil {
 		t.Fatal(err)
 	}

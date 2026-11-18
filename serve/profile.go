@@ -7,11 +7,6 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 )
 
-// exitVirtualizedProfile is the status of `start`, `serve supervisor` and `serve
-// runtime` refused because this process sees a packaged app's private copy of
-// AppData. The SDK's activation reads it from `start` as ErrActivationRefused.
-const exitVirtualizedProfile = 4
-
 // wrongRuntimeFirstLine is the one sentence every command uses to report that
 // the runtime it reached, or would reach, is not the one it expects. The
 // specific cause follows on its own second line.

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -377,3 +378,59 @@ func TestAgentDiagnosticWriteBudgetDerivesFromCreatingCaller(t *testing.T) {
 		t.Fatal("missing state accepted")
 	}
 }
+
+// A final verdict sets receiving to stopped/admission_refused (ruling
+// 2026-11-26, 1), also when the receiver had already stopped for another
+// reason, and the parked receiver writes nothing afterwards.
+func TestAgentAdmissionEndStopsReceivingAsRefused(t *testing.T) {
+	for _, before := range []string{"watching", "binding_unavailable", "observation_unavailable"} {
+		t.Run(before, func(t *testing.T) {
+			_, ctx, dir := diagnosticFixture(t)
+			thread, nativeContext := "11111111-1111-4111-8111-111111111111", "native-00000000000000000000000000000001"
+			observeCodexReceiving(ctx, "watching", thread, nativeContext)
+			observeCodexReceiving(ctx, before, thread, nativeContext)
+			parkAgentConnection(ctx, agentPresenceAt(agentStepInboxOpen, &agentInboxOutcomeError{outcome: msg.OutcomeForbidden}))
+			observeCodexReceiving(ctx, "resuming", thread, nativeContext)
+			rows := readAgentDiagnostics(testCaller(t), dir)
+			if len(rows) != 1 || rows[0].Phase != "admission_end" || rows[0].Cause != "inbox_forbidden" || rows[0].LastLossStep != agentStepInboxOpen {
+				t.Fatalf("lifecycle %+v", rows)
+			}
+			if r := rows[0].Receiving; r == nil || r.Stage != "stopped" || r.Reason != "admission_refused" || r.Thread != thread {
+				t.Fatalf("receiving %+v, want stopped/admission_refused", r)
+			}
+		})
+	}
+}
+
+// The source and chat presences both park on a final verdict; the helper
+// writes one stderr line (ruling 2026-11-26, 1).
+func TestAgentAdmissionEndWritesOneStderrLine(t *testing.T) {
+	_, ctx, _ := diagnosticFixture(t)
+	var stderr bytes.Buffer
+	var mu sync.Mutex
+	previous := agentStderr
+	agentStderr = writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return stderr.Write(p)
+	})
+	t.Cleanup(func() { agentStderr = previous })
+	var wg sync.WaitGroup
+	for _, step := range []string{agentStepInboxOpen, agentStepChatInboxOpen} {
+		wg.Add(1)
+		go func(step string) {
+			defer wg.Done()
+			parkAgentConnection(ctx, agentPresenceAt(step, &agentInboxOutcomeError{outcome: msg.OutcomeForbidden}))
+		}(step)
+	}
+	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if lines := strings.Count(stderr.String(), "\n"); lines != 1 {
+		t.Fatalf("stderr has %d lines, want 1: %q", lines, stderr.String())
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

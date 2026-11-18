@@ -7,13 +7,16 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	asks "github.com/openabstractions/abstraction-asks/go"
 	credentials "github.com/openabstractions/abstraction-credentials/go"
 	cwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
 	facade "github.com/openabstractions/abstraction-facade/go"
+	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -79,10 +82,12 @@ var rightsActionPlain = map[string]string{
 	// runtime_inventory.go's ActionInventoryRead, runtime_lending.go's
 	// ActionLend). rights_catalogue_test.go's servePackageActions repeats
 	// this same list, in sync by hand for the same reason.
-	"abstraction.credentials/apply":           "use saved credentials",
-	"abstraction.storage/inventory.provide":   "provide a model list",
-	"abstraction.storage/inventory.read":      "read the model list",
-	"abstraction.storage/lend":                "lend stored models",
+	"abstraction.credentials/apply":         "use saved credentials",
+	"abstraction.storage/inventory.provide": "provide a model list",
+	"abstraction.storage/inventory.read":    "read the model list",
+	"abstraction.storage/lend":              "lend stored models",
+	// abstraction-storage/go's BorrowAction, enforced by residencyd.
+	"abstraction.storage/borrow":              "borrow model memory",
 	"abstraction.facade/application.read":     "see the app list",
 	"abstraction.facade/application.announce": "say when it is running",
 	"abstraction.facade/application.activate": "start apps",
@@ -144,11 +149,34 @@ type policyRuleView struct {
 	Why      string                `json:"Why,omitempty"`
 	Expires  string                `json:"Expires,omitempty"`
 	Expired  bool                  `json:"Expired"`
-	Selector *selectorRuleView     `json:"Selector,omitempty"`
+	// Stale marks an Allow on a host that decides nothing now: it was
+	// bound to a host registration that no longer serves (staleHosts).
+	Stale    bool              `json:"Stale,omitempty"`
+	Selector *selectorRuleView `json:"Selector,omitempty"`
 	// Sentence names the sender and receiver in a saved agent message rule.
 	// Removed is the confirmation shown when that rule is removed.
 	Sentence string `json:"Sentence,omitempty"`
 	Removed  string `json:"Removed,omitempty"`
+	// Warning is the script-host warning's sentence beside an Allow that
+	// lets a script host use the person's models (architect ruling 40).
+	Warning string `json:"Warning,omitempty"`
+	// Label and Caption are the row's words when a shared definition
+	// words it (rule_words.go); Also lists the further rules the row
+	// stands for.
+	Label   string    `json:"Label,omitempty"`
+	Caption string    `json:"Caption,omitempty"`
+	Also    []ruleRef `json:"Also,omitempty"`
+}
+
+// scriptHostRuleWarning is the sentence of asks.ScriptHostWarning for an
+// Allow on complete whose subject is a script host, and "" for every other
+// rule. A selector rule on complete reads the same way.
+func scriptHostRuleWarning(rule policyRuleView) string {
+	if !rule.Permit || rule.Action != grants.CompleteAction {
+		return ""
+	}
+	_, sentence, _ := asks.ScriptHostWarning(rule.Subject.Program, asks.Publisher{})
+	return sentence
 }
 
 // messageRuleWords are a saved message pair's row and Remove sentences, in
@@ -257,6 +285,7 @@ type policyPageView struct {
 // the page's own limit (at most 16 here), over the same resolved operator.
 func presentPolicyPage(ctx context.Context, operator *rightsclient.Operator, page rightsclient.PolicyPage) policyPageView {
 	view := policyPageView{Outcome: page.Outcome.String(), Revision: page.Revision, Catalog: page.Catalog, ActionPlain: rightsActionPlain, Next: page.Next, Complete: page.Complete, Rules: []policyRuleView{}}
+	stale := staleHosts{explain: operator, serving: panelServingHosts(ctx)}
 	for _, rule := range page.Rules {
 		row := policyRuleView{Subject: rule.Subject, Action: rule.Action, Resource: rule.Resource, Permit: rule.Permit}
 		if read, err := operator.ReadRuleContext(ctx, rule.Subject, rule.Action, rule.Resource); err == nil && read.Revision == page.Revision && read.Record != nil {
@@ -264,9 +293,68 @@ func presentPolicyPage(ctx context.Context, operator *rightsclient.Operator, pag
 			row.SetBy, row.SetAt, row.Why, row.Expires = &setBy, read.Record.SetAt, read.Record.Why, read.Record.Expires
 			row.Expired = read.Outcome.String() == "expired"
 		}
+		stale.mark(ctx, &row)
 		view.Rules = append(view.Rules, row)
 	}
 	return view
+}
+
+// ruleExplainer is the rights operator's decision explanation.
+type ruleExplainer interface {
+	ExplainForContext(ctx context.Context, subject rightsclient.Subject, action, resource string) (rwire.DecisionExplanation, error)
+}
+
+// staleHosts marks saved Allows whose host registration changed. A host
+// permit is bound to the registration it was granted for. Rights reads it
+// not_granted in two cases: the registry turned the host off, and the
+// person's Allow still holds for when it is on again; or the host serves
+// another registration, and the Allow decides nothing until the person
+// answers again. Only the second is stale. A failed read leaves the row as
+// saved.
+type staleHosts struct {
+	explain ruleExplainer
+	serving func(name string) bool
+}
+
+func (s staleHosts) mark(ctx context.Context, row *policyRuleView) {
+	name, host := strings.CutPrefix(row.Resource, "host:")
+	if s.explain == nil || s.serving == nil || !host || !row.Permit || row.Expired || row.Selector != nil || !s.serving(name) {
+		return
+	}
+	out, err := s.explain.ExplainForContext(ctx, row.Subject, row.Action, row.Resource)
+	row.Stale = err == nil && out.Outcome == rwire.DecisionOutcomeNotGranted
+}
+
+// panelServingHosts reads the registry's declarations once, on the first
+// host it is asked about: a listed host the registry has not turned off
+// serves. A failed read serves none, which leaves every Allow as saved.
+var panelServingHosts = func(ctx context.Context) func(string) bool {
+	var once sync.Once
+	serving := map[string]bool{}
+	return func(name string) bool {
+		once.Do(func() {
+			registry, err := panelMachine().ResolveRegistry(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+			if err != nil {
+				return
+			}
+			list, err := registry.WithContext(ctx).Declarations()
+			if err != nil {
+				return
+			}
+			for _, state := range list.Declarations {
+				if state.Readiness != fwire.DeclarationReadinessDisabled {
+					serving[state.Declaration.Name] = true
+				}
+			}
+		})
+		return serving[name]
+	}
+}
+
+// rightsProgram is a program a Panel rule edit may name: a native program
+// path or package family, or a publisher subject (rights RIGHTS-A8).
+func rightsProgram(program string) bool {
+	return identity.ValidSubjectProgram(program) || identity.ValidPublisherSubject(program)
 }
 
 func (e rightsEdit) valid() bool {
@@ -277,15 +365,23 @@ func (e rightsEdit) valid() bool {
 		rightsText(e.Action, 128) && rightsText(e.Resource, 1024)
 	switch e.Edit {
 	case "set":
-		return target && identity.ValidSubjectProgram(e.Program) && e.TTLMS >= 0 && e.TTLMS <= 31536000000 &&
-			(e.Why == "" || rightsText(e.Why, 256))
+		return target && rightsProgram(e.Program) && e.lifetimeValid() && (e.Why == "" || rightsText(e.Why, 256))
 	case "revoke":
 		// A paired computer's permit is revoked by its pinned subject from the
 		// Activity row it woke a conversation in (VISION 2026-10-31); only the
 		// person's question grants it, so the Panel sets none.
-		return target && (identity.ValidSubjectProgram(e.Program) || remote.ValidSubjectProgram(e.Program)) && !e.Permit && e.TTLMS == 0 && e.Why == ""
+		return target && (rightsProgram(e.Program) || remote.ValidSubjectProgram(e.Program)) && !e.Permit && e.TTLMS == 0 && e.Why == ""
 	}
 	return false
+}
+
+// lifetimeValid bounds a set edit's lifetime. An Allow saved from the Panel
+// lasts until the person removes it (architect ruling 31(b) of 2026-11-24,
+// the owner's answer of 2026-11-22), so an Allow carries no lifetime. A Block
+// may keep one: the App page's switch carries a timed rule's remaining time
+// onto the Block it writes.
+func (e rightsEdit) lifetimeValid() bool {
+	return e.TTLMS >= 0 && e.TTLMS <= 31536000000 && (!e.Permit || e.TTLMS == 0)
 }
 
 func (e rightsEdit) typed() bool {
@@ -311,7 +407,7 @@ func (e rightsEdit) selector() (rwire.ResourceSelector, error) {
 }
 
 func (e rightsEdit) validSelectorEdit() bool {
-	if !rightsText(e.Revision, 128) || !rightsText(e.Account, 128) || !rightsText(e.Program, 4096) || !identity.ValidSubjectProgram(e.Program) || e.Resource != "" {
+	if !rightsText(e.Revision, 128) || !rightsText(e.Account, 128) || !rightsText(e.Program, 4096) || !rightsProgram(e.Program) || e.Resource != "" {
 		return false
 	}
 	if e.Edit == "remove_bundle" {
@@ -332,7 +428,7 @@ func (e rightsEdit) validSelectorEdit() bool {
 	}
 	switch e.Edit {
 	case "set":
-		return e.TTLMS >= 0 && e.TTLMS <= 31536000000 && (e.Why == "" || rightsText(e.Why, 256))
+		return e.lifetimeValid() && (e.Why == "" || rightsText(e.Why, 256))
 	case "revoke":
 		return !e.Permit && e.TTLMS == 0 && e.Why == ""
 	}
@@ -392,7 +488,7 @@ func (p *servicePanel) rights(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := panelCall(r)
 	defer cancel()
 	if r.Method == "GET" && r.URL.Query().Get("credential_names") == "1" {
-		holder, err := panelMachine().ResolveCredentials(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+		holder, err := panelMachine().ResolveCredentialsHolder(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 		if err != nil {
 			panelError(w, err)
 			return
@@ -426,26 +522,26 @@ func (p *servicePanel) rights(w http.ResponseWriter, r *http.Request) {
 		}
 		view := presentPolicyPage(ctx, operator, page)
 		if page.Outcome.String() == "page" {
-			reader, err := panelMachine().ResolveRights(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+			reader, err := panelMachine().ResolveRightsAuthorization(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 			if err != nil {
 				panelError(w, err)
 				return
 			}
 			view = joinPolicyDescriptions(ctx, view, reader)
 			if view.Outcome == "page" && r.URL.Query().Get("cursor") == "" {
-				selectorReader, err := panelMachine().ResolveRightsSelector(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+				selectorReader, err := panelMachine().ResolveRightsAuthorizationV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 				if selectorUnsupported(err) {
 					view.SelectorStatus = "unsupported"
 				} else if err != nil {
 					panelError(w, err)
 					return
 				} else {
-					selectorOperator, err := panelMachine().ResolveRightsSelectorOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+					selectorOperator, err := panelMachine().ResolveRightsOperatorV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 					if err != nil {
 						panelError(w, err)
 						return
 					}
-					view = joinPolicySelectors(ctx, view, selectorReader, selectorOperator)
+					view = joinPolicySelectors(ctx, view, selectorReader.WithContext(ctx), selectorOperator)
 				}
 			}
 			// Every program the page shows is titled here, in one batch:
@@ -473,7 +569,9 @@ func (p *servicePanel) rights(w http.ResponseWriter, r *http.Request) {
 			view.Names = names.names(programs)
 			for i := range view.Rules {
 				view.Rules[i].Sentence, view.Rules[i].Removed = messageRuleWords(names, view.Rules[i])
+				view.Rules[i].Warning = scriptHostRuleWarning(view.Rules[i])
 			}
+			view.Rules = presentRuleRows(names, view.Rules)
 		}
 		panelJSON(w, view)
 		return
@@ -500,7 +598,7 @@ func (p *servicePanel) rights(w http.ResponseWriter, r *http.Request) {
 // Typed edits use only the explicitly resolved @2 operator. The owner codec
 // prepares name metadata; no secret reader or legacy write is involved.
 func (p *servicePanel) editSelectorRights(ctx context.Context, w http.ResponseWriter, edit rightsEdit) {
-	operator, err := panelMachine().ResolveRightsSelectorOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	operator, err := panelMachine().ResolveRightsOperatorV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		panelError(w, err)
 		return

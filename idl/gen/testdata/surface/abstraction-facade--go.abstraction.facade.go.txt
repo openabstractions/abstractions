@@ -123,6 +123,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode
 type EndpointServiceReadiness canonical.EndpointServiceReadiness
 const EndpointServiceReadinessReady
@@ -224,6 +225,8 @@ func ToJSON(v any) (out []byte, err error)
 func FromJSON(data []byte, v any) error
 type FrameWriter canonical.FrameWriter
 type DispatchError canonical.DispatchError
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 func ServiceName(frame []byte) (string, error)
 func ServiceMethod(frame []byte) (service string, method string, err error)
 type FrameExchanger canonical.FrameExchanger
@@ -236,6 +239,7 @@ func DescribeEndpointWithChecks(frame []byte, program, version string, checks []
 type ServedService canonical.ServedService
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
 type Resolver canonical.Resolver
@@ -263,6 +267,9 @@ type RegistryV2Transport canonical.RegistryV2Transport
 type RegistryV2Client canonical.RegistryV2Client
 func NewRegistryV2Client(t RegistryV2Transport) *RegistryV2Client
 type RegistryV2Dispatcher canonical.RegistryV2Dispatcher
+type ApplicationsSessionTransport canonical.ApplicationsSessionTransport
+func NewApplicationsSessionClient(ctx context.Context, t ApplicationsSessionTransport) *ApplicationsClient
+func ParkedServiceMethod(frame []byte) (service, method string, parked bool, err error)
 type Applications canonical.Applications
 type ApplicationsTransport canonical.ApplicationsTransport
 type ApplicationsClient canonical.ApplicationsClient

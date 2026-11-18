@@ -34,7 +34,7 @@ func TestHP5CredentialsPanelAndPublicClientShareRevisionsAndRefusals(t *testing.
 	h := (&servicePanel{}).handler("test-key")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	holder, err := panelMachine().ResolveCredentials(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	holder, err := panelMachine().ResolveCredentialsHolder(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +179,10 @@ func (r *hp5RegistryState) Withdraw(expected, name string) (fwire.DeclarationCha
 	return fwire.DeclarationChange{Outcome: fwire.DeclarationEditOutcomeApplied, Revision: r.revisionLocked()}, nil
 }
 
+func (*hp5RegistryState) TurnOnDeclaration(string, string) (fwire.DeclarationChange, error) {
+	return fwire.DeclarationChange{Outcome: fwire.DeclarationEditOutcomeForbidden}, nil
+}
+
 func (r *hp5RegistryState) Observe(_ string, _ int64) (fwire.DeclarationObservation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -203,7 +207,6 @@ func (hp5RegistryV2) DeclarePinned(string, fwire.PinnedDeclaration) (fwire.Decla
 func (hp5RegistryV2) ReplacePinned(string, fwire.PinnedDeclaration) (fwire.DeclarationChange, error) {
 	return fwire.DeclarationChange{}, fwire.DispatchError("unknown_method")
 }
-
 
 func (hp5RegistryV2) Standings() (fwire.ProviderStandingList, error) {
 	return fwire.ProviderStandingList{}, fwire.DispatchError("unknown_method")
@@ -307,11 +310,11 @@ func TestHP5RegistryPanelAndPublicV1V2ShareRevisionAndRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before1, err := v1.Declarations(ctx)
+	before1, err := v1.WithContext(ctx).Declarations()
 	if err != nil {
 		t.Fatal(err)
 	}
-	before2, err := v2.Declarations(ctx)
+	before2, err := v2.WithContext(ctx).Declarations()
 	if err != nil || before1.Revision != before2.Revision || before1.Outcome != fwire.DeclarationListOutcomePage {
 		t.Fatalf("public Registry versions disagree: v1=%+v v2=%+v err=%v", before1, before2, err)
 	}
@@ -323,16 +326,16 @@ func TestHP5RegistryPanelAndPublicV1V2ShareRevisionAndRefusals(t *testing.T) {
 	if added.Outcome != fwire.DeclarationEditOutcomeApplied || added.Revision == before1.Revision {
 		t.Fatalf("Panel Declare: %+v", added)
 	}
-	listedV1, listedV1Err := v1.Declarations(ctx)
+	listedV1, listedV1Err := v1.WithContext(ctx).Declarations()
 	if listedV1Err != nil || listedV1.Revision != added.Revision || len(listedV1.Declarations) != 1 {
 		t.Fatalf("registry@1 did not see Panel Declare: %+v %v", listedV1, listedV1Err)
 	}
-	current, err := v2.Declarations(ctx)
+	current, err := v2.WithContext(ctx).Declarations()
 	if err != nil || current.Revision != added.Revision || len(current.Declarations) != 1 ||
 		current.Declarations[0].State.Declaration.Name != edit.Name || current.Declarations[0].State.Declaration.Program != program {
 		t.Fatalf("registry@2 did not see Panel Declare: %+v %v", current, err)
 	}
-	staleDirect, err := v2.Withdraw(ctx, before1.Revision, edit.Name)
+	staleDirect, err := v2.WithContext(ctx).Withdraw(before1.Revision, edit.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +344,7 @@ func TestHP5RegistryPanelAndPublicV1V2ShareRevisionAndRefusals(t *testing.T) {
 	if staleDirect.Outcome != fwire.DeclarationEditOutcomeConflict || stalePanel != staleDirect || stalePanel.Revision != added.Revision {
 		t.Fatalf("stale Withdraw diverged: direct=%+v Panel=%+v", staleDirect, stalePanel)
 	}
-	removed, err := v1.Withdraw(ctx, added.Revision, edit.Name)
+	removed, err := v1.WithContext(ctx).Withdraw(added.Revision, edit.Name)
 	if err != nil || removed.Outcome != fwire.DeclarationEditOutcomeApplied {
 		t.Fatalf("direct Withdraw: %+v %v", removed, err)
 	}
@@ -360,7 +363,7 @@ func TestHP5RegistryPanelAndPublicV1V2ShareRevisionAndRefusals(t *testing.T) {
 		state.mu.Lock()
 		state.refusal = tc.list
 		state.mu.Unlock()
-		directList, err := v2.Declarations(ctx)
+		directList, err := v2.WithContext(ctx).Declarations()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -369,7 +372,7 @@ func TestHP5RegistryPanelAndPublicV1V2ShareRevisionAndRefusals(t *testing.T) {
 		if directList.Outcome != tc.list || view.Providers.Outcome != tc.list || directList.Revision != "" || view.Providers.Revision != "" {
 			t.Fatalf("Registry list refusal diverged: direct=%+v Panel=%+v", directList, view.Providers)
 		}
-		directEdit, err := v2.Declare(ctx, removed.Revision, fwire.DeclarationWithExtensions{Declaration: fwire.Declaration{
+		directEdit, err := v2.WithContext(ctx).Declare(removed.Revision, fwire.DeclarationWithExtensions{Declaration: fwire.Declaration{
 			Name: edit.Name, Program: program, Endpoint: edit.Endpoint, Transport: fwire.DeclarationTransportNative,
 			Activation: fwire.ActivationAttach, Role: fwire.DeclarationRoleProvider, Contracts: edit.Contracts}})
 		if err != nil {

@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 
+	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	iclient "github.com/openabstractions/abstraction-inference/go/client"
 	"github.com/openabstractions/abstraction-router/go/hostedcatalogue"
 )
@@ -35,6 +37,11 @@ func providerBudgetChoice(provider string, amount int64) (*iclient.ProgramBudget
 
 func readProviderBudgetPage(ctx context.Context, operator providerBudgetOperator, credential string) (iclient.ProgramBudgetPage, error) {
 	page, err := operator.ProgramBudgets(ctx, credential)
+	// An earlier operator@1 answers unknown_method as the generated
+	// ServiceError: it keeps no program budget, like an unsupported page.
+	if failure := (*iwire.ServiceError)(nil); errors.As(err, &failure) && failure.Code == iwire.ServiceErrorCodeUnknownMethod {
+		return iclient.ProgramBudgetPage{}, errProviderBudget
+	}
 	if err != nil || page.Outcome != iclient.ProgramBudgetReadOutcomePage || page.Revision == "" || !slices.Contains(page.Profiles, "chat") {
 		return iclient.ProgramBudgetPage{}, errProviderBudget
 	}

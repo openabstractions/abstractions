@@ -49,23 +49,10 @@ const model = (id, title, bytes, extra = {}) => ({id, title, name: title, model:
   licenses: ['Apache-2.0'], download_bytes: bytes, peak_bytes: bytes + 2 * GB, assets: [{id: 'main', license_url: 'https://www.apache.org/licenses/LICENSE-2.0', download: {bytes, label: 'Main weights'}}], recommended: false, prepared: false, selected: false, caption: 'Full precision, larger', ...extra});
 const compact = () => model('klein-compact', 'FLUX.2 Klein 4B compact', 8.27 * GB, {recommended: true, selected: true, caption: 'Recommended for this computer'});
 const full = () => model('klein-full', 'FLUX.2 Klein 4B full precision', 16.1 * GB);
-const zimage = () => model('z-image', 'Z-Image-Turbo', 20.7 * GB, {required_application: 'comfyui', caption: 'Photorealistic, for ComfyUI'});
-// comfy is the overview's ComfyUI row: the person's own ComfyUI and the OA
-// build an earlier release installed.
-const comfy = (over = {}) => ({
-  id: 'comfyui', title: 'ComfyUI', state: 'get', connectable: true, open: false, oa_build: false,
-  download_page: 'https://www.comfy.org/download',
-  retained: {id: 'comfyui-oa', component: 'comfyui-app', title: 'ComfyUI (previous version)', removal_title: 'previous version'},
-  connect_step: 'comfyui-connect',
-  actions: {connect: '/setup/comfy/connect', update: '/setup/comfy/connect', open: '/setup/comfy/open', folder: '/setup/comfy/folder',
-    'remove-oa': '/setup/comfy/remove-oa-build'},
-  publisher: 'Comfy Org', license: 'GPL-3.0', source: 'https://github.com/comfyanonymous/ComfyUI', finish: 'Open Comfy Desktop to finish its setup',
-  ...over,
-});
-const overview = (over = {}) => ({version: '0.8.0', offered: ['thenoise', 'pytorch'], picture_engine: 'pytorch', picture_application: comfy(),
-  installed: {}, picture_models: [compact(), full(), zimage()],
+const overview = (over = {}) => ({version: '0.8.0', offered: ['thenoise', 'pytorch'], picture_engine: 'pytorch',
+  installed: {}, picture_models: [compact(), full()], picture_needed_by: [],
   coding_model: {...model('qwen', 'Qwen3.6 35B', 22.9 * GB), repository: 'unsloth/Qwen3.6-35B', source: 'https://huggingface.co/unsloth/Qwen3.6-35B', installed: false, used_by: []},
-  desktop_integration: {app: 'opencode', coding: true, installed: false, reason: 'Get opens opencode.ai, where you download and install OpenCode yourself. Then Connect links it to OpenAbstractions.'}, engines: engines(), ...over});
+  desktop_integration: {app: 'opencode', coding: true, installed: false, reason: 'Get opens opencode.ai, where you download and install OpenCode yourself. Then Connect links it to OpenAbstractions.'}, engines: engines(), checked_engine: {id: 'thenoise', component: 'thenoise-engine', title: 'TheNoise'}, ...over});
 // engines are the overview's Engines rows on a Strix Halo computer, as
 // setupEngines writes them; withLemonade adds the core's Lemonade provider.
 const engines = (lemonade = null) => [{id: 'modelhost', title: 'llama.cpp', caption: 'Chat and embeddings', kind: 'included'}, ...(lemonade ? [{id: 'lemonade', title: 'Lemonade', caption: 'Pictures, speech and transcription', kind: 'provider', ready: !!lemonade.ready}] : []),
@@ -76,17 +63,13 @@ const installedRow = id => ({id, effect: {phase: 'installed'}});
 // picture model.
 const ownerState = (over = {}) => ({approved: true, current_catalog: true, catalog, plan: {id: 'plan-owner', selected: ['pytorch', 'thenoise'], components: catalog.components.filter(c => ['pytorch-engine', 'thenoise-engine'].includes(c.id))},
   components: [installedRow('pytorch-engine'), installedRow('thenoise-engine')], ...over});
-// oaBuildState: the owner after an update, with the OA build of ComfyUI an
-// earlier release installed still recorded under the earlier plan.
-const oaBuildState = (over = {}) => ownerState({current_catalog: false, plan: {id: 'plan-r27', selected: ['comfyui', 'pytorch', 'thenoise'], components: catalog.components.filter(c => ['comfyui-app', 'pytorch-engine', 'thenoise-engine'].includes(c.id))},
-  components: [installedRow('pytorch-engine'), installedRow('thenoise-engine'), installedRow('comfyui-app')], ...over});
 const ownerOverview = (over = {}) => overview({installed: {'pytorch-engine': {bytes: 1.67 * GB, folder: 'C:\\pt'}, 'thenoise-engine': {bytes: 4.82 * GB, folder: 'C:\\tn'}},
   coding_model: {...overview().coding_model, installed: true, used_by: ['OpenCode']}, desktop_integration: {app: 'opencode', coding: true, installed: true}, ...over});
 const freshState = () => ({approved: false, current_catalog: true, catalog, plan: {}, components: []});
 // plan is the server's review of a request: added packages are those not
 // installed at their pins, the picture models those it names.
 function planFor(body, installed = [], over = {}) {
-  const offers = [compact(), full(), zimage()].map(m => ({...m, selected: (body.picture_model_plan_ids || []).includes(m.id)}));
+  const offers = [compact(), full()].map(m => ({...m, selected: (body.picture_model_plan_ids || []).includes(m.id)}));
   const added = [];
   for (const id of body.selected || []) for (const c of (catalog.choices.find(x => x.id === id) || {}).components || []) {
     if (installed.includes(c)) continue; const a = (catalog.components.find(x => x.id === c) || {}).artifact || {};
@@ -96,7 +79,6 @@ function planFor(body, installed = [], over = {}) {
   return {id: (body.selected || []).length ? 'plan-' + body.selected.join('-') : 'coding-model-qwen', selected: body.selected || [], preparable: true, blockers: [], added,
     add_download_bytes: added.reduce((n, a) => n + a.download_bytes, 0), add_disk_bytes: added.reduce((n, a) => n + a.disk_bytes, 0),
     picture_models: (body.selected || []).length ? offers : [], picture_model: offers.find(m => m.selected && m.recommended) || null, coding_model: coding,
-    permissions: (body.selected || []).includes('comfyui') ? [{app: 'comfyui', title: 'ComfyUI', id: 'perm-1', sentences: ['Make pictures on this computer.']}] : [],
     disk: {volume: 'C:', free_bytes: 400 * GB}, ...over};
 }
 
@@ -108,7 +90,6 @@ async function page(handle, extra = {}) {
   const context = {
     document: {documentElement: {dataset: {}}, getElementById: get, createElement: tag => node(tag), querySelectorAll: () => []},
     location: {search: '?k=panel-key', hash: ''}, URLSearchParams, console, Promise,
-    oaPictureWorkspace: {application: 'comfyui', title: 'ComfyUI', download: 'https://www.comfy.org/download', status: '/setup/comfy/status', register: '/setup/comfy/register'},
     setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout: () => {},
     fetch: async (path, options) => {
       const body = options && options.body ? JSON.parse(options.body) : null; requests.push({path, body});
@@ -139,4 +120,4 @@ function allText(n) { return [n.textContent || '', ...(n.children || []).map(all
 // facts lists a row's detail facts as "label: value" lines.
 function facts(body) { return body.children.filter(c => c.tagName === 'DIV' && c.className === 'oa-row').map(c => c.children[0].children[0].textContent + ': ' + c.children[1].children.map(x => x.textContent).join(' ')); }
 
-module.exports = {allText, comfy, oaBuildState, engines, page, settled, node, GB, catalog, overview, ownerOverview, ownerState, freshState, planFor, compact, full, zimage, facts, installedRow, lists};
+module.exports = {allText, engines, page, settled, node, GB, catalog, overview, ownerOverview, ownerState, freshState, planFor, compact, full, facts, installedRow, lists};

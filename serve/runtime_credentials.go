@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	credentials "github.com/openabstractions/abstraction-credentials/go"
 	cwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
@@ -26,7 +27,7 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
@@ -49,6 +50,10 @@ type runtimeCredentials struct {
 	// hostedCredential names the credential a hosted model server declares
 	// (composeInference reads the router's hosts); nil names none.
 	hostedCredential func(host string) string
+	hostBindings     *runtimeHostBindings
+	// keyWrapProviders are the providers whose model host the credentials
+	// host admits on wrap@1 (designateKeyWrap); nil admits none.
+	keyWrapProviders atomic.Pointer[runtimeProviders]
 }
 
 // credentialsState is the runtime's private credentials and rights state, or ""
@@ -409,9 +414,14 @@ func composeCredentials(options runtimeFlags, r *runtimeRights, report func(erro
 	c := &runtimeCredentials{runtimeRights: r, endpoint: endpoint}
 	dir := filepath.Join(state, "credentials")
 	config := credentials.Config{Namespace: namespace, StatePath: filepath.Join(dir, "holder.json"), MachineScope: credentials.MachineScopeAccount(c.owner), OnError: report}
-	if config.Backend, c.release, err = credentials.OpenPlatformStore(dir, namespace, c.owner, report); err != nil {
-		report(fmt.Errorf("credentials: no platform store: %w", err))
-		config.Backend = nil
+	// Engine check's own runtime opens no platform store: its holder's store
+	// is none, and it reaches no secret of the person's (architect ruling
+	// 48a.1).
+	if !options.engineCheck {
+		if config.Backend, c.release, err = credentials.OpenPlatformStore(dir, namespace, c.owner, report); err != nil {
+			report(fmt.Errorf("credentials: no platform store: %w", err))
+			config.Backend = nil
+		}
 	}
 	// A composition that fails here serves no holder and holds no store.
 	fail := func(err error) (*runtimeCredentials, error) {
@@ -430,12 +440,33 @@ func composeCredentials(options runtimeFlags, r *runtimeRights, report func(erro
 		return fail(err)
 	}
 	c.host.OnError = report
+	c.host.KeyWrapCaller = c.keyWrapCaller
 	// Grammar is loaded before credentials composition. Actual served flags
 	// are frozen by Rights configure before any receiving endpoint is served.
 	if r.policy != nil && r.policy.Definitions != nil && r.policy.Definitions.HasSelectors() {
-		c.host.Authorization = credservice.AuthorizationConfig{Admit: c.admitScoped, Quiet: c.checkScoped, Legacy: c.checkLegacy}
+		c.host.Authorization = credservice.AuthorizationConfig{
+			Admit: c.admitScoped, Quiet: c.checkScoped, Legacy: c.checkLegacy,
+			TrackRefusalQuestions: c.trackRefusalQuestions,
+		}
 	}
 	return c, nil
+}
+
+// trackRefusalQuestions retains only questions raised or joined by this call.
+// Rights rechecks that a question still belongs to the refusing subject.
+func (c *runtimeCredentials) trackRefusalQuestions(ctx context.Context) (context.Context, func(cwire.Subject) string) {
+	asked := &inference.Asked{}
+	return inference.WithAsked(ctx, asked), func(subject cwire.Subject) string {
+		ids := asked.IDs()
+		if len(ids) == 0 || c.runtimeRights == nil || c.runtimeRights.pendingQuestions == nil {
+			return ""
+		}
+		pending, err := c.runtimeRights.pendingQuestions(rwire.Subject{Account: subject.Account, Program: subject.Program}, ids)
+		if err != nil || len(pending) == 0 {
+			return ""
+		}
+		return pending[0]
+	}
 }
 
 func credentialOperation(op credservice.Operation) rwire.ConcreteResource {
@@ -459,7 +490,7 @@ func credentialBatchAuthorization(v rwire.BatchDecision) credentials.Authorizati
 	switch {
 	case v.Outcomes[0] == rwire.DecisionOutcomePermitted:
 		result.Outcome = credentials.Authorized
-	case rightsclient.Evaluated(v.Outcomes[0]):
+	case enforce.Evaluated(v.Outcomes[0]):
 		result.Outcome = credentials.AuthorizationDenied
 	}
 	return result
@@ -494,6 +525,10 @@ func (c *runtimeCredentials) checkLegacy(ctx context.Context, subject cwire.Subj
 		request.ConcreteOperation = &concrete
 	}
 	v := c.runtimeRights.CheckLegacyOperationContext(ctx, rwire.Subject{Account: subject.Account, Program: subject.Program}, request)
+	return legacyCredentialAuthorization(v)
+}
+
+func legacyCredentialAuthorization(v rwire.Decision) credentials.Authorization {
 	result := credentials.Authorization{Outcome: credentials.AuthorizationUnavailable, Revision: v.PolicyRevision, RightsOutcome: v.Outcome.String()}
 	if v.PolicyRevision == "" {
 		return result
@@ -501,7 +536,7 @@ func (c *runtimeCredentials) checkLegacy(ctx context.Context, subject cwire.Subj
 	switch {
 	case v.Outcome == rwire.DecisionOutcomePermitted:
 		result.Outcome = credentials.Authorized
-	case rightsclient.Evaluated(v.Outcome):
+	case enforce.Evaluated(v.Outcome):
 		result.Outcome = credentials.AuthorizationDenied
 	}
 	return result
@@ -517,6 +552,12 @@ func credentialUseOperation(name string) (credservice.Operation, bool) {
 // download execution does (INF-A6); otherwise a not_granted use admits its
 // first-use question (decide).
 func (c *runtimeCredentials) legacyUseAuthorization(ctx context.Context, subject cwire.Subject, name string, quiet bool) (credentials.Decider, credentials.AuthorizationGuard, *credentials.Authorization) {
+	return c.legacyUseAuthorizationWithCheck(ctx, name, quiet, func(op credservice.Operation) credentials.Authorization {
+		return c.checkLegacy(ctx, subject, credentials.ActionApply, credentials.ResourceFor(name), &op)
+	})
+}
+
+func (c *runtimeCredentials) legacyUseAuthorizationWithCheck(ctx context.Context, name string, quiet bool, check func(credservice.Operation) credentials.Authorization) (credentials.Decider, credentials.AuthorizationGuard, *credentials.Authorization) {
 	op, valid := credentialUseOperation(name)
 	decided := false
 	evidence := &credentials.Authorization{}
@@ -539,7 +580,7 @@ func (c *runtimeCredentials) legacyUseAuthorization(ctx context.Context, subject
 		if !decided {
 			return credentials.Authorized
 		}
-		v := c.checkLegacy(ctx, subject, credentials.ActionApply, credentials.ResourceFor(name), &op)
+		v := check(op)
 		if ctx.Err() != nil {
 			return credentials.AuthorizationUnavailable
 		}
@@ -547,6 +588,47 @@ func (c *runtimeCredentials) legacyUseAuthorization(ctx context.Context, subject
 		return v.Outcome
 	}
 	return decide, guard, evidence
+}
+
+// applyInferenceCredential applies a credential for inference with a Rights
+// recheck under the holder lock, after the decision and again after the secret
+// read (INF-A6). A local or boxed subject decides on its bound subject through
+// the legacy use rule, which applies RIGHTS-B1 to a box. quiet is the
+// runtime's own survey, which asks nobody. A paired subject is served for Chat
+// and Embed only, the two paired consumers that repeat live standing after
+// Apply. Its locked recheck reads Rights at the call's minimum revision;
+// pairing admission stays with the unlocked decision and admitModel.
+func (c *runtimeCredentials) applyInferenceCredential(ctx context.Context, use cwire.Use, quiet bool) cwire.ApplyResult {
+	call, incoming := ctx.Value(incomingRemoteKey{}).(incomingRemoteCall)
+	if !incoming && !remote.ValidSubjectProgram(use.Subject.Program) {
+		decide, guard, evidence := c.legacyUseAuthorization(ctx, use.Subject, use.Name, quiet)
+		return c.holder.ApplyAuthorized(ctx, use, decide, guard, evidence)
+	}
+	if c.policy == nil || !incoming || !call.matchesSubject(c.owner, use.Subject.Account, use.Subject.Program) ||
+		(use.Consumer != inference.Contract && use.Consumer != inference.EmbedContract) {
+		return c.holder.ApplyAuthorized(ctx, use, nil, func() credentials.AuthorizationOutcome { return credentials.AuthorizationUnavailable })
+	}
+	subject := rwire.Subject{Account: use.Subject.Account, Program: use.Subject.Program}
+	decide, guard, evidence := c.legacyUseAuthorizationWithCheck(ctx, use.Name, quiet, func(op credservice.Operation) credentials.Authorization {
+		concrete := credentialOperation(op)
+		request := rwire.LegacyOperationRequest{LegacyAction: credentials.ActionApply, LegacyResource: credentials.ResourceFor(use.Name), ConcreteOperation: &concrete}
+		decision, ok := c.pairedUseCheck(ctx, subject, request, call.minimum)
+		if !ok {
+			return credentials.Authorization{Outcome: credentials.AuthorizationUnavailable}
+		}
+		return legacyCredentialAuthorization(decision)
+	})
+	return c.holder.ApplyAuthorized(ctx, use, decide, guard, evidence)
+}
+
+// pairedUseCheck reads a paired subject's use decision from the policy at the
+// call's minimum revision, within the caller's deadline. It reports false when
+// the read ran out of time or was cancelled.
+func (c *runtimeCredentials) pairedUseCheck(ctx context.Context, bound rwire.Subject, request rwire.LegacyOperationRequest, minimum string) (rwire.Decision, bool) {
+	ctx, cancel := budget.Within(ctx, decisionBudget, decisionBudget)
+	defer cancel()
+	decision := c.policy.CheckLegacyOperationAtLeastRevisionContext(ctx, bound, request, minimum).Decision
+	return decision, ctx.Err() == nil
 }
 
 // scopedUse is the scoped route's use authorization. quiet admits the use
@@ -656,9 +738,8 @@ func (c *runtimeCredentials) useDecision(ctx context.Context, bound rwire.Subjec
 		if c.policy == nil {
 			return rwire.DecisionOutcomeUnavailable
 		}
-		ctx, cancel := budget.Within(ctx, decisionBudget, decisionBudget)
-		defer cancel()
-		return c.policy.CheckLegacyOperationAtLeastRevisionContext(ctx, bound, request, call.minimum).Decision.Outcome
+		decision, _ := c.pairedUseCheck(ctx, bound, request, call.minimum)
+		return decision.Outcome
 	}
 	return c.runtimeRights.CheckLegacyOperationContext(ctx, bound, request).Outcome
 }
@@ -784,6 +865,57 @@ func (c *runtimeCredentials) CheckCredential(ctx context.Context, scope, name, t
 	return nil
 }
 
+// CheckCredentialQuietly is CheckCredential deciding the use asking nobody:
+// download execution's reuse of credentialed bytes runs after admission
+// asked, and a rule removed since then refuses with no question (DL-K4,
+// download DL-R54).
+func (c *runtimeCredentials) CheckCredentialQuietly(ctx context.Context, scope, name, target string) error {
+	subject, err := c.scopeSubject(scope, name)
+	if err != nil {
+		return err
+	}
+	decide, guard, evidence := c.legacyUseAuthorization(ctx, subject, name, true)
+	result := c.holder.CheckAuthorized(ctx, cwire.Use{Subject: subject, Consumer: downloadserve.CredentialConsumer, Name: name, Target: target}, decide, guard, evidence)
+	if result.Outcome != cwire.ApplyOutcomeApplied {
+		return download.CredentialRefusal(name, result.Outcome.String())
+	}
+	return nil
+}
+
+// CheckSubjectCredentialQuietly is CheckSubjectCredential asking nobody.
+func (c *runtimeCredentials) CheckSubjectCredentialQuietly(ctx context.Context, subject acceptanceprovider.AuthenticatedSubject, name, target string) error {
+	if subject.Account != c.owner || subject.Program == "" {
+		return download.CredentialRefusal(name, "not_permitted")
+	}
+	bound := cwire.Subject{Account: subject.Account, Program: subject.Program}
+	decide, guard, evidence := c.legacyUseAuthorization(ctx, bound, name, true)
+	result := c.holder.CheckAuthorized(ctx, cwire.Use{Subject: bound, Consumer: downloadserve.CredentialConsumer, Name: name, Target: target}, decide, guard, evidence)
+	if result.Outcome != cwire.ApplyOutcomeApplied {
+		return download.CredentialRefusal(name, result.Outcome.String())
+	}
+	return nil
+}
+
+// CheckScopedSubjectCredentialQuietly is CheckScopedSubjectCredential asking
+// nobody: the scoped use is admitted with the quiet check.
+func (c *runtimeCredentials) CheckScopedSubjectCredentialQuietly(ctx context.Context, subject acceptanceprovider.AuthenticatedSubject, name, target string) error {
+	if !c.ScopedCredentialsAvailable() {
+		return download.CredentialRefusal(name, "unavailable")
+	}
+	if subject.Account != c.owner || subject.Program == "" {
+		return download.CredentialRefusal(name, "not_permitted")
+	}
+	bound := cwire.Subject{Account: subject.Account, Program: subject.Program}
+	result := c.holder.CheckScoped(ctx, cwire.Use{Subject: bound, Consumer: downloadserve.CredentialConsumer, Name: name, Target: target}, c.scopedUse(ctx, bound, name, true))
+	if result.Outcome != cwire.ApplyOutcomeApplied {
+		return download.CredentialRefusal(name, result.Outcome.String())
+	}
+	return nil
+}
+
+// The runtime's applier checks reuse quietly [DL-R54].
+var _ downloadserve.QuietCredentialChecker = (*runtimeCredentials)(nil)
+
 func (c *runtimeCredentials) ApplyScopedSubjectCredential(ctx context.Context, subject acceptanceprovider.AuthenticatedSubject, name, target string) (map[string]string, error) {
 	if !c.ScopedCredentialsAvailable() {
 		return nil, download.CredentialRefusal(name, "unavailable")
@@ -824,7 +956,10 @@ func (c *runtimeCredentials) scopeSubject(scope, name string) (cwire.Subject, er
 		return cwire.Subject{}, download.CredentialRefusal(name, "unavailable")
 	}
 	for _, rule := range snapshot.Rules {
-		if rule.Action != credentials.ActionApply || rule.Resource != credentials.ResourceFor(name) || rule.Subject.Account != c.owner {
+		// A boxed job decides on its bound subject (RIGHTS-B1); a scope never
+		// maps to a box (box admission ruling §7).
+		if rule.Action != credentials.ActionApply || rule.Resource != credentials.ResourceFor(name) || rule.Subject.Account != c.owner ||
+			strings.HasPrefix(rule.Subject.Program, identity.BoxSubjectPrefix) {
 			continue
 		}
 		candidate, err := host.OwnerProgramScope(c.kind, c.owner, rule.Subject.Program)
@@ -846,7 +981,8 @@ func (c *runtimeCredentials) localScopeSubject(scope string) (cwire.Subject, err
 	}
 	seen := map[string]bool{}
 	for _, rule := range snapshot.Rules {
-		if rule.Subject.Account != c.owner || rule.Subject.Program == "" || seen[rule.Subject.Program] {
+		if rule.Subject.Account != c.owner || rule.Subject.Program == "" || seen[rule.Subject.Program] ||
+			strings.HasPrefix(rule.Subject.Program, identity.BoxSubjectPrefix) {
 			continue
 		}
 		seen[rule.Subject.Program] = true

@@ -16,7 +16,7 @@ func TestMessagesPrepareAnswerTimeWithoutLifetime(t *testing.T) {
 	f := messagesObserveFixture(t)
 	si, _ := messagesStateOpen(t, f, f.reader, "native-agent", "source")
 	messagesStateOpen(t, f, f.other, "other-agent", "target")
-	within := int64(time.Hour / time.Millisecond)
+	within := int64(48 * time.Hour / time.Millisecond)
 	out, err := f.reader.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:other-agent", Body: "long question", AnswerWithinMs: within})
 	if err != nil || out.Outcome != msg.OutcomePage || out.SendRequest == nil {
 		t.Fatal(out, err)

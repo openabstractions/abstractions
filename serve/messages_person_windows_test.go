@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	"github.com/openabstractions/abstraction-identity/fileid"
 )
 
 func messagesPersonPermitOperator(t *testing.T, f *messagesObserveRun) {
@@ -20,6 +22,13 @@ func messagesPersonPermitOperator(t *testing.T, f *messagesObserveRun) {
 	if err := policy.Set(f.self, ActionApplicationManage, "account", true); err != nil {
 		t.Fatal(err)
 	}
+	panelImage, err := openPanelImage(f.run.ctx, fileid.Self, f.self.Program, fileid.RefuseLinks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	panel := &runtimeRights{owner: f.self.Account, panels: panelRoster{images: []fileid.Handle{panelImage}, imagePaths: []string{f.self.Program}}}
+	t.Cleanup(panel.panels.close)
+	f.run.d.connectPeer = panel.isPanelPeer
 	f.run.d.operator = func(program string) bool { return program == f.self.Program }
 }
 
@@ -52,8 +61,16 @@ func TestMessagesPersonNativeOperatorRetainedExactReadAndExpiry(t *testing.T) {
 	if err != nil || len(entries) != 0 {
 		t.Fatal("person read created cursor", entries, err)
 	}
+	policy := f.reader.host.messageRights.policy
+	if err := policy.Set(f.otherSubject, ActionApplicationManage, "account", true); err != nil {
+		t.Fatal(err)
+	}
+	f.run.d.operator = func(program string) bool { return program == f.self.Program || program == f.otherSubject.Program }
+	if outcome := f.run.d.agentOperator(f.run.ctx, f.otherSubject); outcome != wire.ApplicationOutcomeApplied {
+		t.Fatal("fixture did not admit its non-Panel operator", outcome)
+	}
 	if foreign, err := messagesStateClient(f.other).ReadForPerson(sent.MessageID); err != nil || foreign.Outcome != msg.OutcomeForbidden || len(foreign.Messages) != 0 {
-		t.Fatal("other kept image read as person", foreign, err)
+		t.Fatal("non-Panel operator read as person", foreign, err)
 	}
 	if missing, err := client.ReadForPerson("missing-message"); err != nil || missing.Outcome != msg.OutcomePage || len(missing.Messages) != 0 {
 		t.Fatal(missing, err)

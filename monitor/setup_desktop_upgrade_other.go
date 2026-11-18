@@ -2,4 +2,4 @@
 
 package main
 
-func runInstallerDesktopUpgrade(bool) int { return 22 }
+func runInstallerDesktopUpgrade(bool, string) int { return 22 }

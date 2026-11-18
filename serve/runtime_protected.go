@@ -18,7 +18,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	logservice "github.com/openabstractions/abstraction-logging/go/service"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 // systemQuestionLifetime is the until the system-access question's text
@@ -38,26 +38,27 @@ type runtimeProtected struct {
 }
 
 // composeProtected returns the protected path, or nil when this runtime has
-// none: another platform, an isolated or explicitly addressed runtime, no
-// question book, or no trusted helper beside the runtime's own image
-// (FAC-H2, FAC-H4).
-func composeProtected(options runtimeFlags, questions *runtimeAsks, image func() (string, error)) *runtimeProtected {
+// none: another platform, an isolated or explicitly addressed runtime, or no
+// question book. A runtime image, trusted helper (FAC-H2, FAC-H4) or own
+// identity that cannot be read returns the error with its cause; the
+// Security log then stays denied.
+func composeProtected(options runtimeFlags, questions *runtimeAsks, image func() (string, error)) (*runtimeProtected, error) {
 	if runtime.GOOS != "windows" || options.endpoint != "" || options.isolated != "" || options.xpc || questions == nil || questions.book == nil {
-		return nil
+		return nil, nil
 	}
 	own, err := image()
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("protected operations unavailable: the runtime image: %w", err)
 	}
 	helper, err := protected.TrustedHelper(own)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("protected operations unavailable: %w", err)
 	}
 	self, err := identity.Self()
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("protected operations unavailable: the runtime's identity: %w", err)
 	}
-	return newRuntimeProtected(questions, helper, protected.HelperVerifier(helper, self))
+	return newRuntimeProtected(questions, helper, protected.HelperVerifier(helper, self)), nil
 }
 
 func newRuntimeProtected(questions *runtimeAsks, helper string, verify protected.Verify) *runtimeProtected {
@@ -123,7 +124,7 @@ func (p *runtimeProtected) Read(ctx context.Context, peer *identity.Peer, reques
 	if p == nil || p.asks == nil || p.asks.rights == nil {
 		return nil, logservice.ErrProtectedRefused
 	}
-	subject, err := rightsclient.SubjectFromPeer(peer)
+	subject, err := enforce.SubjectFromPeer(peer)
 	if err != nil || subject.Account != p.asks.rights.owner || subject.Program == "" || movedConnectorCaller(subject.Program) {
 		return nil, logservice.ErrProtectedRefused
 	}

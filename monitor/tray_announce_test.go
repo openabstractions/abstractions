@@ -76,46 +76,61 @@ func ask(t *testing.T, book *asks.Book, requestKey, program, action, resource st
 	return record.ID
 }
 
+// trayObserve resolves the tray's operator as the presenter loops do and
+// reads one observation after cursor without waiting.
+func trayObserve(t *testing.T, cursor string, announcer *trayAnnouncer) (trayChanges, *askclient.Operator) {
+	t.Helper()
+	operator, err := resolveTrayOperator(t.Context(), panelMachine())
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed, err := observeTray(t.Context(), operator, defaultPresenterPermissions, cursor, 0, announcer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return observed, operator
+}
+
 func TestTrayAnnouncerAnnouncesEachNewPendingQuestionOnce(t *testing.T) {
 	book, operator := trayTestBook(t)
 	firstID := ask(t, book, "q1", "one.exe", "abstraction.model/lookup", "hf")
 
 	announcer := newTrayAnnouncer()
-	fresh, polled, unavailable := pollTray(context.Background(), panelMachine(), announcer)
-	if unavailable {
-		t.Fatal("runtime reported unavailable")
+	observed, polled := trayObserve(t, "", announcer)
+	if polled == nil || observed.next == "" {
+		t.Fatal("the present returns the cursor of the next observation")
 	}
-	if polled == nil {
-		t.Fatal("a reachable poll returns the operator it resolved, for the caller's reads")
-	}
-	if len(fresh) != 1 || fresh[0].ID != firstID {
-		t.Fatalf("first poll should announce the one pending question, got %+v", fresh)
+	if len(observed.fresh) != 1 || observed.fresh[0].ID != firstID {
+		t.Fatalf("the present should announce the one pending question, got %+v", observed.fresh)
 	}
 
-	// Polling again with nothing new announces nothing.
-	fresh, _, unavailable = pollTray(context.Background(), panelMachine(), announcer)
-	if unavailable || len(fresh) != 0 {
-		t.Fatalf("second poll re-announced: unavailable=%v fresh=%+v", unavailable, fresh)
+	// Observing again with nothing new announces nothing.
+	observed, _ = trayObserve(t, observed.next, announcer)
+	if !observed.quiet || len(observed.fresh) != 0 {
+		t.Fatalf("second observation re-announced: %+v", observed)
 	}
 
 	// A second, distinct pending question is announced once, on its own.
 	secondID := ask(t, book, "q2", "two.exe", "abstraction.inference/complete", "openai")
-	fresh, _, unavailable = pollTray(context.Background(), panelMachine(), announcer)
-	if unavailable || len(fresh) != 1 || fresh[0].ID != secondID {
-		t.Fatalf("third poll should announce only the new question, got unavailable=%v fresh=%+v", unavailable, fresh)
+	observed, _ = trayObserve(t, observed.next, announcer)
+	if len(observed.fresh) != 1 || observed.fresh[0].ID != secondID {
+		t.Fatalf("third observation should announce only the new question, got %+v", observed)
 	}
 
-	// Answering the first question removes it from "pending"; a later poll
-	// still never re-announces either id.
+	// Answering the first question and retiring the second settle both; a
+	// later present still never re-announces either id.
 	if _, err := operator.AnswerQuestionContext(context.Background(), firstID, "allow"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := operator.RetireQuestionContext(context.Background(), secondID); err != nil {
 		t.Fatal(err)
 	}
-	fresh, _, unavailable = pollTray(context.Background(), panelMachine(), announcer)
-	if unavailable || len(fresh) != 0 {
-		t.Fatalf("answered/retired questions were re-announced: unavailable=%v fresh=%+v", unavailable, fresh)
+	observed, _ = trayObserve(t, observed.next, announcer)
+	if len(observed.fresh) != 0 || !slices.Contains(observed.settled, firstID) || !slices.Contains(observed.settled, secondID) {
+		t.Fatalf("answered/retired questions: %+v", observed)
+	}
+	if present, _ := trayObserve(t, "", announcer); len(present.fresh) != 0 {
+		t.Fatalf("answered/retired questions were re-announced: %+v", present)
 	}
 }
 
@@ -126,9 +141,9 @@ func TestTrayPollOnlyServiceAdmittedConsent(t *testing.T) {
 		t.Fatalf("ordinary admission: %s %v", outcome, err)
 	}
 	serviceID := ask(t, book, "service", "one.exe", "abstraction.model/lookup", "hf")
-	fresh, _, unavailable := pollTray(context.Background(), panelMachine(), newTrayAnnouncer())
-	if unavailable || len(fresh) != 1 || fresh[0].ID != serviceID {
-		t.Fatalf("automatic poll included application request: %+v unavailable=%v", fresh, unavailable)
+	observed, _ := trayObserve(t, "", newTrayAnnouncer())
+	if fresh := observed.fresh; len(fresh) != 1 || fresh[0].ID != serviceID {
+		t.Fatalf("automatic observation included application request: %+v", fresh)
 	}
 	manual := trayQuestionViewForAsker(askclient.RecordMetadata{ID: ordinary.ID, Key: ordinary.Key, Text: ordinary.Text, Options: ordinary.Options}, trayPublisher{}, nil, "")
 	if selection, err := selectNativeQuestionPresentation(manual); err != nil || selection.consent {
@@ -151,7 +166,7 @@ func TestTrayAnnouncerCanRequeuePromptDismissedBySessionLock(t *testing.T) {
 	}
 }
 
-func TestTrayPollUnavailableRuntimeReportsNoQuestions(t *testing.T) {
+func TestTrayUnavailableRuntimeResolvesNoOperator(t *testing.T) {
 	own(t)
 	exe, err := os.Executable()
 	if err != nil {
@@ -176,13 +191,8 @@ func TestTrayPollUnavailableRuntimeReportsNoQuestions(t *testing.T) {
 	panelMachine = func() *facade.Machine { return absent }
 	t.Cleanup(func() { panelMachine = previous })
 
-	announcer := newTrayAnnouncer()
-	fresh, polled, unavailable := pollTray(context.Background(), panelMachine(), announcer)
-	if !unavailable || polled != nil {
-		t.Fatal("expected the poll to report the runtime unavailable with no operator")
-	}
-	if len(fresh) != 0 {
-		t.Fatalf("an unavailable runtime must report no questions, got %+v", fresh)
+	if operator, err := resolveTrayOperator(t.Context(), panelMachine()); err == nil || operator != nil {
+		t.Fatal("expected an unavailable runtime to resolve no operator")
 	}
 }
 

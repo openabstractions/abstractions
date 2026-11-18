@@ -36,8 +36,10 @@ def main():
             for part in parts:
                 rel = Path("openabstractions-flat")/("abstraction-"+component)/part
                 shutil.copytree(ROOT/rel, tree/rel)
+        # rust-logging's README test reads the logging README's adoption snippet.
+        shutil.copy2(ROOT/"openabstractions-flat/abstraction-logging/README.md", tree/"openabstractions-flat/abstraction-logging/README.md")
         env = dict(os.environ, CARGO_TARGET_DIR=str(b/"target")); env.pop("OA_IPC_PREFIX", None)
-        for crate in ("rust-storage", "rust-router", "rust-model", "rust-logging", "rust-rights"):
+        for crate in ("rust-storage", "rust-router", "rust-model", "rust-rights"):
             run(["cargo", "test", "--offline", "--manifest-path", tree/"openabstractions-flat/abstraction-facade"/crate/"Cargo.toml"], env, tree)
         assert not (tree/"openabstractions-flat/abstraction-identity/rust").exists()
         for name in ("job", "config", "asks"):
@@ -50,7 +52,16 @@ def main():
             rel = Path("openabstractions-flat")/("abstraction-"+component)/part
             shutil.copytree(ROOT/rel, tree/rel)
         consumer = tree/"conformance/clients/rust_capabilities"; shutil.copytree(HERE, consumer)
+        # rust-logging's default `native` feature (logging LOG-S17) names
+        # abstraction-facade-native, so Cargo needs that path even with the
+        # feature off: its pure build runs once the native crates are here,
+        # then with its default features over the static library.
+        logging_manifest = tree/"openabstractions-flat/abstraction-facade/rust-logging/Cargo.toml"
+        run(["cargo", "test", "--offline", "--no-default-features", "--manifest-path", logging_manifest], env, tree)
         env["OA_IPC_PREFIX"] = str(b/"static")
+        run(["cargo", "test", "--offline", "--manifest-path", logging_manifest], env, tree)
+        # The native rust-logging test built abstraction-ipc in this target; rebuild it so -vv prints its link lines.
+        run(["cargo", "clean", "--offline", "-p", "abstraction-ipc", "--manifest-path", consumer/"Cargo.toml"], env, tree)
         build = subprocess.run(["cargo", "build", "-vv", "--offline", "--manifest-path", str(consumer/"Cargo.toml")], cwd=tree, env=env, capture_output=True, text=True, timeout=600)
         sys.stdout.write(build.stdout[-4000:]); sys.stderr.write(build.stderr[-4000:])
         if build.returncode:

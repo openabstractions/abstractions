@@ -3,15 +3,20 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/openabstractions/abstraction-facade/go/client"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
+
+// messagePrepareDefaultTTLMs is a note's and question's lifetime when Prepare
+// names none: 24 hours, which covers a receiver busy in a long turn (architect
+// ruling 2026-11-28, 1; MSG-NOTE-EXPIRES-UNREAD).
+const messagePrepareDefaultTTLMs = int64(24 * time.Hour / time.Millisecond)
 
 func (r *messagesReceiver) Prepare(instance, sourceContext string, in msg.PrepareRequest) (result msg.PrepareResult, err error) {
 	defer func() { r.recordMessageDiscovery("prepare", result.Outcome, result.Reason) }()
@@ -31,7 +36,7 @@ func (r *messagesReceiver) Prepare(instance, sourceContext string, in msg.Prepar
 	if !strings.HasPrefix(in.Receiver, "app:") || !providerName.MatchString(strings.TrimPrefix(in.Receiver, "app:")) || in.Context != "" && !applicationContextName.MatchString(in.Context) {
 		return refuse(msg.OutcomeInvalid, "receiver")
 	}
-	normalizedTitle, titleValid := client.NormalizeChatTitle(in.ContextTitle)
+	normalizedTitle, titleValid := appservice.NormalizeChatTitle(in.ContextTitle)
 	if !titleValid || normalizedTitle != in.ContextTitle {
 		return refuse(msg.OutcomeInvalid, "context_title")
 	}
@@ -47,7 +52,7 @@ func (r *messagesReceiver) Prepare(instance, sourceContext string, in msg.Prepar
 	}
 	ttl := in.TTLMs
 	if ttl == 0 {
-		ttl = 600000
+		ttl = messagePrepareDefaultTTLMs
 		// A question that names only its answer time lives at least that
 		// long; the default lifetime never refuses it.
 		if in.AnswerWithinMs > ttl && in.AnswerWithinMs <= 604800000 {
@@ -218,8 +223,12 @@ func messageBoundedChoices(rows []msg.Inbox) []msg.Inbox {
 // retain InboxesList's strict gap contract and all its disclosure rechecks.
 // choose reports that the title named a listed name that can move between
 // chats; its candidates are then offered as choices, never selected.
+// A gap is the event that the listing changed between its two reads, such as
+// a chat opening while discovery ran. Collection restarts on each such change
+// and ends at one unchanged listing or the caller's deadline, whichever is
+// first. A send waits for chats that are still opening.
 func messagePrepareCandidates(ctx context.Context, in msg.PrepareRequest, list func(msg.InboxQuery) (msg.InboxPage, map[string]messageListedName, error)) (candidates []msg.Inbox, choose bool, outcome msg.Outcome, reason string) {
-	for attempt := 0; attempt < 3; attempt++ {
+	for {
 		var rows []msg.Inbox
 		names := map[string]messageListedName{}
 		cursor := ""
@@ -261,7 +270,6 @@ func messagePrepareCandidates(ctx context.Context, in msg.PrepareRequest, list f
 			cursor = page.Cursor
 		}
 	}
-	return nil, false, msg.OutcomeUnavailable, "discovery_incomplete"
 }
 
 // The fixed hint vocabulary of ambiguous_receiver choices (architect ruling

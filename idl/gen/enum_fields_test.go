@@ -300,7 +300,7 @@ int main(){H h;rec::PickerDispatcher d(h);rec::PickerClient c(d);if(c.pick(rec::
 		}
 	}
 	host := filepath.Join(dir, "host.exe")
-	run("go", "build", "-o", host, "main.go")
+	run("go", "build", "-buildvcs=false", "-o", host, "main.go")
 	run(servicePython(t), "main.py", host)
 	cxx := os.Getenv("CXX")
 	if cxx == "" {

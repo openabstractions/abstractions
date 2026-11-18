@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,88 +19,59 @@ import (
 	asks "github.com/openabstractions/abstraction-asks/go"
 	asksclient "github.com/openabstractions/abstraction-asks/go/client"
 	cas "github.com/openabstractions/abstraction-cas/go"
-	"github.com/openabstractions/abstraction-facade/go-core/powershell"
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	"github.com/openabstractions/abstraction-facade/go/supervision"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"github.com/openabstractions/abstraction-identity/listen"
+	"github.com/openabstractions/abstraction-provider-kit/go/box"
 	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
 	projectwire "github.com/openabstractions/abstractions/serve/go/opencode/session"
-	"golang.org/x/sys/windows"
 )
 
-// This is application-owned, protected recovery state, separate from OpenCode's
-// mutable conversations. No guest field becomes an account, SID or program.
-type openCodeFolderApproval struct {
-	Request      projectwire.ProjectRequest     `json:"request"`
-	Folder       string                         `json:"folder"`
-	FileID       string                         `json:"file_id"`
-	Access       sandbox.Access                 `json:"access"`
-	Question     asksclient.ApplicationQuestion `json:"question"`
-	QuestionID   string                         `json:"question_id,omitempty"`
-	Created      time.Time                      `json:"created"`
-	Expires      time.Time                      `json:"expires"`
-	Receipt      string                         `json:"receipt,omitempty"`
-	Approved     bool                           `json:"approved"`
-	ManualAnswer bool                           `json:"manual_answer"`
-	AnsweredBy   *asksclient.Answerer           `json:"answered_by,omitempty"`
-	Answered     string                         `json:"answered,omitempty"`
-	Outcome      projectwire.ProjectOutcome     `json:"outcome"`
-	Completion   *projectwire.ProjectCompletion `json:"completion,omitempty"`
-	Consumed     bool                           `json:"consumed"`
+// openCodeFolderWait is how long the person has to answer one folder
+// question before the request reads as expired.
+const openCodeFolderWait = 10 * time.Minute
+
+// openCodeFolderRequests bounds the folder requests of one launch.
+const openCodeFolderRequests = 32
+
+// openCodeFolderRequest is one folder the plugin asked for during a launch:
+// the folder, its file identity when asked, and the question about it.
+type openCodeFolderRequest struct {
+	request    projectwire.ProjectRequest
+	folder     string
+	question   asksclient.ApplicationQuestion
+	questionID string
+	created    time.Time
+	expires    time.Time
+	outcome    projectwire.ProjectOutcome
+	message    string
 }
 
-type openCodeLaunchRecord struct {
-	Format           int                                `json:"format"`
-	ID               string                             `json:"id"`
-	Account          string                             `json:"account"`
-	OwnerProgram     string                             `json:"owner_program"`
-	OwnerProgramID   string                             `json:"owner_program_id"`
-	OwnerPID         int                                `json:"owner_pid"`
-	OwnerStart       time.Time                          `json:"owner_start"`
-	Profile          string                             `json:"profile"`
-	SID              string                             `json:"sid"`
-	StateID          string                             `json:"state_id"`
-	RuntimeEndpoint  string                             `json:"runtime_endpoint"`
-	RuntimeProgramID string                             `json:"runtime_program_id"`
-	GuestProgramID   string                             `json:"guest_program_id"`
-	PackageRootID    string                             `json:"package_root_id"`
-	Phase            string                             `json:"phase"`
-	ChildPID         int                                `json:"child_pid,omitempty"`
-	ChildStart       time.Time                          `json:"child_start,omitempty"`
-	ClosedJob        bool                               `json:"closed_job"`
-	Initial          *openCodeFolderApproval            `json:"initial"`
-	Requests         map[string]*openCodeFolderApproval `json:"requests"`
-	Failure          string                             `json:"failure,omitempty"`
+// openCodeBoxSession is one launch of OpenCode in its box: the box, the
+// program running in it, and the folder requests its plugin made.
+type openCodeBoxSession struct {
+	mu        sync.Mutex
+	ctx       context.Context
+	account   string
+	owner     string
+	launchID  string
+	programID string
+	// authority holds the paths no folder of the box may overlap beside the
+	// box's own protected paths: the installation and the plugin package.
+	authority []string
+	box       *box.Session
+	questions *asksclient.Client
+	operator  *asksclient.Operator
+	process   *supervision.Process
+	started   chan struct{}
+	requests  map[string]*openCodeFolderRequest
 }
 
-type openCodeNativeSession struct {
-	mu            sync.Mutex
-	ctx           context.Context
-	record        openCodeLaunchRecord
-	recordPath    string
-	installed     *installedOpenCode
-	protected     []string
-	questions     *asksclient.Client
-	operator      *asksclient.Operator
-	process       *supervision.Process
-	resumeCommand string
-}
-
-func openCodeNonce() (string, error) {
-	var value [16]byte
-	if _, err := rand.Read(value[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(value[:]), nil
-}
-
-// A session record or guest config replaces its file as indented JSON through
-// the atomic state owner. Its lock file sits beside the file; no reader lists
-// the authority or guest config folder.
+// openCodeWriteRecord replaces a guest config file with indented JSON through
+// the atomic state owner. Its lock file sits beside the file.
 func openCodeWriteRecord(path string, value any) error {
 	raw, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
@@ -111,155 +80,19 @@ func openCodeWriteRecord(path string, value any) error {
 	return cas.Change(path, func([]byte) ([]byte, error) { return append(raw, '\n'), nil })
 }
 
-func (s *openCodeNativeSession) save() error { return openCodeWriteRecord(s.recordPath, s.record) }
-
-func openCodeSessionLock(dir string) (windows.Handle, error) {
-	path, err := windows.UTF16PtrFromString(filepath.Join(dir, "session.lock"))
-	if err != nil {
-		return 0, err
-	}
-	// Share mode zero gives this existing app owner one session at a time.
-	return windows.CreateFile(path, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL, 0)
-}
-
-func openCodeRuntime(ctx context.Context, options openCodeSessionOptions, self identity.User) (bootstrap.Selection, error) {
-	if options.endpoint == "" {
-		return bootstrap.SelectInstalled(ctx)
-	}
-	program := identity.CanonicalProgramPath(options.runtimeProgram)
-	if !filepath.IsAbs(program) || identity.LocalPath(program) != nil {
-		return bootstrap.Selection{}, errors.New("OpenCode: absolute local runtime program required")
-	}
-	if err := programfiles.CheckPlainPath(program); err != nil {
-		return bootstrap.Selection{}, err
-	}
-	return bootstrap.Selection{Endpoint: options.endpoint, EndpointFromEnvironment: true,
-		Server: listen.ServerExpectation{Principal: self, Program: program}}, nil
-}
-
-func (s *openCodeNativeSession) folder(request projectwire.ProjectRequest) (*openCodeFolderApproval, error) {
-	if !openCodeWord(request.RequestKey) || !filepath.IsAbs(request.Folder) || identity.LocalPath(request.Folder) != nil {
-		return nil, errors.New("OpenCode: an absolute existing local folder and bounded request key are required")
-	}
-	folder := identity.CanonicalProgramPath(request.Folder)
-	stat, err := os.Lstat(folder)
-	if err != nil {
-		return nil, err
-	}
-	if !stat.IsDir() || stat.Mode()&os.ModeSymlink != 0 {
-		return nil, errors.New("OpenCode: a regular local folder is required")
-	}
-	if err := rejectOpenCodeAuthorityOverlap(folder, s.protected); err != nil {
-		return nil, err
-	}
-	id, err := identity.FileKey(folder)
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now().UTC()
-	expires := now.Add(10 * time.Minute).Truncate(time.Second)
-	digest := sha256.Sum256([]byte(s.record.ID + "\x00" + request.RequestKey))
-	question := asksclient.ApplicationQuestion{RequestKey: "opencode-" + hex.EncodeToString(digest[:]), Key: "opencode.project.edit",
-		Slots: map[string]string{"folder": folder, "code": s.record.ID[:8] + "/" + hex.EncodeToString(digest[:4]), "until": expires.Format(time.RFC3339)}}
-	template, _ := asks.Find(question.Key)
-	if _, err := template.Render(asks.Ask{Asker: asks.AskerDisplay(s.record.OwnerProgram), Slots: question.Slots}); err != nil {
-		return nil, err
-	}
-	return &openCodeFolderApproval{Request: request, Folder: folder, FileID: id, Access: sandbox.Modify,
-		Question: question, Created: now, Expires: expires, Outcome: projectwire.ProjectOutcomePending}, nil
-}
-
-// observe verifies attribution through the same Book's operator profile. It
-// never answers a question and creates no persistent OA rights permit.
-func (s *openCodeNativeSession) observe(ctx context.Context, approval *openCodeFolderApproval, first bool, wait int64) error {
-	if !time.Now().Before(approval.Expires) {
-		approval.Outcome = projectwire.ProjectOutcomeExpired
-		return s.save()
-	}
-	var observation asksclient.QuestionObservation
-	var err error
-	if first {
-		observation, err = s.questions.AskContext(ctx, approval.Question)
-	} else {
-		observation, err = s.questions.ObserveContext(ctx, approval.Question.RequestKey, wait)
-	}
-	if err != nil {
-		return err
-	}
-	if answer := observation.Answer; answer != nil {
-		if approval.QuestionID != "" && approval.QuestionID != answer.ID {
-			return errors.New("OpenCode: question occurrence changed")
-		}
-		approval.QuestionID = answer.ID
-	}
-	switch observation.Outcome {
-	case asksclient.ObservationOutcomePending:
-		approval.Outcome = projectwire.ProjectOutcomePending
-	case asksclient.ObservationOutcomeAnswered:
-		attributedRead, err := s.operator.ReadAttributedQuestionContext(ctx, approval.QuestionID)
-		read := attributedRead.Question
-		if err != nil {
-			return err
-		}
-		if approvedOpenCodeFolder(read, approval.QuestionID, s.record.OwnerProgram, approval.Question, approval.Created, approval.Expires, time.Now().UTC()) {
-			approval.Approved, approval.ManualAnswer = true, true
-			manual := *read.AnsweredBy
-			approval.AnsweredBy, approval.Answered = &manual, read.Record.Answered
-			approval.Outcome = projectwire.ProjectOutcomeApprovedPendingClose
-			if approval.Receipt == "" {
-				approval.Receipt, err = openCodeNonce()
-				if err != nil {
-					return err
-				}
-			}
-		} else {
-			approval.Outcome = projectwire.ProjectOutcomeDenied
-		}
-	default:
-		return fmt.Errorf("OpenCode: folder question refused (%s)", observation.Outcome.String())
-	}
-	return s.save()
-}
-
-func (s *openCodeNativeSession) approveInitial(ctx context.Context, diagnostics io.Writer) error {
-	approval := s.record.Initial
-	if err := s.save(); err != nil {
-		return err
-	}
-	if approval.Approved && time.Now().Before(approval.Expires) {
-		attributedRead, err := s.operator.ReadAttributedQuestionContext(ctx, approval.QuestionID)
-		read := attributedRead.Question
-		if err != nil {
-			return err
-		}
-		if !approvedOpenCodeFolder(read, approval.QuestionID, s.record.OwnerProgram, approval.Question, approval.Created, approval.Expires, time.Now().UTC()) {
-			return errors.New("OpenCode: retained folder answer no longer matches its manual occurrence")
-		}
-		return nil
-	}
-	if err := s.observe(ctx, approval, true, 0); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(diagnostics, "Approve question %s in OpenAbstractions Questions to read, run, create, edit and delete files in %s and its subfolders.\n", approval.QuestionID, approval.Folder); err != nil {
-		return err
-	}
-	for approval.Outcome == projectwire.ProjectOutcomePending {
-		if err := s.observe(ctx, approval, false, 30000); err != nil {
-			return err
-		}
-	}
-	if !approval.Approved || !approval.ManualAnswer {
-		return errors.New("OpenCode: the selected folder was not approved; no sandbox job started")
-	}
-	return nil
-}
-
-func (s *openCodeNativeSession) authorize(call *listen.FramedCall) error {
+// authorize admits a call from a process of this launch's box only: this
+// account, the box's container, the installed OpenCode program, and a
+// process of the job the launcher started.
+func (s *openCodeBoxSession) authorize(call *listen.FramedCall) error {
 	peer, err := call.Peer()
 	if err != nil {
 		return err
 	}
 	subject, err := identity.SubjectOf(peer, identity.Need{User: identity.ProofKernel})
+	if err != nil {
+		return err
+	}
+	user, err := peer.User.AtLeast(identity.ProofKernel)
 	if err != nil {
 		return err
 	}
@@ -271,12 +104,20 @@ func (s *openCodeNativeSession) authorize(call *listen.FramedCall) error {
 	if err != nil {
 		return err
 	}
-	if subject.AccountKind != "windows" || subject.Account != s.record.Account || process.Recycled || process.StartTime.IsZero() {
+	if subject.AccountKind != "windows" || subject.Account != s.account || process.Recycled || process.StartTime.IsZero() {
 		return errors.New("OpenCode: native account/process instance refused")
 	}
+	if user.Container.Kind != "appcontainer" || user.Container.ID != s.box.SID() {
+		return errors.New("OpenCode: only a process in this launch's box may ask for a folder")
+	}
 	id, err := identity.FileKey(program)
-	if err != nil || id != s.installed.ProgramID {
+	if err != nil || id != s.programID {
 		return errors.Join(errors.New("OpenCode: installed native program identity required"), err)
+	}
+	select {
+	case <-s.started:
+	case <-call.WaitContext().Done():
+		return errors.New("OpenCode: no contained job owns this request")
 	}
 	s.mu.Lock()
 	owned := s.process
@@ -292,181 +133,212 @@ func (s *openCodeNativeSession) authorize(call *listen.FramedCall) error {
 }
 
 type openCodeProjectCall struct {
-	session *openCodeNativeSession
+	session *openCodeBoxSession
 	call    *listen.FramedCall
 }
 
+// boxFolderHold bounds how long one RequestProject call holds a pending
+// request on its question's Observe, the asks wait limit. The plugin's call
+// budget covers it.
+const boxFolderHold = 30 * time.Second
+
+// RequestProject asks the person to give the box one more folder
+// (box.folder.change) and gives it on the person's Allow, at once, with no
+// restart (KIT-S8). A pending request is held on the question's Observe; the
+// plugin calls again when a hold ends pending.
 func (c openCodeProjectCall) RequestProject(request projectwire.ProjectRequest) (projectwire.ProjectReceipt, error) {
 	s := c.session
 	if err := s.authorize(c.call); err != nil {
 		return projectwire.ProjectReceipt{}, err
 	}
-	if !openCodeWord(request.SessionID) || !openCodeWord(request.MessageID) {
-		return projectwire.ProjectReceipt{}, errors.New("OpenCode: actual conversation and message identity required")
+	if !openCodeWord(request.RequestKey) || !openCodeWord(request.SessionID) || !openCodeWord(request.MessageID) {
+		return projectwire.ProjectReceipt{}, errors.New("OpenCode: a bounded request key and the actual conversation and message identity are required")
 	}
+	if !filepath.IsAbs(request.Folder) || identity.LocalPath(request.Folder) != nil {
+		return projectwire.ProjectReceipt{}, errors.New("OpenCode: an absolute existing local folder is required")
+	}
+	ctx := c.call.WaitContext()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	approval := s.record.Requests[request.RequestKey]
-	if approval != nil && approval.Request != request {
-		return projectwire.ProjectReceipt{Outcome: projectwire.ProjectOutcomeConflict, RequestKey: request.RequestKey, Message: "The request key already binds another folder or conversation."}, nil
+	r := s.requests[request.RequestKey]
+	if r != nil && r.request != request {
+		s.mu.Unlock()
+		return projectwire.ProjectReceipt{Outcome: projectwire.ProjectOutcomeConflict, RequestKey: request.RequestKey,
+			Message: openCodeProjectMessage(projectwire.ProjectOutcomeConflict, "")}, nil
 	}
-	first := approval == nil
-	if first {
-		if len(s.record.Requests) >= 8 {
-			return projectwire.ProjectReceipt{Outcome: projectwire.ProjectOutcomeUnavailable, RequestKey: request.RequestKey, Message: "This launch's folder request limit was reached."}, nil
+	if r == nil {
+		if len(s.requests) >= openCodeFolderRequests {
+			s.mu.Unlock()
+			return projectwire.ProjectReceipt{Outcome: projectwire.ProjectOutcomeUnavailable, RequestKey: request.RequestKey,
+				Message: "This launch's folder request limit was reached. Access has not changed."}, nil
 		}
-		var err error
-		approval, err = s.folder(request)
-		if err != nil {
-			return projectwire.ProjectReceipt{}, err
-		}
-		s.record.Requests[request.RequestKey] = approval
-		// Admission may commit even when the reply is lost. Save its immutable
-		// request key and tuple before sending anything to the Book.
-		if err := s.save(); err != nil {
-			return projectwire.ProjectReceipt{}, err
-		}
+		// The 0.8.x session record reaches the runtime's box.folder.change
+		// grant, which a box now asks for itself.
+		complain("opencode open: a 0.8.x plugin asked for", request.Folder, "through the session record; the runtime's box.folder.change gives it")
+		r = s.newRequest(ctx, request)
+		s.requests[request.RequestKey] = r
 	}
-	if !time.Now().Before(approval.Expires) {
-		approval.Outcome = projectwire.ProjectOutcomeExpired
-		if err := s.save(); err != nil {
-			return projectwire.ProjectReceipt{}, err
-		}
-	}
-	if first || approval.Outcome == projectwire.ProjectOutcomePending {
-		if err := s.observe(c.call.WaitContext(), approval, first, 0); err != nil {
-			return projectwire.ProjectReceipt{}, err
-		}
+	pending := r.outcome == projectwire.ProjectOutcomePending
+	s.mu.Unlock()
+	if pending {
+		s.await(ctx, r)
 	}
 	if err := c.call.Recheck(); err != nil {
 		return projectwire.ProjectReceipt{}, err
 	}
-	return s.receipt(approval), nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return projectwire.ProjectReceipt{Outcome: r.outcome, RequestKey: r.request.RequestKey, QuestionID: r.questionID, Message: r.message}, nil
 }
 
-func (s *openCodeNativeSession) receipt(approval *openCodeFolderApproval) projectwire.ProjectReceipt {
-	message := openCodeProjectReceiptMessage(approval.Outcome)
-	if approval.Approved && approval.Receipt != "" && !approval.Consumed && time.Now().Before(approval.Expires) {
-		message += " After closing OpenCode, run: " + s.resumeCommand + " --resume-request '" + approval.Receipt + "'"
+// await holds a pending request on its question's Observe, without the
+// session lock, and settles what the Observe returns. A hold that ends with
+// the call leaves the request pending for the plugin's next call.
+func (s *openCodeBoxSession) await(ctx context.Context, r *openCodeFolderRequest) {
+	s.mu.Lock()
+	if r.outcome != projectwire.ProjectOutcomePending {
+		s.mu.Unlock()
+		return
 	}
-	return projectwire.ProjectReceipt{Outcome: approval.Outcome, RequestKey: approval.Request.RequestKey, Receipt: approval.Receipt, QuestionID: approval.QuestionID, Message: message}
+	left := time.Until(r.expires)
+	if left <= 0 {
+		r.settle(projectwire.ProjectOutcomeExpired, "")
+		s.mu.Unlock()
+		return
+	}
+	key := r.question.RequestKey
+	s.mu.Unlock()
+	call, cancel := context.WithDeadline(ctx, r.expires)
+	observation, err := s.questions.ObserveContext(call, key, min(boxFolderHold, left).Milliseconds())
+	cancel()
+	if err != nil && ctx.Err() != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.outcome == projectwire.ProjectOutcomePending {
+		s.settleObservation(ctx, r, observation, err)
+	}
 }
 
-func openCodeResumeApproval(record openCodeLaunchRecord, receipt, account, ownerID, stateID, runtimeEndpoint, runtimeID, guestID, rootID string, now time.Time) (*openCodeFolderApproval, error) {
-	if record.Format != 1 || record.Phase != "closed" || !record.ClosedJob || record.ChildPID <= 0 || record.ChildStart.IsZero() ||
-		record.Account != account || record.OwnerProgramID != ownerID || record.StateID != stateID ||
-		record.RuntimeEndpoint != runtimeEndpoint || record.RuntimeProgramID != runtimeID || record.GuestProgramID != guestID || record.PackageRootID != rootID || record.Initial == nil {
-		return nil, errors.New("OpenCode: resume requires the same native owner, account, installation, state and runtime after confirmed whole-job exit")
+// settle records a request's outcome with its sentence, or with why, for an
+// unavailable one.
+func (r *openCodeFolderRequest) settle(outcome projectwire.ProjectOutcome, why string) {
+	r.outcome, r.message = outcome, openCodeProjectMessage(outcome, r.folder)
+	if why != "" {
+		r.message = why
 	}
-	for _, approval := range record.Requests {
-		if approval.Receipt != receipt {
-			continue
-		}
-		if !approval.Approved || !approval.ManualAnswer || approval.Consumed || approval.Completion == nil ||
-			!openCodeWord(approval.Request.SessionID) || !validOpenCodeCompletion(*approval.Completion, approval.Request, receipt, approval.Created, approval.Expires, now) {
-			return nil, errors.New("OpenCode: resume needs its unexpired unconsumed manual approval and exact committed-tool acknowledgement")
-		}
-		return approval, nil
-	}
-	return nil, errors.New("OpenCode: this closed launch has no matching approved receipt")
 }
 
-func (s *openCodeNativeSession) checkFolder(approval *openCodeFolderApproval) error {
-	if approval.Access != sandbox.Modify || !approval.Approved || !approval.ManualAnswer || !time.Now().Before(approval.Expires) {
-		return errors.New("OpenCode: a current manual Modify approval is required before its effect")
+// newRequest checks the folder, gives it at once when the box already
+// reaches it, and else asks the person about it.
+func (s *openCodeBoxSession) newRequest(ctx context.Context, request projectwire.ProjectRequest) *openCodeFolderRequest {
+	r := &openCodeFolderRequest{request: request, folder: identity.CanonicalProgramPath(filepath.Clean(request.Folder))}
+	refuse := func(err error) *openCodeFolderRequest {
+		r.settle(projectwire.ProjectOutcomeUnavailable, fmt.Sprintf("OpenCode cannot be given %s: %v. Access has not changed.", r.folder, err))
+		return r
 	}
-	if err := rejectOpenCodeAuthorityOverlap(approval.Folder, s.protected); err != nil {
-		return err
-	}
-	id, err := identity.FileKey(approval.Folder)
-	if err != nil || id != approval.FileID {
-		return errors.Join(errors.New("OpenCode: approved folder identity changed before its effect"), err)
-	}
-	attributedRead, err := s.operator.ReadAttributedQuestionContext(s.ctx, approval.QuestionID)
-	read := attributedRead.Question
+	stat, err := os.Lstat(r.folder)
 	if err != nil {
-		return err
+		return refuse(err)
 	}
-	if !approvedOpenCodeFolder(read, approval.QuestionID, s.record.OwnerProgram, approval.Question, approval.Created, approval.Expires, time.Now().UTC()) {
-		return errors.New("OpenCode: the retained human occurrence does not authorize this folder effect")
+	if !stat.IsDir() || stat.Mode()&os.ModeSymlink != 0 {
+		return refuse(errors.New("it is not a plain folder"))
 	}
-	return nil
+	if err := rejectBoxAuthorityOverlap("OpenCode", r.folder, s.authority); err != nil {
+		return refuse(err)
+	}
+	if reached, err := sandbox.Reaches(r.folder, s.box.SID(), sandbox.Modify); err == nil && reached {
+		r.settle(projectwire.ProjectOutcomeGranted, "")
+		return r
+	}
+	if err := s.box.CheckGrant(r.folder, sandbox.Modify); err != nil {
+		return refuse(err)
+	}
+	r.created = time.Now().UTC()
+	r.expires = r.created.Add(openCodeFolderWait)
+	digest := sha256.Sum256([]byte(s.launchID + "\x00" + request.RequestKey))
+	r.question = asksclient.ApplicationQuestion{RequestKey: "opencode-" + hex.EncodeToString(digest[:]), Key: asks.BoxFolderChangeKey,
+		Slots: map[string]string{"box": s.box.Box().Subject, "folder": r.folder}}
+	call, cancel := context.WithDeadline(ctx, r.expires)
+	observation, err := s.questions.AskContext(call, r.question)
+	cancel()
+	s.settleObservation(ctx, r, observation, err)
+	return r
 }
 
-func (s *openCodeNativeSession) renewFolder(approval *openCodeFolderApproval, diagnostics io.Writer) error {
-	id, err := identity.FileKey(approval.Folder)
-	if err != nil || id != approval.FileID {
-		return errors.Join(errors.New("OpenCode: the saved project folder identity changed"), err)
-	}
-	if time.Now().Before(approval.Expires) {
-		return s.checkFolder(approval)
-	}
-	nonce, err := openCodeNonce()
+// settleObservation records what asking or observing the question found, and
+// on an answer verifies it through the operator read before it gives the
+// folder. It never answers a question. The caller holds the session lock.
+func (s *openCodeBoxSession) settleObservation(ctx context.Context, r *openCodeFolderRequest, observation asksclient.QuestionObservation, err error) {
 	if err != nil {
-		return err
+		r.settle(projectwire.ProjectOutcomeUnavailable, "OpenAbstractions could not ask about "+r.folder+": "+err.Error()+". Access has not changed.")
+		return
 	}
-	refreshed, err := s.folder(projectwire.ProjectRequest{RequestKey: "renew-" + nonce, Folder: approval.Folder})
-	if err != nil {
-		return err
-	}
-	if refreshed.FileID != approval.FileID {
-		return errors.New("OpenCode: the saved project folder identity changed before renewal")
-	}
-	approval.Question, approval.QuestionID, approval.Created, approval.Expires = refreshed.Question, "", refreshed.Created, refreshed.Expires
-	approval.Approved, approval.ManualAnswer, approval.AnsweredBy, approval.Answered = false, false, nil, ""
-	approval.Outcome = projectwire.ProjectOutcomePending
-	if err := s.save(); err != nil {
-		return err
-	}
-	if err := s.observe(s.ctx, approval, true, 0); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(diagnostics, "Approve renewed folder question %s for %s before reopening.\n", approval.QuestionID, approval.Folder); err != nil {
-		return err
-	}
-	for approval.Outcome == projectwire.ProjectOutcomePending {
-		if err := s.observe(s.ctx, approval, false, 30000); err != nil {
-			return err
+	if answer := observation.Answer; answer != nil {
+		if r.questionID != "" && r.questionID != answer.ID {
+			r.settle(projectwire.ProjectOutcomeUnavailable, "The folder question changed. Access has not changed.")
+			return
 		}
+		r.questionID = answer.ID
 	}
-	return s.checkFolder(approval)
+	switch observation.Outcome {
+	case asksclient.ObservationOutcomePending:
+		r.settle(projectwire.ProjectOutcomePending, "")
+		return
+	case asksclient.ObservationOutcomeAnswered:
+	case asksclient.ObservationOutcomeUnavailable:
+		if r.questionID != "" {
+			r.settle(projectwire.ProjectOutcomeUnavailable, "OpenCode could not be given "+r.folder+". Access has not changed.")
+			return
+		}
+		fallthrough
+	default:
+		r.settle(projectwire.ProjectOutcomeUnavailable, "OpenAbstractions did not ask about "+r.folder+" ("+observation.Outcome.String()+"). Access has not changed.")
+		return
+	}
+	content, err := s.operator.ReadQuestionContentContext(ctx, r.questionID)
+	if err != nil {
+		r.settle(projectwire.ProjectOutcomeUnavailable, "The answer about "+r.folder+" could not be read: "+err.Error()+". Access has not changed.")
+		return
+	}
+	if !allowedBoxFolder(content, r.questionID, s.owner, s.box.Box().Subject, r.folder, r.created, r.expires, time.Now().UTC()) {
+		if !time.Now().Before(r.expires) {
+			r.settle(projectwire.ProjectOutcomeExpired, "")
+		} else {
+			r.settle(projectwire.ProjectOutcomeDenied, "")
+		}
+		return
+	}
+	// The runtime gave the folder the person allowed, still of the identity
+	// it pinned when it was asked, before this read of the answer returned
+	// (box.folder.change); the plugin hears granted once the box reaches it.
+	if reached, err := sandbox.Reaches(r.folder, s.box.SID(), sandbox.Modify); err != nil || !reached {
+		r.settle(projectwire.ProjectOutcomeUnavailable, "OpenCode could not be given "+r.folder+". Access has not changed.")
+		return
+	}
+	r.settle(projectwire.ProjectOutcomeGranted, "")
 }
 
+// AcknowledgeReceipt belongs to the retired close-and-reopen flow: a folder
+// is given while the app runs, and nothing waits for a receipt.
 func (c openCodeProjectCall) AcknowledgeReceipt(completion projectwire.ProjectCompletion) (projectwire.ProjectReceipt, error) {
 	if err := c.session.authorize(c.call); err != nil {
 		return projectwire.ProjectReceipt{}, err
 	}
-	s := c.session
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	approval := s.record.Requests[completion.RequestKey]
-	if approval == nil || !approval.Approved || !approval.ManualAnswer || approval.Consumed ||
-		!validOpenCodeCompletion(completion, approval.Request, approval.Receipt, approval.Created, approval.Expires, time.Now().UTC()) {
-		return projectwire.ProjectReceipt{Outcome: projectwire.ProjectOutcomeConflict, RequestKey: completion.RequestKey, Message: "The completed tool does not match an unconsumed manual folder approval."}, nil
-	}
-	if approval.Completion != nil && *approval.Completion != completion {
-		return projectwire.ProjectReceipt{Outcome: projectwire.ProjectOutcomeConflict, RequestKey: completion.RequestKey, Message: "Another completed-tool tuple already binds this receipt."}, nil
-	}
-	if err := c.call.Recheck(); err != nil {
-		return projectwire.ProjectReceipt{}, err
-	}
-	previousCompletion, previousOutcome := approval.Completion, approval.Outcome
-	approval.Completion = &completion
-	approval.Outcome = projectwire.ProjectOutcomeReceiptRecorded
-	if err := s.save(); err != nil {
-		approval.Completion, approval.Outcome = previousCompletion, previousOutcome
-		return projectwire.ProjectReceipt{}, err
-	}
-	// This acknowledgement has no idle claim and performs no OS effect.
-	return s.receipt(approval), nil
+	return projectwire.ProjectReceipt{Outcome: projectwire.ProjectOutcomeUnavailable, RequestKey: completion.RequestKey,
+		Message: "A folder is given while OpenCode runs; there is no receipt to acknowledge."}, nil
 }
 
-func (s *openCodeNativeSession) listen(endpoint string) (func() error, error) {
-	release, err := listen.ConfigureAdmission([]string{endpoint}, []string{s.record.SID})
+// listen serves the plugin's SessionProject and SessionMessages leaves on
+// endpoint to the box's container alone. A call may wait for the person or
+// for up to openCodeCallBound and ends earlier when its caller does.
+func (s *openCodeBoxSession) listen(endpoint string) (func() error, error) {
+	sid := s.box.SID()
+	release, err := listen.ConfigureAdmission([]string{endpoint}, []string{sid})
 	if err != nil {
 		return nil, err
 	}
-	restore, err := identity.AdmitServerQueries(s.record.SID)
+	restore, err := identity.AdmitServerQueries(sid)
 	if err != nil {
 		release()
 		return nil, err
@@ -479,6 +351,7 @@ func (s *openCodeNativeSession) listen(endpoint string) (func() error, error) {
 	listener = listen.Sessions(listener, listen.SessionOptions{MaxSessions: 8})
 	ctx, cancel := context.WithCancel(s.ctx)
 	var workers sync.WaitGroup
+	slots := listen.NewCallAdmission(8)
 	acceptDone := make(chan struct{})
 	go func() {
 		defer close(acceptDone)
@@ -487,10 +360,17 @@ func (s *openCodeNativeSession) listen(endpoint string) (func() error, error) {
 			if err != nil {
 				return
 			}
+			done, admitted := slots.Take(conn)
+			if !admitted {
+				continue
+			}
 			workers.Add(1)
 			go func() {
 				defer workers.Done()
-				call, err := listen.ReceiveFramed(ctx, conn, listen.Program, 64<<10)
+				defer done()
+				bounded, cancel := context.WithTimeout(ctx, openCodeCallBound)
+				defer cancel()
+				call, err := listen.ReceiveFramed(bounded, conn, listen.Program, openCodeCallFrame)
 				if err != nil {
 					return
 				}
@@ -498,8 +378,8 @@ func (s *openCodeNativeSession) listen(endpoint string) (func() error, error) {
 				if err := s.authorize(call); err != nil {
 					return
 				}
-				dispatcher := projectwire.SessionProjectDispatcher{Handler: openCodeProjectCall{session: s, call: call}}
-				frame, err := dispatcher.ExchangeFrame(call.Frame)
+				frame, err := projectwire.ServeEndpoint(call.Frame, "openabstractions", "",
+					&projectwire.SessionProjectDispatcher{Handler: openCodeProjectCall{session: s, call: call}})
 				if err == nil {
 					_ = call.Reply(frame)
 				}
@@ -541,9 +421,15 @@ func closeSessionAdmission(stop, restore func() error, release func()) func() er
 	}
 }
 
-func openCodeGuestEnvironment(installed *installedOpenCode, data, endpoint, ownerProgram, account, launchID string, runtime bootstrap.Selection) ([]string, error) {
-	for _, name := range []string{"config", "data", "state", "cache", "temp", "local", "home"} {
-		if err := os.MkdirAll(filepath.Join(data, name), 0700); err != nil {
+// openCodeGuestEnvironment is OpenCode's environment in its box: the box's
+// own (box.Environment over base, with its home folders under home),
+// OpenCode's XDG folders and generated config under home, and the session
+// variables the plugin reads. The generated config is the installed one
+// with the OA provider and plugin pointing at the installed plugin and the
+// selected runtime.
+func openCodeGuestEnvironment(ctx context.Context, installed *installedOpenCode, home string, base []string, endpoint, ownerProgram, account, launchID string, runtime bootstrap.Selection) ([]string, error) {
+	for _, name := range []string{"config", "data", "state", "cache", "temp", "local", "home", "roaming"} {
+		if err := os.MkdirAll(filepath.Join(home, name), 0700); err != nil {
 			return nil, err
 		}
 	}
@@ -602,31 +488,20 @@ func openCodeGuestEnvironment(installed *installedOpenCode, data, endpoint, owne
 		plugins = append(plugins, []any{installed.Plugin, map[string]string{"providerId": id}})
 	}
 	configuration["plugin"] = plugins
-	config := filepath.Join(data, "config", "opencode.json")
+	config := filepath.Join(home, "config", "opencode.json")
 	if err := openCodeWriteRecord(config, configuration); err != nil {
 		return nil, err
 	}
-	// The guest installs its plugins' dependencies into its global config folder
-	// (the config file's own name) at every start; record the peers the plugin
-	// package carries so it does not wait on a registry the sandbox cannot reach.
-	if _, err := seedGuestDependencies(strings.TrimSuffix(config, filepath.Ext(config)), pluginPackageRoot(installed.Plugin),
+	// The guest reads its dependency roster in the folder named by its config.
+	if _, err := seedGuestDependencies(ctx, strings.TrimSuffix(config, filepath.Ext(config)), pluginPackageRoot(installed.Plugin),
 		filepath.Join(installed.Plugin, "package.json")); err != nil {
 		return nil, err
 	}
-	// Keep platform/terminal variables. Credentials and unrelated application
-	// settings have no reason to enter this selected project's guest.
-	var env []string
-	for _, key := range []string{"SystemRoot", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TERM", "COLORTERM", "WT_SESSION", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"} {
-		if value := os.Getenv(key); value != "" {
-			env = append(env, key+"="+value)
-		}
-	}
-	env = append(env, "XDG_CONFIG_HOME="+filepath.Join(data, "config"), "XDG_DATA_HOME="+filepath.Join(data, "data"),
-		"XDG_STATE_HOME="+filepath.Join(data, "state"), "XDG_CACHE_HOME="+filepath.Join(data, "cache"),
-		"LOCALAPPDATA="+filepath.Join(data, "local"), "USERPROFILE="+filepath.Join(data, "home"), "HOME="+filepath.Join(data, "home"),
-		"TEMP="+filepath.Join(data, "temp"), "TMP="+filepath.Join(data, "temp"), "OPENCODE_CONFIG="+config,
-		"OPENCODE_DISABLE_AUTOUPDATE=1", "OPENCODE_DISABLE_MODELS_FETCH=1",
-		// The guest has no network. OpenCode's npm installer (every config
+	env := box.Environment(base, home)
+	env = append(env, "XDG_CONFIG_HOME="+filepath.Join(home, "config"), "XDG_DATA_HOME="+filepath.Join(home, "data"),
+		"XDG_STATE_HOME="+filepath.Join(home, "state"), "XDG_CACHE_HOME="+filepath.Join(home, "cache"),
+		"OPENCODE_CONFIG="+config, "OPENCODE_DISABLE_AUTOUPDATE=1", "OPENCODE_DISABLE_MODELS_FETCH=1",
+		// The box has no network. OpenCode's npm installer (every config
 		// folder, including a project's .opencode, and every named plugin)
 		// retries each refused registry connection for about 70 s before
 		// plugins load. Offline, it fails at once from its own cache.
@@ -634,14 +509,15 @@ func openCodeGuestEnvironment(installed *installedOpenCode, data, endpoint, owne
 		"SHELL="+filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
 		"OA_OPENCODE_SESSION_ENDPOINT="+endpoint, "OA_OPENCODE_SESSION_PROGRAM="+ownerProgram,
 		"OA_OPENCODE_SESSION_ACCOUNT="+account, "OA_OPENCODE_SESSION_ID="+launchID,
-		"OA_OPENCODE_RUNTIME_PROGRAM="+runtime.Server.Program, "OA_OPENCODE_RUNTIME_ACCOUNT="+runtime.Server.Principal.SID)
+		"OA_OPENCODE_RUNTIME_PROGRAM="+runtime.Server.Program, "OA_OPENCODE_RUNTIME_ACCOUNT="+runtime.Server.Principal.SID,
+		"OA_OPENCODE_MESSAGES_ENDPOINT="+openCodeMessagesEndpoint(runtime.Endpoint))
 	return env, nil
 }
 
 // sandboxInstallation is the official program, plugin and config the person
 // or the adopter's launcher named. Discovery of the official installer's paths
 // belongs to the adopter (adopters/<app>/).
-func sandboxInstallation(options openCodeSessionOptions, diagnostics io.Writer) (*installedOpenCode, error) {
+func sandboxInstallation(options openCodeSessionOptions) (*installedOpenCode, error) {
 	given, err := checkGivenInstall(options.program, options.plugin, options.config, os.Stat)
 	if err != nil {
 		return nil, err
@@ -657,321 +533,139 @@ func sandboxInstallation(options openCodeSessionOptions, diagnostics io.Writer) 
 	if err := programfiles.CheckPlainPath(installed.Program); err != nil {
 		return nil, err
 	}
-	// The AppContainer profile the runtime's endpoint admission
-	// (configureRuntimeAppSandbox) already covers.
-	if installed.Profile, err = sandbox.ApplicationProfileName("opencode", ""); err != nil {
-		return nil, err
-	}
-	if installed.SID, err = sandbox.ProfileSID(installed.Profile); err != nil {
-		return nil, err
-	}
 	if installed.ProgramID, err = identity.FileKey(installed.Program); err != nil {
-		return nil, err
-	}
-	if installed.RootID, err = identity.FileKey(installed.Root); err != nil {
-		return nil, err
-	}
-	if _, err := fmt.Fprintf(diagnostics, "Starting the official program %s\n", installed.Program); err != nil {
 		return nil, err
 	}
 	return installed, nil
 }
 
-func startOpenCodeSession(options openCodeSessionOptions, output, diagnostics io.Writer) (result error) {
-	ownerProgram, err := os.Executable()
-	if err != nil {
-		return err
+// retireFixedOpenCodeProfile removes the fixed oa.app.opencode profile of
+// earlier releases at OpenCode's box launch (KIT-S7, box admission ruling
+// §1): the kit removal restores every access list its manifest recorded and
+// deletes the profile (KIT-S5); with no manifest, a profile left behind is
+// deleted. A removal that fails leaves the profile for the next launch to
+// retry and says so; the box starts either way, and the runtime admits the
+// fixed profile nowhere.
+func retireFixedOpenCodeProfile(state string, diagnostics io.Writer) {
+	say := func(format string, args ...any) {
+		//unchecked: a diagnostic line is advice; the launch goes on
+		fmt.Fprintf(diagnostics, format+"\n", args...)
 	}
-	ownerProgram = identity.CanonicalProgramPath(ownerProgram)
-	if options.newWindow {
-		args := []string{"opencode", "open"}
-		for _, pair := range [][2]string{{"--project", options.project}, {"--session", options.conversation}, {"--resume-request", options.resumeRequest}, {"--state-dir", options.state}, {"--endpoint", options.endpoint}, {"--runtime-program", options.runtimeProgram}, {"--program", options.program}, {"--plugin", options.plugin}, {"--config", options.config}} {
-			if pair[1] != "" {
-				args = append(args, pair[0], pair[1])
-			}
-		}
-		return launchThroughShellVisible(ownerProgram, filepath.Dir(ownerProgram), args...)
-	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-	self, err := identity.Self()
-	if err != nil {
-		return err
-	}
-	releaseSettings, err := selectedStateGuard(ctx, options.state)
-	if err != nil {
-		return err
-	}
-	defer releaseSettings()
-	selection, err := openCodeRuntime(ctx, options, self)
-	if err != nil {
-		return err
-	}
-	state := options.state
-	if state == "" {
-		state, err = runtimeStateDir("windows", os.Getenv, os.UserHomeDir)
+	manifest := filepath.Join(openCodeAuthorityDir(state), "sandbox.json")
+	if _, err := os.Lstat(manifest); err == nil {
+		removal, err := sandbox.Remove(manifest, false)
 		if err != nil {
-			return err
+			say("The earlier OpenCode sandbox could not be removed yet (%v); the next start tries again.", err)
+			return
 		}
-	}
-	installed, err := sandboxInstallation(options, diagnostics)
-	if err != nil {
-		return err
-	}
-	authority := openCodeAuthorityDir(state)
-	if err := privatedir.Ensure(authority); err != nil {
-		return err
-	}
-	lock, err := openCodeSessionLock(authority)
-	if err != nil {
-		return fmt.Errorf("OpenCode session is active or its control lock is unavailable: %w", err)
-	}
-	defer windows.CloseHandle(lock)
-	manifest := filepath.Join(authority, "sandbox.json")
-	if _, err := sandbox.ReadManifest(manifest); !errors.Is(err, sandbox.ErrNotInstalled) {
-		return errors.Join(errors.New("OpenCode: retained sandbox effects require explicit recovery; automatic replay is refused"), err)
-	}
-	recordPath := filepath.Join(authority, "session.json")
-	var prior *openCodeLaunchRecord
-	if raw, err := readOpenCodeControlFile(recordPath, 1<<20); err == nil {
-		prior = &openCodeLaunchRecord{}
-		if err := json.Unmarshal(raw, prior); err != nil || prior.Format != 1 || (prior.Phase != "finished" && prior.Phase != "closed") {
-			return errors.New("OpenCode: previous launch has an ambiguous effect; retain its control state for explicit recovery")
+		say("Removed the earlier OpenCode sandbox and restored every access list it changed.")
+		for _, changed := range removal.Changed {
+			say("The access list of %s was changed by someone else since the earlier sandbox granted it; it keeps that change.", changed)
 		}
+		return
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		say("The earlier OpenCode sandbox's record could not be read (%v); the next start tries again.", err)
+		return
 	}
-	id, err := openCodeNonce()
+	profile, err := sandbox.ApplicationProfileName("opencode", "")
+	if err != nil {
+		return
+	}
+	sid, err := sandbox.ProfileSID(profile)
+	if err != nil || !sandbox.ProfileExists(sid) {
+		return
+	}
+	if err := sandbox.DeleteProfile(profile); err != nil {
+		say("The earlier OpenCode sandbox could not be removed yet (%v); the next start tries again.", err)
+		return
+	}
+	say("Removed the earlier OpenCode sandbox.")
+}
+
+// startOpenCodeSession is the 0.8.x launcher's `opencode open`: the
+// generic box launch (box open) with OpenCode's settings, which a 0.8.x
+// plugin's launcher names as its program, plugin and config, and the session
+// record a 0.8.x plugin calls (ruling 2026-12-05 batch 2, item 7(b) as
+// amended: the session record stays for 0.8.x plugins).
+func startOpenCodeSession(options openCodeSessionOptions, output, diagnostics io.Writer) error {
+	installed, err := sandboxInstallation(options)
 	if err != nil {
 		return err
 	}
-	ownerID, err := identity.FileKey(ownerProgram)
-	if err != nil {
-		return err
-	}
-	stateID, err := identity.FileKey(authority)
-	if err != nil {
-		return err
-	}
-	runtimeID, err := identity.FileKey(selection.Server.Program)
-	if err != nil {
-		return err
-	}
-	var created, exited, kernel, user windows.Filetime
-	if err := windows.GetProcessTimes(windows.CurrentProcess(), &created, &exited, &kernel, &user); err != nil {
-		return err
-	}
-	machine := client.NewVerified(selection.Endpoint, selection.Server)
-	questions, err := machine.ResolveAsks(ctx, client.Requirements{Scope: client.ScopeLocal})
-	if err != nil {
-		return err
-	}
-	questions, err = questions.WithTimeout(35 * time.Second)
-	if err != nil {
-		return err
-	}
-	operator, err := machine.ResolveAsksOperator(ctx, client.Requirements{Scope: client.ScopeLocal})
-	if err != nil {
-		return err
-	}
-	s := &openCodeNativeSession{ctx: ctx, installed: installed, recordPath: recordPath, questions: questions, operator: operator,
-		protected: []string{installed.Root, pluginPackageRoot(installed.Plugin), installed.Config, authority, ownerProgram, selection.Server.Program}, record: openCodeLaunchRecord{Format: 1, ID: id, Account: self.SID,
-			OwnerProgram: ownerProgram, OwnerProgramID: ownerID, OwnerPID: os.Getpid(), OwnerStart: time.Unix(0, created.Nanoseconds()).UTC(),
-			Profile: installed.Profile, SID: installed.SID, StateID: stateID, RuntimeEndpoint: selection.Endpoint, RuntimeProgramID: runtimeID, GuestProgramID: installed.ProgramID, PackageRootID: installed.RootID,
-			Phase: "approval", Requests: map[string]*openCodeFolderApproval{}}}
-	quote := powershell.Literal
-	s.resumeCommand = "& " + quote(ownerProgram) + " opencode open --state-dir " + quote(state) + " --endpoint " + quote(selection.Endpoint) + " --runtime-program " + quote(selection.Server.Program)
-	// The official install is named again; the resume checks the same identities.
-	s.resumeCommand += " --program " + quote(options.program) + " --plugin " + quote(options.plugin) + " --config " + quote(options.config)
-	var resumed *openCodeFolderApproval
-	if options.resumeRequest != "" {
-		if prior == nil {
-			return errors.New("OpenCode: there is no retained closed launch to resume")
-		}
-		resumed, err = openCodeResumeApproval(*prior, options.resumeRequest, self.SID, ownerID, stateID, selection.Endpoint, runtimeID, installed.ProgramID, installed.RootID, time.Now().UTC())
-		if err != nil {
-			return err
-		}
-		s.record = *prior
-		s.record.OwnerPID, s.record.OwnerStart = os.Getpid(), time.Unix(0, created.Nanoseconds()).UTC()
-		options.project, options.conversation = s.record.Initial.Folder, resumed.Request.SessionID
-		if err := s.checkFolder(resumed); err != nil {
-			return err
-		}
-		if err := s.renewFolder(s.record.Initial, diagnostics); err != nil {
-			return err
-		}
-		for _, approval := range s.record.Requests {
-			if approval.Consumed {
-				if err := s.renewFolder(approval, diagnostics); err != nil {
-					return err
-				}
-			}
-		}
-		s.record.ClosedJob, s.record.ChildPID, s.record.ChildStart, s.record.Phase = false, 0, time.Time{}, "approval"
-	} else {
-		// There is no OpenCode conversation yet. The initial request belongs to the
-		// launch record; real guest SessionID/MessageID are required on later calls.
-		s.record.Initial, err = s.folder(projectwire.ProjectRequest{RequestKey: "initial", Folder: options.project})
-		if err != nil {
-			return err
-		}
-		if err := s.approveInitial(ctx, diagnostics); err != nil {
-			s.record.Phase, s.record.Failure = "finished", err.Error()
-			return errors.Join(err, s.save())
-		}
-	}
-	data := filepath.Join(state, "opencode-data")
-	if err := privatedir.Ensure(data); err != nil {
-		return err
-	}
-	endpoint := `\\.\pipe\oa-opencode-session-` + id
-	env, err := openCodeGuestEnvironment(installed, data, endpoint, ownerProgram, self.SID, id, selection)
-	if err != nil {
-		return err
-	}
-	dataID, err := identity.FileKey(data)
-	if err != nil {
-		return err
-	}
-	grantedFolders := []*openCodeFolderApproval{s.record.Initial}
-	for _, approval := range s.record.Requests {
-		if approval.Consumed || approval == resumed {
-			grantedFolders = append(grantedFolders, approval)
-		}
-	}
-	for _, approval := range grantedFolders {
-		if err := s.checkFolder(approval); err != nil {
-			return err
-		}
-	}
-	if resumed != nil {
-		resumed.Consumed = true
-	}
-	s.record.Phase = "applying"
-	if err := s.save(); err != nil {
-		return err
-	}
-	setup, err := sandbox.Begin(manifest, installed.Profile)
-	if err != nil {
-		return err
-	}
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_, removeErr := sandbox.Remove(manifest, false)
-			result = errors.Join(result, removeErr)
-			if removeErr == nil {
-				s.record.Phase = "finished"
-				if s.record.ClosedJob {
-					s.record.Phase = "closed"
-				}
-				if result != nil {
-					s.record.Failure = result.Error()
-				}
-				result = errors.Join(result, s.save())
-			}
-		}
-	}()
-	grantErr := setup.GrantBound(sandbox.Grant{Path: installed.Root, Access: sandbox.ReadExecute}, installed.RootID)
-	// An official install keeps the plugin in the application's own cache, outside
-	// the program's folder; the guest reads it there.
-	pluginRoot := pluginPackageRoot(installed.Plugin)
-	pluginInside, pluginErr := identity.Within(pluginRoot, installed.Root)
-	if grantErr == nil && pluginErr != nil {
-		grantErr = pluginErr
-	}
-	if grantErr == nil && !pluginInside {
-		var pluginID string
-		if pluginID, grantErr = identity.FileKey(pluginRoot); grantErr == nil {
-			// Read-execute plus write-attributes: Bun 1.3.14 opens every module it
-			// imports with FILE_WRITE_ATTRIBUTES (live run 2026-10-06). TEMPORARY
-			// EXCEPTION, with the root attributes: TODO.md "Temporary exception:
-			// sandbox root attributes".
-			grantErr = setup.GrantBound(sandbox.Grant{Path: pluginRoot, Access: sandbox.ReadExecuteAttributes}, pluginID)
-		}
-	}
-	if grantErr == nil {
-		grantErr = setup.GrantBound(sandbox.Grant{Path: data, Access: sandbox.Modify}, dataID)
-	}
-	for _, approval := range grantedFolders {
-		if grantErr == nil {
-			grantErr = setup.GrantBound(sandbox.Grant{Path: approval.Folder, Access: sandbox.Modify}, approval.FileID)
-		}
-	}
-	// The guest resolves its folders by reading every ancestor's attributes
-	// from the drive root down (KIT-S7). The account's own ancestors are
-	// granted for this session and recorded in the manifest Remove reads; the
-	// drive root and the profiles folder carry the machine-wide installation's
-	// entry for every OA sandbox. TEMPORARY EXCEPTION: TODO.md "Temporary
-	// exception: sandbox root attributes".
-	if grantErr == nil {
-		var ancestors *sandbox.Ancestors
-		if ancestors, grantErr = setup.GrantAncestorAttributes(); grantErr == nil && len(ancestors.Unreached) > 0 {
-			_, grantErr = fmt.Fprintf(diagnostics, "The sandbox cannot read the attributes of %s. Only the machine-wide OpenAbstractions installation adds that entry; without it the program may stop at start.\n",
-				strings.Join(ancestors.Unreached, ", "))
-		}
-	}
-	if grantErr == nil {
-		grantErr = setup.Commit()
-	}
-	setup.Close()
-	if grantErr != nil {
-		return grantErr
-	}
-	needs := []sandbox.Grant{{Path: installed.Program, Access: sandbox.ReadExecute}, {Path: data, Access: sandbox.Modify}}
-	if !pluginInside {
-		needs = append(needs, sandbox.Grant{Path: pluginRoot, Access: sandbox.ReadExecuteAttributes})
-	}
-	for _, approval := range grantedFolders {
-		needs = append(needs, sandbox.Grant{Path: approval.Folder, Access: sandbox.Modify})
-	}
-	launch, err := sandbox.Prepare(manifest, needs)
-	if err != nil {
-		return err
-	}
-	defer launch.Close()
-	closeEndpoint, err := s.listen(endpoint)
-	if err != nil {
-		return err
-	}
-	defer func() { result = errors.Join(result, closeEndpoint()) }()
-	args := []string{s.record.Initial.Folder}
+	project := identity.CanonicalProgramPath(filepath.Clean(options.project))
+	args := []string{project}
 	if options.conversation != "" {
 		args = append(args, "--session", options.conversation)
 	}
-	process, err := supervision.Start(ctx, supervision.Options{Executable: installed.Program, Args: args, Env: env, Dir: s.record.Initial.Folder,
-		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Container: launch.SID, InheritConsole: true, ForceTimeout: 5 * time.Second})
-	if err != nil {
-		return err
+	relaunch := []string{"opencode", "open"}
+	for _, pair := range [][2]string{{"--project", options.project}, {"--session", options.conversation}, {"--state-dir", options.state}, {"--endpoint", options.endpoint}, {"--runtime-program", options.runtimeProgram}, {"--program", options.program}, {"--plugin", options.plugin}, {"--config", options.config}} {
+		if pair[1] != "" {
+			relaunch = append(relaunch, pair[0], pair[1])
+		}
 	}
-	s.mu.Lock()
-	s.process = process
-	s.record.ChildPID, s.record.ChildStart, s.record.Phase = process.PID(), process.StartTime(), "running"
-	err = s.save()
-	s.mu.Unlock()
-	if err != nil {
-		_ = process.Stop()
+	if !options.newWindow {
+		complain("opencode open: the 0.8.x OpenCode launcher starts box open opencode with OpenCode's settings")
 	}
-	code, waitErr := process.Wait()
-	exit, known := process.Exit()
-	if waitErr != nil || !known || exit.Unknown != "" {
-		cleanup = false
+	return startBoxLaunch(boxLaunch{app: openCodeBoxApplication, title: "OpenCode", workspace: project, program: installed.Program, args: args,
+		readExecute: []string{pluginPackageRoot(installed.Plugin)}, state: options.state, endpoint: options.endpoint, runtimeProgram: options.runtimeProgram,
+		newWindow: options.newWindow, relaunch: relaunch, protected: []string{installed.Config},
+		prepare: func(state string) { retireFixedOpenCodeProfile(state, diagnostics) },
+		guest: func(ctx context.Context, base []string, values boxValues) ([]string, error) {
+			runtime := bootstrap.Selection{Endpoint: values.RuntimeEndpoint, Server: listen.ServerExpectation{
+				Principal: identity.User{Kind: "windows", SID: values.RuntimeAccount}, Program: values.RuntimeProgram}}
+			return openCodeGuestEnvironment(ctx, installed, values.Home, base, openCodeSessionEndpoint(values.Launch), values.Launcher, values.Account, values.Launch, runtime)
+		},
+		attach: attachOpenCodeSession,
+	}, output, diagnostics)
+}
+
+// openCodeSessionEndpoint is the pipe a launch serves its session record on.
+func openCodeSessionEndpoint(launch string) string { return `\\.\pipe\oa-opencode-session-` + launch }
+
+// attachOpenCodeSession serves the 0.8.x session record to the box's
+// container from before the app starts until it ends. The record is a
+// compatibility path (ruling 2026-12-05 batch 2 addendum A3): it keeps no
+// state of its own and gives no folder; it reads the person's answer to the
+// box's box.folder.change question and whether the box reaches the folder.
+// A record that cannot be served fails open: the app starts without it, a
+// 0.8.x plugin's folder request finds no record, and one log line says why.
+func attachOpenCodeSession(ctx context.Context, opened boxOpened) (func(*supervision.Process), func() error, error) {
+	started, closeRecord, err := serveSessionRecord(ctx, opened)
+	if err != nil {
+		complain("box open: the 0.8.x session record is not served (" + err.Error() + "); the app starts without it")
+		return func(*supervision.Process) {}, func() error { return nil }, nil
+	}
+	return started, closeRecord, nil
+}
+
+// serveSessionRecord opens the session record's endpoint for one launch.
+func serveSessionRecord(ctx context.Context, opened boxOpened) (func(*supervision.Process), func() error, error) {
+	programID, err := identity.FileKey(opened.program)
+	if err != nil {
+		return nil, nil, err
+	}
+	machine := client.NewVerified(opened.selection.Endpoint, opened.selection.Server)
+	binding, err := machine.ResolveService(ctx, client.AsksApplicationContract, client.Requirements{Scope: client.ScopeLocal})
+	if err != nil {
+		return nil, nil, err
+	}
+	// Each question call is dated by its folder request's own expiry.
+	waiting := binding.Transport()
+	operator, err := machine.ResolveAsksOperator(ctx, client.Requirements{Scope: client.ScopeLocal})
+	if err != nil {
+		return nil, nil, err
+	}
+	s := &openCodeBoxSession{ctx: ctx, account: opened.values.Account, owner: opened.values.Launcher, launchID: opened.values.Launch,
+		programID: programID, authority: opened.authority, box: opened.session, questions: asksclient.NewWithTransport(waiting),
+		operator: operator, started: make(chan struct{}), requests: map[string]*openCodeFolderRequest{}}
+	closeEndpoint, err := s.listen(openCodeSessionEndpoint(opened.values.Launch))
+	if err != nil {
+		return nil, nil, err
+	}
+	return func(process *supervision.Process) {
 		s.mu.Lock()
-		s.record.Phase, s.record.Failure = "exit-unknown", fmt.Sprint(errors.Join(err, waitErr))
-		saveErr := s.save()
+		s.process = process
 		s.mu.Unlock()
-		return errors.Join(errors.New("OpenCode: whole-job exit is unknown; grants and recovery state retained"), err, waitErr, saveErr)
-	}
-	s.mu.Lock()
-	s.record.ClosedJob = true
-	s.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	if code != 0 && !exit.Stopped {
-		return fmt.Errorf("the sandboxed program exited with %s", exit.Status())
-	}
-	_, err = fmt.Fprintln(output, "The sandbox session exited; its recorded file grants are being restored.")
-	return err
+		close(s.started)
+	}, closeEndpoint, nil
 }

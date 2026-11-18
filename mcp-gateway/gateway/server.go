@@ -6,7 +6,6 @@ import (
 	"errors"
 	"runtime/debug"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -75,7 +74,7 @@ func jobSubmitSchema() *jsonschema.Schema {
 	if err != nil {
 		panic(err) // Static adapter type inference, as with mcp.AddTool.
 	}
-	// The job tools carry video only (backlog/PICTURES-STORAGE.md ruling 4):
+	// The job tools carry video only (done/PICTURES-STORAGE.md ruling 4):
 	// count and size moved with pictures to oa_image_generate. profile has no
 	// enum: the handler refuses a picture with its sentence, which a schema
 	// check would replace.
@@ -116,65 +115,21 @@ const (
 	jobStatusDescription = "Read a video job's state and result by its handle. wait_ms waits for it to end, with progress; default 0 answers at once."
 )
 
-// servedTools shapes tools/list, decided once per MCP session at its first
-// tools/list (MCPG-T1). oa_image_generate is left out while the person's
-// picture policy names no local model, and oa_video_generate while the video
-// policy names none. Both reads are selection-operator@2 ReadEffective,
-// which consults no right: listing tools never raises a question. A read
-// that gets no answer lists the tool. oa_inference_job_submit is never
-// listed: oa_video_generate makes videos, and the submit tool stays callable
-// for advanced profiles (architect, 2026-11-12). A call answers for itself
-// either way.
-func servedTools(backend Backend) mcp.Middleware {
-	pictures, servesPictures := backend.(picturesBackend)
-	videos, servesVideos := backend.(videoModelBackend)
-	var sessions sync.Map
-	hidden := func(ctx context.Context, session any) map[string]bool {
-		once, _ := sessions.LoadOrStore(session, &servedOnce{})
-		entry := once.(*servedOnce)
-		entry.once.Do(func() {
-			entry.hidden = map[string]bool{ToolJobSubmit: true}
-			read, cancel := context.WithTimeout(context.WithValue(context.WithoutCancel(ctx), listingReadKey{}, true), 5*time.Second)
-			defer cancel()
-			if servesPictures {
-				served, err := pictures.ServesPictures(read)
-				entry.hidden[ToolImageGenerate] = err == nil && !served
-			}
-			if servesVideos {
-				_, refusal, err := videos.VideoModel(read)
-				entry.hidden[ToolVideoGenerate] = err == nil && refusal != ""
-			}
-		})
-		return entry.hidden
-	}
-	return func(next mcp.MethodHandler) mcp.MethodHandler {
-		return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
-			result, err := next(ctx, method, request)
-			listed, isList := result.(*mcp.ListToolsResult)
-			if method != "tools/list" || err != nil || !isList {
-				return result, err
-			}
-			leave := hidden(ctx, request.GetSession())
-			copy := *listed
-			copy.Tools = nil
-			for _, tool := range listed.Tools {
-				if !leave[tool.Name] {
-					copy.Tools = append(copy.Tools, tool)
-				}
-			}
-			return &copy, nil
-		}
-	}
-}
+// The session's listed set is decided by disclosure (tools_more.go,
+// MCPG-T1): the core, the groups oa_tools_more added, and two tools that
+// follow a quiet policy read started at the session's first tools/list.
+// oa_image_generate is left out while the person's picture policy names no
+// local model, and oa_video_generate while the video policy names none.
+// Both reads are selection-operator@2 ReadEffective, which consults no
+// right: listing tools never raises a question. A read that gets no answer
+// lists the tool. oa_inference_job_submit is never listed: oa_video_generate
+// makes videos, and the submit tool stays callable for advanced profiles
+// (architect, 2026-11-12). Every tool answers a call by its name, listed or
+// not.
 
 // listingReadKey marks the reads that shape tools/list: they read only what
 // consults no right and asks nothing.
 type listingReadKey struct{}
-
-type servedOnce struct {
-	once   sync.Once
-	hidden map[string]bool
-}
 
 type nativeToolSlotKey struct{}
 
@@ -280,8 +235,10 @@ func newServer(backend Backend, messagesOnly bool, narrow ...bool) *mcp.Server {
 		SupportedProtocolVersions: []string{"2026-07-28", "2025-11-25"},
 		Instructions:              instructions,
 	})
+	var disclosed *disclosure
 	if !messagesOnly {
-		s.AddReceivingMiddleware(servedTools(backend))
+		disclosed = newDisclosure(backend)
+		s.AddReceivingMiddleware(disclosed.middleware)
 	}
 	if replyOnly {
 		// Host lifecycle composition may add internal tools later. This fixed
@@ -321,12 +278,17 @@ func newServer(backend Backend, messagesOnly bool, narrow ...bool) *mcp.Server {
 				if method != "tools/call" {
 					return next(ctx, method, request)
 				}
+				// oa_tools_more reads this session's own list and reaches no
+				// OA service, so it answers while admission is renewed.
+				if params, ok := request.GetParams().(*mcp.CallToolParamsRaw); ok && params.Name == ToolToolsMore && !messagesOnly {
+					return next(ctx, method, request)
+				}
 				ctx = context.WithValue(ctx, nativeToolSlotKey{}, true)
-				ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-				defer cancel()
+				// The outer permission middleware owns the tool's wait budget.
 				name := ""
 				if params, ok := request.GetParams().(*mcp.CallToolParamsRaw); ok {
 					name = params.Name
+					ctx = withAskedWait(ctx, params.Arguments)
 				}
 				if messagesOnly {
 					allowed := false
@@ -381,6 +343,11 @@ func newServer(backend Backend, messagesOnly bool, narrow ...bool) *mcp.Server {
 	if gate, ok := backend.(ReplyOnlyGate); ok {
 		s.AddReceivingMiddleware(replyOnlyMiddleware(gate))
 	}
+	// The answering catalogue refusal applies before the reply-only gate
+	// when this connection cannot use the existing answering service.
+	if _, ok := backend.(AsksBackend); ok && !messagesOnly && !asksAnswering(backend) {
+		s.AddReceivingMiddleware(refuseAsksAnswering)
+	}
 	// Outermost: the listed output schemas, permission results included,
 	// admit fields a later OA adds.
 	s.AddReceivingMiddleware(openOutputSchemas)
@@ -400,8 +367,12 @@ func newServer(backend Backend, messagesOnly bool, narrow ...bool) *mcp.Server {
 				return errors.New("gateway: concurrent request limit reached")
 			}
 		}
-		callCtx, cancel := context.WithTimeout(withSetupTool(ctx, canSetup), boundedBudget(ctx))
-		defer cancel()
+		callCtx := withSetupTool(ctx, canSetup)
+		if _, ok := ctx.Value(completionCallKey{}).(*completionCall); !ok {
+			var cancel context.CancelFunc
+			callCtx, cancel = context.WithTimeout(callCtx, boundedBudget(ctx))
+			defer cancel()
+		}
 		if err := callCtx.Err(); err != nil {
 			return err
 		}
@@ -423,7 +394,7 @@ func newServer(backend Backend, messagesOnly bool, narrow ...bool) *mcp.Server {
 		return s
 	}
 	if appModel, ok := backend.(AppModelBackend); ok {
-		addAppModelTools(s, appModel, bounded)
+		addAppModelTools(s, appModel, bounded, disclosed)
 	}
 	if enrollment, ok := backend.(enrollmentBackend); ok {
 		addEnrollmentReadTool(s, enrollment, bounded, read)
@@ -455,22 +426,25 @@ func newServer(backend Backend, messagesOnly bool, narrow ...bool) *mcp.Server {
 			err := bounded(ctx, func(ctx context.Context) (err error) { out, err = backend.Applications(ctx, in); return err })
 			return nil, out, err
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: ToolModels, Description: "List model families, aliases and capabilities; pass a servable model's exact alias as model. name is its display title.", Annotations: read},
+	mcp.AddTool(s, &mcp.Tool{Name: ToolModels, Description: "List model families, aliases and capabilities. For oa_inference_complete, use the route's alias as model, its hosting and its credential name if present. name is the display title.", Annotations: read},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in ModelsInput) (*mcp.CallToolResult, ModelsOutput, error) {
 			var out ModelsOutput
 			err := bounded(ctx, func(ctx context.Context) (err error) { out, err = backend.Models(ctx, in); return err })
 			return nil, out, err
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: ToolComplete, Description: "Run text inference: model (an exact alias from oa_models_list), prompt and hosting. " + waitDescription, Annotations: effect, InputSchema: completeSchema()},
+	mcp.AddTool(s, &mcp.Tool{Name: ToolComplete, Description: "Run text inference: model (an exact alias from oa_models_list), prompt and hosting. Follows the answer unless you set wait_ms, which returns a working handle if the wait ends first.", Annotations: effect, InputSchema: completeSchema()},
 		func(ctx context.Context, request *mcp.CallToolRequest, in CompleteInput) (*mcp.CallToolResult, CompleteOutput, error) {
-			ctx = withCallWait(withProgress(ctx, request), callWait(in.WaitMS, defaultCallWait))
+			ctx = withProgress(ctx, request)
+			if in.WaitMS > 0 {
+				ctx = withCallWait(ctx, callWait(in.WaitMS, 0))
+			}
 			in = withChatConversation(ctx, backend, in)
 			var out CompleteOutput
 			err := bounded(ctx, func(ctx context.Context) (err error) { out, err = backend.Complete(ctx, in); return err })
 			if !in.IncludeReasoning {
 				out.Reasoning = nil
 			}
-			if err == nil && (in.IncludeReasoning || completesOnChat3(in)) {
+			if err == nil && (out.refused || in.IncludeReasoning || completesOnChat3(in)) {
 				return completeChat3Content(out), out, nil
 			}
 			return nil, out, err
@@ -493,7 +467,7 @@ func newServer(backend Backend, messagesOnly bool, narrow ...bool) *mcp.Server {
 				if out, err = backend.Submit(ctx, in); err != nil || in.WaitMS == 0 || out.Outcome != "accepted" {
 					return err
 				}
-				status, err := followJob(ctx, backend.Status, out.Handle, callWait(in.WaitMS, 0))
+				status, err := followJob(ctx, backend, out.Handle, callWait(in.WaitMS, 0))
 				if err == nil {
 					out.Status = &status
 				}
@@ -509,7 +483,7 @@ func newServer(backend Backend, messagesOnly bool, narrow ...bool) *mcp.Server {
 			}
 			ctx = withProgress(ctx, request)
 			err := bounded(ctx, func(ctx context.Context) (err error) {
-				out, err = followJob(ctx, backend.Status, in.Handle, callWait(in.WaitMS, 0))
+				out, err = followJob(ctx, backend, in.Handle, callWait(in.WaitMS, 0))
 				return err
 			})
 			return nil, out, err
@@ -536,7 +510,8 @@ func newServer(backend Backend, messagesOnly bool, narrow ...bool) *mcp.Server {
 		}
 	}
 	if asks, ok := backend.(AsksBackend); ok {
-		addAsksTools(s, asks, bounded)
+		addAsksTools(s, asks, bounded, asksAnswering(backend))
 	}
+	disclosed.addTool(s)
 	return s
 }

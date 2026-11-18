@@ -17,7 +17,7 @@ func (DecisionOutcome) UnmarshalJSON(data []byte) error
 func DecisionOutcomeValues() []DecisionOutcome
 func (DecisionOutcome) IsKnown() bool
 func (DecisionOutcome) Known() bool
-type RefusalSource string
+type RefusalSource oa_type_alias.RefusalSource
 const RefusalSourceRights
 const RefusalSourceCredentials
 const RefusalSourceLicense
@@ -25,35 +25,17 @@ const RefusalSourceTerms
 const RefusalSourceIdentity
 const RefusalSourceOS
 func RefusalSourceValues() []RefusalSource
-func (RefusalSource) IsKnown() bool
-func (RefusalSource) Known() bool
-type RefusalDecision uint32
+type RefusalDecision oa_type_alias.RefusalDecision
 const RefusalDecisionDenied
 const RefusalDecisionNotGranted
 const RefusalDecisionPersonOnly
-func (RefusalDecision) String() string
-func (RefusalDecision) WireName() (string, bool)
-func ParseRefusalDecision(word string) (RefusalDecision, bool)
-func (RefusalDecision) MarshalText() ([]byte, error)
-func (RefusalDecision) UnmarshalText(text []byte) error
-func (RefusalDecision) MarshalJSON() ([]byte, error)
-func (RefusalDecision) UnmarshalJSON(data []byte) error
 func RefusalDecisionValues() []RefusalDecision
-func (RefusalDecision) IsKnown() bool
-func (RefusalDecision) Known() bool
-type RefusalAsk uint32
+func ParseRefusalDecision(word string) (RefusalDecision, bool)
+type RefusalAsk oa_type_alias.RefusalAsk
 const RefusalAskAvailable
 const RefusalAskNone
-func (RefusalAsk) String() string
-func (RefusalAsk) WireName() (string, bool)
-func ParseRefusalAsk(word string) (RefusalAsk, bool)
-func (RefusalAsk) MarshalText() ([]byte, error)
-func (RefusalAsk) UnmarshalText(text []byte) error
-func (RefusalAsk) MarshalJSON() ([]byte, error)
-func (RefusalAsk) UnmarshalJSON(data []byte) error
 func RefusalAskValues() []RefusalAsk
-func (RefusalAsk) IsKnown() bool
-func (RefusalAsk) Known() bool
+func ParseRefusalAsk(word string) (RefusalAsk, bool)
 type PolicyPageOutcome uint32
 const PolicyPageOutcomePage
 const PolicyPageOutcomeGap
@@ -253,6 +235,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode
 func (ServiceErrorCode) IsKnown() bool
 func (ServiceErrorCode) Known() bool
@@ -342,6 +325,7 @@ func (EndpointDescriptionOutcome) Known() bool
 var Operations
 var KnownRights
 var RefusalCodes
+const LegacyExactResourceProfile
 var ResourceActions
 type Request struct
   Op string
@@ -383,14 +367,7 @@ type Decision struct
 type RevisionDecision struct
   Decision Decision
   ObservedRevision string
-type RefusalDetail struct
-  Source RefusalSource
-  Decision RefusalDecision
-  Ask RefusalAsk
-  Action string
-  Question string
-  Credential string
-  RetryAfterMs int64
+type RefusalDetail oa_type_alias.RefusalDetail
 type PolicyRule struct
   Subject Subject
   Action string
@@ -475,6 +452,13 @@ type DefaultPage struct
   Outcome PolicyPageOutcome
   Revision string
   Defaults []AccountDefault
+type CompiledDefault struct
+  Name string
+  Action string
+  Resource string
+type CompiledDefaultPage struct
+  Outcome PolicyPageOutcome
+  Defaults []CompiledDefault
 type DefaultEdit struct
   Outcome PolicyEditOutcome
   Revision string
@@ -643,6 +627,8 @@ type FrameWriter interface
   WriteFrame(frame []byte) error
 type DispatchError string
 func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 func ServiceName(frame []byte) (string, error)
 func ServiceMethod(frame []byte) (service string, method string, err error)
 type FrameExchanger interface
@@ -662,6 +648,7 @@ type ServedService interface
   ServiceContract() string
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
 type Authorization interface
@@ -675,6 +662,8 @@ type AuthorizationClient struct
 func NewAuthorizationClient(t AuthorizationTransport) *AuthorizationClient
 type AuthorizationDispatcher struct
   Handler Authorization
+  HandlerFor func(ctx context.Context) Authorization
+func (AuthorizationClient) WithContext(ctx context.Context) *AuthorizationClient
 func (AuthorizationDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (AuthorizationClient) DecideForAtLeastRevision(subject Subject, action, resource, atLeastRevision string) (result RevisionDecision, err error)
 func (AuthorizationClient) ListActionDescriptions(cursor string, limit int64) (result DescriptionPage, err error)
@@ -686,6 +675,7 @@ func (AuthorizationDispatcher) ServiceContract() string
 func (AuthorizationDispatcher) DescribeServiceDefinitionHash() string
 func (AuthorizationDispatcher) WriteFrame(frame []byte) error
 func (AuthorizationDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (AuthorizationDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type AuthorizationOperator interface
   ObservePolicy(after string, waitMs int64) (PolicyObservation, error)
   RegisterDescribedAction(expectedRevision string, description ActionDescription) (DescriptionEdit, error)
@@ -701,6 +691,7 @@ type AuthorizationOperator interface
   RegisterAction(expectedRevision, action string) (ActionEdit, error)
   RetireAction(expectedRevision, action string) (ActionEdit, error)
   ExplainFor(subject Subject, action, resource string) (DecisionExplanation, error)
+  ListCompiledDefaults() (CompiledDefaultPage, error)
   ListDefaults() (DefaultPage, error)
   RequestChange(change PolicyChange, waitMs int64) (ChangeRequestState, error)
   ObserveChangeRequest(id string, waitMs int64) (ChangeRequestState, error)
@@ -712,6 +703,8 @@ type AuthorizationOperatorClient struct
 func NewAuthorizationOperatorClient(t AuthorizationOperatorTransport) *AuthorizationOperatorClient
 type AuthorizationOperatorDispatcher struct
   Handler AuthorizationOperator
+  HandlerFor func(ctx context.Context) AuthorizationOperator
+func (AuthorizationOperatorClient) WithContext(ctx context.Context) *AuthorizationOperatorClient
 func (AuthorizationOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (AuthorizationOperatorClient) ObservePolicy(after string, waitMs int64) (result PolicyObservation, err error)
 func (AuthorizationOperatorClient) ObservePolicyPages(after string, waitMs int64) func(func(PolicyObservation, error) bool)
@@ -728,6 +721,7 @@ func (AuthorizationOperatorClient) ReadRule(subject Subject, action, resource st
 func (AuthorizationOperatorClient) RegisterAction(expectedRevision, action string) (result ActionEdit, err error)
 func (AuthorizationOperatorClient) RetireAction(expectedRevision, action string) (result ActionEdit, err error)
 func (AuthorizationOperatorClient) ExplainFor(subject Subject, action, resource string) (result DecisionExplanation, err error)
+func (AuthorizationOperatorClient) ListCompiledDefaults() (result CompiledDefaultPage, err error)
 func (AuthorizationOperatorClient) ListDefaults() (result DefaultPage, err error)
 func (AuthorizationOperatorClient) RequestChange(change PolicyChange, waitMs int64) (result ChangeRequestState, err error)
 func (AuthorizationOperatorClient) ObserveChangeRequest(id string, waitMs int64) (result ChangeRequestState, err error)
@@ -739,6 +733,7 @@ func (AuthorizationOperatorDispatcher) ServiceContract() string
 func (AuthorizationOperatorDispatcher) DescribeServiceDefinitionHash() string
 func (AuthorizationOperatorDispatcher) WriteFrame(frame []byte) error
 func (AuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (AuthorizationOperatorDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type SelectorAuthorization interface
   ListPermissionDefinitions(cursor string, limit int64) (PermissionDefinitionPage, error)
   ListPermissionBundles(cursor string, limit int64) (PermissionBundlePage, error)
@@ -751,6 +746,8 @@ type SelectorAuthorizationClient struct
 func NewSelectorAuthorizationClient(t SelectorAuthorizationTransport) *SelectorAuthorizationClient
 type SelectorAuthorizationDispatcher struct
   Handler SelectorAuthorization
+  HandlerFor func(ctx context.Context) SelectorAuthorization
+func (SelectorAuthorizationClient) WithContext(ctx context.Context) *SelectorAuthorizationClient
 func (SelectorAuthorizationDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (SelectorAuthorizationClient) ListPermissionDefinitions(cursor string, limit int64) (result PermissionDefinitionPage, err error)
 func (SelectorAuthorizationClient) ListPermissionBundles(cursor string, limit int64) (result PermissionBundlePage, err error)
@@ -763,6 +760,7 @@ func (SelectorAuthorizationDispatcher) ServiceContract() string
 func (SelectorAuthorizationDispatcher) DescribeServiceDefinitionHash() string
 func (SelectorAuthorizationDispatcher) WriteFrame(frame []byte) error
 func (SelectorAuthorizationDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (SelectorAuthorizationDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type SelectorAuthorizationOperator interface
   ListSelectorRules(cursor string, limit int64) (SelectorRulePage, error)
   ReadSelectorRule(subject Subject, selection PermissionSelection) (SelectorRuleRead, error)
@@ -778,6 +776,8 @@ type SelectorAuthorizationOperatorClient struct
 func NewSelectorAuthorizationOperatorClient(t SelectorAuthorizationOperatorTransport) *SelectorAuthorizationOperatorClient
 type SelectorAuthorizationOperatorDispatcher struct
   Handler SelectorAuthorizationOperator
+  HandlerFor func(ctx context.Context) SelectorAuthorizationOperator
+func (SelectorAuthorizationOperatorClient) WithContext(ctx context.Context) *SelectorAuthorizationOperatorClient
 func (SelectorAuthorizationOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (SelectorAuthorizationOperatorClient) ListSelectorRules(cursor string, limit int64) (result SelectorRulePage, err error)
 func (SelectorAuthorizationOperatorClient) ReadSelectorRule(subject Subject, selection PermissionSelection) (result SelectorRuleRead, err error)
@@ -793,6 +793,7 @@ func (SelectorAuthorizationOperatorDispatcher) ServiceContract() string
 func (SelectorAuthorizationOperatorDispatcher) DescribeServiceDefinitionHash() string
 func (SelectorAuthorizationOperatorDispatcher) WriteFrame(frame []byte) error
 func (SelectorAuthorizationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (SelectorAuthorizationOperatorDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 func DecodeRequestAt(in []byte, depth, limit int) (*Request, int, error)
 func EncodeRequestAt(v *Request, depth int) []byte
 func EncodeRequest(v *Request) []byte
@@ -821,8 +822,8 @@ func DecodeRevisionDecisionAt(in []byte, depth, limit int) (*RevisionDecision, i
 func EncodeRevisionDecisionAt(v *RevisionDecision, depth int) []byte
 func EncodeRevisionDecision(v *RevisionDecision) []byte
 func DecodeRevisionDecision(in []byte) (*RevisionDecision, error)
-func DecodeRefusalDetailAt(in []byte, depth, limit int) (*RefusalDetail, int, error)
 func EncodeRefusalDetailAt(v *RefusalDetail, depth int) []byte
+func DecodeRefusalDetailAt(in []byte, depth, limit int) (*RefusalDetail, int, error)
 func EncodeRefusalDetail(v *RefusalDetail) []byte
 func DecodeRefusalDetail(in []byte) (*RefusalDetail, error)
 func DecodePolicyRuleAt(in []byte, depth, limit int) (*PolicyRule, int, error)
@@ -885,6 +886,14 @@ func DecodeDefaultPageAt(in []byte, depth, limit int) (*DefaultPage, int, error)
 func EncodeDefaultPageAt(v *DefaultPage, depth int) []byte
 func EncodeDefaultPage(v *DefaultPage) []byte
 func DecodeDefaultPage(in []byte) (*DefaultPage, error)
+func DecodeCompiledDefaultAt(in []byte, depth, limit int) (*CompiledDefault, int, error)
+func EncodeCompiledDefaultAt(v *CompiledDefault, depth int) []byte
+func EncodeCompiledDefault(v *CompiledDefault) []byte
+func DecodeCompiledDefault(in []byte) (*CompiledDefault, error)
+func DecodeCompiledDefaultPageAt(in []byte, depth, limit int) (*CompiledDefaultPage, int, error)
+func EncodeCompiledDefaultPageAt(v *CompiledDefaultPage, depth int) []byte
+func EncodeCompiledDefaultPage(v *CompiledDefaultPage) []byte
+func DecodeCompiledDefaultPage(in []byte) (*CompiledDefaultPage, error)
 func DecodeDefaultEditAt(in []byte, depth, limit int) (*DefaultEdit, int, error)
 func EncodeDefaultEditAt(v *DefaultEdit, depth int) []byte
 func EncodeDefaultEdit(v *DefaultEdit) []byte

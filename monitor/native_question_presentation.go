@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"strings"
+
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
 )
@@ -34,7 +36,10 @@ func retainedCatalogueQuestionView(record askclient.RecordMetadata, publisher tr
 			return trayQuestionPresentation{}, true
 		}
 		title, instruction, details, err := asks.ProgramReviewPresentation(retained.Slots)
-		if err != nil || instruction != record.Text {
+		unsigned := len(facts.Targets) == 1 && facts.Targets[0].Cause == asks.ProgramReviewUnsignedChanged
+		// A queued unsigned review may still have the previous catalogue body.
+		legacyUnsignedBody := unsigned && record.Text == "Use it only if you updated it yourself."
+		if err != nil || instruction != record.Text && !legacyUnsignedBody {
 			return trayQuestionPresentation{}, true
 		}
 		options := asks.ProgramReviewOptions(retained.Slots)
@@ -47,13 +52,18 @@ func retainedCatalogueQuestionView(record askclient.RecordMetadata, publisher tr
 			}
 		}
 		choices := questionChoices(options)
-		_, unsigned := asks.ProgramReviewUnsigned(retained.Slots)
 		// Architect popup ruling 2026-11-10, rows 11 and 12: Use it or Use
 		// them, Repair, Not now; the question is the heading, the one
 		// sentence its body, the file facts behind Show details.
-		use := "Use them"
-		if unsigned || len(facts.Targets) == 1 {
-			use = "Use it"
+		supported := 0
+		for _, target := range facts.Targets {
+			if target.Supported {
+				supported++
+			}
+		}
+		use := "Use it"
+		if supported > 1 {
+			use = "Use them"
 		}
 		ordered := []trayQuestionChoice{}
 		for _, want := range []string{"keep", "repair", "not_now"} {
@@ -70,7 +80,26 @@ func retainedCatalogueQuestionView(record askclient.RecordMetadata, publisher tr
 				ordered = append(ordered, choice)
 			}
 		}
-		view := consentDisplayView(trayQuestionPresentation{presentation: nativeQuestionConsent, Title: popupTitle, Instruction: title, Content: instruction, Details: details + "\n" + promptCloseDetail, Choices: ordered, Default: "not_now", Dismiss: "not_now", Level: promptLevelBlue}, publisher)
+		panelOnly := !facts.NamesApplications()
+		if panelOnly {
+			lines := make([]string, 0, len(facts.Targets))
+			for _, target := range facts.Targets {
+				name := target.Program
+				if i := strings.LastIndexAny(name, `\/`); i >= 0 && i+1 < len(name) {
+					name = name[i+1:]
+				}
+				line := name + " changed after an update."
+				if target.Supported {
+					line += " Keep allowing it to provide services to OpenAbstractions?"
+				}
+				lines = append(lines, line)
+			}
+			title = lines[0]
+			instruction = strings.Join(lines[1:], "\n")
+		} else {
+			details += "\n" + promptCloseDetail
+		}
+		view := consentDisplayView(trayQuestionPresentation{presentation: nativeQuestionConsent, panelOnly: panelOnly, Title: popupTitle, Instruction: title, Content: instruction, Details: details, Choices: ordered, Default: "not_now", Dismiss: "not_now", Level: promptLevelBlue}, publisher)
 		view.Permission.Publisher = ""
 		return view, true
 	}
@@ -100,6 +129,9 @@ type nativeQuestionSelection struct {
 }
 
 func selectNativeQuestionPresentation(prompt trayQuestionPresentation) (nativeQuestionSelection, error) {
+	if prompt.panelOnly {
+		return nativeQuestionSelection{}, errors.New("native question: question belongs in Permissions")
+	}
 	switch prompt.presentation {
 	case nativeQuestionGeneric, nativeQuestionAppChoice:
 		if prompt.Permission != nil {

@@ -69,7 +69,7 @@ def main():
     print(f"source revision {revision}", flush=True)
     env = dict(os.environ, GOTOOLCHAIN="local", GOPROXY="off", CGO_ENABLED="0", PYTHONDONTWRITEBYTECODE="1")
     for name, package in PROGRAMS.items():
-        step(f"go build {name}", ["go", "build", "-trimpath", "-o", bins / name, package], src, env, log=logs)
+        step(f"go build {name}", ["go", "build", "-buildvcs=false", "-trimpath", "-o", bins / name, package], src, env, log=logs)
     # The Go job client imports the lost-reply helper through the workspace entry
     # for conformance/faults/lostreply/go; its own module joins the same go.work.
     go_client = work / "go-client"
@@ -77,15 +77,15 @@ def main():
     shutil.copy2(src / "conformance/clients/linux_lifecycle/go_client/main.go", go_client / "main.go")
     (go_client / "go.mod").write_text("module lifecycle.test/goclient\n\ngo 1.26.0\n", encoding="utf-8")
     step("go work use Go job client", ["go", "work", "use", go_client], src, env, log=logs)
-    step("go build Go job client", ["go", "build", "-trimpath", "-o", go_client / "lifecycle_go_client", "."], go_client,
+    step("go build Go job client", ["go", "build", "-buildvcs=false", "-trimpath", "-o", go_client / "lifecycle_go_client", "."], go_client,
          dict(env, GOWORK=str(src / "go.work")), log=logs)
     step("Linux package", [sys.executable, "installer/posix/build.py", "--platform", "linux", "--arch", "amd64", "--version", "0.0.0",
                            "--bin", bins, "--out", dist, "--license", "LICENSE"], src, env, log=logs)
     candidate = dist / "abstraction-0.0.0-linux-amd64.tar.gz"
     prefix, shared, python = work / "prefix", work / "ipc-shared", work / "python"
     cmake = [("static IPC", "openabstractions-flat/abstraction-identity/cpp", "b-ipc", ["-DBUILD_SHARED_LIBS=OFF", "-DABSTRACTION_IPC_BUILD_TESTS=OFF"], prefix, True),
-             ("facade jobs", "openabstractions-flat/abstraction-facade/cpp", "b-facade", ["-DABSTRACTION_FACADE_BUILD_AGGREGATE=OFF", "-DABSTRACTION_FACADE_BUILD_JOBS=ON",
-              "-DBUILD_SHARED_LIBS=OFF", "-DABSTRACTION_IPC_BUILD_TESTS=OFF"], prefix, True),
+             ("facade client", "openabstractions-flat/abstraction-facade/cpp", "b-facade", ["-DBUILD_SHARED_LIBS=OFF", "-DABSTRACTION_IPC_BUILD_TESTS=OFF"],
+              prefix, True),
              ("download request", "openabstractions-flat/abstraction-download/cpp", "b-request", [], prefix, False),
              ("shared IPC", "openabstractions-flat/abstraction-identity/cpp", "b-ipc-shared", ["-DBUILD_SHARED_LIBS=ON", "-DABSTRACTION_IPC_BUILD_TESTS=OFF"], shared, True)]
     for label, source, build, options, destination, compile_ in cmake:

@@ -63,6 +63,9 @@ type applicationMessageStartRequest struct {
 	// Origin is the chain of question IDs the woken turn carries: the waking
 	// question's own chain and that question.
 	Origin []string
+	// ExpiresUnixMs is the canonical message expiry for retaining unproved
+	// exits of this exact attempt.
+	ExpiresUnixMs int64
 	// Continue is checked while the woken turn runs. It refuses once the
 	// person stopped the turn or withdrew the start permit; an answered
 	// question does not end a turn that is finishing its reply.
@@ -74,12 +77,15 @@ type applicationMessageStartRequest struct {
 
 func (d *applicationDirectory) prepareMessageStart(ctx context.Context, application string) (applicationMessageStartRequest, error) {
 	if d.messageStartProfile == nil {
-		return applicationMessageStartRequest{}, errors.New("message start: approved profile unavailable")
+		return applicationMessageStartRequest{}, errMessageStartIneligible
 	}
 	var image applicationAgentImage
 	view := d.currentAgentEnrollmentImage(ctx, application, &image)
+	if view.Outcome == applications.OutcomeUnavailable {
+		return applicationMessageStartRequest{}, errors.New("message start: enrollment unavailable")
+	}
 	if view.Outcome != applications.OutcomePage || view.Enrollment == nil || view.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
-		return applicationMessageStartRequest{}, errors.New("message start: enrollment")
+		return applicationMessageStartRequest{}, errMessageStartIneligible
 	}
 	if !d.lock(ctx) {
 		return applicationMessageStartRequest{}, ctx.Err()
@@ -90,7 +96,7 @@ func (d *applicationDirectory) prepareMessageStart(ctx context.Context, applicat
 		var ok bool
 		descriptor, binding, ok = d.agentEntryLocked(legacy, application)
 		if !ok {
-			return errors.New("message start: registration")
+			return errMessageStartIneligible
 		}
 		return nil
 	})
@@ -103,7 +109,7 @@ func (d *applicationDirectory) prepareMessageStart(ctx context.Context, applicat
 		return applicationMessageStartRequest{}, err
 	}
 	if r.Session == "" || r.Context == "" || r.ProfileFingerprint == "" || r.Validate == nil {
-		return applicationMessageStartRequest{}, errors.New("message start: profile bounds")
+		return applicationMessageStartRequest{}, errMessageStartIneligible
 	}
 	r.Application, r.Program, r.ProgramKey, r.Account = application, image.Program, image.Key, d.owner
 	r.RegistrationBinding, r.EnrollmentRevision, r.Descriptor = binding, view.Enrollment.Revision, descriptor
@@ -197,10 +203,10 @@ func (d *applicationDirectory) messageStartReadyLocked(r applicationMessageStart
 		return ""
 	}
 	lease, ok := d.instances[row.instance]
-	if !ok || lease.application != r.Application || lease.session != r.Session || !d.now().Before(lease.deadline) {
+	if !ok || lease.application != r.Application || lease.session != r.Session || lease.expiredAt(d.now()) {
 		return ""
 	}
-	_, subject, session, proc, err := nativeInboxPeer(row.pin, d.now())
+	_, subject, session, proc, err := nativeInboxRowPeer(row.pin, d.heldNativeInboxLocked(row), d.now())
 	if err != nil || subject.Account != r.Account || !samePrograms(subject.Program, r.Program) || session != r.Session || !sameInboxProcess(proc, row.process) {
 		return ""
 	}
@@ -223,6 +229,7 @@ func (d *applicationDirectory) startMessageReceiver(ctx context.Context, r appli
 	// Every existing instance suppresses auto-start, including an instance whose
 	// inbox is closed or whose context differs from the approved routing label.
 	d.expireLocked()
+	d.expireAttemptsLocked()
 	if d.attempts[r.Application] != nil {
 		d.unlock()
 		return refuse("starting")
@@ -242,7 +249,7 @@ func (d *applicationDirectory) startMessageReceiver(ctx context.Context, r appli
 	}, r.PerHour)
 	var attempt *applicationActivationAttempt
 	if err == nil && ok {
-		attempt = &applicationActivationAttempt{done: make(chan struct{}), generation: d.generations[r.Application], session: r.Session}
+		attempt = &applicationActivationAttempt{done: make(chan struct{}), generation: d.generations[r.Application], session: r.Session, readinessMs: r.Descriptor.Activation.ReadinessTimeoutMs}
 		d.attempts[r.Application] = attempt
 	}
 	d.unlock()

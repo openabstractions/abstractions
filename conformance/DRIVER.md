@@ -416,7 +416,7 @@ is judgeable on a machine that offers no service and no attester.
 
 ### The operations
 
-`<alias>` names a record the scenario builds, or a sink `auto` picked. A `-`
+`<alias>` names a record the scenario builds, or a sink `open` opened. A `-`
 body means empty.
 
 | operation | what it does |
@@ -432,12 +432,9 @@ body means empty.
 | `keys <alias>` | `ok` and the attribute keys sorted and comma-separated |
 | `encode <alias>` | `ok schema=<n> level=<n> frac=<digits> zone=<Z> lines=<n> end=lf\|none` |
 | `decode <schema>` | decode a minimal line carrying that schema: `ok`, or `refused schema=<n>` |
-| `machine <none\|file\|unwritable\|service\|deaf>[+...]` | configure what this machine offers through the environment chain: nothing, a file, a file that cannot be opened, a listening service, a service address nobody listens on |
-| `auto <alias>` | pick the sink the environment chain selects, `ok tier=service\|file\|discard` |
-| `default` | the handler the environment chain gives a program: `ok out=sink` for a sink, `ok out=stderr` for the language's own text output |
-| `separation <alias>` | `ok sep=<level>` the sink reports for its storage |
+| `open <alias>` | open a new file in the logging service's store, `ok` |
 | `cap <alias> <bytes>` | set a file sink's line cap |
-| `write <alias> [record]` | write through the sink: `ok where=service\|file\|discard`, or `refused` |
+| `write <alias> [record]` | write through the sink: `ok where=file`, or `refused` |
 | `held <alias>` | `ok lines=<n> over=<n> marked=<n> torn=<n>` over what the file holds |
 | `forge <alias> <mechanism> [bind]` | append a hostile verified hop claiming that mechanism, bound under a key the forger made up with `bind` |
 | `send <alias>` | render the record as it leaves the process and read it back as the next party receives it |
@@ -447,11 +444,9 @@ body means empty.
 | `author <alias>`, `relay <alias>` | `ok by=<mechanism> hop=<n>`, or `no-answer unattributed` |
 | `disputed <alias>` | `ok disputed=yes\|no` |
 
-`default` and `auto` read the environment chain the contract's sink rules
-describe, and `LOG-S8` judges only that chain's default: Go answers them with
-`logging.LegacyDefault` and `logging.LegacyAuto`. A binding's resolved-service
-default (Go `logging.Default`) is a separate entry point with no operation here.
-LOG-S8 does not require it to write to stderr when no runtime answers.
+The environment chain of earlier releases (`machine`, `auto`, `default`,
+`separation`) left with the Go local sink in 0.9.0, with the rules
+`LOG-S1` to `LOG-S5`, `LOG-S7`, `LOG-S8` and `LOG-P1` to `LOG-P3`.
 
 ## `lease`
 

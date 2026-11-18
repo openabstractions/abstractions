@@ -170,3 +170,23 @@ func TestEnrolledAgentImageRevocationBeforeUseRefuses(t *testing.T) {
 		t.Fatal("revoked enrollment admitted")
 	}
 }
+
+// After an upgrade the connector folder holds an earlier agent's image and no
+// image of the agents never connected here. Holding one of those reads as not
+// connected (preview .7 upgrade check: Claude and Codex read "missing its
+// connection helper").
+func TestHoldEnrolledAgentImageOfNeverConnectedAgentIsNotConnected(t *testing.T) {
+	root, _ := enrolledImageFixture(t)
+	read := func(context.Context, string) (applications.AgentEnrollmentResult, error) {
+		t.Fatal("no enrollment read without an image")
+		return applications.AgentEnrollmentResult{}, nil
+	}
+	image, err := holdEnrolledAgentImage(context.Background(), root, AgentCodex, read)
+	if err == nil {
+		image.Close()
+		t.Fatal("absent image held")
+	}
+	if !errors.Is(err, ErrAgentNotConnected) || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("absent image: %v", err)
+	}
+}

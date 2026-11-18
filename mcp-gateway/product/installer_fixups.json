@@ -7,6 +7,10 @@
     "Fixed": [
       "0251ee3ba7027af84a0cb8e0c2ffa1c5989eacf21bc091f95a7c5c00cc486e12"
     ],
+    "FixedBytes": 528896,
+    "Earlier": [
+      "9ec8ac8abf41c8ff2a7cc2298961f2165e14939e8e3a6d9d2aa49757697e4fed"
+    ],
     "Versions": [
       "1.18.34",
       "1.19.5"

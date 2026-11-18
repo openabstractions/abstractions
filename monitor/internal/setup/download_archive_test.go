@@ -16,14 +16,14 @@ import (
 
 func TestArchiveSettingReadsBackAndClears(t *testing.T) {
 	standInHome(t)
-	if ArchiveFolder() != "" {
+	if ArchiveFolder(t.Context()) != "" {
 		t.Fatal("a new home has an archive folder")
 	}
 	folder := filepath.Join(t.TempDir(), "archive")
 	if err := SetArchiveFolder(context.Background(), folder); err != nil {
 		t.Fatal(err)
 	}
-	if got := ArchiveFolder(); got != folder {
+	if got := ArchiveFolder(t.Context()); got != folder {
 		t.Fatalf("archive folder %q, want %q", got, folder)
 	}
 	// The runtime reads the same setting from its own state folder.
@@ -31,8 +31,8 @@ func TestArchiveSettingReadsBackAndClears(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home.Config, "download-archive.json")); err != nil {
 		t.Fatalf("the setting is not in Setup's state folder: %v", err)
 	}
-	if err := SetArchiveFolder(context.Background(), ""); err != nil || ArchiveFolder() != "" {
-		t.Fatalf("the archive was not cleared: %q, %v", ArchiveFolder(), err)
+	if err := SetArchiveFolder(context.Background(), ""); err != nil || ArchiveFolder(t.Context()) != "" {
+		t.Fatalf("the archive was not cleared: %q, %v", ArchiveFolder(t.Context()), err)
 	}
 }
 
@@ -75,7 +75,7 @@ func TestArchiveStatusCountsFoundAndOtherModelsFromTheListing(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home.Config, "download-archive-index.json"), listing, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	state := ArchiveStatus()
+	state := ArchiveStatus(t.Context())
 	if !state.Listed || state.Found != 1 || state.Other != 2 || !state.Keep || state.Looking {
 		t.Fatalf("status %+v", state)
 	}

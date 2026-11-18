@@ -4,7 +4,7 @@ import (
 	"context"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
-	"github.com/openabstractions/abstraction-facade/go/client"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"os"
 	"path/filepath"
@@ -57,7 +57,7 @@ func TestDarwinVersionedHelperEnrollmentCollisionPreservesPriorProgram(t *testin
 		if d.Name != name || d.Program != program {
 			t.Fatal(d)
 		}
-		if err := client.ValidApplicationDescriptor(d); err != nil {
+		if err := appservice.ValidApplicationDescriptor(d); err != nil {
 			t.Fatal(err)
 		}
 		registered = true

@@ -1,10 +1,12 @@
-//go:build windows || darwin
+//go:build windows || darwin || linux
 
 package setup
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -49,10 +51,15 @@ func (a *EnrolledAgentImage) Check(ctx context.Context) error {
 		return err
 	}
 	if view.Revision != a.revision {
-		return errors.New("integration enrollment changed; review it again")
+		return AgentStop(ErrAgentStopChanged, errors.New("integration enrollment changed; review it again"))
 	}
 	return a.image.Check(ctx)
 }
+
+// ErrAgentNotConnected is a hold that found no connector image of the party in
+// its owned folder: the agent was never connected on this account, or its
+// connection was removed. It also matches os.ErrNotExist.
+var ErrAgentNotConnected = errors.New("agent is not connected")
 
 // HoldEnrolledAgentImage never creates/adopts a file. The sealed production
 // reader is the existing verified native operator Applications@3 interface.
@@ -64,7 +71,7 @@ func HoldEnrolledAgentImage(ctx context.Context, machine *client.Machine, party 
 // locator to the native entry. It never adopts another namespace object.
 func HoldEnrolledAgentImageFrom(ctx context.Context, machine *client.Machine, party AgentParty, program string) (*EnrolledAgentImage, error) {
 	if machine == nil {
-		return nil, errors.New("native application reader unavailable")
+		return nil, AgentStop(ErrAgentStopSave, errors.New("native application reader unavailable"))
 	}
 	home, err := CurrentHome()
 	if err != nil {
@@ -124,6 +131,9 @@ func holdEnrolledAgentImageNamed(ctx context.Context, root string, party AgentPa
 	program := filepath.Join(root, name)
 	file, key, err := openAgentImage(ctx, program)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			err = fmt.Errorf("%w: %w", ErrAgentNotConnected, err)
+		}
 		return nil, errors.Join(err, directory.Release())
 	}
 	image := newAgentImage(file, directory, program, key)
@@ -150,7 +160,7 @@ func (a *EnrolledAgentImage) current(ctx context.Context) (applications.AgentEnr
 		return applications.AgentEnrollment{}, err
 	}
 	if result.Outcome != applications.OutcomePage || result.Enrollment == nil {
-		return applications.AgentEnrollment{}, errors.New("integration enrollment unavailable")
+		return applications.AgentEnrollment{}, AgentStop(ErrAgentStopSave, errors.New("integration enrollment unavailable"))
 	}
 	view := *result.Enrollment
 	if view.State == applications.AgentEnrollmentStatePending {

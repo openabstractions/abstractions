@@ -54,6 +54,25 @@ pub enum Answerer
   pub const ALL: [Self; 2]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum OccurrenceState
+  Pending
+  Answered
+  Enforced
+  Withdrawn
+  Expired
+  pub const ALL: [Self; 5]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum OccurrenceKind
+  Question
+  Permission
+  Choice
+  Notification
+  Terms
+  Link
+  pub const ALL: [Self; 6]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub enum ChoiceState
   Pending
   Answered
@@ -199,7 +218,8 @@ pub mod service_error_code
   pub const UNKNOWN_SERVICE: &str
   pub const UNKNOWN_METHOD: &str
   pub const WRONG_MODE: &str
-  pub const ALL: [&str; 6]
+  pub const INTERNAL: &str
+  pub const ALL: [&str; 7]
 pub const OPERATIONS: [&str; 5]
 pub const REFUSAL_CODES: [&str; 11]
 pub const RESOURCE_ACTIONS: [&str; 3]
@@ -285,6 +305,14 @@ pub struct CatalogueContent
 pub struct QuestionContent
   question: QuestionAsker
   content: ::std::option::Option<CatalogueContent>
+pub struct OccurrenceChange
+  id: ::std::string::String
+  kind: OccurrenceKind
+  state: OccurrenceState
+pub struct OccurrenceChangePage
+  outcome: OperatorPageOutcome
+  changes: ::std::vec::Vec<OccurrenceChange>
+  next: ::std::string::String
 pub struct RequestRef
   key: ::std::string::String
   replay_until_ms: i64
@@ -475,6 +503,11 @@ pub struct NotifierPage
   notifiers: ::std::vec::Vec<NotifierCount>
   next: ::std::string::String
   complete: bool
+pub struct NotificationChangePage
+  outcome: OperatorPageOutcome
+  records: ::std::vec::Vec<NotificationRecord>
+  removed: ::std::vec::Vec<::std::string::String>
+  next: ::std::string::String
 pub fn encode(v: &Request) -> ::std::vec::Vec<u8>
 pub struct Refusal
   word: &'static str
@@ -515,9 +548,11 @@ pub trait QuestionOperator
   fn read_question_asker(&self, id: ::std::string::String) -> ::std::result::Result<QuestionAsker, Self::Error>
   fn answer_question_if_pending(&self, id: ::std::string::String, option: ::std::string::String) -> ::std::result::Result<OperatorDecision, Self::Error>
   fn list_answers(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<AnswerEntryPage, Self::Error>
+  fn observe(&self, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<OccurrenceChangePage, Self::Error>
 pub struct QuestionOperatorClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn observe_pages(&self, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<OccurrenceChangePage,CallError<T::Error>>> + '_
 pub trait ChoiceApplication
   type Error
   fn ask(&self, request: ChoiceRequest) -> ::std::result::Result<ChoiceObservation, Self::Error>
@@ -572,9 +607,12 @@ pub trait NotificationOperator
   fn dismiss(&self, id: ::std::string::String) -> ::std::result::Result<NotificationDecision, Self::Error>
   fn withdraw_program(&self, program: ::std::string::String) -> ::std::result::Result<NotificationDecision, Self::Error>
   fn list_notifiers(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<NotifierPage, Self::Error>
+  fn observe(&self, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<NotificationChangePage, Self::Error>
 pub struct NotificationOperatorClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn observe_pages(&self, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<NotificationChangePage,CallError<T::Error>>> + '_
+pub fn new_idempotency_key() -> ::std::io::Result<String>
 pub fn encode_question_document(v: &Question) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_question_document(data: &[u8]) -> ::std::result::Result<Question, Refusal>
 pub fn encode_request_document(v: &Request) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -611,6 +649,10 @@ pub fn encode_catalogue_content_document(v: &CatalogueContent) -> ::std::result:
 pub fn decode_catalogue_content_document(data: &[u8]) -> ::std::result::Result<CatalogueContent, Refusal>
 pub fn encode_question_content_document(v: &QuestionContent) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_question_content_document(data: &[u8]) -> ::std::result::Result<QuestionContent, Refusal>
+pub fn encode_occurrence_change_document(v: &OccurrenceChange) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_occurrence_change_document(data: &[u8]) -> ::std::result::Result<OccurrenceChange, Refusal>
+pub fn encode_occurrence_change_page_document(v: &OccurrenceChangePage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_occurrence_change_page_document(data: &[u8]) -> ::std::result::Result<OccurrenceChangePage, Refusal>
 pub fn encode_request_ref_document(v: &RequestRef) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_request_ref_document(data: &[u8]) -> ::std::result::Result<RequestRef, Refusal>
 pub fn encode_choice_option_document(v: &ChoiceOption) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -681,6 +723,8 @@ pub fn encode_notifier_count_document(v: &NotifierCount) -> ::std::result::Resul
 pub fn decode_notifier_count_document(data: &[u8]) -> ::std::result::Result<NotifierCount, Refusal>
 pub fn encode_notifier_page_document(v: &NotifierPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_notifier_page_document(data: &[u8]) -> ::std::result::Result<NotifierPage, Refusal>
+pub fn encode_notification_change_page_document(v: &NotificationChangePage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_notification_change_page_document(data: &[u8]) -> ::std::result::Result<NotificationChangePage, Refusal>
 pub mod internal
   pub fn decode_question_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Question, usize), super::Refusal>
   pub fn check_question(v: &super::Question, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
@@ -736,6 +780,12 @@ pub mod internal
   pub fn decode_question_content_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::QuestionContent, usize), super::Refusal>
   pub fn check_question_content(v: &super::QuestionContent, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_question_content_at(v: &super::QuestionContent, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_occurrence_change_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OccurrenceChange, usize), super::Refusal>
+  pub fn check_occurrence_change(v: &super::OccurrenceChange, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_occurrence_change_at(v: &super::OccurrenceChange, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_occurrence_change_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OccurrenceChangePage, usize), super::Refusal>
+  pub fn check_occurrence_change_page(v: &super::OccurrenceChangePage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_occurrence_change_page_at(v: &super::OccurrenceChangePage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_request_ref_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::RequestRef, usize), super::Refusal>
   pub fn check_request_ref(v: &super::RequestRef, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_request_ref_at(v: &super::RequestRef, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -841,3 +891,6 @@ pub mod internal
   pub fn decode_notifier_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::NotifierPage, usize), super::Refusal>
   pub fn check_notifier_page(v: &super::NotifierPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_notifier_page_at(v: &super::NotifierPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_notification_change_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::NotificationChangePage, usize), super::Refusal>
+  pub fn check_notification_change_page(v: &super::NotificationChangePage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_notification_change_page_at(v: &super::NotificationChangePage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

@@ -204,7 +204,7 @@ func TestEmbeddedWakeCatalogueMatchesProducerAsset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile("../adopters/opencode/generated/messages-tools.json")
+	b, err := os.ReadFile("generated/messages-tools.json")
 	if err != nil || !bytes.Equal(a, b) {
 		t.Fatal("catalogue copies differ", err)
 	}

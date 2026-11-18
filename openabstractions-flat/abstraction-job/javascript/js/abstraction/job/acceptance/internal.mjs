@@ -152,6 +152,11 @@ export const CancellationOutcome = Object.freeze({
   Unavailable: "unavailable",
 });
 
+export const DependencyOn = Object.freeze({
+  Complete: "complete",
+  Terminal: "terminal",
+});
+
 export const WorkState = Object.freeze({
   Pending: "pending",
   Running: "running",
@@ -179,6 +184,7 @@ export const FailureCause = Object.freeze({
   Transport: "transport",
   ResultLost: "result_lost",
   Credential: "credential",
+  Dependency: "dependency",
 });
 
 export const ObservationOutcome = Object.freeze({
@@ -238,9 +244,29 @@ export const InventoryOutcome = Object.freeze({
   Unavailable: "unavailable",
 });
 
+export const InventoryObservationOutcome = Object.freeze({
+  Changed: "changed",
+  Unchanged: "unchanged",
+  Gap: "gap",
+  Forbidden: "forbidden",
+  Unavailable: "unavailable",
+  Invalid: "invalid",
+});
+
 export const OperatorCancellationOutcome = Object.freeze({
   Requested: "requested",
   AlreadyTerminal: "already_terminal",
+  Unknown: "unknown",
+  Forbidden: "forbidden",
+  Invalid: "invalid",
+  Unavailable: "unavailable",
+});
+
+export const OperatorIntentOutcome = Object.freeze({
+  Requested: "requested",
+  AlreadyTerminal: "already_terminal",
+  CancelRequested: "cancel_requested",
+  Unsupported: "unsupported",
   Unknown: "unknown",
   Forbidden: "forbidden",
   Invalid: "invalid",
@@ -254,6 +280,7 @@ export const ServiceErrorCode = Object.freeze({
   UnknownService: "unknown_service",
   UnknownMethod: "unknown_method",
   WrongMode: "wrong_mode",
+  Internal: "internal",
   Forbidden: "forbidden",
 });
 
@@ -321,6 +348,33 @@ function writeSubmission(out, v, depth) {
     esc(out, "label");
     out.ascii(": ");
     esc(out, v.label);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeSubmissionWithExtensions(out, v, depth) {
+  { const n = Object.keys(v.extensions).length; if (n > 8) throw new Refusal("bad_value",0); }
+  if (v.extensions && typeof v.extensions === "object" && !Array.isArray(v.extensions)) { for (const oaElement of Object.keys(v.extensions)) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  } } }
+  if (v.extensions && typeof v.extensions === "object" && !Array.isArray(v.extensions)) { for (const oaElement of Object.keys(v.extensions)) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "submission");
+  out.ascii(": ");
+  writeSubmission(out, v.submission, depth + 1);
+  if (Object.keys(v.extensions).length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "extensions");
+    out.ascii(": ");
+    rawmap(out, v.extensions, depth + 1);
   }
   out.byte(0x0a);
   pad(out, depth);
@@ -432,6 +486,138 @@ function writeCancellationResult(out, v, depth) {
   esc(out, "outcome");
   out.ascii(": ");
   esc(out, v.outcome);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeSetMember(out, v, depth) {
+  { const n = ENC.encode(v.parent).length; if (n !== 0 && (n < 1 || n > 256)) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.parent)) throw new Refusal("bad_value",0);
+  { const n = v.after.length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.after)) { for (const oaElement of v.after) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  } } }
+  if (Array.isArray(v.after)) { for (const oaElement of v.after) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+  { const n = Object.keys(v.extensions).length; if (n > 8) throw new Refusal("bad_value",0); }
+  if (v.extensions && typeof v.extensions === "object" && !Array.isArray(v.extensions)) { for (const oaElement of Object.keys(v.extensions)) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  } } }
+  if (v.extensions && typeof v.extensions === "object" && !Array.isArray(v.extensions)) { for (const oaElement of Object.keys(v.extensions)) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+    if (v.on !== "") {
+    if (typeof v.on !== "string") throw new Refusal("wrong_type",0);
+    if (v.on !== "complete" && v.on !== "terminal") { throw new Refusal("bad_enum",0); }
+    }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "submission");
+  out.ascii(": ");
+  writeSubmission(out, v.submission, depth + 1);
+  if (v.parent !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "parent");
+    out.ascii(": ");
+    esc(out, v.parent);
+  }
+  if (v.after.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "after");
+    out.ascii(": ");
+    strs(out, v.after, depth + 1);
+  }
+  if (v.on !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "on");
+    out.ascii(": ");
+    esc(out, v.on);
+  }
+  if (Object.keys(v.extensions).length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "extensions");
+    out.ascii(": ");
+    rawmap(out, v.extensions, depth + 1);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeJobSet(out, v, depth) {
+  { const n = v.members.length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.label).length; if (n !== 0 && (n < 1 || n > 256)) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "members");
+  out.ascii(": ");
+  writeList(out, v.members, depth + 1, writeSetMember);
+  if (v.group) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "group");
+    out.ascii(": ");
+    out.ascii(v.group ? "true" : "false");
+  }
+  if (v.label !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "label");
+    out.ascii(": ");
+    esc(out, v.label);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeSetAcceptance(out, v, depth) {
+  { const n = v.receipts.length; if (n > 64) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.reason).length; if (n > 4096) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.group).length; if (n !== 0 && (n < 1 || n > 256)) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.group)) throw new Refusal("bad_value",0);
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "accepted" && v.outcome !== "definitely_not_accepted" && v.outcome !== "unknown" && v.outcome !== "key_conflict" && v.outcome !== "forbidden" && v.outcome !== "invalid" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "receipts");
+  out.ascii(": ");
+  writeList(out, v.receipts, depth + 1, writeReceipt);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
+  if (v.group !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "group");
+    out.ascii(": ");
+    esc(out, v.group);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -696,6 +882,76 @@ function writeWorkObservation(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeTreeNode(out, v, depth) {
+  { const n = ENC.encode(v.parent).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.parent)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.group).length; if (n !== 0 && (n < 1 || n > 256)) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.group)) throw new Refusal("bad_value",0);
+  if (v.depth < 0n || v.depth > 256n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "snapshot");
+  out.ascii(": ");
+  writeOperationSnapshot(out, v.snapshot, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "parent");
+  out.ascii(": ");
+  esc(out, v.parent);
+  if (v.group !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "group");
+    out.ascii(": ");
+    esc(out, v.group);
+  }
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "depth");
+  out.ascii(": ");
+  num(out, v.depth);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeWorkTree(out, v, depth) {
+  { const n = v.nodes.length; if (n > 256) throw new Refusal("bad_value",0); }
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "observed" && v.outcome !== "unknown" && v.outcome !== "forbidden" && v.outcome !== "invalid" && v.outcome !== "definitely_not_accepted" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "progress");
+  out.ascii(": ");
+  writeWorkProgress(out, v.progress, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "nodes");
+  out.ascii(": ");
+  writeList(out, v.nodes, depth + 1, writeTreeNode);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "complete");
+  out.ascii(": ");
+  out.ascii(v.complete ? "true" : "false");
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeInventoryPage(out, v, depth) {
     if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
     if (v.outcome !== "page" && v.outcome !== "gap" && v.outcome !== "forbidden" && v.outcome !== "invalid" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
@@ -728,6 +984,28 @@ function writeInventoryPage(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeInventoryObservation(out, v, depth) {
+  { const n = ENC.encode(v.next).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.next)) throw new Refusal("bad_value",0);
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "changed" && v.outcome !== "unchanged" && v.outcome !== "gap" && v.outcome !== "forbidden" && v.outcome !== "unavailable" && v.outcome !== "invalid") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "next");
+  out.ascii(": ");
+  esc(out, v.next);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOperatorCancellation(out, v, depth) {
     if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
     if (v.outcome !== "requested" && v.outcome !== "already_terminal" && v.outcome !== "unknown" && v.outcome !== "forbidden" && v.outcome !== "invalid" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
@@ -737,6 +1015,133 @@ function writeOperatorCancellation(out, v, depth) {
   esc(out, "outcome");
   out.ascii(": ");
   esc(out, v.outcome);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOperatorIntent(out, v, depth) {
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "requested" && v.outcome !== "already_terminal" && v.outcome !== "cancel_requested" && v.outcome !== "unsupported" && v.outcome !== "unknown" && v.outcome !== "forbidden" && v.outcome !== "invalid" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeWorkUnit(out, v, depth) {
+  { const n = ENC.encode(v.head).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.head)) throw new Refusal("bad_value",0);
+  if (v.operations < 1n || v.operations > 256n) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.label).length; if (n !== 0 && (n < 1 || n > 256)) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.waiting).length; if (n > 64) throw new Refusal("bad_value",0); }
+    if (typeof v.state !== "string") throw new Refusal("wrong_type",0);
+    if (v.state !== "pending" && v.state !== "running" && v.state !== "transferred" && v.state !== "complete" && v.state !== "failed" && v.state !== "cancelled") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "head");
+  out.ascii(": ");
+  esc(out, v.head);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "group");
+  out.ascii(": ");
+  out.ascii(v.group ? "true" : "false");
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "state");
+  out.ascii(": ");
+  esc(out, v.state);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "progress");
+  out.ascii(": ");
+  writeWorkProgress(out, v.progress, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "operations");
+  out.ascii(": ");
+  num(out, v.operations);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "complete");
+  out.ascii(": ");
+  out.ascii(v.complete ? "true" : "false");
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cancellation_requested");
+  out.ascii(": ");
+  out.ascii(v.cancellationRequested ? "true" : "false");
+  if (v.label !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "label");
+    out.ascii(": ");
+    esc(out, v.label);
+  }
+  if (v.waiting !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "waiting");
+    out.ascii(": ");
+    esc(out, v.waiting);
+  }
+  if (v.failure !== undefined && v.failure !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "failure");
+    out.ascii(": ");
+    writeWorkFailure(out, v.failure, depth + 1);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeWorkUnitPage(out, v, depth) {
+  { const n = v.units.length; if (n > 64) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.next).length; if (n > 128) throw new Refusal("bad_value",0); }
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "page" && v.outcome !== "gap" && v.outcome !== "forbidden" && v.outcome !== "invalid" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "units");
+  out.ascii(": ");
+  writeList(out, v.units, depth + 1, writeWorkUnit);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "next");
+  out.ascii(": ");
+  esc(out, v.next);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "complete");
+  out.ascii(": ");
+  out.ascii(v.complete ? "true" : "false");
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -778,6 +1183,30 @@ function writeOARecoverableAcceptanceCancelWorkArguments(out, v, depth) {
   esc(out, "identity");
   out.ascii(": ");
   writeRequestIdentity(out, v.identity, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOARecoverableAcceptanceSubmitSetArguments(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "job_set");
+  out.ascii(": ");
+  writeJobSet(out, v.jobSet, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOARecoverableAcceptanceSubmitWithExtensionsArguments(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "request");
+  out.ascii(": ");
+  writeSubmissionWithExtensions(out, v.request, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -864,6 +1293,65 @@ function writeOAOperationControlLinkResultArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAOperationControlChildrenArguments(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "parent");
+  out.ascii(": ");
+  writeRequestIdentity(out, v.parent, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAOperationControlTreeArguments(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "identity");
+  out.ascii(": ");
+  writeRequestIdentity(out, v.identity, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAOperationControlFollowJobArguments(out, v, depth) {
+  { const n = ENC.encode(v.after).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.after)) throw new Refusal("bad_value",0);
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "identity");
+  out.ascii(": ");
+  writeRequestIdentity(out, v.identity, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "after");
+  out.ascii(": ");
+  esc(out, v.after);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAJobInventoryListWorkArguments(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -877,6 +1365,27 @@ function writeOAJobInventoryListWorkArguments(out, v, depth) {
   esc(out, "limit");
   out.ascii(": ");
   num(out, v.limit);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAJobInventoryObserveInventoryArguments(out, v, depth) {
+  { const n = ENC.encode(v.after).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.after)) throw new Refusal("bad_value",0);
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "after");
+  out.ascii(": ");
+  esc(out, v.after);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -912,7 +1421,91 @@ function writeOAJobOperatorCancelOperationArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAJobOperatorListAccountUnitsArguments(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n > 128) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "limit");
+  out.ascii(": ");
+  num(out, v.limit);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAJobOperatorReadAccountUnitArguments(out, v, depth) {
+  { const n = ENC.encode(v.operationId).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.operationId)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "operation_id");
+  out.ascii(": ");
+  esc(out, v.operationId);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAJobOperatorPauseOperationArguments(out, v, depth) {
+  { const n = ENC.encode(v.operationId).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.operationId)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "operation_id");
+  out.ascii(": ");
+  esc(out, v.operationId);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAJobOperatorResumeOperationArguments(out, v, depth) {
+  { const n = ENC.encode(v.operationId).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.operationId)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "operation_id");
+  out.ascii(": ");
+  esc(out, v.operationId);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAJobOperatorObserveAccountInventoryArguments(out, v, depth) {
+  { const n = ENC.encode(v.after).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.after)) throw new Refusal("bad_value",0);
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "after");
+  out.ascii(": ");
+  esc(out, v.after);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAServiceFrame(out, v, depth) {
+  if (v.timeoutMs !== undefined && (typeof v.timeoutMs !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.timeoutMs !== undefined && v.timeoutMs !== null && (v.timeoutMs < -9223372036854775808n || v.timeoutMs > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -937,6 +1530,14 @@ function writeOAServiceFrame(out, v, depth) {
   esc(out, "arguments");
   out.ascii(": ");
   for (const byte of (typeof v.arguments === "string" ? ENC.encode(v.arguments) : v.arguments)) out.byte(byte);
+  if (v.timeoutMs !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "timeout_ms");
+    out.ascii(": ");
+    num(out, v.timeoutMs);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1044,6 +1645,30 @@ function writeOARecoverableAcceptanceCancelWorkResult(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOARecoverableAcceptanceSubmitSetResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeSetAcceptance(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOARecoverableAcceptanceSubmitWithExtensionsResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeAcceptanceResult(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAOperationControlObserveWorkResult(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -1092,6 +1717,42 @@ function writeOAOperationControlLinkResultResult(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAOperationControlChildrenResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeInventoryPage(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAOperationControlTreeResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeWorkTree(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAOperationControlFollowJobResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeWorkObservation(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAJobInventoryListWorkResult(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -1099,6 +1760,18 @@ function writeOAJobInventoryListWorkResult(out, v, depth) {
   esc(out, "value");
   out.ascii(": ");
   writeInventoryPage(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAJobInventoryObserveInventoryResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeInventoryObservation(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1123,6 +1796,66 @@ function writeOAJobOperatorCancelOperationResult(out, v, depth) {
   esc(out, "value");
   out.ascii(": ");
   writeOperatorCancellation(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAJobOperatorListAccountUnitsResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeWorkUnitPage(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAJobOperatorReadAccountUnitResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeWorkTree(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAJobOperatorPauseOperationResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeOperatorIntent(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAJobOperatorResumeOperationResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeOperatorIntent(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAJobOperatorObserveAccountInventoryResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeInventoryObservation(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1451,6 +2184,13 @@ export function newSubmission() {
   return { identity: newRequestIdentity(), kind: "", spec: new Uint8Array(0), requiredGuarantees: [], label: "" };
 }
 
+// A submission with the record extensions its kind declares settable at
+// submission, each value at most 1024 bytes encoded. Extensions are outside
+// equality and fixed at acceptance (JOB-A20).
+export function newSubmissionWithExtensions() {
+  return { submission: newSubmission(), extensions: {} };
+}
+
 // [Receipt](https://openabstractions.github.io/reference.html#concept-job.acceptance-receipt):
 // recoverable acceptance evidence. Retention is a minimum duration from
 // original acceptance, never renewed by replay. Expiry does not end work,
@@ -1485,6 +2225,33 @@ export function newHistoryWindow() {
 // obtained; the request may be repeated.
 export function newCancellationResult() {
   return { outcome: "" };
+}
+
+// One submission of a set. Parent names the one operation this member is a
+// child of; each entry of after names an operation this member waits for. A
+// reference is an accepted operation id of the same caller scope, or member:N
+// for the set's Nth member, counted from one. On is complete, the default, or
+// terminal: with complete a failed or cancelled dependency fails this member
+// with cause dependency (JOB-Y3).
+export function newSetMember() {
+  return { submission: newSubmission(), parent: "", after: [], on: "", extensions: {} };
+}
+
+// Group true makes every member one group: members succeed or fail together,
+// and each member's output stays staged until every member is complete
+// (JOB-Y5). Label is the group's display text, 1 to 256 UTF-8 bytes after
+// trimming on one line; an empty label is absent, and an invalid one makes
+// SubmitSet invalid. It is stored once at acceptance and is outside replay
+// equality; a set without a group drops it (JOB-Y11).
+export function newJobSet() {
+  return { members: [], group: false, label: "" };
+}
+
+// Accepted carries one receipt per member, in member order, and the group id
+// when the set formed a group; every other outcome carries no receipt and
+// admitted no member (JOB-Y2).
+export function newSetAcceptance() {
+  return { outcome: "", receipts: [], reason: "", group: "" };
 }
 
 // Advisory nonnegative progress. Zero total means unknown.
@@ -1564,6 +2331,21 @@ export function newWorkObservation() {
   return { outcome: "", next: "", snapshot: null, mechanism: "" };
 }
 
+// One operation of a tree. Parent is the parent's operation id, empty at the
+// root. Group is the operation's group id when it is a group member.
+export function newTreeNode() {
+  return { snapshot: newOperationSnapshot(), parent: "", group: "", depth: 0n };
+}
+
+// Observed carries the root first and its descendants depth first, at most 256
+// nodes; complete is false when the tree had more. Progress rolls the nodes up:
+// summed done and total when every node knows its total, or else complete nodes
+// counted against all nodes (JOB-Y7). Other outcomes carry no nodes and zero
+// progress.
+export function newWorkTree() {
+  return { outcome: "", progress: newWorkProgress(), nodes: [], complete: false };
+}
+
 // Caller-scoped accepted-operation observations without paths. Only page
 // carries snapshots. A noncomplete page always has a next cursor, even when no
 // own operations were scanned. Complete pages have empty next. Refusals carry
@@ -1575,6 +2357,15 @@ export function newInventoryPage() {
   return { outcome: "", snapshots: [], next: "", complete: false };
 }
 
+// Signal-only inventory invalidation (JOB-N4). Changed and unchanged carry the
+// next cursor; an empty after answers changed at once with the current cursor.
+// Gap carries the supplied cursor; restart with an empty after. Forbidden,
+// unavailable and invalid carry an empty next. It carries no records: the
+// caller reads again through the inventory list it invalidates.
+export function newInventoryObservation() {
+  return { outcome: "", next: "" };
+}
+
 // Requested acknowledges cancellation intent recorded on the named operation,
 // whichever scope accepted it; it is not stopped effects. Already_terminal
 // names an operation that ended. Unknown names no operation of this provider.
@@ -1583,6 +2374,40 @@ export function newInventoryPage() {
 // store could not be reached (JOB-A13).
 export function newOperatorCancellation() {
   return { outcome: "" };
+}
+
+// Requested acknowledges intent recorded on every operation in reach whose kind
+// honours it, or intent already as asked; it is not stopped or moved effects.
+// Already_terminal: every operation in reach ended. Cancel_requested: an
+// operation in reach carries cancel intent, which is kept, and nothing was
+// recorded. Unsupported: no operation in reach has a kind that honours the
+// intent, and nothing was recorded. Unknown names no operation of this
+// provider. Invalid is a malformed operation id. Forbidden is an evaluated
+// refusal of the caller's rule. Unavailable records nothing because the
+// decision or the store could not be reached (JOB-A21).
+export function newOperatorIntent() {
+  return { outcome: "" };
+}
+
+// One unit of accepted work (JOB-Y10): an operation with no parent and no group
+// with its descendants, or the parentless members of one group with theirs.
+// Head is the root's operation id, or the group member with the lowest
+// operation id; CancelOperation on the head cancels the whole unit. Group is
+// true for a unit formed by a group. State, cancellation_requested, label,
+// waiting and failure are the root's; a group unit reads its state from the
+// group record, and its label from the set. Progress rolls up the unit's first
+// operations nodes, depth first, at most 256; complete is false when the unit
+// holds more. A unit names no subject, program, scope or provider path.
+export function newWorkUnit() {
+  return { head: "", group: false, state: "", progress: newWorkProgress(), operations: 0n, complete: false, cancellationRequested: false, label: "", waiting: "", failure: null };
+}
+
+// Units of every caller scope, each once at its head, in ListAccountWork's weak
+// traversal order. Only page carries units. A noncomplete page always has a
+// next cursor; complete pages have empty next. Refusals carry no units, empty
+// next and complete=false (JOB-Y10).
+export function newWorkUnitPage() {
+  return { outcome: "", units: [], next: "", complete: false };
 }
 
 function newOARecoverableAcceptanceGetHistoryWindowArguments() {
@@ -1601,6 +2426,14 @@ function newOARecoverableAcceptanceCancelWorkArguments() {
   return { identity: newRequestIdentity() };
 }
 
+function newOARecoverableAcceptanceSubmitSetArguments() {
+  return { jobSet: newJobSet() };
+}
+
+function newOARecoverableAcceptanceSubmitWithExtensionsArguments() {
+  return { request: newSubmissionWithExtensions() };
+}
+
 function newOAOperationControlObserveWorkArguments() {
   return { identity: newRequestIdentity() };
 }
@@ -1617,8 +2450,24 @@ function newOAOperationControlLinkResultArguments() {
   return { identity: newRequestIdentity(), destination: "" };
 }
 
+function newOAOperationControlChildrenArguments() {
+  return { parent: newRequestIdentity(), cursor: "" };
+}
+
+function newOAOperationControlTreeArguments() {
+  return { identity: newRequestIdentity() };
+}
+
+function newOAOperationControlFollowJobArguments() {
+  return { identity: newRequestIdentity(), after: "", waitMs: 0n };
+}
+
 function newOAJobInventoryListWorkArguments() {
   return { cursor: "", limit: 0n };
+}
+
+function newOAJobInventoryObserveInventoryArguments() {
+  return { after: "", waitMs: 0n };
 }
 
 function newOAJobOperatorListAccountWorkArguments() {
@@ -1629,8 +2478,28 @@ function newOAJobOperatorCancelOperationArguments() {
   return { operationId: "" };
 }
 
+function newOAJobOperatorListAccountUnitsArguments() {
+  return { cursor: "", limit: 0n };
+}
+
+function newOAJobOperatorReadAccountUnitArguments() {
+  return { operationId: "" };
+}
+
+function newOAJobOperatorPauseOperationArguments() {
+  return { operationId: "" };
+}
+
+function newOAJobOperatorResumeOperationArguments() {
+  return { operationId: "" };
+}
+
+function newOAJobOperatorObserveAccountInventoryArguments() {
+  return { after: "", waitMs: 0n };
+}
+
 function newOAServiceFrame() {
-  return { version: 0, service: "", method: "", arguments: "" };
+  return { version: 0, service: "", method: "", arguments: "", timeoutMs: undefined };
 }
 
 function newOAServiceReply() {
@@ -1657,6 +2526,14 @@ function newOARecoverableAcceptanceCancelWorkResult() {
   return { value: newCancellationResult() };
 }
 
+function newOARecoverableAcceptanceSubmitSetResult() {
+  return { value: newSetAcceptance() };
+}
+
+function newOARecoverableAcceptanceSubmitWithExtensionsResult() {
+  return { value: newAcceptanceResult() };
+}
+
 function newOAOperationControlObserveWorkResult() {
   return { value: newObservationResult() };
 }
@@ -1673,8 +2550,24 @@ function newOAOperationControlLinkResultResult() {
   return { value: newResultLink() };
 }
 
+function newOAOperationControlChildrenResult() {
+  return { value: newInventoryPage() };
+}
+
+function newOAOperationControlTreeResult() {
+  return { value: newWorkTree() };
+}
+
+function newOAOperationControlFollowJobResult() {
+  return { value: newWorkObservation() };
+}
+
 function newOAJobInventoryListWorkResult() {
   return { value: newInventoryPage() };
+}
+
+function newOAJobInventoryObserveInventoryResult() {
+  return { value: newInventoryObservation() };
 }
 
 function newOAJobOperatorListAccountWorkResult() {
@@ -1683,6 +2576,26 @@ function newOAJobOperatorListAccountWorkResult() {
 
 function newOAJobOperatorCancelOperationResult() {
   return { value: newOperatorCancellation() };
+}
+
+function newOAJobOperatorListAccountUnitsResult() {
+  return { value: newWorkUnitPage() };
+}
+
+function newOAJobOperatorReadAccountUnitResult() {
+  return { value: newWorkTree() };
+}
+
+function newOAJobOperatorPauseOperationResult() {
+  return { value: newOperatorIntent() };
+}
+
+function newOAJobOperatorResumeOperationResult() {
+  return { value: newOperatorIntent() };
+}
+
+function newOAJobOperatorObserveAccountInventoryResult() {
+  return { value: newInventoryObservation() };
 }
 
 function readRequestIdentity(r) {
@@ -1776,6 +2689,52 @@ function readSubmission(r) {
   r.pos++;
   r.depth--;
   if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  return v;
+}
+
+function readSubmissionWithExtensions(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newSubmissionWithExtensions();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "submission") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.submission = readSubmission(r);
+      } else if (key === "extensions") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.extensions = r.rawMap();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = Object.keys(v.extensions).length; if (n > 8) throw r.refuse("bad_value"); }
+  if (v.extensions && typeof v.extensions === "object" && !Array.isArray(v.extensions)) { for (const oaElement of Object.keys(v.extensions)) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  } } }
+  if (v.extensions && typeof v.extensions === "object" && !Array.isArray(v.extensions)) { for (const oaElement of Object.keys(v.extensions)) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
   return v;
 }
 
@@ -1954,6 +2913,173 @@ function readCancellationResult(r) {
   r.depth--;
   if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
     if (v.outcome !== "requested" && v.outcome !== "already_terminal" && v.outcome !== "unknown" && v.outcome !== "forbidden" && v.outcome !== "unsupported" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readSetMember(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newSetMember();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "submission") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.submission = readSubmission(r);
+      } else if (key === "parent") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.parent = r.string();
+      } else if (key === "after") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.after = r.strList();
+      } else if (key === "on") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.on = r.string();
+      } else if (key === "extensions") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.extensions = r.rawMap();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.parent).length; if (n !== 0 && (n < 1 || n > 256)) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.parent)) throw r.refuse("bad_value");
+  { const n = v.after.length; if (n > 64) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.after)) { for (const oaElement of v.after) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  } } }
+  if (Array.isArray(v.after)) { for (const oaElement of v.after) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
+  { const n = Object.keys(v.extensions).length; if (n > 8) throw r.refuse("bad_value"); }
+  if (v.extensions && typeof v.extensions === "object" && !Array.isArray(v.extensions)) { for (const oaElement of Object.keys(v.extensions)) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  } } }
+  if (v.extensions && typeof v.extensions === "object" && !Array.isArray(v.extensions)) { for (const oaElement of Object.keys(v.extensions)) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
+    if ((seen & 8) !== 0) {
+    if (v.on !== "complete" && v.on !== "terminal") { throw r.refuse("bad_enum"); }
+    }
+  return v;
+}
+
+function readJobSet(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newJobSet();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "members") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.members = readList(r, readSetMember);
+      } else if (key === "group") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.group = r.boolean();
+      } else if (key === "label") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.label = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = v.members.length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.label).length; if (n !== 0 && (n < 1 || n > 256)) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readSetAcceptance(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newSetAcceptance();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "receipts") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.receipts = readList(r, readReceipt);
+      } else if (key === "reason") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.reason = r.string();
+      } else if (key === "group") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.group = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = v.receipts.length; if (n > 64) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.reason).length; if (n > 4096) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.group).length; if (n !== 0 && (n < 1 || n > 256)) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.group)) throw r.refuse("bad_value");
+    if (v.outcome !== "accepted" && v.outcome !== "definitely_not_accepted" && v.outcome !== "unknown" && v.outcome !== "key_conflict" && v.outcome !== "forbidden" && v.outcome !== "invalid" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
   return v;
 }
 
@@ -2330,6 +3456,107 @@ function readWorkObservation(r) {
   return v;
 }
 
+function readTreeNode(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newTreeNode();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "snapshot") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.snapshot = readOperationSnapshot(r);
+      } else if (key === "parent") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.parent = r.string();
+      } else if (key === "group") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.group = r.string();
+      } else if (key === "depth") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.depth = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 11) >>> 0) !== 11) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.parent).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.parent)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.group).length; if (n !== 0 && (n < 1 || n > 256)) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.group)) throw r.refuse("bad_value");
+  if (v.depth < 0n || v.depth > 256n) throw r.refuse("bad_value");
+  return v;
+}
+
+function readWorkTree(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newWorkTree();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "progress") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.progress = readWorkProgress(r);
+      } else if (key === "nodes") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.nodes = readList(r, readTreeNode);
+      } else if (key === "complete") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.complete = r.boolean();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = v.nodes.length; if (n > 256) throw r.refuse("bad_value"); }
+    if (v.outcome !== "observed" && v.outcome !== "unknown" && v.outcome !== "forbidden" && v.outcome !== "invalid" && v.outcome !== "definitely_not_accepted" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
 function readInventoryPage(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -2378,6 +3605,48 @@ function readInventoryPage(r) {
   return v;
 }
 
+function readInventoryObservation(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newInventoryObservation();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "next") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.next = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.next).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.next)) throw r.refuse("bad_value");
+    if (v.outcome !== "changed" && v.outcome !== "unchanged" && v.outcome !== "gap" && v.outcome !== "forbidden" && v.outcome !== "unavailable" && v.outcome !== "invalid") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
 function readOperatorCancellation(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -2411,6 +3680,169 @@ function readOperatorCancellation(r) {
   r.depth--;
   if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
     if (v.outcome !== "requested" && v.outcome !== "already_terminal" && v.outcome !== "unknown" && v.outcome !== "forbidden" && v.outcome !== "invalid" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readOperatorIntent(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOperatorIntent();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+    if (v.outcome !== "requested" && v.outcome !== "already_terminal" && v.outcome !== "cancel_requested" && v.outcome !== "unsupported" && v.outcome !== "unknown" && v.outcome !== "forbidden" && v.outcome !== "invalid" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readWorkUnit(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newWorkUnit();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "head") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.head = r.string();
+      } else if (key === "group") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.group = r.boolean();
+      } else if (key === "state") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.state = r.string();
+      } else if (key === "progress") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.progress = readWorkProgress(r);
+      } else if (key === "operations") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.operations = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "complete") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.complete = r.boolean();
+      } else if (key === "cancellation_requested") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.cancellationRequested = r.boolean();
+      } else if (key === "label") {
+        if (seen & 128) throw r.refuse("duplicate_field");
+        seen |= 128;
+        v.label = r.string();
+      } else if (key === "waiting") {
+        if (seen & 256) throw r.refuse("duplicate_field");
+        seen |= 256;
+        v.waiting = r.string();
+      } else if (key === "failure") {
+        if (seen & 512) throw r.refuse("duplicate_field");
+        seen |= 512;
+        v.failure = readWorkFailure(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 127) >>> 0) !== 127) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.head).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.head)) throw r.refuse("bad_value");
+  if (v.operations < 1n || v.operations > 256n) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.label).length; if (n !== 0 && (n < 1 || n > 256)) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.waiting).length; if (n > 64) throw r.refuse("bad_value"); }
+    if (v.state !== "pending" && v.state !== "running" && v.state !== "transferred" && v.state !== "complete" && v.state !== "failed" && v.state !== "cancelled") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readWorkUnitPage(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newWorkUnitPage();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "units") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.units = readList(r, readWorkUnit);
+      } else if (key === "next") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.next = r.string();
+      } else if (key === "complete") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.complete = r.boolean();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = v.units.length; if (n > 64) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.next).length; if (n > 128) throw r.refuse("bad_value"); }
+    if (v.outcome !== "page" && v.outcome !== "gap" && v.outcome !== "forbidden" && v.outcome !== "invalid" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
   return v;
 }
 
@@ -2535,6 +3967,76 @@ function readOARecoverableAcceptanceCancelWorkArguments(r) {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
         v.identity = readRequestIdentity(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOARecoverableAcceptanceSubmitSetArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOARecoverableAcceptanceSubmitSetArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "job_set") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.jobSet = readJobSet(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOARecoverableAcceptanceSubmitWithExtensionsArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOARecoverableAcceptanceSubmitWithExtensionsArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "request") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.request = readSubmissionWithExtensions(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -2713,6 +4215,128 @@ function readOAOperationControlLinkResultArguments(r) {
   return v;
 }
 
+function readOAOperationControlChildrenArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAOperationControlChildrenArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "parent") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.parent = readRequestIdentity(r);
+      } else if (key === "cursor") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.cursor = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAOperationControlTreeArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAOperationControlTreeArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "identity") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.identity = readRequestIdentity(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAOperationControlFollowJobArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAOperationControlFollowJobArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "identity") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.identity = readRequestIdentity(r);
+      } else if (key === "after") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.after = r.string();
+      } else if (key === "wait_ms") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.after).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.after)) throw r.refuse("bad_value");
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw r.refuse("bad_value");
+  return v;
+}
+
 function readOAJobInventoryListWorkArguments(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -2749,6 +4373,48 @@ function readOAJobInventoryListWorkArguments(r) {
   r.pos++;
   r.depth--;
   if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAJobInventoryObserveInventoryArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAJobInventoryObserveInventoryArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "after") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.after = r.string();
+      } else if (key === "wait_ms") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.after).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.after)) throw r.refuse("bad_value");
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw r.refuse("bad_value");
   return v;
 }
 
@@ -2826,6 +4492,199 @@ function readOAJobOperatorCancelOperationArguments(r) {
   return v;
 }
 
+function readOAJobOperatorListAccountUnitsArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAJobOperatorListAccountUnitsArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "cursor") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.cursor = r.string();
+      } else if (key === "limit") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.limit = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 128) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readOAJobOperatorReadAccountUnitArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAJobOperatorReadAccountUnitArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "operation_id") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.operationId = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.operationId).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.operationId)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAJobOperatorPauseOperationArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAJobOperatorPauseOperationArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "operation_id") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.operationId = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.operationId).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.operationId)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAJobOperatorResumeOperationArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAJobOperatorResumeOperationArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "operation_id") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.operationId = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.operationId).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.operationId)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAJobOperatorObserveAccountInventoryArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAJobOperatorObserveAccountInventoryArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "after") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.after = r.string();
+      } else if (key === "wait_ms") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.after).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.after)) throw r.refuse("bad_value");
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw r.refuse("bad_value");
+  return v;
+}
+
 function readOAServiceFrame(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -2858,6 +4717,10 @@ function readOAServiceFrame(r) {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.arguments = r.rawValue();
+      } else if (key === "timeout_ms") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.timeoutMs = r.integer(-9223372036854775808n, 9223372036854775807n);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -3103,6 +4966,76 @@ function readOARecoverableAcceptanceCancelWorkResult(r) {
   return v;
 }
 
+function readOARecoverableAcceptanceSubmitSetResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOARecoverableAcceptanceSubmitSetResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readSetAcceptance(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOARecoverableAcceptanceSubmitWithExtensionsResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOARecoverableAcceptanceSubmitWithExtensionsResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readAcceptanceResult(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 function readOAOperationControlObserveWorkResult(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -3243,6 +5176,111 @@ function readOAOperationControlLinkResultResult(r) {
   return v;
 }
 
+function readOAOperationControlChildrenResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAOperationControlChildrenResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readInventoryPage(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAOperationControlTreeResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAOperationControlTreeResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readWorkTree(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAOperationControlFollowJobResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAOperationControlFollowJobResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readWorkObservation(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 function readOAJobInventoryListWorkResult(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -3263,6 +5301,41 @@ function readOAJobInventoryListWorkResult(r) {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
         v.value = readInventoryPage(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAJobInventoryObserveInventoryResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAJobInventoryObserveInventoryResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readInventoryObservation(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -3348,6 +5421,181 @@ function readOAJobOperatorCancelOperationResult(r) {
   return v;
 }
 
+function readOAJobOperatorListAccountUnitsResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAJobOperatorListAccountUnitsResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readWorkUnitPage(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAJobOperatorReadAccountUnitResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAJobOperatorReadAccountUnitResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readWorkTree(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAJobOperatorPauseOperationResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAJobOperatorPauseOperationResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readOperatorIntent(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAJobOperatorResumeOperationResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAJobOperatorResumeOperationResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readOperatorIntent(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAJobOperatorObserveAccountInventoryResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAJobOperatorObserveAccountInventoryResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readInventoryObservation(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 export function decode(data) {
   const r = new Reader(data);
   r.ws();
@@ -3360,10 +5608,14 @@ export function decode(data) {
 const JSON_RECORDS = Object.freeze({
   RequestIdentity: [writeRequestIdentity, readRequestIdentity],
   Submission: [writeSubmission, readSubmission],
+  SubmissionWithExtensions: [writeSubmissionWithExtensions, readSubmissionWithExtensions],
   Receipt: [writeReceipt, readReceipt],
   AcceptanceResult: [writeAcceptanceResult, readAcceptanceResult],
   HistoryWindow: [writeHistoryWindow, readHistoryWindow],
   CancellationResult: [writeCancellationResult, readCancellationResult],
+  SetMember: [writeSetMember, readSetMember],
+  JobSet: [writeJobSet, readJobSet],
+  SetAcceptance: [writeSetAcceptance, readSetAcceptance],
   WorkProgress: [writeWorkProgress, readWorkProgress],
   WorkFailure: [writeWorkFailure, readWorkFailure],
   OperationSnapshot: [writeOperationSnapshot, readOperationSnapshot],
@@ -3372,8 +5624,14 @@ const JSON_RECORDS = Object.freeze({
   ResultRead: [writeResultRead, readResultRead],
   ResultLink: [writeResultLink, readResultLink],
   WorkObservation: [writeWorkObservation, readWorkObservation],
+  TreeNode: [writeTreeNode, readTreeNode],
+  WorkTree: [writeWorkTree, readWorkTree],
   InventoryPage: [writeInventoryPage, readInventoryPage],
+  InventoryObservation: [writeInventoryObservation, readInventoryObservation],
   OperatorCancellation: [writeOperatorCancellation, readOperatorCancellation],
+  OperatorIntent: [writeOperatorIntent, readOperatorIntent],
+  WorkUnit: [writeWorkUnit, readWorkUnit],
+  WorkUnitPage: [writeWorkUnitPage, readWorkUnitPage],
 });
 
 // toJson writes one record, named by kind, as JSON laid out as this module's
@@ -3451,7 +5709,7 @@ function _serviceCheck(kind, value, depth = 0) {
     if (valid) for (const [name,type,omit] of fields) {
       if (!Object.hasOwn(value,name)) throw new Refusal("missing_field",0);
       const item = value[name];
-      if (omit === "absent" && item === null) continue;
+      if (omit === "absent" && (["i32","i64","bool"].includes(type) ? item === undefined : item === null)) continue;
       _serviceCheck(type,item,depth+1);
     }
   }
@@ -3461,10 +5719,14 @@ function _serviceCheck(kind, value, depth = 0) {
 const _serviceRecords = Object.create(null);
 _serviceRecords["RequestIdentity"] = [["key","string","never"],["historyEpoch","string","never"],["attempt","i64","zero"],];
 _serviceRecords["Submission"] = [["identity","RequestIdentity","never"],["kind","string","never"],["spec","binary","never"],["requiredGuarantees","list<string>","never"],["label","string","absent"],];
+_serviceRecords["SubmissionWithExtensions"] = [["submission","Submission","never"],["extensions","map<string,json>","zero"],];
 _serviceRecords["Receipt"] = [["identity","RequestIdentity","never"],["logicalOwner","string","never"],["operationId","string","never"],["acceptedGuarantees","list<string>","never"],["historyRetentionMs","i64","never"],];
 _serviceRecords["AcceptanceResult"] = [["outcome","string","never"],["receipt","Receipt","absent"],["reason","string","never"],];
 _serviceRecords["HistoryWindow"] = [["logicalOwner","string","never"],["historyEpoch","string","never"],["minimumRetentionMs","i64","never"],["resultRetentionMs","i64","zero"],];
 _serviceRecords["CancellationResult"] = [["outcome","string","never"],];
+_serviceRecords["SetMember"] = [["submission","Submission","never"],["parent","string","zero"],["after","list<string>","zero"],["on","string","zero"],["extensions","map<string,json>","zero"],];
+_serviceRecords["JobSet"] = [["members","list<SetMember>","never"],["group","bool","zero"],["label","string","absent"],];
+_serviceRecords["SetAcceptance"] = [["outcome","string","never"],["receipts","list<Receipt>","never"],["reason","string","never"],["group","string","zero"],];
 _serviceRecords["WorkProgress"] = [["done","i64","never"],["total","i64","never"],];
 _serviceRecords["WorkFailure"] = [["classification","string","never"],["message","string","never"],["cause","string","zero"],];
 _serviceRecords["OperationSnapshot"] = [["receipt","Receipt","never"],["state","string","never"],["progress","WorkProgress","never"],["cancellationRequested","bool","never"],["failure","WorkFailure","absent"],["label","string","absent"],["labelDerived","bool","zero"],["waiting","string","zero"],];
@@ -3473,40 +5735,80 @@ _serviceRecords["ResultChunk"] = [["receipt","Receipt","never"],["offset","i64",
 _serviceRecords["ResultRead"] = [["outcome","string","never"],["chunk","ResultChunk","absent"],];
 _serviceRecords["ResultLink"] = [["outcome","string","never"],["receipt","Receipt","absent"],["size","i64","never"],];
 _serviceRecords["WorkObservation"] = [["outcome","string","never"],["next","string","never"],["snapshot","OperationSnapshot","absent"],["mechanism","string","never"],];
+_serviceRecords["TreeNode"] = [["snapshot","OperationSnapshot","never"],["parent","string","never"],["group","string","zero"],["depth","i64","never"],];
+_serviceRecords["WorkTree"] = [["outcome","string","never"],["progress","WorkProgress","never"],["nodes","list<TreeNode>","never"],["complete","bool","never"],];
 _serviceRecords["InventoryPage"] = [["outcome","string","never"],["snapshots","list<OperationSnapshot>","never"],["next","string","never"],["complete","bool","never"],];
+_serviceRecords["InventoryObservation"] = [["outcome","string","never"],["next","string","never"],];
 _serviceRecords["OperatorCancellation"] = [["outcome","string","never"],];
+_serviceRecords["OperatorIntent"] = [["outcome","string","never"],];
+_serviceRecords["WorkUnit"] = [["head","string","never"],["group","bool","never"],["state","string","never"],["progress","WorkProgress","never"],["operations","i64","never"],["complete","bool","never"],["cancellationRequested","bool","never"],["label","string","absent"],["waiting","string","zero"],["failure","WorkFailure","absent"],];
+_serviceRecords["WorkUnitPage"] = [["outcome","string","never"],["units","list<WorkUnit>","never"],["next","string","never"],["complete","bool","never"],];
 _serviceRecords["OARecoverableAcceptanceGetHistoryWindowArguments"] = [];
 _serviceRecords["OARecoverableAcceptanceSubmitArguments"] = [["submission","Submission","never"],];
 _serviceRecords["OARecoverableAcceptanceReconcileArguments"] = [["identity","RequestIdentity","never"],];
 _serviceRecords["OARecoverableAcceptanceCancelWorkArguments"] = [["identity","RequestIdentity","never"],];
+_serviceRecords["OARecoverableAcceptanceSubmitSetArguments"] = [["jobSet","JobSet","never"],];
+_serviceRecords["OARecoverableAcceptanceSubmitWithExtensionsArguments"] = [["request","SubmissionWithExtensions","never"],];
 _serviceRecords["OAOperationControlObserveWorkArguments"] = [["identity","RequestIdentity","never"],];
 _serviceRecords["OAOperationControlFollowWorkArguments"] = [["identity","RequestIdentity","never"],["after","string","never"],["waitMs","i64","never"],];
 _serviceRecords["OAOperationControlReadResultArguments"] = [["identity","RequestIdentity","never"],["offset","i64","never"],["maxBytes","i64","never"],];
 _serviceRecords["OAOperationControlLinkResultArguments"] = [["identity","RequestIdentity","never"],["destination","string","never"],];
+_serviceRecords["OAOperationControlChildrenArguments"] = [["parent","RequestIdentity","never"],["cursor","string","never"],];
+_serviceRecords["OAOperationControlTreeArguments"] = [["identity","RequestIdentity","never"],];
+_serviceRecords["OAOperationControlFollowJobArguments"] = [["identity","RequestIdentity","never"],["after","string","never"],["waitMs","i64","never"],];
 _serviceRecords["OAJobInventoryListWorkArguments"] = [["cursor","string","never"],["limit","i64","never"],];
+_serviceRecords["OAJobInventoryObserveInventoryArguments"] = [["after","string","never"],["waitMs","i64","never"],];
 _serviceRecords["OAJobOperatorListAccountWorkArguments"] = [["cursor","string","never"],["limit","i64","never"],];
 _serviceRecords["OAJobOperatorCancelOperationArguments"] = [["operationId","string","never"],];
-_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],];
+_serviceRecords["OAJobOperatorListAccountUnitsArguments"] = [["cursor","string","never"],["limit","i64","never"],];
+_serviceRecords["OAJobOperatorReadAccountUnitArguments"] = [["operationId","string","never"],];
+_serviceRecords["OAJobOperatorPauseOperationArguments"] = [["operationId","string","never"],];
+_serviceRecords["OAJobOperatorResumeOperationArguments"] = [["operationId","string","never"],];
+_serviceRecords["OAJobOperatorObserveAccountInventoryArguments"] = [["after","string","never"],["waitMs","i64","never"],];
+_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],["timeoutMs","i64","absent"],];
 _serviceRecords["OAServiceReply"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["ok","bool","never"],["payload","json","never"],];
 _serviceRecords["OAServiceError"] = [["code","string","never"],["message","string","never"],];
 _serviceRecords["OARecoverableAcceptanceGetHistoryWindowResult"] = [["value","HistoryWindow","never"],];
 _serviceRecords["OARecoverableAcceptanceSubmitResult"] = [["value","AcceptanceResult","never"],];
 _serviceRecords["OARecoverableAcceptanceReconcileResult"] = [["value","AcceptanceResult","never"],];
 _serviceRecords["OARecoverableAcceptanceCancelWorkResult"] = [["value","CancellationResult","never"],];
+_serviceRecords["OARecoverableAcceptanceSubmitSetResult"] = [["value","SetAcceptance","never"],];
+_serviceRecords["OARecoverableAcceptanceSubmitWithExtensionsResult"] = [["value","AcceptanceResult","never"],];
 _serviceRecords["OAOperationControlObserveWorkResult"] = [["value","ObservationResult","never"],];
 _serviceRecords["OAOperationControlFollowWorkResult"] = [["value","WorkObservation","never"],];
 _serviceRecords["OAOperationControlReadResultResult"] = [["value","ResultRead","never"],];
 _serviceRecords["OAOperationControlLinkResultResult"] = [["value","ResultLink","never"],];
+_serviceRecords["OAOperationControlChildrenResult"] = [["value","InventoryPage","never"],];
+_serviceRecords["OAOperationControlTreeResult"] = [["value","WorkTree","never"],];
+_serviceRecords["OAOperationControlFollowJobResult"] = [["value","WorkObservation","never"],];
 _serviceRecords["OAJobInventoryListWorkResult"] = [["value","InventoryPage","never"],];
+_serviceRecords["OAJobInventoryObserveInventoryResult"] = [["value","InventoryObservation","never"],];
 _serviceRecords["OAJobOperatorListAccountWorkResult"] = [["value","InventoryPage","never"],];
 _serviceRecords["OAJobOperatorCancelOperationResult"] = [["value","OperatorCancellation","never"],];
+_serviceRecords["OAJobOperatorListAccountUnitsResult"] = [["value","WorkUnitPage","never"],];
+_serviceRecords["OAJobOperatorReadAccountUnitResult"] = [["value","WorkTree","never"],];
+_serviceRecords["OAJobOperatorPauseOperationResult"] = [["value","OperatorIntent","never"],];
+_serviceRecords["OAJobOperatorResumeOperationResult"] = [["value","OperatorIntent","never"],];
+_serviceRecords["OAJobOperatorObserveAccountInventoryResult"] = [["value","InventoryObservation","never"],];
 
-function _serviceRequest(service, method, argumentsBytes) {
+function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   return _serviceEncode(writeOAServiceFrame, {
-    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes)
+    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes), timeoutMs
   },0);
 }
 
+function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+  const timedExchange = transport.exchangeFrameTimed;
+  if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
+  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
+  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
+  // The generated depth-zero writer ends its last member with 0, LF, and }.
+  const at = timed.length - 3;
+  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+    throw new Refusal("malformed", Math.max(0,at));
+  }
+  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+}
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
   const reply = _serviceDecode(readOAServiceReply, frame, 0);
@@ -3529,7 +5831,8 @@ export class RecoverableAcceptanceClient {
     const _payload = _serviceEncode(writeOARecoverableAcceptanceGetHistoryWindowArguments, _args, 1);
     _serviceDecode(readOARecoverableAcceptanceGetHistoryWindowArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.job/acceptance@1", "GetHistoryWindow", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.job/acceptance@1", "GetHistoryWindow");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/acceptance@1", "GetHistoryWindow", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/acceptance@1", "GetHistoryWindow");
     const _result = _serviceDecode(readOARecoverableAcceptanceGetHistoryWindowResult, _reply, 1);
     return _result.value;
   }
@@ -3541,7 +5844,8 @@ export class RecoverableAcceptanceClient {
     const _payload = _serviceEncode(writeOARecoverableAcceptanceSubmitArguments, _args, 1);
     _serviceDecode(readOARecoverableAcceptanceSubmitArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.job/acceptance@1", "Submit", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.job/acceptance@1", "Submit");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/acceptance@1", "Submit", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/acceptance@1", "Submit");
     const _result = _serviceDecode(readOARecoverableAcceptanceSubmitResult, _reply, 1);
     return _result.value;
   }
@@ -3553,7 +5857,8 @@ export class RecoverableAcceptanceClient {
     const _payload = _serviceEncode(writeOARecoverableAcceptanceReconcileArguments, _args, 1);
     _serviceDecode(readOARecoverableAcceptanceReconcileArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.job/acceptance@1", "Reconcile", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.job/acceptance@1", "Reconcile");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/acceptance@1", "Reconcile", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/acceptance@1", "Reconcile");
     const _result = _serviceDecode(readOARecoverableAcceptanceReconcileResult, _reply, 1);
     return _result.value;
   }
@@ -3565,8 +5870,35 @@ export class RecoverableAcceptanceClient {
     const _payload = _serviceEncode(writeOARecoverableAcceptanceCancelWorkArguments, _args, 1);
     _serviceDecode(readOARecoverableAcceptanceCancelWorkArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.job/acceptance@1", "CancelWork", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.job/acceptance@1", "CancelWork");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/acceptance@1", "CancelWork", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/acceptance@1", "CancelWork");
     const _result = _serviceDecode(readOARecoverableAcceptanceCancelWorkResult, _reply, 1);
+    return _result.value;
+  }
+
+  async submitSet(jobSet) {
+    const _args = newOARecoverableAcceptanceSubmitSetArguments();
+    _args.jobSet = jobSet;
+    _serviceCheck("OARecoverableAcceptanceSubmitSetArguments", _args);
+    const _payload = _serviceEncode(writeOARecoverableAcceptanceSubmitSetArguments, _args, 1);
+    _serviceDecode(readOARecoverableAcceptanceSubmitSetArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.job/acceptance@1", "SubmitSet", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/acceptance@1", "SubmitSet", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/acceptance@1", "SubmitSet");
+    const _result = _serviceDecode(readOARecoverableAcceptanceSubmitSetResult, _reply, 1);
+    return _result.value;
+  }
+
+  async submitWithExtensions(request) {
+    const _args = newOARecoverableAcceptanceSubmitWithExtensionsArguments();
+    _args.request = request;
+    _serviceCheck("OARecoverableAcceptanceSubmitWithExtensionsArguments", _args);
+    const _payload = _serviceEncode(writeOARecoverableAcceptanceSubmitWithExtensionsArguments, _args, 1);
+    _serviceDecode(readOARecoverableAcceptanceSubmitWithExtensionsArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.job/acceptance@1", "SubmitWithExtensions", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/acceptance@1", "SubmitWithExtensions", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/acceptance@1", "SubmitWithExtensions");
+    const _result = _serviceDecode(readOARecoverableAcceptanceSubmitWithExtensionsResult, _reply, 1);
     return _result.value;
   }
 }
@@ -3582,7 +5914,8 @@ export class OperationControlClient {
     const _payload = _serviceEncode(writeOAOperationControlObserveWorkArguments, _args, 1);
     _serviceDecode(readOAOperationControlObserveWorkArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.job/operations@1", "ObserveWork", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.job/operations@1", "ObserveWork");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operations@1", "ObserveWork", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/operations@1", "ObserveWork");
     const _result = _serviceDecode(readOAOperationControlObserveWorkResult, _reply, 1);
     return _result.value;
   }
@@ -3596,7 +5929,8 @@ export class OperationControlClient {
     const _payload = _serviceEncode(writeOAOperationControlFollowWorkArguments, _args, 1);
     _serviceDecode(readOAOperationControlFollowWorkArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.job/operations@1", "FollowWork", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.job/operations@1", "FollowWork");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operations@1", "FollowWork", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/operations@1", "FollowWork");
     const _result = _serviceDecode(readOAOperationControlFollowWorkResult, _reply, 1);
     return _result.value;
   }
@@ -3618,7 +5952,8 @@ export class OperationControlClient {
     const _payload = _serviceEncode(writeOAOperationControlReadResultArguments, _args, 1);
     _serviceDecode(readOAOperationControlReadResultArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.job/operations@1", "ReadResult", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.job/operations@1", "ReadResult");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operations@1", "ReadResult", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/operations@1", "ReadResult");
     const _result = _serviceDecode(readOAOperationControlReadResultResult, _reply, 1);
     return _result.value;
   }
@@ -3631,9 +5966,60 @@ export class OperationControlClient {
     const _payload = _serviceEncode(writeOAOperationControlLinkResultArguments, _args, 1);
     _serviceDecode(readOAOperationControlLinkResultArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.job/operations@1", "LinkResult", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.job/operations@1", "LinkResult");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operations@1", "LinkResult", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/operations@1", "LinkResult");
     const _result = _serviceDecode(readOAOperationControlLinkResultResult, _reply, 1);
     return _result.value;
+  }
+
+  async children(parent, cursor) {
+    const _args = newOAOperationControlChildrenArguments();
+    _args.parent = parent;
+    _args.cursor = cursor;
+    _serviceCheck("OAOperationControlChildrenArguments", _args);
+    const _payload = _serviceEncode(writeOAOperationControlChildrenArguments, _args, 1);
+    _serviceDecode(readOAOperationControlChildrenArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.job/operations@1", "Children", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operations@1", "Children", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/operations@1", "Children");
+    const _result = _serviceDecode(readOAOperationControlChildrenResult, _reply, 1);
+    return _result.value;
+  }
+
+  async tree(identity) {
+    const _args = newOAOperationControlTreeArguments();
+    _args.identity = identity;
+    _serviceCheck("OAOperationControlTreeArguments", _args);
+    const _payload = _serviceEncode(writeOAOperationControlTreeArguments, _args, 1);
+    _serviceDecode(readOAOperationControlTreeArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.job/operations@1", "Tree", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operations@1", "Tree", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/operations@1", "Tree");
+    const _result = _serviceDecode(readOAOperationControlTreeResult, _reply, 1);
+    return _result.value;
+  }
+
+  async followJob(identity, after, waitMs) {
+    const _args = newOAOperationControlFollowJobArguments();
+    _args.identity = identity;
+    _args.after = after;
+    _args.waitMs = waitMs;
+    _serviceCheck("OAOperationControlFollowJobArguments", _args);
+    const _payload = _serviceEncode(writeOAOperationControlFollowJobArguments, _args, 1);
+    _serviceDecode(readOAOperationControlFollowJobArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.job/operations@1", "FollowJob", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operations@1", "FollowJob", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/operations@1", "FollowJob");
+    const _result = _serviceDecode(readOAOperationControlFollowJobResult, _reply, 1);
+    return _result.value;
+  }
+
+  followJobPages(identity, after, waitMs) {
+    if (typeof waitMs!=="bigint" || waitMs < 0n || waitMs > 30000n) throw new RangeError("observe wait_ms is 0..30000");
+    const _observeClient=this; let _observeTail=Promise.resolve(), _observeClosed=false;
+    return { [Symbol.asyncIterator]() { return this; },
+      next() { const _observePending=_observeTail.then(async()=>{ if(_observeClosed)return {done:true,value:undefined}; const _observePage=await _observeClient.followJob(identity, after, waitMs); after=_observePage["next"];return {done:false,value:_observePage}; }); _observeTail=_observePending.catch(()=>{});return _observePending; },
+      async return() { _observeClosed=true;return {done:true,value:undefined}; } };
   }
 }
 export const OperationControlService = Object.freeze({wireName:"abstraction.job/operations@1",Client:OperationControlClient});
@@ -3649,9 +6035,32 @@ export class JobInventoryClient {
     const _payload = _serviceEncode(writeOAJobInventoryListWorkArguments, _args, 1);
     _serviceDecode(readOAJobInventoryListWorkArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.job/inventory@1", "ListWork", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.job/inventory@1", "ListWork");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/inventory@1", "ListWork", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/inventory@1", "ListWork");
     const _result = _serviceDecode(readOAJobInventoryListWorkResult, _reply, 1);
     return _result.value;
+  }
+
+  async observeInventory(after, waitMs) {
+    const _args = newOAJobInventoryObserveInventoryArguments();
+    _args.after = after;
+    _args.waitMs = waitMs;
+    _serviceCheck("OAJobInventoryObserveInventoryArguments", _args);
+    const _payload = _serviceEncode(writeOAJobInventoryObserveInventoryArguments, _args, 1);
+    _serviceDecode(readOAJobInventoryObserveInventoryArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.job/inventory@1", "ObserveInventory", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/inventory@1", "ObserveInventory", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/inventory@1", "ObserveInventory");
+    const _result = _serviceDecode(readOAJobInventoryObserveInventoryResult, _reply, 1);
+    return _result.value;
+  }
+
+  observeInventoryPages(after, waitMs) {
+    if (typeof waitMs!=="bigint" || waitMs < 0n || waitMs > 30000n) throw new RangeError("observe wait_ms is 0..30000");
+    const _observeClient=this; let _observeTail=Promise.resolve(), _observeClosed=false;
+    return { [Symbol.asyncIterator]() { return this; },
+      next() { const _observePending=_observeTail.then(async()=>{ if(_observeClosed)return {done:true,value:undefined}; const _observePage=await _observeClient.observeInventory(after, waitMs); after=_observePage["next"];return {done:false,value:_observePage}; }); _observeTail=_observePending.catch(()=>{});return _observePending; },
+      async return() { _observeClosed=true;return {done:true,value:undefined}; } };
   }
 }
 export const JobInventoryService = Object.freeze({wireName:"abstraction.job/inventory@1",Client:JobInventoryClient});
@@ -3667,7 +6076,8 @@ export class JobOperatorClient {
     const _payload = _serviceEncode(writeOAJobOperatorListAccountWorkArguments, _args, 1);
     _serviceDecode(readOAJobOperatorListAccountWorkArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.job/operator@1", "ListAccountWork", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.job/operator@1", "ListAccountWork");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operator@1", "ListAccountWork", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/operator@1", "ListAccountWork");
     const _result = _serviceDecode(readOAJobOperatorListAccountWorkResult, _reply, 1);
     return _result.value;
   }
@@ -3679,20 +6089,143 @@ export class JobOperatorClient {
     const _payload = _serviceEncode(writeOAJobOperatorCancelOperationArguments, _args, 1);
     _serviceDecode(readOAJobOperatorCancelOperationArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.job/operator@1", "CancelOperation", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.job/operator@1", "CancelOperation");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operator@1", "CancelOperation", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/operator@1", "CancelOperation");
     const _result = _serviceDecode(readOAJobOperatorCancelOperationResult, _reply, 1);
     return _result.value;
+  }
+
+  async listAccountUnits(cursor, limit) {
+    const _args = newOAJobOperatorListAccountUnitsArguments();
+    _args.cursor = cursor;
+    _args.limit = limit;
+    _serviceCheck("OAJobOperatorListAccountUnitsArguments", _args);
+    const _payload = _serviceEncode(writeOAJobOperatorListAccountUnitsArguments, _args, 1);
+    _serviceDecode(readOAJobOperatorListAccountUnitsArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.job/operator@1", "ListAccountUnits", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operator@1", "ListAccountUnits", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/operator@1", "ListAccountUnits");
+    const _result = _serviceDecode(readOAJobOperatorListAccountUnitsResult, _reply, 1);
+    return _result.value;
+  }
+
+  async readAccountUnit(operationId) {
+    const _args = newOAJobOperatorReadAccountUnitArguments();
+    _args.operationId = operationId;
+    _serviceCheck("OAJobOperatorReadAccountUnitArguments", _args);
+    const _payload = _serviceEncode(writeOAJobOperatorReadAccountUnitArguments, _args, 1);
+    _serviceDecode(readOAJobOperatorReadAccountUnitArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.job/operator@1", "ReadAccountUnit", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operator@1", "ReadAccountUnit", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/operator@1", "ReadAccountUnit");
+    const _result = _serviceDecode(readOAJobOperatorReadAccountUnitResult, _reply, 1);
+    return _result.value;
+  }
+
+  async pauseOperation(operationId) {
+    const _args = newOAJobOperatorPauseOperationArguments();
+    _args.operationId = operationId;
+    _serviceCheck("OAJobOperatorPauseOperationArguments", _args);
+    const _payload = _serviceEncode(writeOAJobOperatorPauseOperationArguments, _args, 1);
+    _serviceDecode(readOAJobOperatorPauseOperationArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.job/operator@1", "PauseOperation", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operator@1", "PauseOperation", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/operator@1", "PauseOperation");
+    const _result = _serviceDecode(readOAJobOperatorPauseOperationResult, _reply, 1);
+    return _result.value;
+  }
+
+  async resumeOperation(operationId) {
+    const _args = newOAJobOperatorResumeOperationArguments();
+    _args.operationId = operationId;
+    _serviceCheck("OAJobOperatorResumeOperationArguments", _args);
+    const _payload = _serviceEncode(writeOAJobOperatorResumeOperationArguments, _args, 1);
+    _serviceDecode(readOAJobOperatorResumeOperationArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.job/operator@1", "ResumeOperation", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operator@1", "ResumeOperation", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/operator@1", "ResumeOperation");
+    const _result = _serviceDecode(readOAJobOperatorResumeOperationResult, _reply, 1);
+    return _result.value;
+  }
+
+  async observeAccountInventory(after, waitMs) {
+    const _args = newOAJobOperatorObserveAccountInventoryArguments();
+    _args.after = after;
+    _args.waitMs = waitMs;
+    _serviceCheck("OAJobOperatorObserveAccountInventoryArguments", _args);
+    const _payload = _serviceEncode(writeOAJobOperatorObserveAccountInventoryArguments, _args, 1);
+    _serviceDecode(readOAJobOperatorObserveAccountInventoryArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.job/operator@1", "ObserveAccountInventory", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operator@1", "ObserveAccountInventory", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.job/operator@1", "ObserveAccountInventory");
+    const _result = _serviceDecode(readOAJobOperatorObserveAccountInventoryResult, _reply, 1);
+    return _result.value;
+  }
+
+  observeAccountInventoryPages(after, waitMs) {
+    if (typeof waitMs!=="bigint" || waitMs < 0n || waitMs > 30000n) throw new RangeError("observe wait_ms is 0..30000");
+    const _observeClient=this; let _observeTail=Promise.resolve(), _observeClosed=false;
+    return { [Symbol.asyncIterator]() { return this; },
+      next() { const _observePending=_observeTail.then(async()=>{ if(_observeClosed)return {done:true,value:undefined}; const _observePage=await _observeClient.observeAccountInventory(after, waitMs); after=_observePage["next"];return {done:false,value:_observePage}; }); _observeTail=_observePending.catch(()=>{});return _observePending; },
+      async return() { _observeClosed=true;return {done:true,value:undefined}; } };
   }
 }
 export const JobOperatorService = Object.freeze({wireName:"abstraction.job/operator@1",Client:JobOperatorClient});
 
+/** A fresh key for the keyed methods of abstraction.job/acceptance@1: 32 base64url characters from 24 random bytes. Keep the key to retry the same request; a new operation needs a new key. */
+export function newIdempotencyKey() {
+  const nonce = globalThis.crypto.getRandomValues(new Uint8Array(24));
+  const text = btoa(String.fromCharCode(...nonce)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return text;
+}
+
+/** The contract identity resolveJobAcceptance requests. */
+export const jobAcceptanceContract = "abstraction.job/acceptance@1";
+/** Bind abstraction.job/acceptance@1 through a facade Machine. Version 1 recoverable acceptance vocabulary, local or remote. */
+export async function resolveJobAcceptance(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(jobAcceptanceContract, {guarantees, scope});
+  return new RecoverableAcceptanceClient(binding);
+}
+
+/** The contract identity resolveJobOperations requests. */
+export const jobOperationsContract = "abstraction.job/operations@1";
+/** Bind abstraction.job/operations@1 through a facade Machine. Observation and result access use the same authenticated caller scope and request identity as RecoverableAcceptance despite their separate service wire identity. */
+export async function resolveJobOperations(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(jobOperationsContract, {guarantees, scope, waitMs: 30000});
+  return new OperationControlClient(binding);
+}
+
+/** The contract identity resolveJobInventory requests. */
+export const jobInventoryContract = "abstraction.job/inventory@1";
+/** Bind abstraction.job/inventory@1 through a facade Machine. Bounded own-scope inventory on the acceptance provider endpoint. */
+export async function resolveJobInventory(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(jobInventoryContract, {guarantees, scope, waitMs: 30000});
+  return new JobInventoryClient(binding);
+}
+
+/** The contract identity resolveJobOperator requests. */
+export const jobOperatorContract = "abstraction.job/operator@1";
+/** Bind abstraction.job/operator@1 through a facade Machine. Account-wide inventory and cross-scope cancellation on the acceptance provider endpoint, for the person acting through an operator program. */
+export async function resolveJobOperator(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(jobOperatorContract, {guarantees, scope, waitMs: 30000});
+  return new JobOperatorClient(binding);
+}
+
 const _namedRecords = Object.create(null);
 _namedRecords["RequestIdentity"] = [["key","string","never"],["historyEpoch","string","never"],["attempt","i64","zero"],];
 _namedRecords["Submission"] = [["identity","RequestIdentity","never"],["kind","string","never"],["spec","binary","never"],["requiredGuarantees","list<string>","never"],["label","string","absent"],];
+_namedRecords["SubmissionWithExtensions"] = [["submission","Submission","never"],["extensions","map<string,json>","zero"],];
 _namedRecords["Receipt"] = [["identity","RequestIdentity","never"],["logicalOwner","string","never"],["operationId","string","never"],["acceptedGuarantees","list<string>","never"],["historyRetentionMs","i64","never"],];
 _namedRecords["AcceptanceResult"] = [["outcome","string","never"],["receipt","Receipt","absent"],["reason","string","never"],];
 _namedRecords["HistoryWindow"] = [["logicalOwner","string","never"],["historyEpoch","string","never"],["minimumRetentionMs","i64","never"],["resultRetentionMs","i64","zero"],];
 _namedRecords["CancellationResult"] = [["outcome","string","never"],];
+_namedRecords["SetMember"] = [["submission","Submission","never"],["parent","string","zero"],["after","list<string>","zero"],["on","string","zero"],["extensions","map<string,json>","zero"],];
+_namedRecords["JobSet"] = [["members","list<SetMember>","never"],["group","bool","zero"],["label","string","absent"],];
+_namedRecords["SetAcceptance"] = [["outcome","string","never"],["receipts","list<Receipt>","never"],["reason","string","never"],["group","string","zero"],];
 _namedRecords["WorkProgress"] = [["done","i64","never"],["total","i64","never"],];
 _namedRecords["WorkFailure"] = [["classification","string","never"],["message","string","never"],["cause","string","zero"],];
 _namedRecords["OperationSnapshot"] = [["receipt","Receipt","never"],["state","string","never"],["progress","WorkProgress","never"],["cancellationRequested","bool","never"],["failure","WorkFailure","absent"],["label","string","absent"],["labelDerived","bool","zero"],["waiting","string","zero"],];
@@ -3701,8 +6234,14 @@ _namedRecords["ResultChunk"] = [["receipt","Receipt","never"],["offset","i64","n
 _namedRecords["ResultRead"] = [["outcome","string","never"],["chunk","ResultChunk","absent"],];
 _namedRecords["ResultLink"] = [["outcome","string","never"],["receipt","Receipt","absent"],["size","i64","never"],];
 _namedRecords["WorkObservation"] = [["outcome","string","never"],["next","string","never"],["snapshot","OperationSnapshot","absent"],["mechanism","string","never"],];
+_namedRecords["TreeNode"] = [["snapshot","OperationSnapshot","never"],["parent","string","never"],["group","string","zero"],["depth","i64","never"],];
+_namedRecords["WorkTree"] = [["outcome","string","never"],["progress","WorkProgress","never"],["nodes","list<TreeNode>","never"],["complete","bool","never"],];
 _namedRecords["InventoryPage"] = [["outcome","string","never"],["snapshots","list<OperationSnapshot>","never"],["next","string","never"],["complete","bool","never"],];
+_namedRecords["InventoryObservation"] = [["outcome","string","never"],["next","string","never"],];
 _namedRecords["OperatorCancellation"] = [["outcome","string","never"],];
+_namedRecords["OperatorIntent"] = [["outcome","string","never"],];
+_namedRecords["WorkUnit"] = [["head","string","never"],["group","bool","never"],["state","string","never"],["progress","WorkProgress","never"],["operations","i64","never"],["complete","bool","never"],["cancellationRequested","bool","never"],["label","string","absent"],["waiting","string","zero"],["failure","WorkFailure","absent"],];
+_namedRecords["WorkUnitPage"] = [["outcome","string","never"],["units","list<WorkUnit>","never"],["next","string","never"],["complete","bool","never"],];
 function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   if (depth > limit) throw new Refusal("depth_exceeded", 0);
   let valid = false;
@@ -3748,6 +6287,10 @@ export function checkSubmission(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("Submission", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
+export function checkSubmissionWithExtensions(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("SubmissionWithExtensions", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
 export function checkReceipt(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("Receipt", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
@@ -3762,6 +6305,18 @@ export function checkHistoryWindow(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkCancellationResult(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("CancellationResult", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkSetMember(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("SetMember", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkJobSet(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("JobSet", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkSetAcceptance(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("SetAcceptance", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkWorkProgress(v, depth = 0, limit = DEPTH_LIMIT) {
@@ -3796,12 +6351,36 @@ export function checkWorkObservation(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("WorkObservation", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
+export function checkTreeNode(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("TreeNode", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkWorkTree(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("WorkTree", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
 export function checkInventoryPage(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("InventoryPage", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
+export function checkInventoryObservation(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("InventoryObservation", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
 export function checkOperatorCancellation(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("OperatorCancellation", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkOperatorIntent(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("OperatorIntent", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkWorkUnit(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("WorkUnit", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkWorkUnitPage(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("WorkUnitPage", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function decodeRequestIdentityAt(data, depth, limit) {
@@ -3871,6 +6450,43 @@ export function encodeSubmission(v) {
 
 export function decodeSubmission(data) {
   const [v, n] = decodeSubmissionAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeSubmissionWithExtensionsAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readSubmissionWithExtensions(r);
+  return [v, r.pos];
+}
+
+export function encodeSubmissionWithExtensionsAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkSubmissionWithExtensions(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeSubmissionWithExtensions(out, v, depth);
+  const bytes = out.bytes();
+  decodeSubmissionWithExtensionsAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeSubmissionWithExtensions(v) {
+  const bytes = encodeSubmissionWithExtensionsAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeSubmissionWithExtensions(data) {
+  const [v, n] = decodeSubmissionWithExtensionsAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();
@@ -4019,6 +6635,117 @@ export function encodeCancellationResult(v) {
 
 export function decodeCancellationResult(data) {
   const [v, n] = decodeCancellationResultAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeSetMemberAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readSetMember(r);
+  return [v, r.pos];
+}
+
+export function encodeSetMemberAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkSetMember(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeSetMember(out, v, depth);
+  const bytes = out.bytes();
+  decodeSetMemberAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeSetMember(v) {
+  const bytes = encodeSetMemberAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeSetMember(data) {
+  const [v, n] = decodeSetMemberAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeJobSetAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readJobSet(r);
+  return [v, r.pos];
+}
+
+export function encodeJobSetAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkJobSet(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeJobSet(out, v, depth);
+  const bytes = out.bytes();
+  decodeJobSetAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeJobSet(v) {
+  const bytes = encodeJobSetAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeJobSet(data) {
+  const [v, n] = decodeJobSetAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeSetAcceptanceAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readSetAcceptance(r);
+  return [v, r.pos];
+}
+
+export function encodeSetAcceptanceAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkSetAcceptance(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeSetAcceptance(out, v, depth);
+  const bytes = out.bytes();
+  decodeSetAcceptanceAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeSetAcceptance(v) {
+  const bytes = encodeSetAcceptanceAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeSetAcceptance(data) {
+  const [v, n] = decodeSetAcceptanceAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();
@@ -4322,6 +7049,80 @@ export function decodeWorkObservation(data) {
   return v;
 }
 
+export function decodeTreeNodeAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readTreeNode(r);
+  return [v, r.pos];
+}
+
+export function encodeTreeNodeAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkTreeNode(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeTreeNode(out, v, depth);
+  const bytes = out.bytes();
+  decodeTreeNodeAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeTreeNode(v) {
+  const bytes = encodeTreeNodeAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeTreeNode(data) {
+  const [v, n] = decodeTreeNodeAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeWorkTreeAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readWorkTree(r);
+  return [v, r.pos];
+}
+
+export function encodeWorkTreeAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkWorkTree(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeWorkTree(out, v, depth);
+  const bytes = out.bytes();
+  decodeWorkTreeAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeWorkTree(v) {
+  const bytes = encodeWorkTreeAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeWorkTree(data) {
+  const [v, n] = decodeWorkTreeAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
 export function decodeInventoryPageAt(data, depth, limit) {
   const r = new Reader(data);
   if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
@@ -4359,6 +7160,43 @@ export function decodeInventoryPage(data) {
   return v;
 }
 
+export function decodeInventoryObservationAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readInventoryObservation(r);
+  return [v, r.pos];
+}
+
+export function encodeInventoryObservationAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkInventoryObservation(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeInventoryObservation(out, v, depth);
+  const bytes = out.bytes();
+  decodeInventoryObservationAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeInventoryObservation(v) {
+  const bytes = encodeInventoryObservationAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeInventoryObservation(data) {
+  const [v, n] = decodeInventoryObservationAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
 export function decodeOperatorCancellationAt(data, depth, limit) {
   const r = new Reader(data);
   if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
@@ -4389,6 +7227,117 @@ export function encodeOperatorCancellation(v) {
 
 export function decodeOperatorCancellation(data) {
   const [v, n] = decodeOperatorCancellationAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeOperatorIntentAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readOperatorIntent(r);
+  return [v, r.pos];
+}
+
+export function encodeOperatorIntentAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkOperatorIntent(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeOperatorIntent(out, v, depth);
+  const bytes = out.bytes();
+  decodeOperatorIntentAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeOperatorIntent(v) {
+  const bytes = encodeOperatorIntentAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeOperatorIntent(data) {
+  const [v, n] = decodeOperatorIntentAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeWorkUnitAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readWorkUnit(r);
+  return [v, r.pos];
+}
+
+export function encodeWorkUnitAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkWorkUnit(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeWorkUnit(out, v, depth);
+  const bytes = out.bytes();
+  decodeWorkUnitAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeWorkUnit(v) {
+  const bytes = encodeWorkUnitAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeWorkUnit(data) {
+  const [v, n] = decodeWorkUnitAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeWorkUnitPageAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readWorkUnitPage(r);
+  return [v, r.pos];
+}
+
+export function encodeWorkUnitPageAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkWorkUnitPage(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeWorkUnitPage(out, v, depth);
+  const bytes = out.bytes();
+  decodeWorkUnitPageAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeWorkUnitPage(v) {
+  const bytes = encodeWorkUnitPageAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeWorkUnitPage(data) {
+  const [v, n] = decodeWorkUnitPageAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();

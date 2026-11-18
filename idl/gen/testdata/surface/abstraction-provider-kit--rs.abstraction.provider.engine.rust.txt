@@ -1,0 +1,113 @@
+pub type Raw
+pub enum EngineBindingKind
+  OaIpc
+  HttpInherited
+  Loopback
+  HttpPath
+  pub const ALL: [Self; 4]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum Kit
+  Llamacpp
+  Sdcpp
+  Whispercpp
+  Kokoro
+  Torch
+  pub const ALL: [Self; 5]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum EngineBackend
+  Vulkan
+  Hip
+  Cuda
+  Metal
+  Cpu
+  Npu
+  pub const ALL: [Self; 6]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum LoanKind
+  Mapping
+  Bytes
+  DeviceVkNt
+  DeviceVkFd
+  DeviceHipIpc
+  DeviceCudaVmm
+  DeviceD3d12Heap
+  DeviceDmabuf
+  DeviceMetalShared
+  Path
+  pub const ALL: [Self; 10]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum Processor
+  Gpu
+  Cpu
+  Npu
+  pub const ALL: [Self; 3]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub const MAX_MANIFEST_BYTES: i32
+pub struct EngineBinding
+  kind: EngineBindingKind
+  kit: ::std::option::Option<Kit>
+  reason: ::std::string::String
+pub struct PackageFile
+  path: ::std::string::String
+  size: i64
+  sha256: ::std::string::String
+pub struct PackageArchive
+  name: ::std::string::String
+  size: i64
+  sha256: ::std::string::String
+  url: ::std::string::String
+  source_commit: ::std::string::String
+pub struct Redistributable
+  name: ::std::string::String
+  version: ::std::string::String
+  folder: ::std::string::String
+  files: ::std::vec::Vec<PackageFile>
+pub struct EngineBuild
+  os: ::std::string::String
+  arch: ::std::string::String
+  backend: EngineBackend
+  targets: ::std::vec::Vec<::std::string::String>
+  program: ::std::string::String
+  files: ::std::vec::Vec<PackageFile>
+  runtime: ::std::option::Option<Redistributable>
+  archive: ::std::option::Option<PackageArchive>
+  bundle: ::std::option::Option<PackageArchive>
+  excluded: ::std::vec::Vec<::std::string::String>
+  review: ::std::string::String
+pub struct ArgumentGroup
+  words: ::std::vec::Vec<::std::string::String>
+pub struct PartShape
+  role: ::std::string::String
+  formats: ::std::vec::Vec<::std::string::String>
+  required: bool
+  loans: ::std::vec::Vec<LoanKind>
+pub struct EngineResources
+  device: Processor
+  base: ::std::option::Option<i64>
+  costs: ::std::collections::BTreeMap<::std::string::String, Raw>
+  peak: ::std::option::Option<i64>
+  memory_limit: ::std::option::Option<i64>
+pub struct EngineManifest
+  name: ::std::string::String
+  version: ::std::string::String
+  publisher: ::std::string::String
+  serves: ::std::vec::Vec<::std::string::String>
+  binding: EngineBinding
+  builds: ::std::vec::Vec<EngineBuild>
+  arguments: ::std::vec::Vec<ArgumentGroup>
+  parts: ::std::vec::Vec<PartShape>
+  resources: ::std::option::Option<EngineResources>
+  profile: ::std::collections::BTreeMap<::std::string::String, Raw>
+pub fn encode(v: &EngineManifest) -> ::std::vec::Vec<u8>
+pub struct Refusal
+  word: &'static str
+  offset: usize
+pub fn decode(data: &[u8]) -> ::std::result::Result<EngineManifest, Refusal>
+pub trait JsonRecord: ::std::marker::Sized
+  fn to_json(&self) -> ::std::vec::Vec<u8>
+  fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal>

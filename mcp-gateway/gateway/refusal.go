@@ -85,6 +85,14 @@ func refusalSentence(ctx context.Context, reason, model, profile string) string 
 	case word == "placement:remote":
 		return fmt.Sprintf("%s must run on this computer, and only a paired computer was reachable for it.", name)
 	}
+	return revokedCredentialSentence(word)
+}
+
+func revokedCredentialSentence(reason string) string {
+	word := strings.TrimPrefix(reason, "host:")
+	if word == "credential:revoked" || strings.HasPrefix(word, "credential:revoked:") {
+		return "The saved credential for this model server was revoked."
+	}
 	return ""
 }
 
@@ -135,7 +143,7 @@ func notSetUpSentence(ctx context.Context, model, profile string) string {
 func (o *OA) plainRefusal(ctx context.Context, reason, model, profile string) string {
 	word := strings.TrimPrefix(reason, "host:")
 	if model != "" && (word == "router:not-here" || word == "router:no-host") {
-		if sentence := o.servedSentence(ctx, model, profile); sentence != "" {
+		if sentence := o.servedSentence(ctx, model, profile, word); sentence != "" {
 			return sentence
 		}
 	}
@@ -189,8 +197,9 @@ func (o *OA) visionRefusal(ctx context.Context, reason, requested string) string
 }
 
 // servedSentence names how to reach a model this computer serves that a
-// call for profile did not reach; "" when nothing here serves it.
-func (o *OA) servedSentence(ctx context.Context, asked, profile string) string {
+// call for profile did not reach, for the router's refusal word; "" when
+// nothing here serves it.
+func (o *OA) servedSentence(ctx context.Context, asked, profile, word string) string {
 	c, err := o.machine.ResolveRouter(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		log.Printf("gateway: refusal for %s: model listing unavailable: %v", asked, err)
@@ -214,7 +223,13 @@ func (o *OA) servedSentence(ctx context.Context, asked, profile string) string {
 		if !exact {
 			return fmt.Sprintf("%s isn't a model name here; ask for %s.", asked, alias)
 		}
-		return fmt.Sprintf("%s is set up on this computer, and its model server didn't take this call. Try again in a moment.", name)
+		// The listing and the router's pick disagree. The router's word is
+		// the cause of this refusal and is said as it is.
+		log.Printf("gateway: refusal for %s: listed servable for %s, and the router answered %s", asked, want, word)
+		if word == "router:not-here" {
+			return fmt.Sprintf("%s is listed on this computer, and the model router found no model server here that has it installed.", name)
+		}
+		return fmt.Sprintf("%s is listed on this computer, and the model router found no model server here that can serve it for %s.", name, profileKind(profile))
 	}
 	for _, other := range []string{"video", "image", "chat"} {
 		if slices.Contains(m.Profiles, other) {

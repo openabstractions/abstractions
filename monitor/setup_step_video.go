@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"runtime"
 	"slices"
@@ -38,14 +39,28 @@ func (p *servicePanel) stepVideo() *setup.StepVideo {
 	return &setup.StepVideo{Set: set, Engine: engine,
 		Served: func(ctx context.Context) (bool, error) { return stepVideoRouted(ctx, set.Name, true) },
 		Get: func(ctx context.Context) error {
-			err := p.modelHostDeclare(ctx, stepVideoArgs(set.Name, stepVideoCredential(ctx, listCredentials))...)
-			if err == nil {
-				if fill := setupFillVideoDefault(ctx); fill != nil {
-					log.Printf("setup video: the video default: %v", fill)
+			return p.modelHostDeclare(ctx, stepVideoArgs(set.Name, stepVideoCredential(ctx, listCredentials))...)
+		},
+		AccountSelected: func(ctx context.Context) (bool, error) {
+			_, read, err := stepAccountDefault(ctx, videoPolicy)
+			return stepSelects(read, set.Name), err
+		},
+		SelectAccount: func(ctx context.Context) error {
+			wait := stepRouteWait(ctx)
+			for {
+				served, err := stepVideoRouted(ctx, set.Name, true)
+				if err != nil {
+					return err
+				}
+				if served {
+					return writeSetupAccountDefault(ctx, videoPolicy, set.Name)
+				}
+				if err := wait(ctx); err != nil {
+					return fmt.Errorf("the runtime cannot route %s for video: %w", set.Name, err)
 				}
 			}
-			return err
-		}}
+		},
+	}
 }
 
 // stepVideoArgs is the command that gets a video set ready:
@@ -77,7 +92,7 @@ func stepVideoRouted(ctx context.Context, model string, fresh bool) (bool, error
 
 // listCredentials reads one page of the account's credential names.
 func listCredentials(ctx context.Context, cursor string) (cwire.MetadataPage, error) {
-	holder, err := panelMachine().ResolveCredentials(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	holder, err := panelMachine().ResolveCredentialsHolder(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return cwire.MetadataPage{}, err
 	}

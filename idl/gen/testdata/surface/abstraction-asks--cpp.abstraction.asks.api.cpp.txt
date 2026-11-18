@@ -50,6 +50,22 @@ inline constexpr bool operator!=(Answerer value, std::string_view name)
 inline constexpr bool operator==(std::string_view name, Answerer value)
 inline constexpr bool operator!=(std::string_view name, Answerer value)
 inline const std::vector<std::string> kAnswererNames
+enum class OccurrenceState {Pending, Answered, Enforced, Withdrawn, Expired}
+inline constexpr std::string_view wire_name(OccurrenceState value)
+inline std::optional<OccurrenceState> parse_occurrence_state(std::string_view name)
+inline constexpr bool operator==(OccurrenceState value, std::string_view name)
+inline constexpr bool operator!=(OccurrenceState value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, OccurrenceState value)
+inline constexpr bool operator!=(std::string_view name, OccurrenceState value)
+inline const std::vector<std::string> kOccurrenceStateNames
+enum class OccurrenceKind {Question, Permission, Choice, Notification, Terms, Link}
+inline constexpr std::string_view wire_name(OccurrenceKind value)
+inline std::optional<OccurrenceKind> parse_occurrence_kind(std::string_view name)
+inline constexpr bool operator==(OccurrenceKind value, std::string_view name)
+inline constexpr bool operator!=(OccurrenceKind value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, OccurrenceKind value)
+inline constexpr bool operator!=(std::string_view name, OccurrenceKind value)
+inline const std::vector<std::string> kOccurrenceKindNames
 enum class ChoiceState {Pending, Answered, Dismissed, Expired}
 inline constexpr std::string_view wire_name(ChoiceState value)
 inline std::optional<ChoiceState> parse_choice_state(std::string_view name)
@@ -161,6 +177,7 @@ inline constexpr std::string_view kServiceErrorCodeUnknownVersion
 inline constexpr std::string_view kServiceErrorCodeUnknownService
 inline constexpr std::string_view kServiceErrorCodeUnknownMethod
 inline constexpr std::string_view kServiceErrorCodeWrongMode
+inline constexpr std::string_view kServiceErrorCodeInternal
 enum class EndpointServiceReadiness {Ready, NotReady, Unknown}
 inline constexpr std::string_view wire_name(EndpointServiceReadiness value)
 inline std::optional<EndpointServiceReadiness> parse_endpoint_service_readiness(std::string_view name)
@@ -293,6 +310,14 @@ struct CatalogueContent
 struct QuestionContent
   QuestionAsker question
   std::optional<CatalogueContent> content
+struct OccurrenceChange
+  std::string id
+  OccurrenceKind kind
+  OccurrenceState state
+struct OccurrenceChangePage
+  OperatorPageOutcome outcome
+  std::vector<OccurrenceChange> changes
+  std::string next
 struct RequestRef
   std::string key
   std::int64_t replay_until_ms
@@ -483,6 +508,11 @@ struct NotifierPage
   std::vector<NotifierCount> notifiers
   std::string next
   bool complete
+struct NotificationChangePage
+  OperatorPageOutcome outcome
+  std::vector<NotificationRecord> records
+  std::vector<std::string> removed
+  std::string next
 struct EndpointRefusalDetail
   std::string source
   EndpointRefusalDecision decision
@@ -552,6 +582,10 @@ inline std::string to_json(const CatalogueContent& v)
 inline CatalogueContent from_json<CatalogueContent>(std::string_view data)
 inline std::string to_json(const QuestionContent& v)
 inline QuestionContent from_json<QuestionContent>(std::string_view data)
+inline std::string to_json(const OccurrenceChange& v)
+inline OccurrenceChange from_json<OccurrenceChange>(std::string_view data)
+inline std::string to_json(const OccurrenceChangePage& v)
+inline OccurrenceChangePage from_json<OccurrenceChangePage>(std::string_view data)
 inline std::string to_json(const RequestRef& v)
 inline RequestRef from_json<RequestRef>(std::string_view data)
 inline std::string to_json(const ChoiceOption& v)
@@ -622,6 +656,8 @@ inline std::string to_json(const NotifierCount& v)
 inline NotifierCount from_json<NotifierCount>(std::string_view data)
 inline std::string to_json(const NotifierPage& v)
 inline NotifierPage from_json<NotifierPage>(std::string_view data)
+inline std::string to_json(const NotificationChangePage& v)
+inline NotificationChangePage from_json<NotificationChangePage>(std::string_view data)
 inline std::string to_json(const EndpointRefusalDetail& v)
 inline EndpointRefusalDetail from_json<EndpointRefusalDetail>(std::string_view data)
 inline std::string to_json(const EndpointProducerCheck& v)
@@ -640,6 +676,12 @@ struct FrameExchanger
   virtual std::string exchange_frame(std::string_view frame)
 struct ServiceError : std::runtime_error
   std::string code, message
+struct CallContext
+  std::optional<std::chrono::steady_clock::time_point> deadline
+  const std::atomic<bool>* closed
+  std::optional<std::chrono::milliseconds> remaining() const
+  bool done() const
+inline CallContext call_context()
 inline constexpr std::string_view kEndpointContract
 inline constexpr std::string_view kEndpointV2Contract
 struct DescribedService
@@ -665,6 +707,7 @@ struct QuestionApplicationDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct QuestionOperator
   virtual QuestionContent read_question_content(const std::string& id)
   virtual AnswerContentPage list_answer_contents(const std::string& cursor, const std::int64_t& limit)
@@ -680,6 +723,7 @@ struct QuestionOperator
   virtual QuestionAsker read_question_asker(const std::string& id)
   virtual OperatorDecision answer_question_if_pending(const std::string& id, const std::string& option)
   virtual AnswerEntryPage list_answers(const std::string& cursor, const std::int64_t& limit)
+  virtual OccurrenceChangePage observe(const std::string& cursor, const std::int64_t& wait_ms)
 template<class Transport>struct QuestionOperatorClient : QuestionOperator
   Transport& transport_
   QuestionContent read_question_content(const std::string& id) override
@@ -696,6 +740,8 @@ template<class Transport>struct QuestionOperatorClient : QuestionOperator
   QuestionAsker read_question_asker(const std::string& id) override
   OperatorDecision answer_question_if_pending(const std::string& id, const std::string& option) override
   AnswerEntryPage list_answers(const std::string& cursor, const std::int64_t& limit) override
+  OccurrenceChangePage observe(const std::string& cursor, const std::int64_t& wait_ms) override
+  auto observe_pages(const std::string& cursor, const std::int64_t& wait_ms)
 struct QuestionOperatorService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -706,6 +752,7 @@ struct QuestionOperatorDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct ChoiceApplication
   virtual ChoiceObservation ask(const ChoiceRequest& request)
   virtual ChoiceObservation observe(const RequestRef& request_ref, const std::int64_t& wait_ms)
@@ -731,6 +778,7 @@ struct ChoiceApplicationDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct QuestionResponder
   virtual OperatorPage list_answerable(const std::string& cursor, const std::int64_t& limit)
   virtual ResponderDecision answer(const std::string& id, const std::string& option)
@@ -754,6 +802,7 @@ struct QuestionResponderDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct PermissionApplication
   virtual PermissionObservation request(const PermissionIntent& request)
   virtual PermissionObservation observe(const std::string& request_key, const std::int64_t& wait_ms)
@@ -773,6 +822,7 @@ struct PermissionApplicationDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct PermissionOperator
   virtual OperatorPage list_permissions(const std::string& cursor, const std::int64_t& limit)
   virtual TypedPermissionDetails read_permission_details(const std::string& id)
@@ -792,6 +842,7 @@ struct PermissionOperatorDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct NotificationApplication
   virtual NotificationObservation post(const NotificationRequest& request)
   virtual NotificationObservation observe(const RequestRef& request_ref, const std::int64_t& wait_ms)
@@ -813,6 +864,7 @@ struct NotificationApplicationDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct NotificationOperator
   virtual NotificationPage list_notifications(const std::string& cursor, const std::int64_t& limit)
   virtual NotificationRead read_notification(const std::string& id)
@@ -820,6 +872,7 @@ struct NotificationOperator
   virtual NotificationDecision dismiss(const std::string& id)
   virtual NotificationDecision withdraw_program(const std::string& program)
   virtual NotifierPage list_notifiers(const std::string& cursor, const std::int64_t& limit)
+  virtual NotificationChangePage observe(const std::string& cursor, const std::int64_t& wait_ms)
 template<class Transport>struct NotificationOperatorClient : NotificationOperator
   Transport& transport_
   NotificationPage list_notifications(const std::string& cursor, const std::int64_t& limit) override
@@ -828,6 +881,8 @@ template<class Transport>struct NotificationOperatorClient : NotificationOperato
   NotificationDecision dismiss(const std::string& id) override
   NotificationDecision withdraw_program(const std::string& program) override
   NotifierPage list_notifiers(const std::string& cursor, const std::int64_t& limit) override
+  NotificationChangePage observe(const std::string& cursor, const std::int64_t& wait_ms) override
+  auto observe_pages(const std::string& cursor, const std::int64_t& wait_ms)
 struct NotificationOperatorService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -838,6 +893,7 @@ struct NotificationOperatorDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 inline std::string encode_question(const Question& v)
 inline Question decode_question(std::string_view in)
 inline std::string encode_request(const Request& v)
@@ -874,6 +930,10 @@ inline std::string encode_catalogue_content(const CatalogueContent& v)
 inline CatalogueContent decode_catalogue_content(std::string_view in)
 inline std::string encode_question_content(const QuestionContent& v)
 inline QuestionContent decode_question_content(std::string_view in)
+inline std::string encode_occurrence_change(const OccurrenceChange& v)
+inline OccurrenceChange decode_occurrence_change(std::string_view in)
+inline std::string encode_occurrence_change_page(const OccurrenceChangePage& v)
+inline OccurrenceChangePage decode_occurrence_change_page(std::string_view in)
 inline std::string encode_request_ref(const RequestRef& v)
 inline RequestRef decode_request_ref(std::string_view in)
 inline std::string encode_choice_option(const ChoiceOption& v)
@@ -944,4 +1004,6 @@ inline std::string encode_notifier_count(const NotifierCount& v)
 inline NotifierCount decode_notifier_count(std::string_view in)
 inline std::string encode_notifier_page(const NotifierPage& v)
 inline NotifierPage decode_notifier_page(std::string_view in)
+inline std::string encode_notification_change_page(const NotificationChangePage& v)
+inline NotificationChangePage decode_notification_change_page(std::string_view in)
 inline std::string encode(const Request& v)

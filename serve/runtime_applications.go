@@ -6,7 +6,9 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
-	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	identity "github.com/openabstractions/abstraction-identity"
+	rights "github.com/openabstractions/abstraction-rights/go"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
 )
 
@@ -27,12 +29,12 @@ func composeApplications(options runtimeFlags, policy *runtimeRights, report fun
 	if err != nil {
 		return nil, "", err
 	}
-	directory, err := openApplications(state, policy.owner, func(ctx context.Context, s rights.Subject, action, resource string) (bool, error) {
+	directory, err := openApplications(state, policy.owner, func(ctx context.Context, s rwire.Subject, action, resource string) (bool, error) {
 		decision := policy.decide(ctx, s, action, resource)
-		if decision.Outcome == rights.DecisionOutcomeUnavailable {
+		if decision.Outcome == rwire.DecisionOutcomeUnavailable {
 			return false, errors.New("applications: policy unavailable")
 		}
-		return decision.Outcome == rights.DecisionOutcomePermitted, nil
+		return decision.Outcome == rwire.DecisionOutcomePermitted, nil
 	})
 	if err != nil {
 		return nil, "", err
@@ -45,16 +47,19 @@ func composeApplications(options runtimeFlags, policy *runtimeRights, report fun
 	directory.connectReport = report
 	directory.programConfigKeep = policy.keepProviderConfig
 	directory.programConfigRemove = policy.removeProviderConfig
-	directory.programConfigReconcile = policy.retireProviderConfig
+	directory.programConfigReconcile = policy.retireProviderConfigChecked
 	directory.programConfigReport = report
 	directory.programHoldKeep = policy.permitKeptHolds
+	directory.programHoldReceipt = policy.adoptKeptHoldReceipts
+	directory.programHoldGrant = policy.grantKeptHolds
 	directory.programHoldRetire = policy.retireKeptHolds
+	directory.setupChatGrant = policy.grantSetupChat
 	directory.agentExcluded = applicationAgentGatewayExclusion
 	if options.isolated != "" {
 		// An isolated runtime is not the installed one, so the installed
 		// lookup, which requires that, would refuse every enrollment
 		// (A-JRN2). It still excludes the installed shared gateway image when
-		// one is installed (backlog/JOURNEY-SCOPE.md 1). The person's Keep
+		// one is installed (done/JOURNEY-SCOPE.md 1). The person's Keep
 		// question still decides.
 		directory.agentExcluded = isolatedAgentGatewayExclusion
 	}
@@ -81,8 +86,15 @@ func composeApplications(options runtimeFlags, policy *runtimeRights, report fun
 			report(err)
 		}
 	}
-	listener, err := listenApplications(endpoint, directory, policy.owner, report)
+	listener, err := openApplicationsListener(endpoint, directory, policy.owner, report)
 	if err == nil {
+		listener.registrationRights = policy
+		listener.stopProviderConfig = directory.followProviderConfig(listener.ctx)
+	}
+	// Engine check's own runtime serves no messaging: no message store, no
+	// discovery of the person's agent sessions and no message starts
+	// (architect ruling 48a.1).
+	if err == nil && !options.engineCheck {
 		directory.launchMessageStart = newOwnedMessageStartLauncher(directory, listener.ctx)
 		listener.messages, err = openMessageStore(state, directory.now)
 		listener.messageRights = policy
@@ -90,8 +102,10 @@ func composeApplications(options runtimeFlags, policy *runtimeRights, report fun
 			listener.Close()
 			return nil, "", err
 		}
+		listener.messages.loopLimit = listener.messages.configuredMessageLoopLimit
+		followBoxRemovals(listener.ctx, listener.messages)
 		listener.stopMessageRecheck = listener.followMessageChanges(listener.ctx)
-		composeMessageDiscovery(directory, listener.messages, func(ctx context.Context, application string) bool {
+		composeMessageDiscovery(listener.ctx, directory, listener.messages, func(ctx context.Context, application string) bool {
 			settings, err := listener.readMessageStartSettings(ctx, application)
 			return err == nil && settings.Receiver
 		})
@@ -99,12 +113,60 @@ func composeApplications(options runtimeFlags, policy *runtimeRights, report fun
 	return listener, endpoint, err
 }
 
+const registeredPanelWhy = "added when this app was first registered"
+
+// addPanelRegistrationPermissions runs after the directory releases its lock.
+// The same framed call proves the Panel before the edit and rechecks its
+// captured peer in the edit. Only the outer checks open program paths.
+func (r *applicationsReceiver) addPanelRegistrationPermissions(caller rwire.Subject, name string) {
+	policy, ctx, call := r.host.registrationRights, r.ctx, r.call
+	peer, err := call.Peer()
+	if err != nil || r.verifiedCaller(peer) != caller || caller.Program == "" {
+		return
+	}
+	if policy.authorizeOperator(ctx, peer) != nil || !policy.isPanelPeer(ctx, peer) || !policy.isPanel(caller.Program) {
+		return
+	}
+	authorize := panelRegistrationAuthorization(ctx, call.Peer, peer)
+	if authorize() != nil {
+		return
+	}
+	resource := "app:" + name
+	rules := policy.permissionRules(caller.Program, []installationRule{
+		{ActionApplicationRead, resource},
+		{ActionApplicationActivate, resource},
+	})
+	edit := rights.RuleEdit{By: policy.self(), Why: registeredPanelWhy, Exact: true}
+	if _, err := policy.ensureAutomaticPermissionState(ctx, rules, edit, authorize); err != nil && r.host.report != nil {
+		r.host.report(errors.New("applications: initial Panel permissions could not be recorded"))
+	}
+}
+
+// panelRegistrationAuthorization retains the one call's Peer method. The
+// edit invokes it under the Rights lock, without matching an image or
+// resolving a subject there.
+func panelRegistrationAuthorization(ctx context.Context, callPeer func() (*identity.Peer, error), peer *identity.Peer) func() error {
+	return func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		current, err := callPeer()
+		if err != nil {
+			return err
+		}
+		if current != peer {
+			return errors.New("applications: Panel call changed")
+		}
+		return ctx.Err()
+	}
+}
+
 // composeMessageDiscovery makes the registered launchers' read-only listing
 // the production discovery of existing conversations (architect ruling 1,
 // AB-1s), named by the store's one chat-* name function.
-func composeMessageDiscovery(directory *applicationDirectory, store *messageStore, enabled func(context.Context, string) bool) {
+func composeMessageDiscovery(lifetime context.Context, directory *applicationDirectory, store *messageStore, enabled func(context.Context, string) bool) {
 	name := func(program, chat string) string { return store.chatContextName(directory.owner, program, chat) }
-	discovery := newMessageDiscovery(directory.fetchAgentSessions(name, enabled), directory.now)
+	discovery := newMessageDiscovery(lifetime, directory.fetchAgentSessions(name, enabled), directory.now)
 	directory.messageAttachSessions = func(ctx context.Context, application string) ([]applicationAttachSession, error) {
 		return discovery.sessions(ctx, application, false), nil
 	}

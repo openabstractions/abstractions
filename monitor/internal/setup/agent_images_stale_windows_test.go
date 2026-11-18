@@ -128,6 +128,23 @@ func TestRemoveStaleAgentImageCopiesChecksTheVolumeNameAndRoot(t *testing.T) {
 	})
 }
 
+func TestRemoveAgentImageCopiesHonorsCancellationDuringSelection(t *testing.T) {
+	root := t.TempDir()
+	const stale = "oa-claude-integration.exe.fixture.tmp"
+	writeAgentFixtureFiles(t, root, stale)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	considered := false
+	removed := removeAgentImageCopies(ctx, root, func(name string) bool {
+		considered = true
+		cancel()
+		return name == stale
+	})
+	if !considered || len(removed) != 0 || !agentFixtureExists(t, root, stale) {
+		t.Fatalf("candidate considered = %t, removed = %v", considered, removed)
+	}
+}
+
 func TestAgentUpdateBatchRemovesStaleCopiesAfterPublication(t *testing.T) {
 	root := t.TempDir()
 	s := batchImageFixtureAt(t, root, AgentClaude)
@@ -151,6 +168,50 @@ func TestAgentUpdateBatchRemovesStaleCopiesAfterPublication(t *testing.T) {
 	}
 	if !agentFixtureExists(t, root, foreign) {
 		t.Fatal("another connector's copy removed")
+	}
+}
+
+func TestAgentUpdateBatchPreservesOpenCodeAndMovedAsideCopies(t *testing.T) {
+	root := t.TempDir()
+	stages := []*StagedAgentUpdate{
+		batchImageFixtureAt(t, root, AgentOpenCode),
+		batchImageFixtureAt(t, root, AgentClaude),
+		batchImageFixtureAt(t, root, AgentCodex),
+	}
+	kept := []string{
+		"oa-opencode-integration.exe.installer-0011.tmp",
+		"oa-opencode-integration.exe.aaa.tmp.previous",
+		"oa-opencode-integration.exe.bbb.tmp.previous.previous",
+		".oa-helper-old-2821748900",
+		".oa-helper-old-55",
+	}
+	stale := []string{
+		"oa-claude-integration.exe.aaa.tmp.previous",
+		"oa-codex-integration.exe.aaa.tmp.previous",
+	}
+	writeAgentFixtureFiles(t, root, kept...)
+	writeAgentFixtureFiles(t, root, stale...)
+	if err := PublishAgentUpdates(t.Context(), stages); err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range stages {
+		if got := replacementPin(t, stage.Old.Program()); !sameAgentPin(got, stage.imagePin) {
+			t.Fatalf("staged image not published for %s", stage.Old.application)
+		}
+		if got := replacementPin(t, stage.Image.Program()+".previous"); !sameAgentPin(got, stage.oldPin) {
+			t.Fatalf("Undo backup changed for %s", stage.Old.application)
+		}
+	}
+	for _, name := range kept {
+		got, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil || string(got) != "fixture "+name {
+			t.Fatalf("retained copy %s changed: %v", name, err)
+		}
+	}
+	for _, name := range stale {
+		if agentFixtureExists(t, root, name) {
+			t.Fatalf("earlier copy %s stayed after publication", name)
+		}
 	}
 }
 

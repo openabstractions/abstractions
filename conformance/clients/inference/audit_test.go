@@ -63,7 +63,7 @@ func TestInstalledClientsReadTheSameAudit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	build := exec.CommandContext(ctx, "go", "build", "-o", bin, ".")
+	build := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-tags", "oa_test_launcher", "-o", bin, ".")
 	build.Dir = filepath.Join(root, "serve")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build openabstractions: %v\n%s", err, out)
@@ -155,7 +155,7 @@ func TestInstalledClientsReadTheSameAudit(t *testing.T) {
 
 	// The native route: this process holds no complete rule.
 	machine := client.NewUnverified(endpoint)
-	chat, err := machine.ResolveInference(ctx, client.Requirements{Scope: client.ScopeLocal})
+	chat, err := machine.ResolveInferenceChat(ctx, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}

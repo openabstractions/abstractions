@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -128,21 +129,40 @@ func TestRegistryCompat1687ReplaceAtomicGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.Models = []string{"replacement"}
-	seen := 0
+	type reading struct {
+		revision         string
+		staged, retiring *providerSupervisor
+		bindings         []string
+	}
+	var seen []reading
 	r.providers.Watch(func() {
-		seen++
 		page := r.DeclarationsPinned(ctx, caller)
-		if len(page.Declarations) != 1 || !slices.Equal(page.Declarations[0].State.Declaration.Models, d.Models) {
+		if len(page.Declarations) != 1 || page.Declarations[0].State.Declaration.Name != d.Name ||
+			!slices.Equal(page.Declarations[0].State.Declaration.Models, d.Models) {
 			t.Errorf("missing/mixed replacement: %+v", page)
 		}
+		r.providers.mu.Lock()
+		view := reading{revision: page.Revision, staged: r.providers.supervisors[d.Name], retiring: r.providers.retiring[d.Name]}
+		r.providers.mu.Unlock()
+		for _, host := range r.providers.nativeInferenceHosts() {
+			view.bindings = append(view.bindings, host.BindingID)
+		}
+		seen = append(seen, view)
 	})
 	changed := r.ReplacePinned(ctx, caller, added.Revision, wire.PinnedDeclaration{Declaration: d})
-	if changed.Outcome != wire.DeclarationEditOutcomeApplied || changed.Revision == added.Revision || seen != 1 {
+	if changed.Outcome != wire.DeclarationEditOutcomeApplied || changed.Revision == added.Revision || len(seen) != 2 {
 		t.Fatal(changed, seen)
 	}
 	next := r.providers.lookup(d.Name)
-	if next == old || next.file.bindingID() == oldID || next.state().Readiness == wire.DeclarationReadinessReady {
+	if next == nil || next == old || next.file.bindingID() == oldID || next.state().Readiness == wire.DeclarationReadinessReady {
 		t.Fatal("old readiness/generation retained")
+	}
+	if seen[0].revision != changed.Revision || seen[0].staged != next || seen[0].retiring != old || len(seen[0].bindings) != 0 {
+		t.Fatalf("commit publication exposed work before the old supervisor retired: %+v", seen[0])
+	}
+	if seen[1].revision != changed.Revision || seen[1].staged != next || seen[1].retiring != nil ||
+		!slices.Equal(seen[1].bindings, []string{next.file.bindingID()}) {
+		t.Fatalf("retirement publication did not expose exactly the committed generation: %+v", seen[1])
 	}
 	select {
 	case <-old.stop:
@@ -376,13 +396,17 @@ func TestRegistryCompat1687PostcommitGrantFailureStaysApplied(t *testing.T) {
 		t.Fatal(added)
 	}
 	path := r.operator.credentials.path
+	// Change notices can repeat. The first one breaks the grant file once.
+	var breakGrants sync.Once
 	r.providers.Watch(func() {
-		if err := os.Rename(path, path+".saved"); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(path, 0700); err != nil {
-			t.Fatal(err)
-		}
+		breakGrants.Do(func() {
+			if err := os.Rename(path, path+".saved"); err != nil {
+				t.Error(err)
+			}
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Error(err)
+			}
+		})
 	})
 	t.Cleanup(func() {
 		if err := os.Remove(path); err != nil {

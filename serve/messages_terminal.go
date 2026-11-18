@@ -13,7 +13,8 @@ func (s *messageStore) anchorTerminal(ctx context.Context, record *messageRecord
 	if record.TargetKey == "" {
 		return nil
 	}
-	return cas.ChangeLimitContext(ctx, s.statePath(record.TargetKey, record.TargetToken), messageStateLimit, func(raw []byte) ([]byte, error) {
+	changed := false
+	err := cas.ChangeLimitContext(ctx, s.statePath(record.TargetKey, record.TargetToken), messageStateLimit, func(raw []byte) ([]byte, error) {
 		question, err := s.readRecord(ctx, record.TargetKey)
 		if err != nil {
 			return nil, err
@@ -35,9 +36,14 @@ func (s *messageStore) anchorTerminal(ctx context.Context, record *messageRecord
 		if state.AcceptedTerminal != "" && state.AcceptedTerminal != operation {
 			return nil, errors.New("messages: conflicting accepted terminal operations")
 		}
+		changed = state.AcceptedTerminal != operation
 		state.AcceptedTerminal = operation
 		return json.Marshal(state)
 	})
+	if err == nil && changed {
+		s.progressRecordChanged(ctx, record.TargetKey, record.TargetToken)
+	}
+	return err
 }
 
 // Anchor accepted terminal intent before child expiry/key reuse. Tombstones
@@ -102,7 +108,8 @@ func (s *messageStore) authorizeHeldReply(ctx context.Context, record *messageRe
 	if record.TargetKey == "" {
 		return errors.New("messages: held reply target missing")
 	}
-	return cas.ChangeLimitContext(ctx, s.statePath(record.TargetKey, record.TargetToken), messageStateLimit, func(raw []byte) ([]byte, error) {
+	changed := false
+	err := cas.ChangeLimitContext(ctx, s.statePath(record.TargetKey, record.TargetToken), messageStateLimit, func(raw []byte) ([]byte, error) {
 		question, err := s.readRecord(ctx, record.TargetKey)
 		if err != nil {
 			return nil, err
@@ -133,7 +140,12 @@ func (s *messageStore) authorizeHeldReply(ctx context.Context, record *messageRe
 			}
 			return nil, errors.New("messages: question canceled before reply release")
 		}
+		changed = state.AcceptedTerminal != "complete"
 		state.AcceptedTerminal = "complete"
 		return json.Marshal(state)
 	})
+	if err == nil && changed {
+		s.progressRecordChanged(ctx, record.TargetKey, record.TargetToken)
+	}
+	return err
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os/user"
 	"path/filepath"
 	"testing"
@@ -61,6 +62,116 @@ func (f *operatorAllowFixture) revision(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return state.Revision
+}
+
+func TestOperatorAllowReportsAfterBookPin(t *testing.T) {
+	reportFailure := errors.New("test: permission report failed")
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "complete report"},
+		{name: "failed report", err: reportFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			actions := []string{"abstraction.model/lookup"}
+			f := newOperatorAllowFixture(t, actions)
+			q := f.question(t, actions[0], "hf")
+			if _, _, err := f.a.book.AnswerApplication(q.ID, "allow"); err != nil {
+				t.Fatal(err)
+			}
+			var reports int
+			remove := f.a.rights.policy.OnChangeChecked(func() error {
+				reports++
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				found, err := f.a.book.WithApplicationRecordContext(ctx, q.ID, func(record asks.Record, _ string, _ []string) error {
+					if record.Option != "allow" {
+						t.Errorf("record during report: %+v", record)
+					}
+					return nil
+				})
+				if err != nil || !found {
+					t.Errorf("report could not take the released Book pin: found=%v err=%v", found, err)
+				}
+				return tc.err
+			})
+			defer remove()
+			authorizations := 0
+			edit, err := f.a.applyOperatorAllow(t.Context(), f.panel, f.revision(t), q.ID, func() error {
+				authorizations++
+				return nil
+			})
+			if edit.Outcome != rwire.PolicyEditOutcomeApplied || !errors.Is(err, tc.err) || reports != 1 || authorizations != 1 {
+				t.Fatalf("edit=%+v err=%v reports=%d authorizations=%d", edit, err, reports, authorizations)
+			}
+			f.reload(t, actions)
+			loaded, _, err := f.a.book.ApplicationRecord(q.ID)
+			if loaded.ID != q.ID || loaded.Option != "allow" || err != nil {
+				t.Fatalf("saved Allow after restart: %+v %v", loaded, err)
+			}
+			if kept, err := f.a.rights.policy.AppliedFirstUseAllow(q.ID); err != nil || !kept {
+				t.Fatalf("saved Rights receipt after restart: kept=%v err=%v", kept, err)
+			}
+		})
+	}
+}
+
+func TestOperatorAllowReleasesOnlyWithCurrentOperatorAndReadableReceipts(t *testing.T) {
+	const action = "abstraction.model/lookup"
+	for _, name := range []string{"released", "operator no longer admitted", "receipt unavailable"} {
+		t.Run(name, func(t *testing.T) {
+			actions := []string{action}
+			f := newOperatorAllowFixture(t, actions)
+			q := f.question(t, action, "hf")
+			if _, _, err := f.a.book.AnswerApplication(q.ID, "allow"); err != nil {
+				t.Fatal(err)
+			}
+			policy := f.a.rights.policy
+			failed := errors.New("fixture operator refused the save")
+			authorizations := 0
+			edit, err := f.a.applyOperatorAllow(t.Context(), f.panel, f.revision(t), q.ID, func() error {
+				authorizations++
+				switch authorizations {
+				case 1:
+					return failed
+				case 2:
+					if name == "receipt unavailable" {
+						// The save has already reported. Close only this
+						// fixture owner before the release reads receipts.
+						policy.Close()
+					}
+				case 3:
+					if name == "operator no longer admitted" {
+						return errors.New("fixture operator admission ended")
+					}
+				}
+				return nil
+			})
+			if edit.Outcome != rwire.PolicyEditOutcomeUnavailable || !errors.Is(err, failed) || authorizations != 3 {
+				t.Fatal(edit, err, authorizations)
+			}
+			if name == "receipt unavailable" {
+				if saved, err := policy.AppliedPermissionEffect(q.ID); err == nil || saved {
+					t.Fatal("the fixture receipt remained available", saved, err)
+				}
+			}
+			f.reload(t, actions)
+			record, found, err := f.a.book.ApplicationRecord(q.ID)
+			if err != nil || found != (name != "released") || found && record.Option != "allow" {
+				t.Fatal("first-use Allow retention", found, record.Option, err)
+			}
+			if saved, err := f.a.rights.policy.AppliedFirstUseAllow(q.ID); err != nil || saved {
+				t.Fatal("refusal wrote a legacy receipt", saved, err)
+			}
+			if saved, err := f.a.rights.policy.AppliedPermissionEffect(q.ID); err != nil || saved {
+				t.Fatal("refusal wrote a typed receipt", saved, err)
+			}
+			if got := f.a.rights.policy.Decide(f.target, action, "hf"); got.Outcome != rwire.DecisionOutcomeNotGranted {
+				t.Fatal("refused edit supplied permission", got)
+			}
+		})
+	}
 }
 
 func TestOperatorAllowReasksAfterImmediateRevokeAndRestart(t *testing.T) {

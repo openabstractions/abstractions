@@ -309,6 +309,9 @@ type GatewayCall struct
   Context string
   Proposal string
   RequireReadPermit *bool
+type ApplicationCause struct
+  Reason string
+  Detail string
 type CallRecord struct
   Subject string
   ClientLabel string
@@ -491,6 +494,10 @@ func DecodeGatewayCallAt(in []byte, depth, limit int) (*GatewayCall, int, error)
 func EncodeGatewayCallAt(v *GatewayCall, depth int) []byte
 func EncodeGatewayCall(v *GatewayCall) []byte
 func DecodeGatewayCall(in []byte) (*GatewayCall, error)
+func DecodeApplicationCauseAt(in []byte, depth, limit int) (*ApplicationCause, int, error)
+func EncodeApplicationCauseAt(v *ApplicationCause, depth int) []byte
+func EncodeApplicationCause(v *ApplicationCause) []byte
+func DecodeApplicationCause(in []byte) (*ApplicationCause, error)
 func DecodeCallRecordAt(in []byte, depth, limit int) (*CallRecord, int, error)
 func EncodeCallRecordAt(v *CallRecord, depth int) []byte
 func EncodeCallRecord(v *CallRecord) []byte

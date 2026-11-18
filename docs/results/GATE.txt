@@ -1,55 +1,490 @@
-# GATE  produced by scripts/check.sh on 2026-09-27, commit 9c84c9ab, exit 1
-# measures  openabstractions-flat/abstraction-asks@26c5fc11 openabstractions-flat/abstraction-cas@15cb201e openabstractions-flat/abstraction-config@91492d66 openabstractions-flat/abstraction-credentials@afa990a8 openabstractions-flat/abstraction-download@500ab862 openabstractions-flat/abstraction-facade@b1fe7813 openabstractions-flat/abstraction-identity@10b33d6a openabstractions-flat/abstraction-inference@58805907 openabstractions-flat/abstraction-job@fa004bed openabstractions-flat/abstraction-logging@12a4d337 openabstractions-flat/abstraction-model@c2ff2eac openabstractions-flat/abstraction-provider-modelbridge@6dbbd7f4 openabstractions-flat/abstraction-provider-modelhost@d6b45f99 openabstractions-flat/abstraction-resource@748cfa08 openabstractions-flat/abstraction-rights@40736ed9 openabstractions-flat/abstraction-router@b13c0888 openabstractions-flat/abstraction-storage@ce299996 openabstractions-flat/abstraction-storage-over-local-stores@1dcfabdd openabstractions-flat/abstraction-watch@0a8596ad
-# machine   MINGW64_NT-10.0-26200/x86_64; go1.26.5; Python 3.12.10; 2 c++ toolchain(s) built
+# GATE  produced by scripts/check.sh on 2026-11-25, commit 5cc3d31e30, exit 0
+# measures  openabstractions-flat/abstraction-identity@10f01bb529 openabstractions-flat/abstraction-job@c51885e06d openabstractions-flat/abstraction-provider-lemonade@d26de05587 openabstractions-flat/abstraction-provider-modelhost@7e388b6ed4
+# machine   MINGW64_NT-10.0-26200/x86_64; go1.26.5; Python 3.12.10; 0 c++ toolchain(s) built
 # mode      full
-# regenerate  sh scripts/check.sh --record
-# scope     one machine, one run of this gate. PASS means this run built and
-#           tested the cell; UNPROVEN means it reached the cell and could not
-#           judge it; a cell this run never came near is not in the list at all.
-#           No state line: what varies with power and load is minutes, and the
-#           minutes are in research/gate/series.tsv where a series belongs.
-
-  openabstractions-flat/abstraction-asks/go PASS      go build ./... && go test ./... [go1.26.5]
-  openabstractions-flat/abstraction-asks/javascript PASS      js_services --pure: installed package, 28 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
-  openabstractions-flat/abstraction-cas/cpp PASS      ctest under g++ 15.2.0 in WSL + msvc 14.51.36231, 4 test runs [g++/msvc]
-  openabstractions-flat/abstraction-cas/go PASS      go build ./... && go test ./... [go1.26.5]
-  openabstractions-flat/abstraction-cas/python PASS      unittest discover, 22 tests [py3.12]
-  openabstractions-flat/abstraction-config/go PASS      go build ./... && go test ./... [go1.26.5]
-  openabstractions-flat/abstraction-config/javascript PASS      js_services --pure: installed package, 28 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
-  openabstractions-flat/abstraction-config/python PASS      unittest discover, 19 tests [py3.12]
-  openabstractions-flat/abstraction-credentials/go PASS      go build ./... && go test ./... [go1.26.5]
+# scope resumed full gate; carried verdicts retain their execution sources
+# regenerate sh scripts/check.sh --record --resume-from <parent GATE.txt>
+# section	"budgets"	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# section	"c++"	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# section	"conformance"	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# section	"contract"	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# section	"generated"	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# section	"javascript"	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# section	"logging scenarios"	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# section	"resource scenarios"	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# section	"script tools"	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"budgets"	"discovery gate"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"c++"	"c++ linux IPC standalone \u2014 g++ in WSL passed 21 tests, InstalledStaticSharedModule among them"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"c++"	"c++ linux \u2014 g++ 15.2.0 in WSL built the working tree and passed 8 tests"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"c++"	"cmake build"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"c++"	"cmake configure"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"c++"	"ctest"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"conformance"	"conformance go \u2014 86 rules the contract pages state, kept over all 48 scenarios"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"conformance"	"conformance runner"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"contract"	"contract tags \u2014 1250 declared on 66 pages, 112 retired in 22 HISTORY.md files, 394 cited in 474 files, 8 stray citations recorded"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"contract"	"expectation tags \u2014 374 of 511 expectations name a rule, every name resolves against 28 rule documents, 1008 of 1163 declared rules are exercised by no expectation"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"generated"	"cell collapse \u2014 the worst verdict an instrument reached wins, in either order"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"generated"	"definition inventory and contract rule ratchet"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"generated"	"facade resolver parity \u2014 Python resolves every one of the 12 capabilities the Go facade does"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"generated"	"generated Python package metadata \u2014 every openabstractions-flat contract with a Python backend ships pyproject.toml"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"generated"	"generated files \u2014 279 artefacts from 78 targets, byte-identical to a fresh run, 32 of them carrying a declared subset of their definition; 321 emitted paths searched for undeclared ones"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"generated"	"generated idiom \u2014 C++ public surface native and equal to idl/gen/testdata/surface"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"generated"	"generated idiom \u2014 Go public surface native and equal to idl/gen/testdata/surface"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"generated"	"generated idiom \u2014 JavaScript public surface native and equal to idl/gen/testdata/surface"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"generated"	"generated idiom \u2014 Python public surface native and equal to idl/gen/testdata/surface"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"generated"	"generated idiom \u2014 Rust public surface native and equal to idl/gen/testdata/surface"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"generated"	"idl/gen generator tests (GOWORK=off go test -timeout=90m ./...)"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"generated"	"layer catalogue"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"generated"	"published definition compatibility (idl/compat_published.py)"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"go"	"adopters/comfyui-presentation/server"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"adopters/comfyui/connector"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"conformance/clients/fixture"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"conformance/faults/closebeforedispatch/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"conformance/faults/lostreply/go"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"go"	"deploy/nas/mkimage"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"go"	"examples/logging-quickstart"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"examples/pretend-lemonade"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"examples/rights-playground"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-asks/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-asks/go"	2	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-cas/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-config/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-config/go"	2	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-credentials/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-download/go -race"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-download/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-download/reachwall"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-facade/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-facade/go"	2	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-facade/go-core"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-facade/go/runtime under GODEBUG=gccheckmark=1"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-identity"	1	PASS	63298d53583a3fc1fb58aac18f1c50542a650dc1
+# rule	"go"	"openabstractions-flat/abstraction-inference/adapters/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-inference/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-job/go -race"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-job/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-logging/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-logging/go"	2	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-model/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-model/go"	2	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-model/identity"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"go"	"openabstractions-flat/abstraction-provider-kit/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-provider-localai/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-provider-modelbridge/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-provider-modelbridge/go"	2	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-provider-pytorch/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-provider-thenoise/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-resource/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-resource/go/platform"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"go"	"openabstractions-flat/abstraction-rights/go"	1	PASS	63298d53583a3fc1fb58aac18f1c50542a650dc1
+# rule	"go"	"openabstractions-flat/abstraction-router/go"	1	PASS	63298d53583a3fc1fb58aac18f1c50542a650dc1
+# rule	"go"	"openabstractions-flat/abstraction-storage-over-local-stores/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-storage-over-local-stores/go"	2	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-storage/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-storage/go"	2	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"go"	"openabstractions-flat/abstraction-watch/go"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"go"	"research/discovery-bench"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"go"	"research/plugins/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD adopters/comfyui-presentation/server"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD adopters/comfyui/connector"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD c++"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"head"	"HEAD conformance/clients/fixture"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD conformance/faults/closebeforedispatch/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD conformance/faults/lostreply/go"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"head"	"HEAD deploy/nas/mkimage"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"head"	"HEAD examples/logging-quickstart"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD examples/pretend-lemonade"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD examples/rights-playground"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-asks/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-cas/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-config/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-credentials/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-download/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-download/reachwall"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-facade/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-facade/go-core"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-identity"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-inference/adapters/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-inference/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-job/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-logging/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-model/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-model/identity"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"head"	"HEAD openabstractions-flat/abstraction-provider-kit/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-provider-localai/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-provider-modelbridge/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-provider-pytorch/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-provider-thenoise/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-resource/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-resource/go/platform"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"head"	"HEAD openabstractions-flat/abstraction-rights/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-router/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-storage-over-local-stores/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-storage/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"head"	"HEAD openabstractions-flat/abstraction-watch/go"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"head"	"HEAD research/discovery-bench"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"head"	"HEAD research/plugins/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"javascript"	"AppModel native and binding tests"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"javascript"	"javascript services (conformance/clients/js_services/run.py --pure)"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"logging scenarios"	"logging scenarios \u2014 34 rules on the logging contract kept over all 9 scenarios by the Go replay"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"darwin adopters/comfyui-presentation/server"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin adopters/comfyui/connector"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin conformance/clients/fixture"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin conformance/faults/closebeforedispatch/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin conformance/faults/lostreply/go"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"darwin deploy/nas/mkimage"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"darwin examples/logging-quickstart"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin examples/pretend-lemonade"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin examples/rights-playground"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-asks/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-cas/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-config/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-credentials/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-download/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-download/reachwall"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-facade/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-facade/go-core"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-identity"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-inference/adapters/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-inference/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-job/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-logging/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-model/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-model/identity"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-provider-kit/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-provider-localai/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-provider-modelbridge/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-provider-pytorch/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-provider-thenoise/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-resource/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-resource/go/platform"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-rights/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-router/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-storage-over-local-stores/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-storage/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-watch/go"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"darwin research/discovery-bench"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"darwin research/plugins/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux adopters/comfyui-presentation/server"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux adopters/comfyui/connector"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux conformance/clients/fixture"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux conformance/faults/closebeforedispatch/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux conformance/faults/lostreply/go"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"linux deploy/nas/mkimage"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"linux examples/logging-quickstart"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux examples/pretend-lemonade"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux examples/rights-playground"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-asks/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-cas/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-config/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-credentials/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-download/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-download/reachwall"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-facade/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-facade/go-core"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-identity"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-inference/adapters/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-inference/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-job/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-logging/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-model/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-model/identity"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"linux openabstractions-flat/abstraction-provider-kit/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-provider-localai/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-provider-modelbridge/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-provider-pytorch/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-provider-thenoise/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-resource/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-resource/go/platform"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"linux openabstractions-flat/abstraction-rights/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-router/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-storage-over-local-stores/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-storage/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux openabstractions-flat/abstraction-watch/go"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"linux research/discovery-bench"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"linux research/plugins/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run adopters/comfyui-presentation/server"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run adopters/comfyui/connector"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run conformance/clients/fixture"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run conformance/faults/closebeforedispatch/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run conformance/faults/lostreply/go"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"linux run deploy/nas/mkimage"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"linux run examples/logging-quickstart"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run examples/pretend-lemonade"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run examples/rights-playground"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-asks/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-cas/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-config/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-credentials/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-download/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-download/reachwall"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-facade/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-facade/go-core"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-identity"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-inference/adapters/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-inference/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-job/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-logging/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-model/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-model/identity"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-provider-kit/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-provider-localai/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-provider-modelbridge/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-provider-pytorch/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-provider-thenoise/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-resource/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-resource/go/platform"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-rights/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-router/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-storage-over-local-stores/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-storage/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-watch/go"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"linux run research/discovery-bench"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"platforms"	"linux run research/plugins/go"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"python"	"adopters/comfyui"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"python"	"installer unit tests"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"python"	"installer upgrade sequence and log self-tests"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"python"	"openabstractions-flat/abstraction-cas/python"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"python"	"openabstractions-flat/abstraction-job/python"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"python"	"openabstractions-flat/abstraction-model/python"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"python"	"openabstractions-flat/abstraction-watch/python"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"resource scenarios"	"resource scenarios \u2014 3 rules on the resource contract kept over all 4 scenarios by the Go driver"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"script tools"	"scripts/matrix_test.py (FocusedEvidenceTests)"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"script tools"	"scripts/matrix_test.py (MatrixTests)"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"script tools"	"scripts/oa_test.py (GeneratedFilesystemTests)"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"script tools"	"scripts/oa_test.py (IntegrationTestProvenanceTests)"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"script tools"	"scripts/oa_test.py (PrepareDispatchBatchTests, SplitCopyBatchTests)"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"script tools"	"scripts/oa_test.py (PublicationTests)"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"script tools"	"scripts/oa_test.py (StageReleaseTests)"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/adopter_pins_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/agentlog_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/app_names_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/catalogue_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/content_models_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/contract_citation_files_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/gate_select_test.py"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"scripts"	"scripts/go_candidate_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/import_direction_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/languages_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/layout_sites_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/macos_source_env_test.py"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"scripts"	"scripts/matrix_test.py (DimensionTests, CellStateTests, GoInputsTests)"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/model_pins_test.py"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"scripts"	"scripts/oa_release_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/oa_reuse_test.py"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"scripts"	"scripts/oa_test.py (ArchiveAttributeProofTests, FrozenBlobBatchTests, FrozenProxyBatchTests, OrphanCheckpointReuseTests, QualificationCacheRootTests, Release040FixtureDeferralTests, GeneratedInputBatchTests, GeneratedAncestorAdmissionTests, MetadataCommittedModeFixtureTests, MetadataComputationOwnerTests)"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"scripts"	"scripts/oa_test.py (IntegrateTests, StageMaterializerTests, SelectedTrainModuleGraphTests, LockstepPreparedGraphTests, PromotionModuleReceivingTests, PreparedReleaseTagTests, PrecutPromotionTests, PromotionReceiptRecoveryTests, QualificationNativePlanTests, SharedCandidateContentTests, SharedCandidatePromotionRoutingTests)"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"scripts"	"scripts/oa_test.py (IntegrationGuardTests, ReceivingHistoryTests)"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"scripts"	"scripts/oa_test.py (MergeTests, RemoteTests, ReviewDiffTests, RetryStageTests, DefaultBranchGuardTests, PinRegressionGuardTests, FrozenPublicationToolTests, PrepareTokenTests, PreparedModeTests, StagedRequirementTests, CandidateSourceAdmissionTests)"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"scripts"	"scripts/oa_test.py (MirrorDiagnosticTests)"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"scripts"	"scripts/package_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/panel_screenshots_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/pins_append_only_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/qualify_network_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/release_ci_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/rights_outcomes_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/sandbox_capability_sites_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/stage_qualify_test.py"	1	PASS	cd6106722328b296c655e1482ea5b6907277a5a0
+# rule	"scripts"	"scripts/subject_sites_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/tool_eval_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+# rule	"scripts"	"scripts/vision_anchors_test.py"	1	PASS	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+#cell-source	"openabstractions-flat/abstraction-asks/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-asks/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-asks/javascript"	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+  openabstractions-flat/abstraction-asks/javascript PASS      js_services --pure: installed package, 30 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
+#cell-source	"openabstractions-flat/abstraction-cas/cpp"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-cas/cpp UNPROVEN  no C++ toolchain on this run executed a ctest test belonging to it
+#cell-source	"openabstractions-flat/abstraction-cas/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-cas/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-cas/python"	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+  openabstractions-flat/abstraction-cas/python PASS      unittest discover, 23 tests [py3.12]
+#cell-source	"openabstractions-flat/abstraction-config/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-config/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-config/javascript"	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+  openabstractions-flat/abstraction-config/javascript PASS      js_services --pure: installed package, 30 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
+#cell-source	"openabstractions-flat/abstraction-credentials/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-credentials/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-download/cpp"	cd6106722328b296c655e1482ea5b6907277a5a0
   openabstractions-flat/abstraction-download/cpp UNPROVEN  no C++ toolchain on this run executed a ctest test belonging to it
-  openabstractions-flat/abstraction-download/go PASS      go build ./... && go test ./... [go1.26.5]
-  openabstractions-flat/abstraction-download/javascript PASS      js_services --pure: installed package, 28 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
-  openabstractions-flat/abstraction-facade/cpp UNPROVEN  no C++ toolchain on this run executed a ctest test belonging to it
-  openabstractions-flat/abstraction-facade/go PASS      go build ./... && go test ./... [go1.26.5]
-  openabstractions-flat/abstraction-facade/javascript PASS      js_services --pure: installed package, 28 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
-  openabstractions-flat/abstraction-identity UNPROVEN  the macOS half is type-checked and run by nobody: this gate reaches no Mac [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-download/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-download/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-download/javascript"	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+  openabstractions-flat/abstraction-download/javascript PASS      js_services --pure: installed package, 30 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
+#cell-source	"openabstractions-flat/abstraction-facade/cpp"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-facade/cpp PASS      ctest under g++ 15.2.0 in WSL + msvc, 4 test runs [g++/msvc]
+#cell-source	"openabstractions-flat/abstraction-facade/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-facade/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-facade/javascript"	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+  openabstractions-flat/abstraction-facade/javascript PASS      js_services --pure: installed package, 30 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
+#cell-source	"openabstractions-flat/abstraction-identity/cpp"	cd6106722328b296c655e1482ea5b6907277a5a0
   openabstractions-flat/abstraction-identity/cpp UNPROVEN  no C++ toolchain on this run executed a ctest test belonging to it
+#cell-source	"openabstractions-flat/abstraction-identity/javascript"	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
   openabstractions-flat/abstraction-identity/javascript UNPROVEN  the native Node-API connector is built only by js_services --run (MSVC or GCC and Node headers), which this gate does not run
-  openabstractions-flat/abstraction-inference/go PASS      go build ./... && go test ./... [go1.26.5]
-  openabstractions-flat/abstraction-job/go UNPROVEN  the macOS half is type-checked and run by nobody: this gate reaches no Mac [go1.26.5]
-  openabstractions-flat/abstraction-job/javascript PASS      js_services --pure: installed package, 28 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
+#cell-source	"openabstractions-flat/abstraction-inference/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-inference/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-job/javascript"	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+  openabstractions-flat/abstraction-job/javascript PASS      js_services --pure: installed package, 30 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
+#cell-source	"openabstractions-flat/abstraction-job/python"	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
   openabstractions-flat/abstraction-job/python PASS      unittest discover, 2 tests [py3.12]
+#cell-source	"openabstractions-flat/abstraction-logging/cpp"	cd6106722328b296c655e1482ea5b6907277a5a0
   openabstractions-flat/abstraction-logging/cpp UNPROVEN  no C++ toolchain on this run executed a ctest test belonging to it
-  openabstractions-flat/abstraction-logging/go PASS      go build ./... && go test ./... [go1.26.5]
-  openabstractions-flat/abstraction-logging/javascript PASS      js_services --pure: installed package, 28 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
+#cell-source	"openabstractions-flat/abstraction-logging/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-logging/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-logging/javascript"	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+  openabstractions-flat/abstraction-logging/javascript PASS      js_services --pure: installed package, 30 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
+#cell-source	"openabstractions-flat/abstraction-model/cpp"	cd6106722328b296c655e1482ea5b6907277a5a0
   openabstractions-flat/abstraction-model/cpp UNPROVEN  no C++ toolchain on this run executed a ctest test belonging to it
-  openabstractions-flat/abstraction-model/go PASS      go build ./... && go test ./... [go1.26.5]
-  openabstractions-flat/abstraction-model/javascript PASS      js_services --pure: installed package, 28 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
+#cell-source	"openabstractions-flat/abstraction-model/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-model/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-model/javascript"	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+  openabstractions-flat/abstraction-model/javascript PASS      js_services --pure: installed package, 30 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
+#cell-source	"openabstractions-flat/abstraction-model/python"	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
   openabstractions-flat/abstraction-model/python PASS      unittest discover, 4 tests [py3.12]
-  openabstractions-flat/abstraction-provider-modelbridge/go PASS      go build ./... && go test ./... [go1.26.5]
-  openabstractions-flat/abstraction-provider-modelhost/go PASS      go build ./... && go test ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-provider-kit/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-provider-kit/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-provider-localai/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-provider-localai/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-provider-modelbridge/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-provider-modelbridge/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-provider-pytorch/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-provider-pytorch/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-provider-thenoise/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-provider-thenoise/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-resource/cpp"	cd6106722328b296c655e1482ea5b6907277a5a0
   openabstractions-flat/abstraction-resource/cpp UNPROVEN  no C++ toolchain on this run executed a ctest test belonging to it
-  openabstractions-flat/abstraction-resource/go PASS      go build ./... && go test ./... [go1.26.5]
-  openabstractions-flat/abstraction-rights/go PASS      go build ./... && go test ./... [go1.26.5]
-  openabstractions-flat/abstraction-rights/javascript PASS      js_services --pure: installed package, 28 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
-  openabstractions-flat/abstraction-router/go PASS      go build ./... && go test ./... [go1.26.5]
-  openabstractions-flat/abstraction-router/javascript PASS      js_services --pure: installed package, 28 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
-  openabstractions-flat/abstraction-storage-over-local-stores/go PASS      go build ./... && go test ./... [go1.26.5]
-  openabstractions-flat/abstraction-storage/cpp PASS      ctest under g++ 15.2.0 in WSL + msvc 14.51.36231, 2 test runs [g++/msvc]
-  openabstractions-flat/abstraction-storage/go PASS      go build ./... && go test ./... [go1.26.5]
-  openabstractions-flat/abstraction-storage/javascript PASS      js_services --pure: installed package, 28 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
-  openabstractions-flat/abstraction-watch/cpp PASS      ctest under g++ 15.2.0 in WSL + msvc 14.51.36231, 2 test runs [g++/msvc]
-  openabstractions-flat/abstraction-watch/go PASS      go build ./... && go test ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-resource/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-resource/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-rights/go"	63298d53583a3fc1fb58aac18f1c50542a650dc1
+  openabstractions-flat/abstraction-rights/go PASS correction-validation: complete native Go package tests [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-rights/javascript"	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+  openabstractions-flat/abstraction-rights/javascript PASS      js_services --pure: installed package, 30 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
+#cell-source	"openabstractions-flat/abstraction-router/go"	63298d53583a3fc1fb58aac18f1c50542a650dc1
+  openabstractions-flat/abstraction-router/go PASS correction-validation: complete native Go package tests [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-router/javascript"	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+  openabstractions-flat/abstraction-router/javascript PASS      js_services --pure: installed package, 30 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
+#cell-source	"openabstractions-flat/abstraction-storage-over-local-stores/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-storage-over-local-stores/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-storage/cpp"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-storage/cpp UNPROVEN  no C++ toolchain on this run executed a ctest test belonging to it
+#cell-source	"openabstractions-flat/abstraction-storage/go"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-storage/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-storage/javascript"	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+  openabstractions-flat/abstraction-storage/javascript PASS      js_services --pure: installed package, 30 generated methods against the production Go runtime through the test pipe connector [node24.19.0]
+#cell-source	"openabstractions-flat/abstraction-watch/cpp"	cd6106722328b296c655e1482ea5b6907277a5a0
+  openabstractions-flat/abstraction-watch/cpp PASS      ctest under g++ 15.2.0 in WSL + msvc, 2 test runs [g++/msvc]
+#cell-source	"openabstractions-flat/abstraction-watch/go"	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
+  openabstractions-flat/abstraction-watch/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-watch/python"	1bd65d063f8ea1239418eb3ec32312c9e4fdc25c
   openabstractions-flat/abstraction-watch/python PASS      unittest discover, 15 tests [py3.12]
+#cell-source	"serve"	63298d53583a3fc1fb58aac18f1c50542a650dc1
+  serve PASS correction-validation: complete native Go package tests [go1.26.5]
+# resumed-from cd6106722328b296c655e1482ea5b6907277a5a0 2026-11-25
+# section	"documents"	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# section	"go"	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# section	"head"	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# section	"platforms"	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# section	"python"	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# section	"rules"	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# section	"scripts"	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"documents"	"README Go examples \u2014 21 blocks compile as printed"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"documents"	"citation resolvable \u2014 3 of 878 research/ citations that do not resolve, the recorded count"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"documents"	"cited hashes \u2014 138 stale feedback citations: 138 merged since ad2bc5f24968 and reported as new, 0 recorded before it"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"documents"	"contract binding \u2014 0 of 25 CONTRACT.md files without a resolving Binds: line, the recorded count"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"documents"	"contract shape \u2014 1 of 25 CONTRACT.md files without both, the recorded count"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"documents"	"demands \u2014 every DEMANDS line names one action the list offers; 0 files without one, the recorded count"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"documents"	"documents \u2014 MAP.md's Root documents line and the tree name the same set"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"documents"	"finding aid \u2014 0 unnamed entries, the recorded count"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"documents"	"footprint claims \u2014 the machine agrees with every row it can test"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"documents"	"footprint rows \u2014 every untestable row is the recorded set"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"documents"	"housecleaning \u2014 313 unreferenced feedback files older than a week with no Converted: line, the recorded count"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"documents"	"kill conditions \u2014 every fired one has been carried out"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"documents"	"map \u2014 MAP.md names everything a reader would look up, and every row of it exists"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"documents"	"relative links \u2014 46 of 6199 open nothing, the recorded count"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"documents"	"somebody answers \u2014 the policy names what publishes, and every report address that was asked for exists"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"go"	"facade adoption wrapper compiles (go vet adoption_test.go)"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"go"	"facade client dependency boundary"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"go"	"facade dependency counterexamples"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"go"	"mcp-gateway"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"go"	"monitor"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"go"	"openabstractions-flat/abstraction-provider-lemonade/go"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"go"	"openabstractions-flat/abstraction-provider-modelhost/go"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"go"	"serve"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"head"	"HEAD mcp-gateway"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"head"	"HEAD monitor"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"head"	"HEAD openabstractions-flat/abstraction-provider-lemonade/go"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"head"	"HEAD openabstractions-flat/abstraction-provider-modelhost/go"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"head"	"HEAD python"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"head"	"HEAD serve"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"darwin mcp-gateway"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"darwin monitor"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-provider-lemonade/go"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"darwin openabstractions-flat/abstraction-provider-modelhost/go"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"darwin run \u2014 vet only. openabstractions-flat/abstraction-identity/{bind,codesign,sysctl,identity}_darwin.go"	1	UNPROVEN	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"darwin serve"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"linux exact-source clone cleanup"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"linux exact-source ext4 clone"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"linux mcp-gateway"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"linux monitor"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"linux openabstractions-flat/abstraction-provider-lemonade/go"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"linux openabstractions-flat/abstraction-provider-modelhost/go"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"linux run mcp-gateway"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"linux run monitor"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-provider-lemonade/go"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"linux run openabstractions-flat/abstraction-provider-modelhost/go"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"linux run serve"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"linux serve"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"platforms"	"wasted bytes after a kill \u2014 655360 of 67108864"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"python"	"installed candidate qualification helpers"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"python"	"installer candidate workflow tests"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"python"	"model identity"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"python"	"scripts/test_redist_session_probe.py"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"python"	"signed Sandbox and owner receipt helpers"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"rules"	"ancestry \u2014 7354 names in 44 modules; every one born after the rule says where its word came from, 184 older ones recorded"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"rules"	"citations \u2014 the broken set is exactly the recorded one"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"rules"	"concepts \u2014 every shared name and every shared layout is named in scripts/concepts"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"rules"	"copyleft \u2014 12 licence signatures, none in 17980 distributed files"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"rules"	"dependencies \u2014 published graphs match the recorded inventory"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"rules"	"discarded errors \u2014 every callee's count is the recorded one; 934 reviewed ignores"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"rules"	"gate scripts \u2014 every one is in the repository"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"rules"	"generated-code fit \u2014 no backend regressed; 3 rose, which makes the change eligible and never approved \u2014 raise the line in scripts/check.baseline once somebody has said what moved"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"rules"	"leaked identifiers \u2014 none outside the recorded set"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"rules"	"nothing names a path the next publish removes \u2014 24 removed, 17518 files read"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"rules"	"public definitions \u2014 structural checks pass; semantic explanatory-use review remains required"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"rules"	"public headers \u2014 42 published headers, none includes a third-party header"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"rules"	"state lines \u2014 1 public state paragraphs name a machine by class only"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"rules"	"stores \u2014 none but the recorded set"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"rules"	"struck-out filing \u2014 every entry under Struck out carries its strike marker"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"Klein model descriptor projections"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"Rights outcomes \u2014 one evaluated decision owner"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"VISION anchors \u2014 every line link lands on its entry's heading"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"adopter pins \u2014 published and labelled adopter builds pin every third party"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"app names \u2014 serve/ and monitor/ carry no adopter name outside the allowlist"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"append-only pin records \u2014 install_pins.json keeps every row"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"conformance runner dry runs"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"enum literals \u2014 adopted consumers use generated members"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"import direction \u2014 no layer depends on a provider, no provider on another"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"layout sites \u2014 folders come from storage's layout package"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"sandbox capability \u2014 named only in its three files"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"scripts/check_test.py (CitationBranchSnapshotTests, CitationNamespaceTests, CitationFileSelectionTests, TaskOriginalCitationTests)"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"scripts/check_test.py (GateSections, CellVerdicts, DocumentsRules)"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"scripts/check_test.py (GateSelection)"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"scripts/check_test.py (GeneratorBudgetTests)"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"scripts/check_test.py (GoClientImportIdentity)"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"scripts/check_test.py (LineArgumentsTests)"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"scripts/check_test.py (NativeIdiomProjectionTests)"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"scripts/check_test.py (RustLockPreflight)"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"scripts/check_test.py (ScriptModuleQueueTests)"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"scripts/check_test.py (SectionFilter)"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"scripts/check_test.py (VocabularyForwarders)"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"scripts/check_test.py (VocabularyReductionTests)"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"scripts/gate_resume_test.py"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"scripts/provider_kit_test.py"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+# rule	"scripts"	"scripts/wsl_go_test.py (SnapshotControls)"	1	PASS	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+#cell-source	"openabstractions-flat/abstraction-identity"	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+  openabstractions-flat/abstraction-identity UNPROVEN  the macOS half is type-checked and run by nobody: this gate reaches no Mac [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-job/go"	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+  openabstractions-flat/abstraction-job/go UNPROVEN  the macOS half is type-checked and run by nobody: this gate reaches no Mac [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-provider-lemonade/go"	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+  openabstractions-flat/abstraction-provider-lemonade/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]
+#cell-source	"openabstractions-flat/abstraction-provider-modelhost/go"	5cc3d31e30fb2739edc2425988eb9722b75b92bb
+  openabstractions-flat/abstraction-provider-modelhost/go PASS      go build ./... && go test -timeout=90m ./... [go1.26.5]

@@ -9,9 +9,12 @@ import (
 	"strings"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
+	cwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
 	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	router "github.com/openabstractions/abstraction-router/go"
 )
 
 const selectionFile = "selection.json"
@@ -179,10 +182,66 @@ func (o *inferenceOperator) effectiveSelectionRecordV2(ctx context.Context, subj
 				record.Policy.Name = name
 				return record, true, nil
 			}
+			return o.localSelectionDefault(ctx, subject, name, profile)
 		}
 		return selectionRecord{}, false, nil
 	}
 	return index.Records[i], true, nil
+}
+
+// localSelectionDefault reads only local offers and grants the caller already
+// holds. Choosing a candidate leaves the usual admission and routing checks
+// in place for the eventual request.
+func (o *inferenceOperator) localSelectionDefault(ctx context.Context, subject inference.Subject, name, profile string) (selectionRecord, bool, error) {
+	if o.router == nil {
+		return selectionRecord{}, false, nil
+	}
+	offers, _, err := o.router.OfferContext(ctx, router.Request{Profile: profile, Placement: router.PlacementLocal})
+	if err != nil {
+		return selectionRecord{}, false, err
+	}
+	localHosts := make(map[string]bool)
+	for _, host := range o.router.Hosts() {
+		localHosts[host.Name] = !host.Hosted && host.Wire != router.WireRemote && host.BindingID != ""
+	}
+	caller := cwire.Subject{Account: subject.Account, Program: subject.Program}
+	for _, offer := range offers {
+		var allowed []string
+		for _, server := range offer.Servers {
+			if !localHosts[server] {
+				continue
+			}
+			outcome, err := o.credentials.decideQuietly(ctx, caller, inference.ActionComplete, inference.ResourceHost(server))
+			if err != nil {
+				return selectionRecord{}, false, err
+			}
+			switch outcome {
+			case rwire.DecisionOutcomePermitted.String():
+				allowed = append(allowed, server)
+			case rwire.DecisionOutcomeDenied.String(), rwire.DecisionOutcomeNotGranted.String():
+			default:
+				return selectionRecord{}, false, errors.New("inference: local offer authorization unavailable")
+			}
+		}
+		if len(allowed) == 0 {
+			continue
+		}
+		for _, alias := range offer.Names {
+			// Offers enumerate names and servers for the family separately.
+			// Resolve the alias among the permitted servers to prove the pair.
+			decision, _, err := o.router.RouteContext(ctx, router.Request{Model: alias, Hosts: &allowed, Profile: profile})
+			if err != nil {
+				return selectionRecord{}, false, err
+			}
+			if decision.Verdict == router.Resident || decision.Verdict == router.WouldLoad {
+				policy := iwire.SelectionPolicyV2{Name: name, Candidates: []iwire.SelectionCandidateV2{
+					{Model: decision.Model, Provider: decision.Host, Placement: iwire.CandidatePlacementLocal},
+				}}
+				return selectionRecord{Policy: policy}, true, nil
+			}
+		}
+	}
+	return selectionRecord{}, false, ctx.Err()
 }
 
 // selectionProfiles are the modalities a generic policy name may carry.

@@ -8,7 +8,8 @@ import (
 
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
@@ -25,7 +26,7 @@ func TestInferenceLogChat3PreservesObservedUsagePresence(t *testing.T) {
 		t.Fatalf("GenAI mapping %v", result.Attrs)
 	}
 	absent := inferenceLogRecord(inference.Record{ChatVersion: 3, Outcome: "failed"}, time.Unix(0, 0)).Attrs
-	for _, key := range []string{"tokens_in", "tokens_out", "gen_ai.usage.input_tokens", "gen_ai.response.finish_reasons"} {
+	for _, key := range []string{"tokens_in", "tokens_out", "gen_ai.usage.input_tokens", "gen_ai.response.finish_reasons", "oa.inference.chat_input_size"} {
 		if _, present := absent[key]; present {
 			t.Fatalf("unobserved %s became present", key)
 		}
@@ -71,7 +72,7 @@ func TestInferenceLogStampsOnlyALocalProvenCaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeSink.Close()
-	raw := sink.(*logging.FileSink)
+	raw := sink.(*logstore.FileSink)
 	writer, err := runtimeAttributedLogWriter(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +83,7 @@ func TestInferenceLogStampsOnlyALocalProvenCaller(t *testing.T) {
 	// A direct remote caller is named remote:<key hash>, never a local program.
 	direct := inference.Record{Program: "remote:" + strings.Repeat("ab", 32), Domain: "paired", Outcome: "response"}
 	for _, rec := range []inference.Record{local, relayed, direct} {
-		if err := writeInferenceLog(writer, rec, time.Now()); err != nil {
+		if err := writeInferenceLog(writer, rec, time.Now(), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -90,7 +91,7 @@ func TestInferenceLogStampsOnlyALocalProvenCaller(t *testing.T) {
 	if err != nil || len(history.Rows) != 3 || history.Rows[0].Emitter == nil || history.Rows[1].Emitter == nil || history.Rows[2].Emitter == nil {
 		t.Fatalf("history %+v %v", history, err)
 	}
-	if !logging.SameCaller(history.Rows[0].Emitter.Subject, caller) || history.Rows[1].Emitter.Subject != "" || history.Rows[2].Emitter.Subject != "" {
+	if !logstore.SameCaller(history.Rows[0].Emitter.Subject, caller) || history.Rows[1].Emitter.Subject != "" || history.Rows[2].Emitter.Subject != "" {
 		t.Fatalf("subjects %q %q %q", history.Rows[0].Emitter.Subject, history.Rows[1].Emitter.Subject, history.Rows[2].Emitter.Subject)
 	}
 }
@@ -112,4 +113,64 @@ func TestInferenceLogRecordNamesThePreferredRoute(t *testing.T) {
 			t.Fatalf("explicit call logged %s: %v", key, explicit)
 		}
 	}
+}
+
+// An ERROR of a caller persists the records of the engine that served its
+// call as context, from the request record's served-by link (LOG-S16, ruling
+// C4 of 2026-11-23).
+func TestInferenceLogLinksTheServingProgramToTheCallersErrorContext(t *testing.T) {
+	sink, closeSink, err := runtimeLogSink(filepath.Join(t.TempDir(), "records.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeSink.Close()
+	raw := sink.(*logstore.FileSink)
+	writer, err := runtimeAttributedLogWriter(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	caller, engine := filepath.Join(dir, "opencode.exe"), filepath.Join(dir, "modelhost.exe")
+	callerEmitter, err := programLogEmitter(caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engineEmitter, err := programLogEmitter(engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers := &runtimeProviders{report: func(error) {}, supervisors: map[string]*providerSupervisor{}, changes: make(chan struct{})}
+	providers.supervisors["modelhost"] = &providerSupervisor{p: providers, file: providerFile{Declaration: providerDeclaration{Name: "modelhost", Program: engine}}}
+	providers.supervisors["python-host"] = &providerSupervisor{p: providers, file: providerFile{Declaration: providerDeclaration{Name: "python-host", Program: filepath.Join(dir, "python.exe")}}}
+	if got := providers.hostProgram("python-host"); got != "" {
+		t.Fatalf("a shared interpreter served the call: %q", got)
+	}
+	rec := inference.Record{Program: caller, Host: "modelhost", Outcome: "failed"}
+	if err := writeInferenceLog(writer, rec, time.Now(), providers.hostProgram); err != nil {
+		t.Fatal(err)
+	}
+	info := logstore.Record{Time: logstore.At(time.Now()), Level: logstore.LevelInfo, Msg: "loading the model"}
+	if err := raw.AdmitAttributed(info, engineEmitter); err != nil {
+		t.Fatal(err)
+	}
+	failure := logstore.Record{Time: logstore.At(time.Now()), Level: logstore.LevelError, Msg: "the reply did not parse"}
+	if err := raw.AdmitAttributed(failure, callerEmitter); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	history, err := raw.ScanApplicationHistory("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range history.Rows {
+		if row.Emitter != nil && row.Emitter.Program == engineEmitter.Program && row.Record.Msg == "loading the model" {
+			if row.Record.Attrs[logstore.AttrContext] != "context_other" || row.Record.Attrs[logstore.AttrContextAnchor] == "" {
+				t.Fatalf("engine context row %+v", row.Record.Attrs)
+			}
+			return
+		}
+	}
+	t.Fatalf("the serving engine's record was not persisted: %+v", history.Rows)
 }

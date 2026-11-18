@@ -44,7 +44,12 @@ func TestRegistryCompat1687BoundaryRetirementFencesEveryEdit(t *testing.T) {
 				current := r.DeclarationsPinned(ctx, caller)
 				d.Models = []string{"second"}
 				if kind == "close" {
-					next := r.providers.lookup(d.Name)
+					r.providers.mu.Lock()
+					next := r.providers.supervisors[d.Name]
+					r.providers.mu.Unlock()
+					if next == nil {
+						t.Fatal("replacement was not staged for the retirement")
+					}
 					closed := make(chan struct{})
 					go func() { _ = r.providers.Close(); close(closed) }()
 					<-next.stop

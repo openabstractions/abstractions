@@ -30,12 +30,11 @@ const (
 	codeIntegrityRead = 64
 )
 
-// ReadOfficialInstall reads what Windows recorded about app's official
-// installer for this account. It changes nothing.
-func ReadOfficialInstall(app AppID) OfficialInstallEvidence {
+// ReadOfficialInstall reads what Windows recorded about the declared official
+// program's installer for this account. It changes nothing.
+func ReadOfficialInstall(official OfficialProgram) OfficialInstallEvidence {
 	var e OfficialInstallEvidence
-	official, ok := OfficialProgramOf(app)
-	if !ok || official.UninstallKey == "" {
+	if official.UninstallKey == "" {
 		return e
 	}
 	if key, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Uninstall\`+official.UninstallKey, registry.QUERY_VALUE); err == nil {

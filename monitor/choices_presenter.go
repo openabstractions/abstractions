@@ -110,6 +110,7 @@ func (p *questionPresenter) presentChoice(ctx context.Context, listed askclient.
 		return choicePresentResult{Outcome: presentDeferred}
 	}
 	revision := p.session.Revision()
+	feed, watched := p.choiceFeed(ctx)
 	shown, checked := p.readShownChoice(ctx, listed)
 	if checked.Outcome != presentAnswered {
 		return checked
@@ -124,7 +125,7 @@ func (p *questionPresenter) presentChoice(ctx context.Context, listed askclient.
 	watching.Add(1)
 	go func() {
 		defer watching.Done()
-		if p.watchChoice(watchCtx, shown) {
+		if p.watchChoice(watchCtx, feed, watched, shown) {
 			mu.Lock()
 			stale = true
 			mu.Unlock()
@@ -183,22 +184,28 @@ func (p *questionPresenter) decideChoice(ctx context.Context, shown askclient.Ch
 	return choicePresentResult{Outcome: presentAnswered, Decision: decision, Err: err, Unsupported: ordinaryUnsupported(err)}
 }
 
-func (p *questionPresenter) watchChoice(ctx context.Context, shown askclient.ChoiceRecord) bool {
-	every := p.watchEvery
-	if every <= 0 {
-		every = trayPollInterval
+// choiceFeed reads operator@1's change feed position for a choice about to
+// be read and shown. ok is false when the operator offers no feed.
+func (p *questionPresenter) choiceFeed(ctx context.Context) (occurrenceFeed, bool) {
+	read, cancel := context.WithTimeout(ctx, p.callBudget())
+	operator, err := p.choiceOperator(read)
+	cancel()
+	if err != nil {
+		return occurrenceFeed{}, false
 	}
-	ticker := time.NewTicker(every)
-	defer ticker.Stop()
-	deadline := time.NewTimer(max(time.Duration(shown.Request.PendingUntilMs-p.choiceTime().UnixMilli())*time.Millisecond, 0))
-	defer deadline.Stop()
+	return startOccurrenceFeed(ctx, observerOf(operator), p.callBudget())
+}
+
+// watchChoice reports true once the shown choice is no longer pending as
+// shown: at its pending deadline, or on a change to it that the re-read
+// confirms. Without a feed it closes at the deadline only.
+func (p *questionPresenter) watchChoice(ctx context.Context, feed occurrenceFeed, watched bool, shown askclient.ChoiceRecord) bool {
+	deadline, stop := context.WithTimeout(ctx, max(time.Duration(shown.Request.PendingUntilMs-p.choiceTime().UnixMilli())*time.Millisecond, 0))
+	defer stop()
 	for {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-deadline.C:
-			return true
-		case <-ticker.C:
+		if !watched || !feed.next(deadline, shown.ID, p.session) {
+			<-deadline.Done()
+			return ctx.Err() == nil
 		}
 		if !choicePendingAt(shown, p.choiceTime()) {
 			return true
@@ -243,7 +250,7 @@ func listPresenterChoices(ctx context.Context, operator presenterChoiceOperator)
 }
 
 func pollChoices(ctx context.Context, p *questionPresenter, announcer *trayAnnouncer) ([]askclient.ChoiceRecord, error) {
-	ctx, cancel := context.WithTimeout(ctx, trayPollBudget)
+	ctx, cancel := context.WithTimeout(ctx, trayCallBudget)
 	defer cancel()
 	operator, err := p.choiceOperator(ctx)
 	if err != nil {

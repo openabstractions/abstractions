@@ -54,7 +54,7 @@ def main():
                 raise RuntimeError(" ".join(map(str,args))+"\n"+out.stdout+out.stderr)
             return out.stdout
         exe = build / ("livevoice.exe" if os.name == "nt" else "livevoice")
-        run(["go","build","-o",exe,HERE/"main.go"])
+        run(["go","build","-buildvcs=false","-o",exe,HERE/"main.go"])
         shared = a.ipc_library
         if not shared and a.language!="go":
             cmake = cmake_for(env,a.cmake)

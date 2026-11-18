@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	inferenceclient "github.com/openabstractions/abstraction-inference/go/client"
@@ -30,7 +31,7 @@ func TestSelectionOperatorV2UnpinnedCASAndBoundScope(t *testing.T) {
 	}
 	call, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	operator := inferenceclient.NewSelectionOperatorV2(endpoint)
+	operator := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint})
 	policy := iwire.SelectionPolicyV2{Name: "offline", Candidates: []iwire.SelectionCandidateV2{
 		{Model: "cloud-model", Placement: iwire.CandidatePlacementHosted, Credential: "cloudcred"},
 		{Model: "local-model", Placement: iwire.CandidatePlacementLocal}}}
@@ -131,7 +132,7 @@ func TestSelectionOperatorV2PinAndScope(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	v2 := inferenceclient.NewSelectionOperatorV2(endpoint)
+	v2 := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint})
 	policy := iwire.SelectionPolicyV2{Name: "pinned", Candidates: []iwire.SelectionCandidateV2{{Model: "image-model", Placement: iwire.CandidatePlacementLocal, Provider: "comfyui"}}}
 	created, err := v2.Put(ctx, "", "", policy)
 	if err != nil || created.Outcome != iwire.EditOutcomeApplied {
@@ -233,7 +234,7 @@ func TestSelectionOperatorV2OwnReadNeedsNoGrant(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	v2 := inferenceclient.NewSelectionOperatorV2(endpoint)
+	v2 := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint})
 	own := iwire.SelectionPolicyV2{Name: "oa-chat-default", Candidates: []iwire.SelectionCandidateV2{{Model: "local-model", Placement: iwire.CandidatePlacementLocal}}}
 	created, err := v2.Put(ctx, "", "", own)
 	if err != nil || created.Outcome != iwire.EditOutcomeApplied {

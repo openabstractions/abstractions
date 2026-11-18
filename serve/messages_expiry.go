@@ -12,8 +12,8 @@ import (
 
 // This index owns expiry work for canonical records and fresh-key aliases.
 // Each head/page is bounded independently of retained history. Operations
-// append one reference; resumable expiry examines at most one64-entry slice.
-// Neither startup nor Wait constructs a retained-history map or scans it.
+// append one reference. The expiry worker reads the published chain in bounded
+// slices off the serving path and uses its expiry times to schedule cleanup.
 const messageExpiryPageEntries = 128
 const messageExpiryWork = 64
 
@@ -29,6 +29,9 @@ type messageExpiryPage struct {
 func (s *messageStore) expiryPagePath(token string) string {
 	return filepath.Join(s.dir, "expiry", token+".json")
 }
+
+func (s *messageStore) expiryHeadPath() string { return filepath.Join(s.dir, "expiry", "head.json") }
+
 func readMessageExpiryHead(raw []byte) (messageExpiryHead, error) {
 	h := messageExpiryHead{Profile: "messages-expiry-head@1"}
 	if raw == nil {
@@ -62,7 +65,7 @@ func readMessageExpiryPage(raw []byte) (messageExpiryPage, error) {
 
 func (s *messageStore) appendExpiry(ctx context.Context, ref messagePointer) error {
 	completed := false
-	err := cas.ChangeLimitContext(ctx, filepath.Join(s.dir, "expiry", "head.json"), 4096, func(raw []byte) ([]byte, error) {
+	err := cas.ChangeLimitContext(ctx, s.expiryHeadPath(), 4096, func(raw []byte) ([]byte, error) {
 		h, err := readMessageExpiryHead(raw)
 		if err != nil {
 			return nil, err
@@ -149,75 +152,98 @@ func (s *messageStore) appendExpiry(ctx context.Context, ref messagePointer) err
 	return err
 }
 
-// sweepExpiry performs bounded cleanup. Expiry is checked separately before
-// every disclosure; cleanup progress cannot extend logical retention.
-func (s *messageStore) sweepExpiry(ctx context.Context) error {
-	_, err := s.expiryProgress(ctx)
-	return err
+// Expiry is checked separately before every disclosure. A due item keeps its
+// page unsettled until the exact record and its effects have settled.
+func (s *messageStore) expireScheduledRecord(ctx context.Context, ref messagePointer) (bool, error) {
+	if err := s.expireRecord(ctx, ref); err != nil {
+		return false, err
+	}
+	// A finishing Post releases its owner after retaining any failure.
+	if s.waitingNoticePosting(ref.Key, ref.Token) {
+		return false, nil
+	}
+	record, err := s.readRecord(ctx, ref.Key)
+	if err != nil {
+		return false, err
+	}
+	return record == nil || record.Token != ref.Token ||
+		(record.Forward == nil || record.Alias || record.Delivery != nil) &&
+			(record.Audit == nil || record.AuditDone) &&
+			!messageStartAuditPending(record.Audit, record.Start) &&
+			(record.Delivery == nil || record.Delivery.Reported) && !waitingNoticeFailurePending(record), nil
 }
 
-func (s *messageStore) expiryProgress(ctx context.Context) ([]messagePointer, error) {
-	var progress []messagePointer
-	err := cas.ChangeLimitContext(ctx, filepath.Join(s.dir, "expiry", "head.json"), 4096, func(raw []byte) ([]byte, error) {
+func (s *messageStore) markExpiryEntry(ctx context.Context, item messageExpiryItem) (bool, error) {
+	allDone := false
+	err := cas.ChangeLimitContext(ctx, s.expiryPagePath(item.page), 128<<10, func(raw []byte) ([]byte, error) {
+		if raw == nil {
+			return nil, os.ErrNotExist
+		}
+		page, err := readMessageExpiryPage(raw)
+		if err != nil {
+			return nil, err
+		}
+		if item.offset >= len(page.Entries) {
+			return nil, errors.New("messages: expiry entry missing")
+		}
+		ref := &page.Entries[item.offset]
+		if expiryIdentity(*ref) != item.id || ref.ExpiresUnixMs != item.expires {
+			return nil, errors.New("messages: expiry entry changed")
+		}
+		wasExpired := ref.Expired
+		ref.Expired = true
+		allDone = expiryPageSettled(page)
+		if wasExpired {
+			return raw, nil
+		}
+		return json.Marshal(page)
+	})
+	return allDone, err
+}
+
+func expiryPageSettled(page messageExpiryPage) bool {
+	for _, ref := range page.Entries {
+		if !ref.Expired {
+			return false
+		}
+	}
+	return true
+}
+
+// Prune the oldest settled page. Keep the legacy head cursor readable and
+// leave a torn tail link for the existing append repair. Daily retention owns
+// the actual file removal under RUN-R12.
+func (s *messageStore) pruneExpiryHead(ctx context.Context) (string, bool, error) {
+	var removed string
+	var empty bool
+	err := cas.ChangeLimitContext(ctx, s.expiryHeadPath(), 4096, func(raw []byte) ([]byte, error) {
 		h, err := readMessageExpiryHead(raw)
 		if err != nil || h.First == "" {
 			return raw, err
 		}
-		if h.Page == "" {
-			h.Page, h.Offset = h.First, 0
-		}
-		next, allDone := "", false
-		err = cas.ChangeLimitContext(ctx, s.expiryPagePath(h.Page), 128<<10, func(raw []byte) ([]byte, error) {
-			if raw == nil {
-				return nil, os.ErrNotExist
-			}
-			p, err := readMessageExpiryPage(raw)
-			if err != nil || h.Offset > len(p.Entries) {
-				return nil, errors.New("messages: invalid expiry cursor")
-			}
-			end := min(len(p.Entries), h.Offset+messageExpiryWork)
-			for i := h.Offset; i < end; i++ {
-				if !p.Entries[i].Expired && !p.Entries[i].Alias {
-					progress = append(progress, p.Entries[i])
-				}
-				if p.Entries[i].ExpiresUnixMs <= s.now().UnixMilli() && !p.Entries[i].Expired {
-					if err := s.expireRecord(ctx, p.Entries[i]); err != nil {
-						return nil, err
-					}
-					record, err := s.readRecord(ctx, p.Entries[i].Key)
-					if err != nil {
-						return nil, err
-					}
-					p.Entries[i].Expired = record == nil || record.Token != p.Entries[i].Token || (record.Forward == nil || record.Alias || record.Delivery != nil) && (record.Audit == nil || record.AuditDone) && (record.Delivery == nil || record.Delivery.Reported)
-				}
-			}
-			h.Offset = end
-			allDone = true
-			for _, ref := range p.Entries {
-				allDone = allDone && ref.Expired
-			}
-			if end == len(p.Entries) {
-				next = p.Next
-				h.Offset = 0
-			}
-			return json.Marshal(p)
-		})
+		data, err := cas.ReadLimitContext(ctx, s.expiryPagePath(h.First), 128<<10)
 		if err != nil {
 			return nil, err
 		}
-		if allDone && h.Page == h.First && h.Offset == 0 {
-			h.First = next
-			if h.Last == h.Page {
-				h.Last = ""
-			}
+		if data == nil {
+			return nil, os.ErrNotExist
 		}
-		if h.Offset == 0 {
-			h.Page = next
-			if h.Page == "" {
-				h.Page = h.First
-			}
+		page, err := readMessageExpiryPage(data)
+		if err != nil {
+			return nil, err
+		}
+		if !expiryPageSettled(page) || (h.Last == h.First) != (page.Next == "") {
+			return raw, nil
+		}
+		removed, h.First = h.First, page.Next
+		if h.Page == removed {
+			h.Page, h.Offset = h.First, 0
+		}
+		empty = h.First == ""
+		if empty {
+			h.Last, h.Page, h.Offset = "", "", 0
 		}
 		return json.Marshal(h)
 	})
-	return progress, err
+	return removed, empty, err
 }

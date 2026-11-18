@@ -95,7 +95,7 @@ func buildModelhostd(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	build := exec.Command("go", "-C", module, "build", "-o", target, "./cmd/modelhostd")
+	build := exec.Command("go", "-C", module, "build", "-buildvcs=false", "-o", target, "./cmd/modelhostd")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build modelhostd: %v\n%s", err, out)
 	}
@@ -273,7 +273,7 @@ func TestLiveHostTheSmallestGGUFUnderALease(t *testing.T) {
 	})
 	permit(subject, inference.ActionComplete, inference.ResourceHost(modelHostName))
 
-	chat, err := machine.ResolveInference(call, client.Requirements{})
+	chat, err := machine.ResolveInferenceChat(call, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +332,7 @@ func TestLiveHostTheSmallestGGUFUnderALease(t *testing.T) {
 	// abstraction.inference/complete on the same host resource the chat rule
 	// already permits, and reaches this provider's own embed@1 over the
 	// identity-bound transport.
-	embeddings, err := machine.ResolveEmbeddings(call, client.Requirements{})
+	embeddings, err := machine.ResolveInferenceEmbed(call, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +345,7 @@ func TestLiveHostTheSmallestGGUFUnderALease(t *testing.T) {
 	if embedded.Outcome != iwire.EmbedOutcomeCompleted {
 		t.Fatalf("the embed call read %s: %s", embedded.Outcome, embedded.Reason)
 	}
-	vectors, err := inferenceclient.Vectors(embedded)
+	vectors, err := decodeEmbedVectors(embedded)
 	if err != nil || len(vectors) != 1 {
 		t.Fatalf("embed vectors: %v (%d vector(s))", err, len(vectors))
 	}

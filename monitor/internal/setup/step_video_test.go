@@ -29,17 +29,18 @@ func ltxStepVideo(t *testing.T) StepVideo {
 // The question for an app's request for video states the ruled heading,
 // body and details from the set's own data (architect ruling 2026-11-11).
 func TestVideoQuestionWordsLTX25(t *testing.T) {
-	q, err := videoQuestion("OpenCode", ltxStepVideo(t))
+	q, err := videoQuestion("OpenCode", ltxStepVideo(t), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if q.Title != "OpenCode asks to set up video with sound on this computer." {
+	if q.Title != "Set up video with sound for OpenCode?" {
 		t.Fatalf("heading %q", q.Title)
 	}
 	if q.Instruction != "LTX-2.5: about 39 GB to download; 41 GB free needed." {
 		t.Fatalf("body %q", q.Instruction)
 	}
-	want := "Licence: LTX-2 Community License Agreement (https://huggingface.co/Lightricks/LTX-2.5/blob/5e6e71018ee1756ed329b697a7b4aedc934dfce9/README.md). " +
+	want := "Choosing Set up makes LTX-2.5 the default video model on this account. " +
+		"Licence: LTX-2 Community License Agreement (https://huggingface.co/Lightricks/LTX-2.5/blob/5e6e71018ee1756ed329b697a7b4aedc934dfce9/README.md). " +
 		"Sources on Hugging Face: vantagewithai/LTX-2.5-GGUF at revision 9a5c1be and Lightricks/LTX-2.5 at revision 5e6e710. " +
 		"Making a video needs about 53 GB of memory. " +
 		"Quick: 512x512, about 3 min. Quality: 1280x704 in two stages, about 15 min."
@@ -66,6 +67,49 @@ func TestVideoQuestionWordsLTX25(t *testing.T) {
 	}
 }
 
+func TestStepVideoAccountConsentAndChooserFailure(t *testing.T) {
+	ctx := context.Background()
+	refused := errors.New("chooser edit refused")
+	for _, served := range []bool{true, false} {
+		r := &videoRun{pool: 96 << 30, served: served}
+		s := r.step(t)
+		s.AccountDefaults = true
+		selected, edits := false, 0
+		var selectErr error
+		s.Owners.Video.AccountSelected = func(context.Context) (bool, error) { return selected, nil }
+		s.Owners.Video.SelectAccount = func(context.Context) error {
+			edits++
+			if selectErr != nil {
+				return selectErr
+			}
+			selected = true
+			return nil
+		}
+		if got, err := s.Run(ctx); err != nil || got != stepAnsweredNotNow || edits != 0 || r.gets != 0 {
+			t.Fatalf("declined = %q, %v; chooser edits %d, downloads %d", got, err, edits, r.gets)
+		}
+		f, err := asks.SetupFactsFromSlots(r.asked[0].Facts)
+		if err != nil || (f.Video.DownloadBytes == 0) != served || len(f.Targets) != 0 {
+			t.Fatalf("video facts = %+v, %v", f, err)
+		}
+		r.yes, selectErr = true, refused
+		if got, err := s.Run(ctx); got == stepSetUp || !errors.Is(err, refused) || edits != 1 || selected {
+			t.Fatalf("refused = %q, %v; chooser edits %d, selected %v", got, err, edits, selected)
+		}
+		r.served, selectErr = true, nil
+		if got, err := s.Run(ctx); err != nil || got != stepSetUp || edits != 2 || !selected {
+			t.Fatalf("approved = %q, %v; chooser edits %d, selected %v", got, err, edits, selected)
+		}
+		wantGets := 0
+		if !served {
+			wantGets = 1
+		}
+		if got, err := s.Run(ctx); err != nil || got != stepAlreadySetUp || edits != 2 || r.gets != wantGets {
+			t.Fatalf("repeat = %q, %v; chooser edits %d, downloads %d", got, err, edits, r.gets)
+		}
+	}
+}
+
 type videoRun struct {
 	asked    []StepQuestion
 	notices  []StepNotice
@@ -74,6 +118,7 @@ type videoRun struct {
 	pool     int64
 	served   bool
 	getError error
+	fitError error
 }
 
 func (r *videoRun) step(t *testing.T) SetupStep {
@@ -83,7 +128,7 @@ func (r *videoRun) step(t *testing.T) SetupStep {
 	return SetupStep{JournalPath: filepath.Join(t.TempDir(), "step.json"),
 		Requester: &StepRequester{App: "OpenCode", Use: UseVideo, Request: "r1"},
 		Owners: StepOwners{
-			Fit: func(context.Context, string) (StepFit, error) { return StepFit{PoolBytes: r.pool}, nil },
+			Fit: func(context.Context, string) (StepFit, error) { return StepFit{PoolBytes: r.pool}, r.fitError },
 			Ask: func(_ context.Context, q StepQuestion) (bool, error) { r.asked = append(r.asked, q); return r.yes, nil },
 			Notify: func(_ context.Context, n StepNotice) error {
 				r.notices = append(r.notices, n)
@@ -135,6 +180,14 @@ func TestVideoRequestOutcomes(t *testing.T) {
 	// The coding-model journal records nothing of a video request.
 	if state, err := step.Load(ctx); err != nil || state.Stopped != nil || state.Progress != "" {
 		t.Fatal("journal written", state, err)
+	}
+
+	// A memory pool that cannot be read stops the step with its cause before
+	// anything is asked or downloaded.
+	unread := &videoRun{pool: 96 << 30, yes: true, fitError: errors.New("pool read failed")}
+	outcome, err = unread.step(t).RunAndReport(ctx)
+	if err == nil || !strings.Contains(err.Error(), "pool read failed") || stageOf(err) != stageFit || len(unread.asked) != 0 || unread.gets != 0 {
+		t.Fatal("unreadable pool", outcome, err, unread)
 	}
 
 	none := &videoRun{pool: 96 << 30, yes: true}

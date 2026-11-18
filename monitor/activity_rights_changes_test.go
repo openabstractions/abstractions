@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
-	logclient "github.com/openabstractions/abstraction-logging/go/client"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 )
@@ -48,11 +47,11 @@ func TestRightsChangeActivityLineAndUndo(t *testing.T) {
 	if !ok || line.What != "Rights changed by the command line running as administrator" || line.Result != "Give opencode permission to download files" || line.Undo == nil || line.Undo.Line != "line1" {
 		t.Fatalf("line %+v %v", line, ok)
 	}
-	history := &messageHistoryFake{page: logclient.ApplicationLogPage{Outcome: logwire.HistoryPageOutcomePage, AtEnd: true, Records: []logwire.Record{record}}}
+	history := &messageHistoryFake{page: logwire.ApplicationLogPage{Outcome: logwire.HistoryPageOutcomePage, AtEnd: true, Records: []logwire.Record{record}}}
 	oldHistory := messageActivityHistory
 	t.Cleanup(func() { messageActivityHistory = oldHistory })
-	messageActivityHistory = func(context.Context) (messageHistoryReader, logclient.ApplicationLogTarget, error) {
-		return history, logclient.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: "native-runtime"}, nil
+	messageActivityHistory = func(context.Context) (messageHistoryReader, logwire.ApplicationLogTarget, error) {
+		return history, logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: "native-runtime"}, nil
 	}
 
 	post := func(op *fakeChangeOperator, body string) int {

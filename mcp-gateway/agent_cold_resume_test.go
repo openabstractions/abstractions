@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"testing"
 
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
@@ -38,13 +37,6 @@ func TestColdClaudeResumeArgumentsAreOriginalSessionAndFixedReplyOnly(t *testing
 	launch := &msg.ChatLaunch{Session: "11111111-1111-4111-8111-111111111111", Origin: msg.ChatOriginDesktop, Cwd: cwd, Mode: msg.ChatModeAcceptEdits}
 	helper, state := filepath.Join(t.TempDir(), "oa-claude-integration"+attachFixtureExe), t.TempDir()
 	args, folder, err := coldClaudeResumeArguments(launch, key, "2.1.317", helper, state, "chat-fixture", 10)
-	if runtime.GOOS == "linux" {
-		// Linux has no dedicated Claude connector identity in this release.
-		if err == nil || err.Error() != "cold_resume_capability_unavailable" || len(args) != 0 || folder != "" {
-			t.Fatalf("Linux cold resume escaped the native connector boundary: %v %q %v", args, folder, err)
-		}
-		return
-	}
 	if err != nil || folder != cwd {
 		t.Fatal(args, folder, err)
 	}

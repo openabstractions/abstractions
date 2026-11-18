@@ -18,13 +18,13 @@ func TestNativePairingWindowsProjection(t *testing.T) {
 	if !prompt.Permission || !prompt.PairingPrompt || prompt.AppChoice || prompt.PermissionView == nil {
 		t.Fatal("reserved pairing did not select the native permission renderer")
 	}
-	if prompt.Title != "OpenAbstractions" || prompt.Instruction != "Pair these computers?" || prompt.PermissionView.Question != view.Instruction || prompt.Content != view.Content || prompt.PermissionView.Scope != view.Content {
+	if prompt.Title != "OpenAbstractions" || prompt.Instruction != "Pair this computer with Studio workstation?" || prompt.PermissionView.Question != view.Instruction || prompt.Content != view.Content || prompt.PermissionView.Scope != view.Content {
 		t.Fatal("Windows pairing heading/body lost the frozen text")
 	}
 	if prompt.PermissionView.Requester != "" || prompt.PermissionView.Publisher != "" || prompt.PermissionView.RequesterProgram != "" || prompt.PermissionView.Warning == nil || *prompt.PermissionView.Warning != "" || prompt.Footer != "" || prompt.Details != view.Details {
 		t.Fatal("Windows pairing invented identity or changed provenance/dismissal")
 	}
-	if prompt.Default != "refuse" || len(prompt.Choices) != 2 || prompt.Choices[0].Value != "once" || prompt.Choices[0].Label != "Pair with these permissions" || prompt.Choices[1].Value != "refuse" || prompt.Choices[1].Label != "Cancel" {
+	if prompt.Default != "refuse" || len(prompt.Choices) != 2 || prompt.Choices[0].Value != "once" || prompt.Choices[0].Label != "Pair" || prompt.Choices[1].Value != "refuse" || prompt.Choices[1].Label != "Cancel" {
 		t.Fatal("Windows pairing changed the decision mapping")
 	}
 	// An opt-in inert capture receives this exact production mapping. The

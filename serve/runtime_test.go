@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -84,7 +86,9 @@ func TestServeCommandHelpAndEndpointRefusal(t *testing.T) {
 // fullEndpoint is an endpoint in the accepted platform form.
 func fullEndpoint(t *testing.T, name string) string {
 	if runtime.GOOS == "windows" {
-		return `\\.\pipe\oa-test-` + name
+		// The process id keeps parallel runs from other worktrees off the
+		// same pipe name.
+		return `\\.\pipe\oa-test-` + strconv.Itoa(os.Getpid()) + "-" + name
 	}
 	return filepath.Join(shortSocketDir(t), name+".sock")
 }
@@ -124,6 +128,14 @@ func parseFixtureRuntime(args []string) (runtimeFlags, error) {
 func parseTestRuntime(t *testing.T, args []string, _ io.Writer) (runtimeFlags, error) {
 	t.Helper()
 	args = append([]string(nil), args...)
+	// Inside the macOS XPC job an isolated runtime takes a job namespace in
+	// place of its name, as `serve runtime --isolated <name> --xpc` does.
+	if i := slices.Index(args, "--isolated"); i >= 0 && i+1 < len(args) && !slices.Contains(args, "--endpoint") {
+		if overXPC() {
+			options, _, _ := xpcRuntime(t, slices.Concat(args[:i], args[i+2:])...)
+			return options, nil
+		}
+	}
 	found := false
 	for _, arg := range args {
 		found = found || arg == "--endpoint"

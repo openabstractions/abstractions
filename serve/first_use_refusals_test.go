@@ -107,7 +107,7 @@ func TestFirstUseRefusalsNamePendingQuestions(t *testing.T) {
 		return map[string]string{"Authorization": "Bearer fixture"}, nil
 	})
 	routes.Survey()
-	provider, err := inference.New(inference.Config{Router: routes, SurveyAge: time.Hour, Decide: c.decideInference, AskInput: r.askInput,
+	provider, err := inference.New(inference.Config{ChatLogicalOwner: "fixture-runtime-job-owner", Router: routes, SurveyAge: time.Hour, Decide: c.decideInference, AskInput: r.askInput,
 		ResolveContent: content.read, PrepareContentWrite: content.prepareWrite,
 		Apply: func(ctx context.Context, s inference.Subject, consumer, name, target string) (map[string]string, string) {
 			result := c.holder.Apply(ctx, cwire.Use{Subject: cwire.Subject{Account: s.Account, Program: s.Program}, Consumer: consumer, Name: name, Target: target}, c.decide)
@@ -216,7 +216,7 @@ func TestFirstUseRefusalsNamePendingQuestions(t *testing.T) {
 		bound := acceptanceprovider.AuthenticatedSubject{AccountKind: "windows", Account: r.owner, Program: program}
 		binding := acceptanceprovider.Binding{Scope: "agent-scope", Origin: "local", Subject: &bound}
 		spec := jobwire.Encode(&jobwire.Document{Request: &jobwire.Request{Profile: jobwire.ProfileImageBatch, Image: image}})
-		outcome, reason := jobs.CheckSubjectAdmission(binding, inference.InferenceJobKind, spec, []string{inference.RecoverableUpstreamGuarantee})
+		outcome, reason := jobs.CheckSubjectAdmission(context.Background(), binding, inference.InferenceJobKind, spec, []string{inference.RecoverableUpstreamGuarantee})
 		return outcome.String(), reason
 	}
 	replicate := jobwire.ImageRequest{Model: "black-forest-labs/flux-schnell", Mode: jobwire.ModeGenerate, Prompt: "frogs", Size: "1024x1024", Count: 1,
@@ -229,7 +229,7 @@ func TestFirstUseRefusalsNamePendingQuestions(t *testing.T) {
 		if route == downloadserve.ScopedCredentialGuarantee {
 			required = request.ScopedCredentialGuarantees
 		}
-		outcome, reason := downloadserve.HTTPExecution{Credentials: c}.CheckSubjectAdmission(binding, download.Kind, spec, required)
+		outcome, reason := downloadserve.HTTPExecution{Credentials: c}.CheckSubjectAdmission(context.Background(), binding, download.Kind, spec, required)
 		return outcome.String(), reason
 	}
 

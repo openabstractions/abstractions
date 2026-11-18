@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,7 +16,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 // The @3 owned host uses OA length framing as a private custom MCP transport.
@@ -40,10 +41,6 @@ var errOwnedApplicationVirtualized = errors.New("application host: virtualized r
 // before the application answered. The session stays: its answer is read and
 // dropped before the next call is sent.
 var errOwnedApplicationAbandoned = errors.New("application host: the caller stopped waiting; the application still works on the command")
-
-// ownedApplicationDrainLimit bounds the wait for an abandoned command's
-// answer. An application that answers no later than this keeps its session.
-var ownedApplicationDrainLimit = 10 * time.Minute
 
 // A correlated error reply follows a sent request. The gateway maps this code
 // to FAC-M32 command unknown/read unavailable; it never redispatches the call.
@@ -82,7 +79,10 @@ type ownedApplicationMessage struct {
 // A single request is admitted at a time, bounding correlation state to one ID.
 type ownedApplicationSession struct {
 	// Set before the gateway publishes an agent's authenticated start.
-	starter       string
+	starter string
+	// jobs records which caller started which App Model job of this
+	// instance and sent which idempotency key (FAC-M34).
+	jobs          applicationV3JobTable
 	announceMu    sync.Mutex
 	initialized   chan struct{}
 	descriptionMu sync.Mutex
@@ -109,6 +109,9 @@ type ownedApplicationSession struct {
 	descriptionAt            uint64
 	failure                  atomic.Pointer[ownedApplicationMessage]
 	authenticateAnnouncement ownedApplicationAnnounceAuthenticator
+	// launch is the tree every process of the owned launch runs in, nil
+	// where the platform keeps none (application_owned_launch_job.go).
+	launch *ownedLaunch
 	// exited is set by the launch owner once it has waited for the owned
 	// process's exit. A closed session whose process exited leaves nothing
 	// running, and the next open may start the application again.
@@ -116,6 +119,15 @@ type ownedApplicationSession struct {
 	// draining closes once the answer to a command its caller stopped
 	// waiting for has arrived. It is read and written only by the turn holder.
 	draining chan struct{}
+	// written, when set, runs after a request's write returns and before its
+	// result is reported. Tests use it to reach that instant.
+	written func()
+	// undeclared holds the served commands the kept declaration lacks that
+	// the runtime has recorded for this instance (ruling 2026-11-24 item 33).
+	// A session serves one manifest revision, so the set is per application,
+	// instance, manifest generation and command.
+	undeclaredMu sync.Mutex
+	undeclared   map[string]bool
 }
 
 // processExited marks the owned process as waited for, then closes the
@@ -189,7 +201,7 @@ func (s *ownedApplicationSession) bindAnnouncedInstance(ctx context.Context, pee
 	if err != nil {
 		return err
 	}
-	subject, err := rightsclient.SubjectFromPeer(peer)
+	subject, err := enforce.SubjectFromPeer(peer)
 	if err != nil {
 		return err
 	}
@@ -301,7 +313,9 @@ func (s *ownedApplicationSession) read() {
 		notifications = 0
 		message := ownedApplicationMessage{frame: bytes.Clone(line), err: err}
 		if err != nil {
-			s.failure.Store(&message)
+			// A failure recorded first, as a retirement's reason, is kept:
+			// the read error then is the closed pipe.
+			s.failure.CompareAndSwap(nil, &message)
 			s.Close()
 			return
 		}
@@ -333,6 +347,15 @@ func (s *ownedApplicationSession) lock(ctx context.Context) error {
 		case <-d:
 			s.draining = nil
 		case <-ctx.Done():
+			// A second caller's whole wait passed while the abandoned command
+			// stayed unanswered: the application's handler is taken as hung.
+			// The session retires, so OA can start the application again.
+			select {
+			case <-d:
+				s.draining = nil
+			default:
+				s.retire("an abandoned command never answered")
+			}
 			s.turn <- struct{}{}
 			return ctx.Err()
 		case <-s.done:
@@ -343,27 +366,28 @@ func (s *ownedApplicationSession) lock(ctx context.Context) error {
 	return nil
 }
 
+// retire records why the session ended, unless an earlier failure is
+// recorded, and closes it.
+func (s *ownedApplicationSession) retire(why string) {
+	failure := ownedApplicationMessage{err: errors.New("application host: " + why)}
+	s.failure.CompareAndSwap(nil, &failure)
+	s.Close()
+}
+
 // abandon hands the outstanding request id to a reader that drops its
 // answer. The caller holding the turn returns at once; the next turn holder
-// waits for the answer. A missing or uncorrelated answer retires the session.
+// waits for the answer within its own context. The drain ends with the
+// answer, the session, or the end of the next turn holder's wait, which
+// retires the session; an uncorrelated or invalid answer retires it too.
 func (s *ownedApplicationSession) abandon(id string, cause error) error {
 	drained := make(chan struct{})
 	s.draining = drained
 	go func() {
 		defer close(drained)
-		limit := time.NewTimer(ownedApplicationDrainLimit)
-		defer limit.Stop()
-		retire := func(why string) {
-			failure := ownedApplicationMessage{err: errors.New("application host: " + why)}
-			s.failure.CompareAndSwap(nil, &failure)
-			s.Close()
-		}
+		retire := s.retire
 		for {
 			select {
 			case <-s.done:
-				return
-			case <-limit.C:
-				retire("an abandoned command never answered")
 				return
 			case message := <-s.messages:
 				if message.err != nil || ownedApplicationJSON(message.frame) != nil {
@@ -415,6 +439,7 @@ func (s *ownedApplicationSession) initialize(ctx context.Context, revision strin
 		params["protocolVersion"] = revision
 		params["capabilities"] = map[string]any{}
 		params["clientInfo"] = map[string]string{"name": "OpenAbstractions", "version": "0.8"}
+		params["_meta"] = map[string]any{"org.openabstractions/appmodel": applicationV3ExtensionsMeta()}
 	default:
 		return errors.New("application host: unsupported MCP revision")
 	}
@@ -479,7 +504,8 @@ func (s *ownedApplicationSession) initialize(ctx context.Context, revision strin
 }
 
 func ownedApplicationMeta(revision string) map[string]any {
-	return map[string]any{"io.modelcontextprotocol/protocolVersion": revision, "io.modelcontextprotocol/clientCapabilities": map[string]any{}}
+	return map[string]any{"io.modelcontextprotocol/protocolVersion": revision, "io.modelcontextprotocol/clientCapabilities": map[string]any{},
+		"org.openabstractions/appmodel": applicationV3ExtensionsMeta()}
 }
 
 // call uses the canonical GatewayCall codec for the original argument bytes.
@@ -495,27 +521,36 @@ func (s *ownedApplicationSession) call(ctx context.Context, call *appmodel.Gatew
 // write refuses the call unsent with errOwnedApplicationCatalogue; one during
 // the dispatch makes the answer uncertain. Neither retires the session.
 func (s *ownedApplicationSession) callAt(ctx context.Context, at *uint64, call *appmodel.GatewayCall, validate func([]byte) error, authorize func(context.Context, ownedApplicationBinding, *appmodel.GatewayCall) error) ([]byte, error) {
+	canonical, _, err := s.callMarked(ctx, at, call, false, validate, authorize)
+	return canonical, err
+}
+
+// callMarked is callAt for a call the gateway may mark as the person's:
+// byPerson puts by_person in the tools/call _meta["org.openabstractions/appmodel"]
+// (FAC-M9). It also returns the detail the answer's _meta carries beside an
+// application's app: reason (FAC-M11), unchecked; the gateway screens it.
+func (s *ownedApplicationSession) callMarked(ctx context.Context, at *uint64, call *appmodel.GatewayCall, byPerson bool, validate func([]byte) error, authorize func(context.Context, ownedApplicationBinding, *appmodel.GatewayCall) error) ([]byte, string, error) {
 	if call == nil || validate == nil || authorize == nil {
-		return nil, errors.New("application host: missing canonical call or reply decoder")
+		return nil, "", errors.New("application host: missing canonical call or reply decoder")
 	}
 	raw, err := appmodel.ToJSON(call)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	checked, err := appmodel.DecodeGatewayCall(raw)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	binding := s.bindingValue()
 	if binding.instance == "" || checked.Application != binding.application || checked.Instance != binding.instance {
-		return nil, errors.New("application host: call names another owned instance")
+		return nil, "", errors.New("application host: call names another owned instance")
 	}
 	if err := s.lock(ctx); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer func() { s.turn <- struct{}{} }()
 	if s.protocol == "" {
-		return nil, errors.New("application host: initialize first")
+		return nil, "", errors.New("application host: initialize first")
 	}
 	epoch := s.catalogue.Load()
 	if at != nil {
@@ -528,21 +563,33 @@ func (s *ownedApplicationSession) callAt(ctx context.Context, at *uint64, call *
 		return nil
 	}
 	if err := fence(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	name, _ := json.Marshal(checked.Tool)
 	params := append([]byte(`{"name":`), name...)
 	params = append(params, `,"arguments":`...)
 	params = append(params, checked.Arguments...)
-	if s.protocol == "2026-07-28" {
-		meta, _ := json.Marshal(ownedApplicationMeta(s.protocol))
+	if s.protocol == "2026-07-28" || byPerson {
+		meta := map[string]any{}
+		if s.protocol == "2026-07-28" {
+			meta = ownedApplicationMeta(s.protocol)
+		}
+		if byPerson {
+			model, _ := meta["org.openabstractions/appmodel"].(map[string]any)
+			if model == nil {
+				model = map[string]any{}
+			}
+			model["by_person"] = true
+			meta["org.openabstractions/appmodel"] = model
+		}
+		raw, _ := json.Marshal(meta)
 		params = append(params, `,"_meta":`...)
-		params = append(params, meta...)
+		params = append(params, raw...)
 	}
 	params = append(params, '}')
 	result, err := s.exchangeWith(ctx, true, fence, "tools/call", ownedApplicationParams(params), func() error { return authorize(ctx, binding, checked) })
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var reply struct {
 		Structured json.RawMessage `json:"structuredContent"`
@@ -551,25 +598,48 @@ func (s *ownedApplicationSession) callAt(ctx context.Context, at *uint64, call *
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
+		Meta json.RawMessage `json:"_meta"`
 	}
 	if err := json.Unmarshal(result, &reply); err != nil || len(reply.Structured) == 0 || len(reply.Content) != 1 || reply.Content[0].Type != "text" {
 		s.Close()
-		return nil, errors.Join(errOwnedApplicationUncertain, &ownedApplicationInvalidAnswer{cause: errors.New("malformed")})
+		return nil, "", errors.Join(errOwnedApplicationUncertain, &ownedApplicationInvalidAnswer{cause: errors.New("malformed")})
 	}
 	canonical := []byte(reply.Content[0].Text)
 	if err := ownedApplicationJSON(canonical); err != nil {
 		s.Close()
-		return nil, errors.Join(errOwnedApplicationUncertain, &ownedApplicationInvalidAnswer{cause: err})
+		return nil, "", errors.Join(errOwnedApplicationUncertain, &ownedApplicationInvalidAnswer{cause: err})
 	}
 	if err := validate(canonical); err != nil {
 		s.Close()
-		return nil, errors.Join(errOwnedApplicationUncertain, &ownedApplicationInvalidAnswer{cause: err})
+		return nil, "", errors.Join(errOwnedApplicationUncertain, &ownedApplicationInvalidAnswer{cause: err})
 	}
 	if fence() != nil {
 		// The answer was read whole; the stream stays usable.
-		return nil, errors.Join(errOwnedApplicationUncertain, errOwnedApplicationCatalogue)
+		return nil, "", errors.Join(errOwnedApplicationUncertain, errOwnedApplicationCatalogue)
 	}
-	return bytes.Clone(canonical), nil
+	return bytes.Clone(canonical), ownedApplicationDetail(reply.Meta), nil
+}
+
+// ownedApplicationDetail is the detail in a tools/call answer's
+// _meta["org.openabstractions/appmodel"] (FAC-M11). A malformed _meta is a
+// display field: it reads as no detail and writes one log line.
+func ownedApplicationDetail(meta json.RawMessage) string {
+	if len(meta) == 0 {
+		return ""
+	}
+	var m struct {
+		Model *struct {
+			Detail string `json:"detail"`
+		} `json:"org.openabstractions/appmodel"`
+	}
+	if err := json.Unmarshal(meta, &m); err != nil {
+		log.Printf("application host: answer _meta unreadable, detail dropped: %v", err)
+		return ""
+	}
+	if m.Model == nil {
+		return ""
+	}
+	return m.Model.Detail
 }
 
 // Caller holds turn through the live authority check and exact dispatch.
@@ -638,39 +708,47 @@ func (s *ownedApplicationSession) exchangeWith(ctx context.Context, abandonable 
 		return nil, s.closedError()
 	default:
 	}
-	finished := make(chan struct{})
-	defer close(finished)
-	written := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			if abandonable {
-				select {
-				case <-written:
-					// The read loop below abandons the answer.
-					return
-				default:
-				}
-			}
-			select {
-			case <-finished:
-				return
-			default:
-				// A partly written frame leaves the stream unusable.
-				s.Close()
-			}
-		case <-finished:
-		case <-s.done:
-		}
-	}()
 	uncertain := func(cause error) ([]byte, error) {
 		s.Close()
 		return nil, errors.Join(errOwnedApplicationUncertain, cause)
 	}
-	if err := listen.WriteFrameTo(s.in, frame, ownedApplicationFrameLimit); err != nil {
-		return uncertain(err)
+	// The write records its own result under writeMu, which a cancel reads.
+	// A write that has not returned means the application is not reading or
+	// the frame may be partial: the cancel retires the session, which also
+	// ends the write. A whole frame of an abandonable request is drained.
+	var writeMu sync.Mutex
+	var writeDone bool
+	var writeErr error
+	write := make(chan struct{})
+	go func() {
+		err := listen.WriteFrameTo(s.in, frame, ownedApplicationFrameLimit)
+		writeMu.Lock()
+		writeDone, writeErr = true, err
+		writeMu.Unlock()
+		if s.written != nil {
+			s.written()
+		}
+		close(write)
+	}()
+	select {
+	case <-write:
+		if writeErr != nil {
+			return uncertain(writeErr)
+		}
+	case <-ctx.Done():
+		writeMu.Lock()
+		done, err := writeDone, writeErr
+		writeMu.Unlock()
+		switch {
+		case !done || !abandonable:
+			return uncertain(ctx.Err())
+		case err != nil:
+			return uncertain(err)
+		}
+		return nil, s.abandon(id, ctx.Err())
+	case <-s.done:
+		return uncertain(s.closedError())
 	}
-	close(written)
 	for notifications := 0; notifications <= 32; notifications++ {
 		var message ownedApplicationMessage
 		select {

@@ -27,6 +27,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode
 func (ServiceErrorCode) IsKnown() bool
 func (ServiceErrorCode) Known() bool
@@ -124,6 +125,9 @@ type HoldNotice struct
   ID string
   Token string
   ExpiresMs int64
+type LeaseObservation struct
+  Outcome LeaseOutcome
+  Next string
 type EndpointRefusalDetail struct
   Source EndpointRefusalSource
   Decision EndpointRefusalDecision
@@ -169,6 +173,8 @@ type FrameWriter interface
   WriteFrame(frame []byte) error
 type DispatchError string
 func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 type FrameExchanger interface
   ExchangeFrame(frame []byte) ([]byte, error)
 type ServiceError struct
@@ -186,6 +192,7 @@ type ServedService interface
   ServiceContract() string
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
 type Presenter interface
@@ -196,12 +203,15 @@ type Presenter interface
   BeginProviderCompletion(token string) (Lease, error)
   Renew(token string) (Lease, error)
   Release(token string, shown bool) (Lease, error)
+  ObserveLease(lease, cursor string, waitMs int64) (LeaseObservation, error)
 type PresenterTransport interface
   FrameExchanger
 type PresenterClient struct
 func NewPresenterClient(t PresenterTransport) *PresenterClient
 type PresenterDispatcher struct
   Handler Presenter
+  HandlerFor func(ctx context.Context) Presenter
+func (PresenterClient) WithContext(ctx context.Context) *PresenterClient
 func (PresenterDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (PresenterClient) ReadHoldNotice() (result HoldNotice, err error)
 func (PresenterClient) AckHoldNotice(token string) (result Lease, err error)
@@ -210,9 +220,12 @@ func (PresenterClient) Claim(id string) (result Lease, err error)
 func (PresenterClient) BeginProviderCompletion(token string) (result Lease, err error)
 func (PresenterClient) Renew(token string) (result Lease, err error)
 func (PresenterClient) Release(token string, shown bool) (result Lease, err error)
+func (PresenterClient) ObserveLease(lease, cursor string, waitMs int64) (result LeaseObservation, err error)
+func (PresenterClient) ObserveLeasePages(lease, cursor string, waitMs int64) func(func(LeaseObservation, error) bool)
 func (PresenterDispatcher) DescribeService() (contract string, ready bool, why string)
 func (PresenterDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (PresenterDispatcher) ServiceContract() string
 func (PresenterDispatcher) DescribeServiceDefinitionHash() string
 func (PresenterDispatcher) WriteFrame(frame []byte) error
 func (PresenterDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (PresenterDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)

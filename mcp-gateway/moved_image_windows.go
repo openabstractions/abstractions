@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openabstractions/abstraction-facade/go-core/childproc"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -37,19 +40,48 @@ func ownImageMoved() bool {
 	return moved
 }
 
-// ownMovedImageSentence answers tool calls once this process's image is a
-// connector copy Setup moved aside. A dedicated helper hands its connection
-// to the published connector and says to try again; when that is refused or
-// fails, the call names the restart. "" while the image is current.
-func ownMovedImageSentence() string {
-	title, moved := nativecli.MovedAgentImage(ownImagePath())
-	if !moved {
-		return ""
+// routeMovedImageCall serves one tool call of the helper whose stdio ctx
+// carries. While this process's image is current the local server answers.
+// Once Setup has moved it aside, the call waits by its own deadline for the
+// handover and the successor answers it (agentStdio.serveMoved). A picture or
+// video whose job read was refused because the image moved during the call is
+// followed again by the successor. Only a handover that cannot succeed names
+// the restart.
+func routeMovedImageCall(ctx context.Context, request mcp.Request, local func(context.Context) (mcp.Result, error)) (mcp.Result, error) {
+	stdio := agentStdioFrom(ctx)
+	moved := ownImageMoved
+	var params json.RawMessage
+	if stdio != nil {
+		moved = stdio.imageMoved
+		params, _ = json.Marshal(request.GetParams())
 	}
-	if sentence := handOverNow(currentProcessAgentStdio()); sentence != "" {
-		return sentence
+	if !moved() {
+		release := func() {}
+		if stdio != nil {
+			// A switch meanwhile keeps a Send that runs here uncertain.
+			release = stdio.sendRunsLocally(params)
+		}
+		result, err := local(ctx)
+		release()
+		if stdio != nil && err == nil && moved() {
+			if resume := movedPictureResume(request, result); resume != nil {
+				if answer, served := stdio.serveMoved(ctx, resume); served {
+					return answer, nil
+				}
+			}
+		}
+		return result, err
 	}
-	return nativecli.MovedAgentImageSentence(title)
+	if stdio != nil {
+		if answer, served := stdio.serveMoved(ctx, params); served {
+			return answer, nil
+		}
+		if parked, _ := stdio.parkedRecovery(); parked {
+			return movedImageAnswer(agentHandoverParkedSentence), nil
+		}
+	}
+	title, _ := nativecli.MovedAgentImage(ownImagePath())
+	return movedImageAnswer(nativecli.MovedAgentImageSentence(title)), nil
 }
 
 // agentImageSigned reports a signed build: this process's moved image
@@ -67,7 +99,7 @@ var agentSuccessorBeforeStart = func(string) {}
 
 // agentChildImageKey is the file key of a started process's image; a test
 // replaces it.
-var agentChildImageKey = func(pid int) (string, error) {
+var agentChildImageKey = func(ctx context.Context, pid int) (string, error) {
 	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
 		return "", err
@@ -77,8 +109,6 @@ var agentChildImageKey = func(pid int) (string, error) {
 	if path == "" {
 		return "", errors.New("handover: successor image unknown")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	id, err := fileid.Resolve(ctx, fileid.Self, path, fileid.Options{Links: fileid.RefuseLinks})
 	if err != nil {
 		return "", err
@@ -92,21 +122,22 @@ var agentChildImageKey = func(pid int) (string, error) {
 // held without write or delete sharing from its verification until the
 // started process is confirmed to run that same file; nothing reaches it
 // before. It returns nil when program is not a connector.
-func agentSuccessorLauncher(program, folder string, args, env []string, read agentEnrollmentRead) func() (*agentSuccessor, error) {
+func agentSuccessorLauncher(program, folder string, args, env []string, read agentEnrollmentRead) func(context.Context) (*agentSuccessor, error) {
 	application := dedicatedAgentApplication(program)
 	if application == "" || folder == "" || read == nil {
 		return nil
 	}
 	args, env = append([]string(nil), args...), append([]string(nil), env...)
-	return func() (*agentSuccessor, error) {
+	return func(ctx context.Context) (*agentSuccessor, error) {
 		moved := ownImagePath()
 		if moved == "" || identity.SamePathName(filepath.Clean(moved), filepath.Clean(program)) {
-			return nil, errors.New("handover: this process still runs the published connector")
+			return nil, fmt.Errorf("%w: this process still runs the published connector", errAgentHandoverRefused)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
 		held, err := nativecli.OpenSource(ctx, program)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, errAgentPublicationPending
+			}
 			return nil, err
 		}
 		defer held.Close()
@@ -125,7 +156,7 @@ func agentSuccessorLauncher(program, folder string, args, env []string, read age
 			return nil, err
 		}
 		if agentImageSigned(moved) && !agentSuccessorAuthentic(candidate, moved) {
-			return nil, errors.New("handover: the published connector is not signed by this connector's publisher")
+			return nil, fmt.Errorf("%w: the published connector is not signed by this connector's publisher", errAgentHandoverRefused)
 		}
 		agentSuccessorBeforeStart(candidate)
 		// The helper has no console of its own; its successor opens none.
@@ -133,27 +164,112 @@ func agentSuccessorLauncher(program, folder string, args, env []string, read age
 		cmd.Dir = folder
 		cmd.Env = env
 		cmd.Stderr = os.Stderr
-		in, err := cmd.StdinPipe()
-		if err != nil {
-			return nil, err
-		}
-		out, err := cmd.StdoutPipe()
-		if err != nil {
-			in.Close()
-			return nil, err
-		}
-		if err := cmd.Start(); err != nil {
-			return nil, err
-		}
-		stop := func() {
-			in.Close()
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		}
-		if started, err := agentChildImageKey(cmd.Process.Pid); err != nil || started != key {
-			stop()
-			return nil, errors.New("handover: the started successor is not the verified connector")
-		}
-		return &agentSuccessor{in: in, out: out, stop: stop}, nil
+		return startWindowsAgentSuccessor(cmd, (*os.Process).Kill, func(pid int) bool {
+			started, err := agentChildImageKey(ctx, pid)
+			return err == nil && started == key
+		})
 	}
+}
+
+func startWindowsAgentSuccessor(cmd *exec.Cmd, terminate func(*os.Process) error, verified func(int) bool) (*agentSuccessor, error) {
+	in, childIn, err := agentSuccessorPipe(false)
+	if err != nil {
+		return nil, err
+	}
+	defer childIn.Close()
+	out, childOut, err := agentSuccessorPipe(true)
+	if err != nil {
+		return nil, errors.Join(err, in.Close())
+	}
+	defer childOut.Close()
+	cmd.Stdin, cmd.Stdout = childIn, childOut
+	if err := cmd.Start(); err != nil {
+		return nil, errors.Join(err, in.Close(), out.Close())
+	}
+	exited := make(chan struct{})
+	retired := make(chan struct{})
+	successor := &agentSuccessor{
+		in: in, out: out, exited: exited, retired: retired,
+		replayDeadline: func(deadline time.Time) error {
+			return errors.Join(in.SetWriteDeadline(deadline), out.SetReadDeadline(deadline))
+		},
+		stop: func() {
+			// The exact child may still be alive when the pipes have
+			// already returned. The old route never waits for this stop.
+			select {
+			case <-exited:
+				return
+			default:
+			}
+			go func() {
+				if err := stopWindowsAgentSuccessor(cmd.Process, exited, terminate); err != nil {
+					//unchecked: fixed diagnostics go to the helper's stderr
+					fmt.Fprintf(os.Stderr, "handover: successor stop failed: %v\n", err)
+				}
+			}()
+		},
+	}
+	// Hold the started process object through the existing image proof.
+	// Its PID cannot be reused by an early exit and concurrent Wait.
+	kept := verified(cmd.Process.Pid)
+	go reapWindowsAgentSuccessor(cmd, exited, retired)
+	if !kept {
+		successor.close()
+		return nil, &agentRejectedSuccessor{retired: retired}
+	}
+	return successor, nil
+}
+
+func stopWindowsAgentSuccessor(process *os.Process, exited <-chan struct{}, terminate func(*os.Process) error) error {
+	if windowsAgentSuccessorExited(process, exited) {
+		return nil
+	}
+	err := terminate(process)
+	if err != nil && windowsAgentSuccessorExited(process, exited) {
+		return nil
+	}
+	return err
+}
+
+func windowsAgentSuccessorExited(process *os.Process, exited <-chan struct{}) bool {
+	select {
+	case <-exited:
+		return true
+	default:
+	}
+	var ended bool
+	_ = process.WithHandle(func(handle uintptr) {
+		result, err := windows.WaitForSingleObject(windows.Handle(handle), 0)
+		ended = err == nil && result == windows.WAIT_OBJECT_0
+	})
+	select {
+	case <-exited:
+		return true
+	default:
+		return ended
+	}
+}
+
+func reapWindowsAgentSuccessor(cmd *exec.Cmd, exited, retired chan<- struct{}) {
+	// The independently owned process wait uses the original process object.
+	// It does not depend on either stdio file or a later PID observation.
+	var ended bool
+	handleErr := cmd.Process.WithHandle(func(handle uintptr) {
+		result, err := windows.WaitForSingleObject(windows.Handle(handle), windows.INFINITE)
+		ended = err == nil && result == windows.WAIT_OBJECT_0
+	})
+	if ended {
+		// Publish the exact signal before Wait releases the process handle.
+		close(exited)
+	}
+	waitErr := cmd.Wait()
+	if ended || cmd.ProcessState != nil && cmd.ProcessState.Exited() {
+		if !ended {
+			close(exited)
+		}
+		close(retired)
+		return
+	}
+	//unchecked: fixed diagnostics go to the helper's stderr
+	fmt.Fprintf(os.Stderr, "handover: successor exit unconfirmed: %v\n", errors.Join(handleErr, waitErr))
 }

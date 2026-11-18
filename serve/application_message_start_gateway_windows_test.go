@@ -30,8 +30,8 @@ import (
 	facaderuntime "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
-	logclient "github.com/openabstractions/abstraction-logging/go/client"
+	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
@@ -273,7 +273,7 @@ func messageStartGatewayRun(t *testing.T, attach bool, coldMode ...bool) {
 		t.Fatal(err)
 	}
 	policy.policy.Definitions = catalog
-	for _, action := range []string{ActionApplicationMessage, grants.ApplicationMessageStartAction, ActionApplicationRead} {
+	for _, action := range []string{ActionApplicationMessage, grants.ApplicationMessageStartAction, ActionApplicationRead, ActionApplicationAnnounce} {
 		if err := policy.policy.RegisterAction(action); err != nil {
 			t.Fatal(err)
 		}
@@ -287,20 +287,22 @@ func messageStartGatewayRun(t *testing.T, attach bool, coldMode ...bool) {
 			t.Fatal(err)
 		}
 	}
+	// The fixture directory permits every Announce; the gateway's Hold reads
+	// the same decision from the shared policy, as a kept agent's does.
+	if err := policy.policy.Set(rights.Subject{Account: policy.owner, Program: identity.NormalizeSubjectProgram(helper)}, ActionApplicationAnnounce, "app:"+descriptor.Name, true); err != nil {
+		t.Fatal(err)
+	}
 	// The real retained owner and shared typed policy admit only this helper's
 	// own named exit record. A write-only sink cannot prove retained completion.
-	if err := policy.policy.RegisterAction(logging.ApplicationLogReadAction); err != nil {
+	if err := policy.policy.RegisterAction(logstore.ApplicationLogReadAction); err != nil {
 		t.Fatal(err)
 	}
-	logTarget, err := logclient.ApplicationLogPermissionTarget(descriptor.Program)
-	if err != nil {
-		t.Fatal(err)
-	}
+	logTarget := logwire.EncodeApplicationLogResource(&logwire.ApplicationLogResource{Program: descriptor.Program})
 	revision, _, err := policy.policy.SelectorSnapshotContext(run.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	logPermit, err := policy.policy.SetSelectorRuleContext(run.ctx, revision, rights.SelectorRule{Subject: rights.Subject{Account: policy.owner, Program: descriptor.Program}, Selection: rights.PermissionSelection{Permission: rights.PermissionKey{Action: logging.ApplicationLogReadAction, ResourceProfile: logging.ApplicationLogResourceProfile}, Selector: rights.ResourceSelector{Kind: rights.ResourceSelectorKindOne, Target: logTarget}}, Permit: true}, rightspolicy.RuleEdit{By: run.f.panel, Why: "owned fixture exit readback", Exact: true}, func() error { return nil })
+	logPermit, err := policy.policy.SetSelectorRuleContext(run.ctx, revision, rights.SelectorRule{Subject: rights.Subject{Account: policy.owner, Program: descriptor.Program}, Selection: rights.PermissionSelection{Permission: rights.PermissionKey{Action: logstore.ApplicationLogReadAction, ResourceProfile: logstore.ApplicationLogResourceProfile}, Selector: rights.ResourceSelector{Kind: rights.ResourceSelectorKindOne, Target: logTarget}}, Permit: true}, rightspolicy.RuleEdit{By: run.f.panel, Why: "owned fixture exit readback", Exact: true}, func() error { return nil })
 	if err != nil || logPermit.Outcome != rights.PolicyEditOutcomeApplied {
 		t.Fatal("named helper log grant", logPermit, err)
 	}
@@ -315,9 +317,10 @@ func messageStartGatewayRun(t *testing.T, attach bool, coldMode ...bool) {
 		t.Fatal(err)
 	}
 	apps.messageRights = policy
-	apps.v3 = &applicationV3Gateway{directory: run.d, epoch: run.d.epoch}
+	// Hold authorizes each renewal against the runtime's rights (ec0cffbfeb).
+	apps.v3 = &applicationV3Gateway{directory: run.d, policy: policy, epoch: run.d.epoch}
 	runtimeEndpoint := fullEndpoint(t, "receiver-start-runtime-"+endpointID)
-	retained, err := logging.OpenRetainedFileSink(filepath.Join(t.TempDir(), "exit.jsonl"), logging.LogsRetention{MaxUse: 1 << 20})
+	retained, err := logstore.OpenRetainedFileSink(filepath.Join(t.TempDir(), "exit.jsonl"), logstore.LogsRetention{MaxUse: 1 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,11 +377,18 @@ func messageStartGatewayRun(t *testing.T, attach bool, coldMode ...bool) {
 		run.d.messageStartProfile = nil
 		senderCall, _ := messages1608Call(t)
 		senderReceiver := &messagesReceiver{host: apps, call: senderCall, ctx: ctx}
-		senderInstance, sender := messagesStateOpen(t, &messagesObserveRun{run: run}, senderReceiver, "native-agent", "cold-sender")
-		sent, err := sender.Send(senderInstance, "cold-sender", msg.SendRequest{To: "app:" + descriptor.Name, Context: canonical, Kind: msg.KindQuestion, Body: "queued cold fixture", IdempotencyKey: "cold-binding-question", ExpiresUnixMs: time.Now().Add(2 * time.Minute).UnixMilli(), AnswerByUnixMs: time.Now().Add(time.Minute).UnixMilli()})
+		senderRun := &messagesObserveRun{run: run}
+		senderInstance, sender := messagesStateOpen(t, senderRun, senderReceiver, "native-agent", "cold-sender")
+		// The question lives as long as the test waits for the cold helper to
+		// read it; under load that helper's admission takes minutes.
+		until := testWaitDeadline(t)
+		sent, err := sender.Send(senderInstance, "cold-sender", msg.SendRequest{To: "app:" + descriptor.Name, Context: canonical, Kind: msg.KindQuestion, Body: "queued cold fixture", IdempotencyKey: "cold-binding-question", ExpiresUnixMs: until.Add(time.Minute).UnixMilli(), AnswerByUnixMs: until.UnixMilli()})
 		if err != nil || sent.Outcome != msg.OutcomeSent {
 			t.Fatal("queue native cold question", sent, err)
 		}
+		// The sender waits for the reply as long as the cold helper takes,
+		// renewing its presence as a helper does.
+		keepSender := messagesStateKeep(t, senderRun, senderReceiver, "native-agent", "cold-sender", senderInstance)
 		raw, _ := json.Marshal(struct {
 			Endpoint, State, Application, Context string
 			Server                                listen.ServerExpectation
@@ -404,7 +414,6 @@ func messageStartGatewayRun(t *testing.T, attach bool, coldMode ...bool) {
 		var page struct {
 			Outcome string `json:"outcome"`
 		}
-		until := time.Now().Add(10 * time.Second)
 		for {
 			out, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "oa_messages_wait", Arguments: map[string]any{"wait_ms": 0}})
 			if err != nil {
@@ -433,6 +442,7 @@ func messageStartGatewayRun(t *testing.T, attach bool, coldMode ...bool) {
 		if err != nil || replied.IsError || reply.Outcome != msg.OutcomeSent {
 			t.Fatal("cold sealed reply", reply, err)
 		}
+		keepSender()
 		returned, err := sender.Wait(senderInstance, "cold-sender", msg.ViewBody, "", "", 0)
 		if err != nil || !messagesReceiverHasReply(returned, "cold fixture reply") {
 			t.Fatal("original native sender did not receive reply", returned, err)
@@ -692,7 +702,8 @@ func messageStartGatewayRun(t *testing.T, attach bool, coldMode ...bool) {
 		}
 		t.Fatal("actual native inbox not ready", state, err)
 	}
-	page, err := sender.Wait(instance, "source", msg.ViewBody, "", "", 10000)
+	// The longest wait Messages admits; the reply ends it as it arrives.
+	page, err := sender.Wait(instance, "source", msg.ViewBody, "", "", 30000)
 	if err != nil || !messagesReceiverHasReply(page, "fixture completed task") {
 		t.Fatal(page, err)
 	}
@@ -716,7 +727,7 @@ func messageStartGatewayRun(t *testing.T, attach bool, coldMode ...bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-testWait(t):
 		t.Fatal("receiver did not exit")
 	}
 	if dispatchCold {

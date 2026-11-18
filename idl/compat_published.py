@@ -12,7 +12,13 @@ definition the revision did not hold is new and has nothing to keep. A revision
 the clone does not hold is an error: a comparison with nothing would pass.
 Published Go client packages also retain every exported identifier's declaration
 kind, read through the existing Go AST surface
-owner and the historical split mapping.
+owner and the historical split mapping. A published export may disappear or
+change kind only where idl/compat_removed.tsv, the D30 removal ledger, names its
+package and identifier with the ruling section that removes it and the version
+it last shipped in, and docs/releases/0.9.0.md names it under "Removed and
+renamed". A row naming an export still published with its kind, or no published
+export, or a ruling file or section that does not exist, or a version the export
+did not ship in, is refused. The ledger never reaches the definition comparison.
 
   py idl/compat_published.py              build the generator and check every public definition
   py idl/compat_published.py --gen GEN    use an already built generator
@@ -94,7 +100,8 @@ def show(root, revision, relative):
     entry = subprocess.run(['git', '-C', str(root), 'ls-tree', '-z', '--full-tree', revision, '--', relative],
                            capture_output=True, env=environment)
     if entry.returncode or entry.stdout:
-        raise ValueError(f'cannot read historical source {relative} at {revision[:12]}')
+        detail = (done.stderr or b'').decode('utf-8', 'replace').strip()
+        raise ValueError(f'cannot read historical source {relative} at {revision[:12]}' + (f': {detail}' if detail else ''))
     return None
 
 
@@ -224,9 +231,140 @@ def read_client_surfaces(inventory_tool, files, run=subprocess.run):
     return surfaces
 
 
+LEDGER = 'idl/compat_removed.tsv'
+# The release notes that name every ledgered removal (RULINGS-2026-11-24
+# generated-only-2 ledger conditions): release.yml reads the notes of the
+# release being dispatched, which are 0.8.1's while 0.9.0 is in progress.
+RELEASE_NOTES = 'docs/releases/0.9.0.md'
+NOTES_SECTION = '## Removed and renamed'
+RULING = re.compile(r'(decisions/[^,\s]+\.md), (\d+)\Z')
+# The rulings that may remove a published client export (D30, 0.9.0).
+RULINGS = ('decisions/RULINGS-2026-11-24-generated-only.md',
+           'decisions/RULINGS-2026-11-24-generated-only-2.md',
+           'decisions/RULINGS-2026-11-24-generated-only-3.md',
+           'decisions/RULINGS-2026-11-24-backlog-batch.md')
+VERSION = re.compile(r'\d+\.\d+\.\d+\Z')
+LOCKSTEP = re.compile(r'(?m)^\s*(?:require\s+)?github\.com/openabstractions/\S+\s+v(\d+\.\d+\.\d+)\s*$')
+
+
+def removal_ledger(root):
+    """The D30 removal ledger: {repository: {identifier: (line, version)}} with its refusals.
+
+    The ledger covers the language-level exports of published Go client
+    packages and nothing else: check() never reads it, so it admits no change
+    of a published definition. Each row is the package path, the identifier,
+    its replacement, the ruling that removes it as file and section, and the
+    published version the export last shipped in."""
+    rows, problems = {}, []
+    path = root/LEDGER
+    if not path.exists():
+        return rows, problems
+    for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+        if not line.strip() or line.startswith('#'):
+            continue
+        cols = line.split('\t')
+        if len(cols) != 5 or not all(c.strip() for c in cols):
+            problems.append(f'{LEDGER}:{number}: a row is package, identifier, replacement, ruling and published version')
+            continue
+        repository, name, _, ruling, version = cols
+        prefix, suffix = 'openabstractions-flat/', '/go/client'
+        if not repository.startswith(prefix) or not repository.endswith(suffix) or not re.fullmatch(r'[A-Z]\w*(\.[A-Z]\w*)?', name):
+            problems.append(f'{LEDGER}:{number}: {repository} {name}: one exported identifier of an openabstractions-flat/<repository>/go/client package')
+            continue
+        cited = RULING.match(ruling)
+        if not cited or cited[1] not in RULINGS:
+            problems.append(f'{LEDGER}:{number}: {name}: ruling {ruling} is none of ' + ', '.join(RULINGS))
+            continue
+        text = (root/cited[1]).read_text(encoding='utf-8') if (root/cited[1]).is_file() else None
+        if text is None:
+            problems.append(f'{LEDGER}:{number}: {name}: ruling {ruling} names no existing decisions/ file')
+            continue
+        if not re.search(r'(?m)^## ' + cited[2] + r'\.', text):
+            problems.append(f'{LEDGER}:{number}: {name}: {cited[1]} has no section {cited[2]}')
+            continue
+        if not VERSION.match(version):
+            problems.append(f'{LEDGER}:{number}: {name}: published version {version} is not major.minor.patch')
+            continue
+        repo = repository[len(prefix):-len(suffix)]
+        if name in rows.setdefault(repo, {}):
+            problems.append(f'{LEDGER}:{number}: {repository} {name} is listed twice')
+            continue
+        rows[repo][name] = (number, version)
+    return rows, problems
+
+
+def release_notes_refusals(root, ledger):
+    """Every ledgered removal is named in the 0.9.0 release notes' section."""
+    if not ledger:
+        return []
+    path = root/RELEASE_NOTES
+    text = path.read_text(encoding='utf-8') if path.is_file() else ''
+    section = text.split(NOTES_SECTION, 1)[1] if NOTES_SECTION in text else ''
+    section = re.split(r'(?m)^## ', section, 1)[0]
+    problems = []
+    for repository, names in sorted(ledger.items()):
+        package = f'openabstractions-flat/{repository}/go/client'
+        rows = [line for line in section.splitlines() if package in line]
+        for name in sorted(names):
+            if not any(re.search(r'`' + re.escape(name) + r'`', line) for line in rows):
+                problems.append(f'{RELEASE_NOTES}: "{NOTES_SECTION}" does not name {package} {name}')
+    return problems
+
+
+def published_versions(root):
+    """{(module, private revision): version} from the publication ledger."""
+    if str(ROOT/'scripts') not in sys.path:
+        sys.path.insert(0, str(ROOT/'scripts'))
+    import gosum_published
+    out = {}
+    ledger = root/gosum_published.LEDGER
+    if not ledger.is_file():
+        return out
+    try:
+        sources = gosum_published.publication_sources(ledger)
+        _, rows = gosum_published.read_ledger(ledger)
+    except gosum_published.RecordError:
+        return out
+    for row in rows:
+        if row['receipt'] in sources:
+            out[(row['module'], sources[row['receipt']])] = row['version'].lstrip('v')
+    return out
+
+
+def revision_version(root, repository, revision, known):
+    """The release a published revision shipped as: its publication ledger
+    version, else the lockstep version its Go module requires at that revision."""
+    module = f'github.com/openabstractions/{repository}/go'
+    if (module, revision) in known:
+        return known[(module, revision)]
+    relative = f'openabstractions-flat/{repository}/go/go.mod'
+    mod = show(root, revision, relative)
+    if mod is None:
+        raise ValueError(f'{repository}: published revision {revision[:12]} has no {relative}')
+    try:
+        mod = mod.decode('utf-8')
+    except UnicodeDecodeError as error:
+        raise ValueError(f'cannot decode {relative} at {revision[:12]}: {error}') from error
+    found = LOCKSTEP.findall(mod)
+    return found[0] if found else None
+
+
+def newest_version(versions):
+    """The highest major.minor.patch among versions; None when none is known."""
+    known = [v for v in versions if v and VERSION.match(v)]
+    return max(known, key=lambda v: tuple(int(p) for p in v.split('.'))) if known else None
+
+
 def check_clients(root):
     """Retain published client names and declaration kinds using historical splits."""
     code, lines = 0, []
+    ledger, refused = removal_ledger(root)
+    refused += release_notes_refusals(root, ledger)
+    if refused:
+        code = 1
+        lines.extend('FAIL ' + problem for problem in refused)
+    seen, shipped = {}, {}
+    known = published_versions(root)
     with tempfile.TemporaryDirectory(prefix='oa-client-compat-') as temporary:
         scratch = Path(temporary)
         pairs, files = [], []
@@ -267,12 +405,41 @@ def check_clients(root):
         for repository, revision, old, current in pairs:
             inventory = lambda paths: client_inventory(line for path in paths for line in (surfaces[str(path)]['lines'] or []))
             before, after = inventory(old), inventory(current)
-            problems = [name for name, signature in before.items() if after.get(name) != signature]
+            listed = ledger.get(repository, {})
+            problems = [name for name, signature in before.items() if after.get(name) != signature and name not in listed]
+            stale = sorted(name for name in listed if name in before and after.get(name) == before[name])
+            version = revision_version(root, repository, revision, known)
+            for name in listed:
+                if name in before:
+                    seen.setdefault(repository, set()).add(name)
+                    shipped.setdefault((repository, name), set()).add(version)
+            if stale:
+                code = 1
+                lines.append(f'FAIL {repository}/go/client against {revision[:12]}: {LEDGER} lists exports still published with their kind: ' + ', '.join(stale))
             if problems:
                 code = 1
                 lines.append(f'FAIL {repository}/go/client against {revision[:12]}: removed or changed ' + ', '.join(sorted(problems)))
             else:
-                lines.append(f'ok   {repository}/go/client against {revision[:12]} ({len(before)} published exports)')
+                removed = sum(1 for name in listed if name in before)
+                note = f', {removed} removed under {LEDGER}' if removed else ''
+                lines.append(f'ok   {repository}/go/client against {revision[:12]} ({len(before)} published exports{note})')
+    compared = {repository for repository, _, _, _ in pairs}
+    for repository, names in sorted(ledger.items()):
+        if repository not in compared:
+            code = 1
+            lines.append(f'FAIL {LEDGER}: openabstractions-flat/{repository}/go/client has no published baseline: ' + ', '.join(sorted(names)))
+            continue
+        unused = sorted(name for name in names if name not in seen.get(repository, set()))
+        if unused:
+            code = 1
+            lines.append(f'FAIL {LEDGER}: openabstractions-flat/{repository}/go/client names no published export: ' + ', '.join(unused))
+        # The row cites the newest published version that exported the name.
+        wrong = sorted(f'{name} ({version}, newest {newest_version(shipped[(repository, name)]) or "unknown"})'
+                       for name, (_, version) in names.items()
+                       if (repository, name) in shipped and version != newest_version(shipped[(repository, name)]))
+        if wrong:
+            code = 1
+            lines.append(f'FAIL {LEDGER}: openabstractions-flat/{repository}/go/client cites a version other than the newest that exported it: ' + ', '.join(wrong))
     return code, lines
 
 

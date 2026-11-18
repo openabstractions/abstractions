@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"time"
 )
 
 // Host claims are diagnostic metadata. They never participate in admission,
@@ -60,15 +59,8 @@ func (s *messagesInboxStatus) recordWatchHealth(ctx context.Context, claim strin
 	if s == nil {
 		return false
 	}
-	for !s.mu.TryLock() {
-		timer := time.NewTimer(5 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return false
-		case <-timer.C:
-		}
-	}
+	// mu is held only around status fields, never across a runtime call.
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	if ctx.Err() != nil {
 		return false

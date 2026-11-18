@@ -565,7 +565,13 @@ func (d *applicationDirectory) prepareAgentUpdate(ctx context.Context, s rights.
 				return agentUpdateResult(applications.OutcomeConflict, "registration")
 			}
 			companionsBefore = before
-			companionsAfter, _ = d.successorAgentCompanions(ctx, before, oldPin.Program, stage.Key)
+			// A successor declaration that cannot be derived answers
+			// unavailable; the update stays as the person last saw it.
+			after, deriveErr := d.successorAgentCompanions(ctx, before, oldPin.Program, stage.Key)
+			if deriveErr != nil {
+				return agentUpdateResult(applications.OutcomeUnavailable, "registration")
+			}
+			companionsAfter = after
 		}
 		if d.agentMaintenance {
 			if oldNative.Proof != identity.ProofInvalid {
@@ -839,6 +845,7 @@ func (d *applicationDirectory) agentUpdateView(ctx context.Context, u *applicati
 }
 
 func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.Subject, id string) applications.AgentUpdateResult {
+	defer d.settleAgentAdmissionChange(ctx)()
 	if out := d.agentOperator(ctx, s); out != wire.ApplicationOutcomeApplied {
 		parsed, _ := applications.ParseOutcome(out.String())
 		return agentUpdateResult(parsed, "")
@@ -979,6 +986,9 @@ func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.S
 			// The helper still running the kept image may read this
 			// enrollment until the next commit (readMovedConnectorEnrollment).
 			m.Agent.MovedKey = c.Old.Key
+			if applicationAgentBytesChecked {
+				m.Agent.ImageHash = c.Staged.Hash
+			}
 			m.Agent.Companions = append(json.RawMessage(nil), c.CompanionsAfter...)
 			if c.Release.provenFor(c.Staged) {
 				kept := c.Maintenance

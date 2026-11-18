@@ -3,6 +3,7 @@
 """oa.test.livevoice: generated contract types, vocabularies and service clients."""
 
 from ._codec import (
+    CallContext,
     DispatchError,
     Frame,
     Refusal,
@@ -11,13 +12,17 @@ from ._codec import (
     ServiceErrorCode,
     VoiceProbe,
     VoiceProbeClient,
+    VoiceProbeDispatcher,
+    call_context,
     decode,
     encode,
     from_json,
+    serve_endpoint,
     to_json,
 )
 
 __all__ = [
+    "CallContext",
     "DispatchError",
     "Frame",
     "Refusal",
@@ -26,9 +31,12 @@ __all__ = [
     "ServiceErrorCode",
     "VoiceProbe",
     "VoiceProbeClient",
+    "VoiceProbeDispatcher",
+    "call_context",
     "decode",
     "encode",
     "from_json",
+    "serve_endpoint",
     "to_json",
 ]
 

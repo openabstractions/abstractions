@@ -19,6 +19,11 @@ func (b *messagesBackend) MessagesPrepare(ctx context.Context, in gateway.Messag
 	// Native registration/enrollment resolves family aliases before access;
 	// permission-filtered inbox discovery cannot resolve a first-use target.
 	receiver, conversation := gateway.MessageReceiverName(in.Receiver), in.Context
+	// A reply-only turn that read from one chat of this program prepares for
+	// that chat: its thread (S5 ruling, 2026-11-22).
+	if conversation == "" && in.ContextTitle == "" {
+		conversation = b.turnBackend().replyOnly.threadContext(gateway.MessageReceiverResource(receiver))
+	}
 	request := wire.PrepareRequest{Receiver: gateway.MessageReceiverResource(receiver), Context: conversation, ContextTitle: in.ContextTitle, Subject: in.Subject, Body: in.Body, TTLMs: in.TTLMs, AnswerWithinMs: in.AnswerWithinMs}
 	if in.Kind != "" {
 		kind, ok := wire.ParseKind(in.Kind)
@@ -27,11 +32,18 @@ func (b *messagesBackend) MessagesPrepare(ctx context.Context, in gateway.Messag
 		}
 		request.Kind = &kind
 	}
-	c, err := b.native(ctx)
+	// A bound chat prepares from its own receiving inbox, as Send carries its
+	// return context: the runtime checks this process owns that inbox, and
+	// its same-app test reads the chat context.
+	sender, ok := b.chatBoundBackend(ctx)
+	if !ok {
+		return gateway.MessagesPrepareOutput{Outcome: "unavailable", Guidance: "Native message preparation unavailable."}, nil
+	}
+	c, err := sender.native(ctx)
 	if err != nil {
 		return gateway.MessagesPrepareOutput{Outcome: "unavailable", Guidance: "Native message preparation unavailable."}, nil
 	}
-	out, err := c.Prepare(b.inboxInstance(), b.contextName, request)
+	out, err := c.Prepare(sender.inboxInstance(), sender.contextName, request)
 	if err != nil {
 		cause := messageReplyCause("Prepare", err)
 		if messageVersionSkew(cause) {
@@ -122,8 +134,9 @@ var messagePrepareInvalidSteps = map[string]string{
 const messageUnclearChoiceGuidance = " If the displayed titles do not identify the intended chat, ask the person to rename it in its app, then discover the choices again. OA connection last-seen times describe connection observations and cannot establish which chat the person used."
 
 // messageProgramChoiceGuidance answers a program-only send that found several
-// live chats (architect ruling P3, 2026-11-22). The sending agent chooses; the
-// hints are shown and OA acts on none of them.
+// live chats (architect rulings P3, 2026-11-22, and 2026-11-28 on a receiver
+// name with several chats). The sending agent chooses; the hints are shown and
+// OA acts on none of them.
 func messageProgramChoiceGuidance(program string, choices []wire.Inbox) string {
 	titles := make([]string, 0, len(choices))
 	for _, choice := range choices {
@@ -136,7 +149,7 @@ func messageProgramChoiceGuidance(program string, choices []wire.Inbox) string {
 		}
 		titles = append(titles, title)
 	}
-	return "Several " + program + " chats can receive. Choose the one this message belongs to, using the person's words and these hints, and resend with its context. Choices: " + strings.Join(titles, ", ") + ". Nothing was sent. Ask the person only if you can't choose."
+	return "Several " + program + " chats can receive: " + strings.Join(titles, ", ") + ". Nothing was sent. Pick the one this message belongs to from the person's words and these hints, then call oa_messages_send with the same receiver and body plus that choice's context. Ask the person only if you can't choose."
 }
 
 // The native listing gives each chat that shares a host title a distinct

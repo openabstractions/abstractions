@@ -138,7 +138,8 @@ pub mod service_error_code
   pub const UNKNOWN_SERVICE: &str
   pub const UNKNOWN_METHOD: &str
   pub const WRONG_MODE: &str
-  pub const ALL: [&str; 6]
+  pub const INTERNAL: &str
+  pub const ALL: [&str; 7]
 pub const DECLARATION_RESOURCE_KINDS: [&str; 4]
 pub const REGISTRY_ACTIONS: [&str; 1]
 pub const DEFAULT_RUNTIME_CONTRACTS: [&str; 5]
@@ -393,6 +394,7 @@ pub trait Registry
   fn declarations(&self) -> ::std::result::Result<DeclarationList, Self::Error>
   fn declare(&self, expected_revision: ::std::string::String, declaration: Declaration) -> ::std::result::Result<DeclarationChange, Self::Error>
   fn withdraw(&self, expected_revision: ::std::string::String, name: ::std::string::String) -> ::std::result::Result<DeclarationChange, Self::Error>
+  fn turn_on_declaration(&self, name: ::std::string::String, revision: ::std::string::String) -> ::std::result::Result<DeclarationChange, Self::Error>
   fn observe(&self, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<DeclarationObservation, Self::Error>
 pub struct RegistryClient<T>
   pub fn new(transport: T) -> Self

@@ -1,0 +1,95 @@
+dataclass ArgumentGroup
+  words: list[str]
+enum EngineBackend
+  VULKAN = 'vulkan'
+  HIP = 'hip'
+  CUDA = 'cuda'
+  METAL = 'metal'
+  CPU = 'cpu'
+  NPU = 'npu'
+dataclass EngineBinding
+  kind: EngineBindingKind | None
+  kit: Kit | None
+  reason: str
+enum EngineBindingKind
+  OA_IPC = 'oa-ipc'
+  HTTP_INHERITED = 'http-inherited'
+  LOOPBACK = 'loopback'
+  HTTP_PATH = 'http-path'
+dataclass EngineBuild
+  os: str
+  arch: str
+  backend: EngineBackend | None
+  targets: list[str]
+  program: str
+  files: list[PackageFile]
+  runtime: Redistributable | None
+  archive: PackageArchive | None
+  bundle: PackageArchive | None
+  excluded: list[str]
+  review: str
+dataclass EngineManifest
+  name: str
+  version: str
+  publisher: str
+  serves: list[str]
+  binding: EngineBinding
+  builds: list[EngineBuild]
+  arguments: list[ArgumentGroup]
+  parts: list[PartShape]
+  resources: EngineResources | None
+  profile: dict[str, bytes | str]
+dataclass EngineResources
+  device: Processor | None
+  base: int | None
+  costs: dict[str, bytes | str]
+  peak: int | None
+  memory_limit: int | None
+enum Kit
+  LLAMACPP = 'llamacpp'
+  SDCPP = 'sdcpp'
+  WHISPERCPP = 'whispercpp'
+  KOKORO = 'kokoro'
+  TORCH = 'torch'
+enum LoanKind
+  MAPPING = 'mapping'
+  BYTES = 'bytes'
+  DEVICE_VK_NT = 'device:vk_nt'
+  DEVICE_VK_FD = 'device:vk_fd'
+  DEVICE_HIP_IPC = 'device:hip_ipc'
+  DEVICE_CUDA_VMM = 'device:cuda_vmm'
+  DEVICE_D3D12_HEAP = 'device:d3d12_heap'
+  DEVICE_DMABUF = 'device:dmabuf'
+  DEVICE_METAL_SHARED = 'device:metal_shared'
+  PATH = 'path'
+const MAX_MANIFEST_BYTES
+dataclass PackageArchive
+  name: str
+  size: int
+  sha256: str
+  url: str
+  source_commit: str
+dataclass PackageFile
+  path: str
+  size: int
+  sha256: str
+dataclass PartShape
+  role: str
+  formats: list[str]
+  required: bool
+  loans: list[LoanKind]
+enum Processor
+  GPU = 'gpu'
+  CPU = 'cpu'
+  NPU = 'npu'
+dataclass Redistributable
+  name: str
+  version: str
+  folder: str
+  files: list[PackageFile]
+class Refusal(ValueError)
+  __init__(word, offset)
+def decode(data)
+def encode(v)
+def from_json(kind, data)
+def to_json(value)

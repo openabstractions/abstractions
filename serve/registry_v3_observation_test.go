@@ -127,6 +127,7 @@ func TestRegistryV3EndpointChecksWakeAndFenceReplacement(t *testing.T) {
 		if err := p.adoptProgramRegistrations(t.Context()); err != nil {
 			t.Fatal(err)
 		}
+		registry3KeptLegacyFixtureImage(t, d, program)
 		r, caller := registryObserverFixture(t)
 		r.providers = p
 		r.operator.providers = p

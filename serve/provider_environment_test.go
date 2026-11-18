@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,8 +14,10 @@ import (
 
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
-	logclient "github.com/openabstractions/abstraction-logging/go/client"
+	identity "github.com/openabstractions/abstraction-identity"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
+	rights "github.com/openabstractions/abstraction-rights/go"
+	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
@@ -58,8 +61,8 @@ func TestAHandWrittenDeclarationWorksOnAnIsolatedRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	var seen struct {
-		Resource, Runtime, Log string
-		Answered               bool
+		Resource, Runtime string
+		Answered          bool
 	}
 	if err := json.Unmarshal(data, &seen); err != nil {
 		t.Fatalf("%s: %v", data, err)
@@ -67,8 +70,8 @@ func TestAHandWrittenDeclarationWorksOnAnIsolatedRuntime(t *testing.T) {
 	if seen.Resource != served || !seen.Answered {
 		t.Fatalf("the provider found the lease service at %q (answered %v); the runtime serves it at %s", seen.Resource, seen.Answered, served)
 	}
-	if seen.Runtime != options.endpoint || seen.Log != options.logEndpoint {
-		t.Fatalf("the provider was told runtime %q and log %q, want %s and %s", seen.Runtime, seen.Log, options.endpoint, options.logEndpoint)
+	if seen.Runtime != options.endpoint {
+		t.Fatalf("the provider was told runtime %q, want %s", seen.Runtime, options.endpoint)
 	}
 }
 
@@ -99,7 +102,7 @@ func TestModelsHostDeclaresNoLeaseEndpointOfItsOwn(t *testing.T) {
 // case on Windows; an endpoint variable it does not set is removed; the rest
 // of the environment passes through, also when the runtime sets nothing.
 func TestChildEnvironmentReplacesTheRuntimesVariables(t *testing.T) {
-	base := []string{"PATH=/bin", "ABSTRACTION_RESOURCE_ENDPOINT=stale", "ABSTRACTION_LOG_ENDPOINT=stale", "HOME=/home/a",
+	base := []string{"PATH=/bin", "ABSTRACTION_RESOURCE_ENDPOINT=stale", "ABSTRACTION_CONFIG_ENDPOINT=stale", "HOME=/home/a",
 		"ABSTRACTION_CRED_HF=hf_TESTSECRET", "ABSTRACTION_CRED_HF_HOSTS=huggingface.co"}
 	if runtime.GOOS == "windows" {
 		base = append(base, "abstraction_resource_endpoint=stale-lower", "=C:=C:\\work")
@@ -124,18 +127,18 @@ func TestAnInstalledRuntimesChildDoesNotInheritARuntimeEndpoint(t *testing.T) {
 	t.Setenv(runtimeEndpointVar, `\\.\pipe\some-other-runtime`)
 	t.Setenv("OA_ENV_PASSES_THROUGH", "kept")
 	p := &runtimeProviders{}
-	p.setChildEnvironment(providerEnvironment(runtimeFlags{}, host.Options{LogEndpoint: "installed-log"}))
+	p.setChildEnvironment(providerEnvironment(runtimeFlags{}, host.Options{ConfigEndpoint: "installed-config"}))
 	env := p.providerChildEnvironment()
 	if slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(strings.ToUpper(e), runtimeEndpointVar+"=") }) {
 		t.Fatalf("an installed runtime's child inherited %s: %q", runtimeEndpointVar, env)
 	}
-	if !slices.Contains(env, "OA_ENV_PASSES_THROUGH=kept") || !slices.Contains(env, logclient.EnvEndpoint+"=installed-log") {
+	if !slices.Contains(env, "OA_ENV_PASSES_THROUGH=kept") || !slices.Contains(env, configEndpointVar+"=installed-config") {
 		t.Fatalf("the child environment lost the parent's variables or the runtime's own: %q", env)
 	}
 }
 
 // A runtime on Mach services (--xpc) names no endpoint, and its child gets
-// none of the five endpoint variables its parent carried. Other variables
+// none of the four endpoint variables its parent carried. Other variables
 // remain available to the child (FAC-R8).
 func TestAnXPCRuntimesChildGetsNoEndpointVariables(t *testing.T) {
 	for _, name := range runtimeEndpointNames {
@@ -172,9 +175,17 @@ func TestIsolatedXPCChildUsesOnlyItsRuntimeServices(t *testing.T) {
 		}
 		return value
 	}
+	// The isolated runtime composes rights (x-14) and credentials wrap@1 (big-batch ruling, section 4)
+	// on its own Mach services, as runtime_credentials.go derives them.
 	h := host.Options{Endpoint: endpoint("runtime-v1"), LogEndpoint: endpoint("logging-v1"), ConfigEndpoint: endpoint("config-v1"),
 		Router: &router.Router{}, RouterEndpoint: endpoint("router-v1"),
-		ResourceTable: &resourceservice.Table{}, ResourceTableEndpoint: endpoint("resource-table-v1")}
+		ResourceTable: &resourceservice.Table{}, ResourceTableEndpoint: endpoint("resource-table-v1"),
+		RightsPolicy: &rights.DecisionPolicy{}, RightsEndpoint: endpoint("rights-authorization-v1"),
+		Credentials: isolatedCredentialsHost{}, CredentialsEndpoint: endpoint("credentials-v1")}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	p := &runtimeProviders{}
 	p.setChildEnvironment(providerEnvironment(options, h))
 	env := p.providerChildEnvironment()
@@ -183,13 +194,44 @@ func TestIsolatedXPCChildUsesOnlyItsRuntimeServices(t *testing.T) {
 		for _, entry := range env {
 			if strings.HasPrefix(entry, name+"=") {
 				entries++
-				if !strings.HasPrefix(strings.TrimPrefix(entry, name+"="), "xpc:com.openabstractions.isolated.permission-demo.") {
+				value := strings.TrimPrefix(entry, name+"=")
+				if name == rightsclient.ServerProgramVariable {
+					// The rights server image is this runtime's own program.
+					if value != executable {
+						t.Errorf("isolated child inherited another rights server image: %q", entry)
+					}
+				} else if !strings.HasPrefix(value, "xpc:com.openabstractions.isolated.permission-demo.") {
 					t.Errorf("isolated child inherited another runtime's service: %q", entry)
 				}
 			}
 		}
 		if entries != 1 {
 			t.Errorf("isolated child has %d values for %s", entries, name)
+		}
+	}
+}
+
+// isolatedCredentialsHost stands in for the composed credentials host, whose
+// presence alone names its endpoint to a provider.
+type isolatedCredentialsHost struct{}
+
+func (isolatedCredentialsHost) Serve(context.Context) error { return nil }
+func (isolatedCredentialsHost) Close() error                { return nil }
+func (isolatedCredentialsHost) ApplierAvailable() bool      { return false }
+
+// A provider's environment carries no runtime leaf or launcher handle the
+// runtime's own parent carried: each launch hands its own (providerLeaf).
+func TestAProvidersChildInheritsNoRuntimeLeafOfTheRuntimesParent(t *testing.T) {
+	t.Setenv(identity.RuntimeLeafVariable, identity.EndpointPrefix+"7")
+	t.Setenv(identity.LauncherVariable, identity.LauncherPrefix+"9")
+	for _, options := range []runtimeFlags{{}, {xpc: true}} {
+		p := &runtimeProviders{}
+		p.setChildEnvironment(providerEnvironment(options, host.Options{}))
+		for _, entry := range p.providerChildEnvironment() {
+			upper := strings.ToUpper(entry)
+			if strings.HasPrefix(upper, identity.RuntimeLeafVariable+"=") || strings.HasPrefix(upper, identity.LauncherVariable+"=") {
+				t.Fatalf("xpc %v: the child inherits %q", options.xpc, entry)
+			}
 		}
 	}
 }

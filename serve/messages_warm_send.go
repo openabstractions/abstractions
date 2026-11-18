@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 
-	cas "github.com/openabstractions/abstraction-cas/go"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
@@ -65,7 +64,7 @@ func (e messageRegistrationEntry) currentImage(ctx context.Context, d *applicati
 		verify = d.admittedAgentImage
 	}
 	image, err := verify(ctx, e.enrollment.Program, m.Agent.Binding)
-	if err != nil || image.Key != m.ProgramKey {
+	if err != nil || image.Key != m.ProgramKey || !agentImageBytesMatch(m, image) {
 		return applicationAgentImage{}, false
 	}
 	record, found, err := d.agentQuestions.a.book.ApplicationRecord(m.Question)
@@ -73,7 +72,7 @@ func (e messageRegistrationEntry) currentImage(ctx context.Context, d *applicati
 }
 
 // A cache miss leaves the operation to SendChat's established path before
-// budget updates, discovery, first-use questions or store publication.
+// discovery, first-use questions or store publication.
 func (r *messagesReceiver) warmChatNote(instance, sourceContext string, in msg.ChatSendRequest) (msg.SendResult, bool) {
 	request := in.Request
 	to, ok := messageApplicationResource(request.To)
@@ -155,21 +154,6 @@ func (r *messagesReceiver) warmChatNote(instance, sourceContext string, in msg.C
 		// Default-policy eligibility is prepared by the existing slow path.
 		return msg.SendResult{}, false
 	}
-	if notices := r.host.messageNotices; notices != nil && notices.book != nil {
-		path := store.pairPath(actor, receiver.Program)
-		raw, err := cas.ReadLimitContext(r.ctx, path, messageIndexLimit)
-		if err != nil {
-			return msg.SendResult{}, false
-		}
-		if raw != nil {
-			pair, err := readMessagePair(raw)
-			now := store.now().UnixMilli()
-			budget := pair.peekBudget(messageBudgetScope(actor, receiver.Program, request), now)
-			if err != nil || budget.paused(now) {
-				return msg.SendResult{}, false
-			}
-		}
-	}
 	var result msg.SendResult
 	var handled bool
 	// Validate the current published role facts outside the acceptance callback
@@ -196,16 +180,15 @@ func (r *messagesReceiver) warmChatNote(instance, sourceContext string, in msg.C
 	if err != nil || !current || !handled {
 		return msg.SendResult{}, false
 	}
+	// The accepted note's thread row and its receipt's audit flush finish
+	// even when the caller leaves now.
+	r, finished := r.finishing()
+	defer finished()
 	if result.Outcome == msg.OutcomeSent {
 		sourceChat := messageChat{Program: "app:" + actor.Application, Context: actor.returnContext()}
 		targetChat := messageChat{Program: request.To, Context: request.Context}
 		if err := store.noteThread(r.ctx, actor.Account, sourceChat, targetChat, store.now().UnixMilli()); err != nil {
 			r.reportMessageError("thread index", err)
-		}
-	}
-	if result.Outcome == msg.OutcomeExhausted {
-		if _, err := r.host.progressPairNotification(r.ctx, actor, receiver.Program, request); err != nil {
-			r.reportMessageError("pair notification pending", err)
 		}
 	}
 	return r.projectSendReceipt(result), true

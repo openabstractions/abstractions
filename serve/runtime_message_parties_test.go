@@ -13,7 +13,6 @@ import (
 	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	applications "github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
-	"github.com/openabstractions/abstraction-facade/go/grants"
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	rights "github.com/openabstractions/abstraction-rights/go"
@@ -63,7 +62,7 @@ func TestMessagingPartiesBookCallbacks(t *testing.T) {
 			}
 			defer func() { run.d.agentImage = old }()
 			_, recorded, err := f.a.book.AnswerSharedChoice(pending.ID, "keep", f.answerer.Program, func(c asks.ChoiceCandidate) error {
-				_, err := f.a.authorizeChoiceAnswerer(prepared, f.me(), c)
+				_, err := f.a.authorizeChoiceAnswerer(prepared, nil, c)
 				return err
 			})
 			if recorded || !errors.Is(err, asks.ErrAnswererForbidden) {
@@ -90,41 +89,38 @@ func TestMessagingPartyDecisionMetadataFailsClosed(t *testing.T) {
 	if got := run.f.a.rights.decide(run.ctx, run.f.answerer, ActionApplicationMessage, "app:receiver"); got.Outcome != rwire.DecisionOutcomeUnknownAction {
 		t.Fatal(got)
 	}
-	if _, err := run.f.a.rights.messageRelatedParties(run.ctx, run.f.comfy.Program); err == nil {
+	if _, err := run.f.a.rights.messagingPairAllowed(run.ctx); err == nil {
 		t.Fatal("unknown action became an absent relationship")
 	}
 }
 
-func TestMessagingPartiesLateMetadataFailureRefusesEffects(t *testing.T) {
-	for _, typed := range []bool{false, true} {
-		t.Run(map[bool]string{false: "first-use", true: "typed"}[typed], func(t *testing.T) {
-			run := messagePartiesFixture(t)
-			f := run.f
-			var q asks.Record
-			if typed {
-				configureApplicationPermissionRuntime(t, f)
-				p, err := grants.ApplicationPermission(f.comfy, "app:editor", "Editor", "read")
-				if err != nil {
-					t.Fatal(err)
-				}
-				var outcome string
-				q, outcome, err = f.a.book.AskTypedPermissionOccurrenceAuthorizedFrom(f.a.scope, "runtime", "late-message-metadata", p, listen.Seen{}, asks.Publisher{}, func() error { return nil })
-				if err != nil || outcome != "pending" {
-					t.Fatal(outcome, err)
-				}
-			} else {
-				q = f.ask(t, f.comfy, inference.ActionComplete, "host:lemonade")
-			}
-			effect, err := f.a.authorizeAnswerer(run.ctx, f.me(), q, f.a.scope, "allow")
-			if err != nil {
-				t.Fatal(err)
-			}
-			f.a.rights.applications = nil
-			result, _ := effect(run.ctx, func() error { return nil }, true)
-			if result != askswire.ResponderEffectOutcomeUnavailable {
-				t.Fatal("late metadata failure", result)
-			}
-		})
+func TestConnectorBoundAnswerPartyRefusesBeforeFacts(t *testing.T) {
+	a := &runtimeAsks{}
+	who := answerer{connector: "bound fixture connector"}
+	if err := a.checkAnswerParties(t.Context(), who, asks.Parties{}); !errors.Is(err, asks.ErrAnswererForbidden) {
+		t.Fatalf("connector refusal depended on application facts: %v", err)
+	}
+}
+
+func TestDirectAnswerPartyRefusesKnownConnectorTargets(t *testing.T) {
+	run := messagePartiesFixture(t)
+	f := run.f
+	dir := t.TempDir()
+	prior := f.revision(t)
+	for _, name := range []string{"oa-claude-integration.exe", "oa-codex-integration.exe", "openabstractions-mcp.exe"} {
+		target := filepath.Join(dir, programFileName(name))
+		if err := os.WriteFile(target, []byte("inert party fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.a.checkAnswerParties(run.ctx, f.me(), asks.Parties{Target: target}); !errors.Is(err, asks.ErrAnswererForbidden) {
+			t.Fatalf("direct answer about %s: %v", name, err)
+		}
+	}
+	if err := f.a.checkAnswerParties(run.ctx, f.me(), asks.Parties{Target: f.comfy.Program}); err != nil {
+		t.Fatalf("an ordinary target without a messaging pair: %v", err)
+	}
+	if f.revision(t) != prior {
+		t.Fatal("party classification wrote to the policy")
 	}
 }
 
@@ -149,57 +145,6 @@ func messagePartiesFixture(t *testing.T) *selfRegisteredRun {
 	return run
 }
 
-func TestMessagingPartiesRecheckFirstUseAndTypedEffectGuards(t *testing.T) {
-	for _, kind := range []string{"first-use", "typed"} {
-		for _, option := range []string{"allow", "refuse"} {
-			t.Run(kind+"/"+option, func(t *testing.T) {
-				run := messagePartiesFixture(t)
-				f := run.f
-				var q asks.Record
-				if kind == "typed" {
-					configureApplicationPermissionRuntime(t, f)
-					p, err := grants.ApplicationPermission(f.comfy, "app:editor", "Editor", "read")
-					if err != nil {
-						t.Fatal(err)
-					}
-					var outcome string
-					q, outcome, err = f.a.book.AskTypedPermissionOccurrenceAuthorizedFrom(f.a.scope, "runtime", "message-party", p, listen.Seen{}, asks.Publisher{}, func() error { return nil })
-					if err != nil || outcome != "pending" {
-						t.Fatal(outcome, err)
-					}
-				} else {
-					q = f.ask(t, f.comfy, inference.ActionComplete, "host:lemonade")
-				}
-				prepared, err := f.a.rights.policy.PrepareMetaHolderContext(run.ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				effect, err := f.a.authorizeAnswerer(prepared, f.me(), q, f.a.scope, option)
-				if err != nil || effect == nil {
-					t.Fatal("initial admission", err)
-				}
-				messagePartyGrant(t, run, false, true)
-				if _, err := f.a.authorizeAnswerer(prepared, f.me(), q, f.a.scope, option); !errors.Is(err, asks.ErrAnswererForbidden) {
-					t.Fatal("current admission", err)
-				}
-				oldRefresh := f.a.rights.policy.RefreshMetaHolder
-				f.a.rights.policy.RefreshMetaHolder = func(context.Context) error {
-					t.Error("eligibility refresh inside policy effect")
-					return errors.New("locked refresh")
-				}
-				defer func() { f.a.rights.policy.RefreshMetaHolder = oldRefresh }()
-				result, _ := effect(prepared, func() error { return nil }, true)
-				if result != askswire.ResponderEffectOutcomeForbidden {
-					t.Fatal("late relation", result)
-				}
-				if kind == "first-use" && f.decide(f.comfy, inference.ActionComplete, "host:lemonade") == rwire.DecisionOutcomePermitted {
-					t.Fatal("late relation wrote permit")
-				}
-			})
-		}
-	}
-}
-
 func messagePartyGrant(t *testing.T, run *selfRegisteredRun, reverse, permit bool) {
 	t.Helper()
 	subject, name := run.f.answerer, "receiver"
@@ -211,68 +156,32 @@ func messagePartyGrant(t *testing.T, run *selfRegisteredRun, reverse, permit boo
 	}
 }
 
-func TestMessagingPartiesLateEnrollmentActivationFencesEveryEffect(t *testing.T) {
-	for _, kind := range []string{"enrolled", "exact", "typed"} {
-		t.Run(kind, func(t *testing.T) {
-			run := messagePartiesFixture(t)
-			f := run.f
-			current := run.d.currentAgentEnrollment(run.ctx, "receiver")
-			if current.Enrollment == nil {
-				t.Fatal(current)
-			}
-			disabled := agent1478Set(t, run, "receiver", current.Enrollment.Revision, false)
-			if kind == "exact" {
-				f.stop(t)
-			}
-			messagePartyGrant(t, run, false, true)
-			var q asks.Record
-			if kind == "typed" {
-				configureApplicationPermissionRuntime(t, f)
-				p, err := grants.ApplicationPermission(f.comfy, "app:editor", "Editor", "read")
-				if err != nil {
-					t.Fatal(err)
-				}
-				var outcome string
-				q, outcome, err = f.a.book.AskTypedPermissionOccurrenceAuthorizedFrom(f.a.scope, "runtime", "late-class", p, listen.Seen{}, asks.Publisher{}, func() error { return nil })
-				if err != nil || outcome != "pending" {
-					t.Fatal(outcome, err)
-				}
-			} else {
-				q = f.ask(t, f.comfy, inference.ActionComplete, "host:lemonade")
-			}
-			if kind == "exact" {
-				resource, err := asks.FirstUseAnswerResource(canonicalSubjectProgram(f.comfy.Program), inference.ActionComplete, "host:lemonade", "allow")
-				if err != nil {
-					t.Fatal(err)
-				}
-				permit := true
-				if _, err := f.a.rights.policy.ChangeRule(f.revision(t), f.answerer, asks.AnswerAction, resource, rights.RuleEdit{Permit: &permit, By: f.panel, TTL: 5 * time.Minute}, func() error { return nil }); err != nil {
-					t.Fatal(err)
-				}
-			}
-			prepared, err := f.a.rights.policy.PrepareMetaHolderContext(run.ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			effect, err := f.a.authorizeAnswerer(prepared, f.me(), q, f.a.scope, "allow")
-			if err != nil || effect == nil {
-				t.Fatal("initial admission", err)
-			}
-			revision := f.revision(t)
-			agent1478Set(t, run, "receiver", disabled.Revision, true)
-			answer(t, f, agent1478Question(t, run, "receiver").ID, "keep")
-			agent1478Wait(t, run, "receiver", "enrolled")
-			if f.revision(t) != revision {
-				t.Fatal("class mutation unexpectedly changed rights")
-			}
-			result, _ := effect(prepared, func() error { return nil }, true)
-			if result != askswire.ResponderEffectOutcomeUnavailable && result != askswire.ResponderEffectOutcomeForbidden {
-				t.Fatal("late class activation", result)
-			}
-			if kind != "typed" && f.decide(f.comfy, inference.ActionComplete, "host:lemonade") == rwire.DecisionOutcomePermitted {
-				t.Fatal("late class wrote a permit")
-			}
-		})
+func TestMessagingPartyGuardFencesLateEnrollment(t *testing.T) {
+	run := messagePartiesFixture(t)
+	f := run.f
+	current := run.d.currentAgentEnrollment(run.ctx, "receiver")
+	if current.Enrollment == nil {
+		t.Fatal(current)
+	}
+	disabled := agent1478Set(t, run, "receiver", current.Enrollment.Revision, false)
+	messagePartyGrant(t, run, false, true)
+	prepared, err := f.a.rights.policy.PrepareMetaHolderContext(run.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parties := asks.ChoiceParties(asks.ChoiceCandidate{AskerProgram: f.comfy.Program, Shared: []string{"keep"}})
+	if err := f.a.checkAnswerParties(prepared, f.me(), parties); err != nil {
+		t.Fatal("party check before receiver enrollment", err)
+	}
+	revision := f.revision(t)
+	agent1478Set(t, run, "receiver", disabled.Revision, true)
+	answer(t, f, agent1478Question(t, run, "receiver").ID, "keep")
+	agent1478Wait(t, run, "receiver", "enrolled")
+	if f.revision(t) != revision {
+		t.Fatal("class change unexpectedly changed Rights")
+	}
+	if err := f.a.checkAnswerParties(prepared, f.me(), parties); err == nil {
+		t.Fatal("late receiver enrollment was missed")
 	}
 }
 
@@ -291,7 +200,7 @@ func TestMessagingFactsOldRefreshCannotPublishAfterRegistrationMutation(t *testi
 	go func() { done <- run.d.refreshMessageParties(run.ctx) }()
 	select {
 	case <-entered:
-	case <-time.After(2 * time.Second):
+	case <-testWait(t):
 		t.Fatal("refresh did not reach unlocked native validation")
 	}
 	got := run.d.register(run.ctx, run.f.panel, wire.ApplicationDescriptor{Name: "new-entry", Title: "New entry", Program: run.f.lemonade.Program})
@@ -304,7 +213,7 @@ func TestMessagingFactsOldRefreshCannotPublishAfterRegistrationMutation(t *testi
 		if err == nil {
 			t.Fatal("old refresh published changed inputs")
 		}
-	case <-time.After(2 * time.Second):
+	case <-testWait(t):
 		t.Fatal("refresh did not finish")
 	}
 	run.d.agentImage = old
@@ -355,18 +264,27 @@ func TestMessagingPartiesBothDirectionsRevocationAndConsumers(t *testing.T) {
 			f := run.f
 			q := f.ask(t, f.comfy, inference.ActionComplete, "host:lemonade")
 			choice := asks.ChoiceCandidate{Record: askswire.ChoiceRecord{ID: "choice", Asker: "receiver"}, AskerProgram: f.comfy.Program, Shared: []string{"keep"}}
-			if _, err := f.a.authorizeAnswerer(run.ctx, f.me(), q, f.a.scope, "allow"); err != nil {
+			ordinary := asks.Parties{Target: f.lemonade.Program}
+			assistant := filepath.Join(t.TempDir(), "separate-assistant.exe")
+			if err := os.WriteFile(assistant, []byte("inert party fixture"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			separate := answerer{subject: rwire.Subject{Account: f.answerer.Account, Program: assistant}}
+			if err := f.a.checkAnswerParties(run.ctx, f.me(), asks.FirstUseParties(q, f.comfy.Program)); err != nil {
 				t.Fatal("before relation", err)
 			}
+			if err := f.a.checkAnswerParties(run.ctx, separate, ordinary); err != nil {
+				t.Fatal("separate assistant without a pair", err)
+			}
 			messagePartyGrant(t, run, reverse, true)
-			if _, err := f.a.authorizeAnswerer(run.ctx, f.me(), q, f.a.scope, "allow"); !errors.Is(err, asks.ErrAnswererForbidden) {
-				t.Fatal("first use", err)
+			if err := f.a.checkAnswerParties(run.ctx, f.me(), asks.FirstUseParties(q, f.comfy.Program)); !errors.Is(err, asks.ErrAnswererForbidden) {
+				t.Fatal("first-use parties", err)
 			}
-			if _, err := f.a.authorizeChoiceAnswerer(run.ctx, f.me(), choice); !errors.Is(err, asks.ErrAnswererForbidden) {
-				t.Fatal("shared choice", err)
+			if err := f.a.checkAnswerParties(run.ctx, f.me(), asks.ChoiceParties(choice)); !errors.Is(err, asks.ErrAnswererForbidden) {
+				t.Fatal("shared-choice party", err)
 			}
-			if err := f.a.checkAnswerParties(run.ctx, answerer{subject: f.cli}, asks.Parties{Target: f.comfy.Program}); err != nil {
-				t.Fatal("unrelated agent", err)
+			if err := f.a.checkAnswerParties(run.ctx, separate, ordinary); !errors.Is(err, asks.ErrAnswererForbidden) {
+				t.Fatal("separate assistant held during an unrelated pair's permit", err)
 			}
 			alias := filepath.Join(t.TempDir(), "sender-alias.exe")
 			if err := os.Link(f.answerer.Program, alias); err != nil {
@@ -376,11 +294,23 @@ func TestMessagingPartiesBothDirectionsRevocationAndConsumers(t *testing.T) {
 				t.Fatal("native file alias", err)
 			}
 			messagePartyGrant(t, run, reverse, false)
-			if _, err := f.a.authorizeAnswerer(run.ctx, f.me(), q, f.a.scope, "allow"); err != nil {
-				t.Fatal("revoked first use", err)
+			if err := f.a.checkAnswerParties(run.ctx, f.me(), asks.FirstUseParties(q, f.comfy.Program)); err != nil {
+				t.Fatal("first-use parties after message permission revoked", err)
 			}
-			if _, err := f.a.authorizeChoiceAnswerer(run.ctx, f.me(), choice); err != nil {
-				t.Fatal("revoked shared choice", err)
+			if err := f.a.checkAnswerParties(run.ctx, f.me(), asks.ChoiceParties(choice)); err != nil {
+				t.Fatal("shared-choice parties after message permission revoked", err)
+			}
+			if err := f.a.checkAnswerParties(run.ctx, separate, ordinary); err != nil {
+				t.Fatal("separate assistant after the pair's permit was revoked", err)
+			}
+			if err := f.a.checkAnswerParties(run.ctx, answerer{subject: rwire.Subject{Account: f.answerer.Account, Program: alias}}, asks.Parties{Target: f.answerer.Program}); !errors.Is(err, asks.ErrAnswererForbidden) {
+				t.Fatal("same file party without a messaging permit", err)
+			}
+			if err := f.a.rights.policy.Set(f.answerer, ActionApplicationMessage, "app:unrelated", true); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.a.checkAnswerParties(run.ctx, separate, ordinary); !errors.Is(err, asks.ErrAnswererForbidden) {
+				t.Fatal("a permit later in the enrolled pair order was missed", err)
 			}
 		})
 	}
@@ -425,8 +355,8 @@ func TestMessagingPartyUncertaintyNeverMeansNoRelation(t *testing.T) {
 				if effect, err := f.a.authorizeAnswerer(run.ctx, f.me(), q, f.a.scope, "allow"); err == nil || effect != nil {
 					t.Fatal("first use uncertainty", err)
 				}
-				if effect, err := f.a.authorizeChoiceAnswerer(run.ctx, f.me(), choice); err == nil || effect != nil {
-					t.Fatal("choice uncertainty", err)
+				if err := f.a.checkAnswerParties(run.ctx, f.me(), asks.ChoiceParties(choice)); err == nil {
+					t.Fatal("shared-choice party uncertainty admitted")
 				}
 			}
 		})

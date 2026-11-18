@@ -1,0 +1,14 @@
+pub mod jobs
+pub use abstraction_job_api as wire
+pub use abstraction_facade_service::{Binding,Connector,Machine,TransportError}
+pub use jobs::{observe_account_inventory,Inventory,Jobs,MachineError}
+pub use jobs::MachineError as Error
+pub const JOB_ACCEPTANCE_CONTRACT: &str
+pub const JOB_OPERATIONS_CONTRACT: &str
+pub const JOB_INVENTORY_CONTRACT: &str
+pub const JOB_OPERATOR_CONTRACT: &str
+pub trait JobMachine<C: abstraction_facade_service::Connector>
+  fn resolve_job_acceptance(
+  fn resolve_job_operations(
+  fn resolve_job_inventory(
+  fn resolve_job_operator(

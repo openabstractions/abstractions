@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -65,13 +66,6 @@ func TestLendingProviderFastReadySucceedsFirstCall(t *testing.T) {
 func TestLendingProviderActivatingThenReadyOnLaterCall(t *testing.T) {
 	p, s := newLendingTestProvider(t, "slow")
 
-	// The provider becomes ready well after the first caller's short deadline,
-	// simulating a slow-starting on-demand provider.
-	go func() {
-		time.Sleep(150 * time.Millisecond)
-		s.set(wire.DeclarationReadinessReady, "")
-	}()
-
 	shortCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	client, reason := p.lendingProvider(shortCtx)
@@ -84,7 +78,14 @@ func TestLendingProviderActivatingThenReadyOnLaterCall(t *testing.T) {
 
 	// The launch keeps running in the background; a later call with room to
 	// wait finds it ready.
-	laterCtx, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+	// The provider becomes ready while the later call waits, simulating a
+	// slow-starting on-demand provider. Readiness comes only after the first
+	// answer, which a loaded machine can delay past any fixed sleep.
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		s.set(wire.DeclarationReadinessReady, "")
+	}()
+	laterCtx, cancel2 := runtimeTestContext(t, context.Background())
 	defer cancel2()
 	client, reason = p.lendingProvider(laterCtx)
 	if client == nil || reason != "" {
@@ -92,33 +93,68 @@ func TestLendingProviderActivatingThenReadyOnLaterCall(t *testing.T) {
 	}
 }
 
-// FAC-R8: the wait never exceeds the runtime's launch budget, even with a
-// caller context carrying no deadline of its own, and a provider that never
-// becomes ready.
-func TestLendingProviderLaunchBudgetBoundsANeverReadyProvider(t *testing.T) {
-	previous := lendingLaunchBudget
-	lendingLaunchBudget = 60 * time.Millisecond
-	t.Cleanup(func() { lendingLaunchBudget = previous })
+func TestLendingProviderWithoutDeadlineWaitsForItsReadyEvent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, s := newLendingTestProvider(t, "slow")
+		type admission struct {
+			client *lend.LendingClient
+			reason string
+		}
+		result := make(chan admission, 1)
+		go func() {
+			client, reason := p.lendingProvider(t.Context())
+			result <- admission{client, reason}
+		}()
+		<-s.wanted
+		const pastFormerCeiling = 31 * time.Second
+		time.Sleep(pastFormerCeiling)
+		synctest.Wait()
+		select {
+		case got := <-result:
+			t.Fatalf("lending ended before any launch outcome: %+v", got)
+		default:
+		}
+		s.set(wire.DeclarationReadinessReady, "")
+		if got := <-result; got.client == nil || got.reason != "" {
+			t.Fatalf("ready lending provider: %+v", got)
+		}
+	})
+}
 
-	p, s := newLendingTestProvider(t, "stuck")
-
-	start := time.Now()
-	client, reason := p.lendingProvider(context.Background())
-	elapsed := time.Since(start)
-	if client != nil || reason != "activating:stuck" {
-		t.Fatalf("never-ready provider: client=%v reason=%q, want activating:stuck", client, reason)
-	}
-	if elapsed > lendingLaunchBudget+500*time.Millisecond {
-		t.Fatalf("wait exceeded the launch budget: %v", elapsed)
-	}
-	if !activated(s) {
-		t.Fatalf("the launch was not activated")
-	}
+func TestAttachedLendingWaitUsesTheCallerDeadlineWithoutLaunching(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, s := newLendingTestProvider(t, "attached")
+		s.file.Declaration.Activation = wire.ActivationAttach.String()
+		s.set(wire.DeclarationReadinessUnreachable, "describe: temporarily unavailable")
+		if client, reason := p.lendingProvider(t.Context()); client != nil || reason != "not_ready" {
+			t.Fatalf("deadline-free attached reading: client=%v reason=%q", client, reason)
+		}
+		const observerBudget = time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), observerBudget)
+		defer cancel()
+		result := make(chan string, 1)
+		go func() {
+			_, reason := p.lendingProvider(ctx)
+			result <- reason
+		}()
+		synctest.Wait()
+		select {
+		case reason := <-result:
+			t.Fatalf("transient attached probe ended the wait: %q", reason)
+		default:
+		}
+		if s.setAttachedProbe(wire.DeclarationReadinessReady, "", "", providerEndpointReading{}) {
+			p.notify()
+		}
+		if reason := <-result; reason != "" || activated(s) || s.activation != nil {
+			t.Fatalf("attached reading: reason=%q requested launch=%v", reason, activated(s))
+		}
+	})
 }
 
 // The lending wait reads the declarations again on every pass: a declaration
 // withdrawn while a call waits for its first readiness ends the wait with the
-// none-declared reason, without spending the launch budget.
+// none-declared reason.
 func TestLendingProviderDeclarationRemovedDuringWait(t *testing.T) {
 	p, s := newLendingTestProvider(t, "withdrawn")
 	go func() {
@@ -137,7 +173,7 @@ func TestLendingProviderDeclarationRemovedDuringWait(t *testing.T) {
 		t.Fatalf("withdrawn provider: client=%v reason=%q, want the none-declared reason", client, reason)
 	}
 	if elapsed > 5*time.Second {
-		t.Fatalf("the wait outlived the withdrawal: %v of a %v budget", elapsed, lendingLaunchBudget)
+		t.Fatalf("the wait outlived the withdrawal: %v", elapsed)
 	}
 	if !activated(s) {
 		t.Fatalf("the launch was not activated before the withdrawal")

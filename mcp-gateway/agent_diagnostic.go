@@ -19,6 +19,7 @@ import (
 	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
 )
 
 const agentDiagnosticName = "helper-lifecycle.json"
@@ -73,18 +74,60 @@ func observeAgentLoss(ctx context.Context, err error, canonical bool) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.terminal {
+	if d.terminal || d.parked {
 		return
 	}
 	if d.record.Losses < 1000000 {
 		d.record.Losses++
 	}
-	d.record.LastLoss = agentLossWord(err)
+	d.record.LastLoss = agentPresenceVerdict(err)
+	d.record.LastLossStep = ""
+	if step := agentPresenceStep(err); validAgentPresenceStep(step) {
+		d.record.LastLossStep = step
+	}
 	d.record.LastLossGate = "source"
 	if canonical {
 		d.record.LastLossGate = "canonical"
 	}
 	d.persist()
+}
+
+// observeAgentAdmissionEnd records a final verdict as this row's end: phase
+// admission_end, the verdict as its cause and the step that received it.
+// Receiving reads stopped with reason admission_refused (ruling 2026-11-26,
+// 1), replacing an earlier stop reason: the verdict is why it never resumes.
+// It reports whether this call parked the connection's record first; a
+// connection without a record reports true.
+func observeAgentAdmissionEnd(ctx context.Context, err error) bool {
+	d, _ := ctx.Value(agentDiagnosticKey{}).(*agentDiagnostic)
+	if d == nil {
+		return true
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.terminal || d.parked {
+		return false
+	}
+	if step := agentPresenceStep(err); validAgentPresenceStep(step) {
+		d.record.LastLossStep = step
+	}
+	if r := d.record.Receiving; r != nil && (r.Stage != "stopped" || r.Reason != "admission_refused") {
+		stopped := *r
+		stopped.Stage, stopped.Reason = "stopped", "admission_refused"
+		if validAgentReceivingDiagnostic(&stopped) {
+			d.record.Receiving = &stopped
+		}
+	}
+	// The process keeps serving (ruling 2026-11-26, 1): the row says
+	// admission_end now, and its later end records connection_end with the
+	// same verdict as cause.
+	d.parked = true
+	d.record.Phase, d.record.Cause = "admission_end", agentPresenceVerdict(err)
+	if !validAgentDiagnosticRows([]agentDiagnosticRecord{d.record}) {
+		d.record.Cause = "error"
+	}
+	d.persistWithin(agentDiagnosticFinalBudget)
+	return true
 }
 
 // observeAgentReadmitted counts a re-admission of the same context.
@@ -95,7 +138,7 @@ func observeAgentReadmitted(ctx context.Context) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.terminal {
+	if d.terminal || d.parked {
 		return
 	}
 	if d.record.Readmitted < 1000000 {
@@ -154,6 +197,9 @@ type agentDiagnosticRecord struct {
 	LastLoss   string `json:"last_loss,omitempty"`
 	// LastLossGate identifies the failed presence owner. It grants no admission.
 	LastLossGate string `json:"last_loss_gate,omitempty"`
+	// LastLossStep names the presence step of the latest loss, or of the
+	// final verdict that ended the helper.
+	LastLossStep string `json:"last_loss_step,omitempty"`
 	// Gone marks a row whose process ended without recording an end: another
 	// helper found its PID gone or reused. The host killed it or it crashed.
 	Gone bool `json:"gone,omitempty"`
@@ -193,7 +239,7 @@ func validClaudeBindingDiagnostic(r *claudeBindingDiagnostic) bool {
 		}
 		return strings.HasPrefix(r.Reason, "receiver_inbox_") && validAgentInboxCause(strings.TrimPrefix(r.Reason, "receiver_inbox_"))
 	case "end":
-		return (r.Result == "ended" || r.Result == "retired") && r.Reason == "none" || r.Result == "unavailable" && r.Reason == "metadata_mismatch"
+		return (r.Result == "ended" || r.Result == "retired") && r.Reason == "none" || r.Result == "unavailable" && (r.Reason == "metadata_mismatch" || r.Reason == "adapter_key")
 	}
 	return false
 }
@@ -263,6 +309,10 @@ func observeCodexReceiving(ctx context.Context, event, thread, nativeContext str
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.parked {
+		// Receiving stopped with the final verdict.
+		return
+	}
 	next := agentReceivingDiagnostic{Stage: "unavailable", Reason: "missing_thread_metadata", QueueResult: "none"}
 	if d.record.Receiving != nil {
 		next = *d.record.Receiving
@@ -323,12 +373,18 @@ func observeCodexReceiving(ctx context.Context, event, thread, nativeContext str
 		if next.Thread == "" || next.Context == "" {
 			return
 		}
+	case "legacy_replaced":
+		next.Context = nativecli.LegacyChatReplacement(nativeContext)
+		if next.Context == "" {
+			return
+		}
+		next.Stage, next.Reason = "recovering", "recovering_unavailable"
 	default:
 		return
 	}
 	// Cancellation aftermath retains the initiating closed reason. QueueResult
 	// still records an in-flight dispatch whose effect became uncertain.
-	if previousStage == "stopped" && previousReason != "none" && event != "resuming" {
+	if previousStage == "stopped" && previousReason != "none" && event != "resuming" && event != "legacy_replaced" {
 		next.Stage, next.Reason = previousStage, previousReason
 	}
 	if !validAgentReceivingDiagnostic(&next) {
@@ -354,7 +410,7 @@ func validAgentReceivingDiagnostic(r *agentReceivingDiagnostic) bool {
 		return false
 	}
 	switch r.Reason {
-	case "none", "missing_thread_metadata", "thread_changed", "cli_unavailable", "observation_unavailable", "observation_invalid", "observation_forbidden", "observation_recovery_expired", "binding_unavailable", "recovering_unknown", "recovering_unavailable", "context_changed", "queue_attempt", "queue_accepted", "queue_unknown", "connection_closed", "receiver_stopped":
+	case "none", "missing_thread_metadata", "thread_changed", "cli_unavailable", "observation_unavailable", "observation_invalid", "observation_forbidden", "observation_recovery_expired", "binding_unavailable", "recovering_unknown", "recovering_unavailable", "context_changed", "queue_attempt", "queue_accepted", "queue_unknown", "connection_closed", "receiver_stopped", "admission_refused":
 	default:
 		return false
 	}
@@ -374,11 +430,13 @@ func validAgentReceivingDiagnostic(r *agentReceivingDiagnostic) bool {
 }
 
 type agentDiagnostic struct {
-	mu           sync.Mutex
-	parent       context.Context
-	root         fileid.Handle
-	record       agentDiagnosticRecord
-	terminal     bool
+	mu       sync.Mutex
+	parent   context.Context
+	root     fileid.Handle
+	record   agentDiagnosticRecord
+	terminal bool
+	// parked marks a final verdict recorded while the process serves on.
+	parked       bool
 	establishing atomic.Bool
 	// deadline is the deadline of the caller that created this record, or
 	// zero. A write may use what remains of it; see agentDiagnosticBudget.
@@ -398,8 +456,11 @@ func agentDiagnosticBudget(deadline time.Time, ordinary time.Duration) time.Dura
 }
 
 func newAgentDiagnostic(caller context.Context, state, program string) *agentDiagnostic {
+	if caller.Err() != nil {
+		return nil
+	}
 	deadline, _ := caller.Deadline()
-	ctx, cancel := context.WithTimeout(context.Background(), agentDiagnosticBudget(deadline, agentDiagnosticAttempt))
+	ctx, cancel := context.WithTimeout(caller, agentDiagnosticBudget(deadline, agentDiagnosticAttempt))
 	defer cancel()
 	root, _, err := setupIdentity(ctx, state, true)
 	if err != nil {
@@ -417,12 +478,20 @@ func newAgentDiagnostic(caller context.Context, state, program string) *agentDia
 	}
 	hash := sha256.New()
 	n, err := io.Copy(hash, io.LimitReader(image.File(), (512<<20)+1))
-	if err != nil || n > 512<<20 {
+	if err != nil || n > 512<<20 || caller.Err() != nil {
 		root.Close()
 		return nil
 	}
 	d := &agentDiagnostic{root: root, record: agentDiagnosticRecord{PID: os.Getpid(), Birth: agentDiagnosticBirth(), ImageSHA256: hex.EncodeToString(hash.Sum(nil)), Phase: "started", Cause: "unproved"}, deadline: deadline}
-	d.persist()
+	// Initial publication belongs to the creating caller. Later terminal
+	// writes retain their own budget so they can record that caller's end.
+	writeCtx, stopWrite := context.WithTimeout(caller, agentDiagnosticBudget(deadline, agentDiagnosticAttempt))
+	_ = d.persistContext(writeCtx)
+	stopWrite()
+	if caller.Err() != nil {
+		d.close()
+		return nil
+	}
 	return d
 }
 
@@ -442,6 +511,10 @@ func (d *agentDiagnostic) observe(phase, cause string) {
 		return
 	}
 	d.terminal = true
+	if d.parked {
+		// A parked connection ends: the verdict stays the cause.
+		phase, cause = "connection_end", d.record.Cause
+	}
 	d.record.Phase, d.record.Cause = phase, cause
 	if !validAgentDiagnosticRows([]agentDiagnosticRecord{d.record}) {
 		// Retain the phase when a cause word falls outside the closed vocabulary.
@@ -638,6 +711,9 @@ func validAgentDiagnosticRows(rows []agentDiagnosticRecord) bool {
 		default:
 			return false
 		}
+		if row.LastLossStep != "" && !validAgentPresenceStep(row.LastLossStep) {
+			return false
+		}
 		if row.Losses > 1000000 || row.Readmitted > 1000000 {
 			return false
 		}
@@ -647,7 +723,10 @@ func validAgentDiagnosticRows(rows []agentDiagnosticRecord) bool {
 
 func validAgentCauseWord(word string) bool {
 	switch word {
-	case "unproved", "completed", "error", "deadline", "cancelled", "eof":
+	case "unproved", "completed", "error", "deadline", "cancelled", "eof", "announce_forbidden", "announce_unavailable", "context_changed":
+		return true
+	}
+	if validAgentPresenceStep(word) {
 		return true
 	}
 	inbox, ok := strings.CutPrefix(word, "inbox_")

@@ -33,6 +33,7 @@ enum ManifestOutcome
   Forbidden
 class ModelCatalogClient
   fit(use)
+  fitRecipes(use, width, height, frames)
 object ModelCatalogService {wireName, Client}
 class ModelManifestClient
   resolve(ref)
@@ -41,6 +42,9 @@ class ModelResolverClient
   resolve(ref)
 object ModelResolverService {wireName, Client}
 class Refusal
+enum RepresentationKind
+  Plain
+  OaArchive
 class ServiceError
 enum ServiceErrorCode
   HandlerError
@@ -49,19 +53,29 @@ enum ServiceErrorCode
   UnknownService
   UnknownMethod
   WrongMode
+  Internal
 function decode(data)
 function decodeFitEntry(data)
 function decodeFitResult(data)
 function decodeLookupResult(data)
 function decodeManifestResult(data)
+function decodeRecipeFit(data)
+function decodeRecipeFitResult(data)
 function decodeRef(data)
+function decodeRepresentation(data)
 function encode(v)
 function encodeFitEntry(v)
 function encodeFitResult(v)
 function encodeLookupResult(v)
 function encodeManifestResult(v)
+function encodeRecipeFit(v)
+function encodeRecipeFitResult(v)
 function encodeRef(v)
+function encodeRepresentation(v)
 function fromJson(kind, data)
+string modelCatalogContract
+string modelManifestContract
+string modelResolverContract
 function newFitEntry()
   title
   family
@@ -74,11 +88,14 @@ function newFitEntry()
   license
   source
   digest
+  representations
 function newFitResult()
   outcome
   catalogVersion
   poolBytes
   entries
+  pick
+  smallest
 function newLookupResult()
   outcome
   request
@@ -86,6 +103,21 @@ function newManifestResult()
   outcome
   manifest
   resolvedRevision
+function newRecipeFit()
+  recipe
+  title
+  fit
+  availability
+  needBytes
+  downloadBytes
+  complete
+  estimateSeconds
+function newRecipeFitResult()
+  outcome
+  catalogVersion
+  poolBytes
+  recipes
+  pick
 function newRef()
   registry
   repo
@@ -93,6 +125,15 @@ function newRef()
   quant
   file
   credential
+function newRepresentation()
+  kind
+  digest
+  size
+  entry
+  encodings
 const registryOperations
+function resolveModelCatalog(machine, options)
+function resolveModelManifest(machine, options)
+function resolveModelResolver(machine, options)
 const resolverOperations
 function toJson(kind, value)

@@ -27,7 +27,7 @@ func TestRuntimeEchoesAreMarkedOnAppsModelsAndSettings(t *testing.T) {
 	}
 	for _, write := range []struct{ source, call string }{
 		{identityScript, "oaRuntimeEcho('identity-status'"}, {settingsPage, "oaRuntimeEcho('settings-status'"}, {typedSettingsBody, "oaRuntimeEcho('typed-settings-status'"},
-		{selectionPolicyScript, "oaRuntimeEcho('selection-status'"}, {libraryScript, "oaRuntimeEcho('models-local-status'"},
+		{libraryScript, "oaRuntimeEcho('models-local-status'"},
 	} {
 		if !strings.Contains(write.source, write.call) {
 			t.Errorf("the echo sentence is not written through %s", write.call)

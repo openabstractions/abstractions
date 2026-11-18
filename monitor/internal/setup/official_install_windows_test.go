@@ -4,8 +4,6 @@ package setup
 
 import (
 	"encoding/xml"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -29,27 +27,12 @@ func TestCodeIntegrityEventReadsTheBlockedFile(t *testing.T) {
 
 // The real reader runs read-only on this host and degrades instead of failing.
 func TestReadOfficialInstallIsReadOnlyAndDegrades(t *testing.T) {
-	e := ReadOfficialInstall(OpenCode)
+	declared := OfficialProgram{LocalAppData: "Programs/@opencode-aidesktop/OpenCode.exe", UninstallKey: "d074f30d-5f88-5885-b075-be1348cc7676"}
+	e := ReadOfficialInstall(declared)
 	if !e.Registered && (e.SmartAppControl != "" || len(e.Blocks) != 0) {
 		t.Fatalf("records read without the installer's registration: %+v", e)
 	}
-	if got := ReadOfficialInstall("not-an-app"); got.Registered {
+	if got := ReadOfficialInstall(OfficialProgram{}); got.Registered {
 		t.Fatalf("an app without an official program: %+v", got)
-	}
-}
-
-// The Catalog reads the same uninstall registration as the adopter's native
-// preflight.
-func TestOfficialUninstallKeyMatchesTheAdopterPreflight(t *testing.T) {
-	official, ok := OfficialProgramOf(OpenCode)
-	if !ok || official.UninstallKey == "" {
-		t.Fatalf("official program: %+v", official)
-	}
-	header, err := os.ReadFile(filepath.Join("..", "..", "..", "adopters", "opencode", "installer", "desktop_state.h"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := `#define OA_DESKTOP_ARP L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\` + official.UninstallKey + `"`; !strings.Contains(string(header), want) {
-		t.Fatalf("desktop_state.h lacks %s", want)
 	}
 }

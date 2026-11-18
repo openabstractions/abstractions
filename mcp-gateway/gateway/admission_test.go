@@ -26,11 +26,14 @@ func (*suspendedNativeBackend) BeginNativeTool(ctx context.Context, _ string) (c
 
 func TestNativeAdmissionSuspendsEveryRegisteredTool(t *testing.T) {
 	_, session := connected(t, &suspendedNativeBackend{}, "fixture", "2026-07-28")
-	tools, err := session.ListTools(context.Background(), nil)
-	if err != nil || len(tools.Tools) != 18 {
+	tools, err := listAllTools(context.Background(), session)
+	if err != nil || len(tools.Tools) != 19 {
 		t.Fatal(tools, err)
 	}
 	for _, tool := range tools.Tools {
+		if tool.Name == ToolToolsMore {
+			continue // It reads only this session's list and answers throughout.
+		}
 		out, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: tool.Name, Arguments: map[string]any{}})
 		if err != nil || !out.IsError {
 			t.Fatalf("%s: %+v %v", tool.Name, out, err)

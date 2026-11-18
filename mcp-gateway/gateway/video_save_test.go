@@ -61,7 +61,7 @@ func TestVideoWithoutAudioIsSavedAndRemoteResultGetsNoPath(t *testing.T) {
 	}
 	o := &OA{videosAt: func() (string, error) { return folder, nil }}
 	delivery.Location = "machine:studio"
-	path, note = o.saveVideo(context.Background(), "h", &jobwire.JobResult{Profile: jobwire.ProfileVideo, Deliveries: []jobwire.Delivery{delivery}})
+	path, note, _ = o.saveVideo(context.Background(), "h", &jobwire.JobResult{Profile: jobwire.ProfileVideo, Deliveries: []jobwire.Delivery{delivery}})
 	if path != "" || !strings.Contains(note, "content") {
 		t.Fatalf("a remote result answered %q: %q", path, note)
 	}

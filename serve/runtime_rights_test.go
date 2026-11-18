@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,6 +23,76 @@ import (
 	router "github.com/openabstractions/abstraction-router/go"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 )
+
+func TestInstallationMarkerPreservesHistoricReceiptRecords(t *testing.T) {
+	first := appliedRule{filepath.Join(t.TempDir(), "first.exe"), ActionApplicationRead, "app:first"}
+	second := appliedRule{filepath.Join(t.TempDir(), "second.exe"), ActionApplicationActivate, "app:second"}
+	config := appliedRule{first.Program, host.ConfigKeyReadAction, "fixture"}
+	removed := configRemovedRule{Rule: config, Revision: "fixture-revision"}
+	for _, current := range []bool{false, true} {
+		r := &runtimeRights{marker: filepath.Join(t.TempDir(), defaultsMarkerFile)}
+		var before []byte
+		var err error
+		want := defaultsMarker{Profile: defaultsMarkerProfile, Applied: []appliedRule{first}}
+		if !current {
+			before, err = markerBytes(map[appliedRule]bool{first: true})
+		} else {
+			want.Applied = append(want.Applied, automaticPermissionAdoption)
+			want.ConfigRemoved, want.ProviderConfig = []configRemovedRule{removed}, []appliedRule{config}
+			// A compact record in a different member order has the same
+			// complete values as the runtime's indented writer.
+			before, err = json.Marshal(map[string]any{
+				"profile": want.Profile, "applied": want.Applied,
+				"config_removed": want.ConfigRemoved, "provider_config": want.ProviderConfig,
+			})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(r.marker, before, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if started, err := r.startMarker(); err != nil || !slices.Equal(started.Applied, want.Applied) {
+			t.Fatalf("historic start: %+v %v", started, err)
+		}
+		if err := r.writeMarkerContext(t.Context(), defaultsMarker{Applied: []appliedRule{second}}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.readMarker()
+		if err != nil || got.Profile != want.Profile || len(got.Applied) != len(want.Applied)+1 ||
+			!slices.Contains(got.Applied, first) || !slices.Contains(got.Applied, second) ||
+			slices.Contains(got.Applied, automaticPermissionAdoption) != current ||
+			!slices.Equal(got.ConfigRemoved, want.ConfigRemoved) || !slices.Equal(got.ProviderConfig, want.ProviderConfig) {
+			t.Fatalf("the merge lost a receipt: %+v %v", got, err)
+		}
+	}
+}
+
+func TestInstallationMarkerMergePreservesUnrecognizedMetadata(t *testing.T) {
+	r := &runtimeRights{marker: filepath.Join(t.TempDir(), defaultsMarkerFile)}
+	before, err := json.Marshal(map[string]any{"profile": defaultsMarkerProfile, "applied": []appliedRule{}, "fixture_metadata": "keep"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r.marker, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rule := appliedRule{filepath.Join(t.TempDir(), "fixture.exe"), ActionApplicationRead, "app:fixture"}
+	var invalid invalidMarkerError
+	if _, err := r.decodeMarker(before); !errors.As(err, &invalid) {
+		t.Fatalf("unrecognized metadata qualified a receipt read: %v", err)
+	}
+	if err := r.writeMarkerContext(t.Context(), defaultsMarker{Applied: []appliedRule{rule}}); !errors.As(err, &invalid) {
+		t.Fatalf("unrecognized metadata qualified a receipt merge: %v", err)
+	}
+	if err := r.markConfigRemoved(rule, "fixture-revision", "", "older-fixture-revision"); err == nil {
+		t.Fatal("unrecognized metadata qualified a configuration receipt write")
+	}
+	after, err := os.ReadFile(r.marker)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("unrecognized record changed: %v", err)
+	}
+}
 
 // testRights composes the runtime's rights in a fresh state directory, with the
 // test executable and an installed Panel beside it as operator programs.
@@ -158,6 +232,59 @@ func TestInstallationRulesAndTheDefaultsMarker(t *testing.T) {
 	}
 	if d := upgraded.policy.Decide(rwire.Subject{Account: r.owner, Program: exe}, host.ModelLookupAction, "hf"); d.Outcome != rwire.DecisionOutcomeUnavailable {
 		t.Fatalf("removed policy file: %+v", d)
+	}
+}
+
+func TestInstallationKeepsItsRulesWhenActionCatalogueIsFull(t *testing.T) {
+	state := t.TempDir()
+	prior := testRights(t, state)
+	covered, err := prior.policy.Catalogue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var appActions []string
+	for i := len(covered); i < rights.MaxDecisionActions; i++ {
+		appActions = append(appActions, fmt.Sprintf("x14-fixture/action%02d", i))
+	}
+	if err := prior.policy.RegisterActions(appActions); err != nil {
+		t.Fatal(err)
+	}
+	blocked := appActions[len(appActions)-1]
+	subject := rwire.Subject{Account: prior.owner, Program: prior.operators[0]}
+	if err := prior.policy.Set(subject, blocked, "account", false); err != nil {
+		t.Fatal(err)
+	}
+
+	upgraded := testRights(t, state)
+	const installationAction = "abstraction.storage/borrow"
+	const refusedAction = "x14-fixture/unregistered"
+	model := "model:sha256:" + strings.Repeat("a", 64)
+	opts := host.Options{OnError: func(err error) { t.Error(err) }}
+	if err := upgraded.configure(&opts, []string{installationAction}); err != nil {
+		t.Fatal(err)
+	}
+	actions := append(slices.Clone(opts.RightsActions), refusedAction)
+	rules := []installationRule{{installationAction, model}, {refusedAction, "account"}}
+	if err := upgraded.installContext(t.Context(), actions, rules); err != nil {
+		t.Fatal(err)
+	}
+	if got := upgraded.policy.Decide(subject, installationAction, model); got.Outcome != rwire.DecisionOutcomePermitted {
+		t.Fatalf("the reserved action did not get its installation rule: %+v", got)
+	}
+	if got := upgraded.policy.Decide(subject, refusedAction, "account"); got.Outcome != rwire.DecisionOutcomeUnknownAction {
+		t.Fatalf("the unregistered action got a rule: %+v", got)
+	}
+	reopened, err := rights.LoadDecisionPolicy(upgraded.path, append(slices.Clone(rwire.ResourceActions), installationAction))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.Decide(subject, blocked, "account"); got.Outcome != rwire.DecisionOutcomeDenied {
+		t.Fatalf("loading after seed growth lost the stored Block: %+v", got)
+	}
+	page, err := reopened.OperatorPageSnapshot()
+	if err != nil || len(page.Catalog) != rights.MaxDecisionActions ||
+		!slices.Contains(page.Catalog, installationAction) || slices.Contains(page.Catalog, blocked) {
+		t.Fatalf("page did not preserve the seed and its bound: %v, %v", page.Catalog, err)
 	}
 }
 
@@ -391,12 +518,15 @@ func TestConcurrentConfigurationsPreserveInstallationGrants(t *testing.T) {
 // let a later start write again a rule the person revoked.
 func TestDefaultsMarkerKeepsEveryRecordedRule(t *testing.T) {
 	r := testRights(t, t.TempDir())
-	first := appliedRule{r.operators[0], host.ConfigEditAction, host.ConfigEditResource}
-	second := appliedRule{r.operators[1], host.LogHistoryAction, host.LogHistoryResource}
-	if err := r.writeMarker(defaultsMarker{Profile: defaultsMarkerProfile, Applied: []appliedRule{first}}); err != nil {
+	if _, err := r.startMarker(); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.writeMarker(defaultsMarker{Profile: defaultsMarkerProfile, Applied: []appliedRule{second}}); err != nil {
+	first := appliedRule{r.operators[0], host.ConfigEditAction, host.ConfigEditResource}
+	second := appliedRule{r.operators[1], host.LogHistoryAction, host.LogHistoryResource}
+	if err := r.writeMarkerContext(t.Context(), defaultsMarker{Applied: []appliedRule{first}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.writeMarkerContext(t.Context(), defaultsMarker{Applied: []appliedRule{second}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := readMarker(t, r).Applied; len(got) != 2 || !slices.Contains(got, first) || !slices.Contains(got, second) {
@@ -434,7 +564,7 @@ func TestConcurrentInstallationsWriteEachRuleOnce(t *testing.T) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			errs <- installers[0].installFor([]string{provider}, rules)
+			errs <- installers[0].installFor(context.Background(), []string{provider}, rules)
 		}()
 		workers.Wait()
 		close(errs)
@@ -482,5 +612,35 @@ func TestRuntimeWritesInstallationRules(t *testing.T) {
 	marker, err := os.ReadFile(filepath.Join(options.stateDir, "rights", defaultsMarkerFile))
 	if err != nil || !strings.Contains(string(marker), defaultsMarkerProfile) {
 		t.Fatalf("marker %q %v", marker, err)
+	}
+}
+
+// A fresh account's runtime writes its whole installation in one audited
+// policy edit, so its start does not grow with the number of rules. One edit
+// per rule took ten seconds of a fresh Sandbox start and, under load, kept the
+// runtime from answering within the installed-product check's 30 s.
+func TestFreshRuntimeWritesItsInstallationInOneEdit(t *testing.T) {
+	options, _ := credentialsRuntime(t)
+	audit, err := rights.VerifyAuditLog(rights.AuditPathFor(filepath.Join(options.stateDir, "rights", "decisions.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edits := map[string]int{}
+	for _, entry := range audit.Entries {
+		var rule struct {
+			Why string `json:"why"`
+		}
+		if entry.Kind != "rule" || entry.Change != "added" || json.Unmarshal(entry.After, &rule) != nil || rule.Why != installationWhy {
+			continue
+		}
+		edits[entry.State]++
+	}
+	if len(edits) != 1 {
+		t.Fatalf("installation rules in %d edits, want every rule in one edit", len(edits))
+	}
+	for _, rules := range edits {
+		if rules < 2 {
+			t.Fatalf("the installation edit wrote %d rule(s)", rules)
+		}
 	}
 }

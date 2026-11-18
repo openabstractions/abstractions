@@ -2,17 +2,22 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-identity/listen"
 	router "github.com/openabstractions/abstraction-router/go"
 	storage "github.com/openabstractions/abstraction-storage/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
+	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
 // ActionInventoryRead gates abstraction.storage/inventory@1, the runtime's
@@ -26,23 +31,140 @@ func (s *providerSupervisor) inventorySource(ctx context.Context) (storageservic
 	if !slices.Contains(d.Contracts, storageInventorySource) {
 		return storageservice.DesignatedSource{}, false
 	}
+	return s.designatedInventorySource(ctx, s.acceptedInventoryStores())
+}
+
+func (s *providerSupervisor) acceptedInventoryStores() []string {
 	s.mu.Lock()
-	ready, accepted := s.readiness == wire.DeclarationReadinessReady, slices.Clone(s.accepted)
-	s.mu.Unlock()
-	if !ready || len(accepted) == 0 {
+	defer s.mu.Unlock()
+	if s.readiness != wire.DeclarationReadinessReady {
+		return nil
+	}
+	return slices.Clone(s.accepted)
+}
+
+func (s *providerSupervisor) designatedInventorySource(ctx context.Context, accepted []string) (storageservice.DesignatedSource, bool) {
+	accepted = s.filterPictureInventory(ctx, accepted)
+	d := s.file.Declaration
+	child := s.childServer.Load()
+	if len(accepted) == 0 || s.attachedImageReason(ctx) != "" {
 		return storageservice.DesignatedSource{}, false
 	}
-	transport, err := s.transport(ctx, s.p.timing.inventoryBudget)
-	if err != nil {
-		s.p.report(err)
-		return storageservice.DesignatedSource{}, false
+	var reader storageservice.InventorySourceReader
+	if checksAttachedProviderImage(s.file) {
+		reader = attachedInventoryReader{ctx: ctx, supervisor: s}
+	} else if windowsStartedProvider(d) {
+		// Keep an accepted source visible even if its child cannot be proved
+		// for a page. Its read must report unavailable, not an empty store.
+		transport := childInventoryTransport{supervisor: s, child: child}
+		if child != nil {
+			client := listen.FrameClient{Endpoint: s.endpoint, Timeout: s.p.timing.inventoryBudget, MaxFrame: 8 << 20,
+				Server: &listen.ServerExpectation{Principal: s.p.principal, Program: d.Program, Process: &child.process}}
+			transport.exchange = client.WithContext(ctx).ExchangeFrameTimed
+		}
+		reader = content.NewInventorySourceClient(transport)
+	} else {
+		transport, err := s.transport(ctx, s.p.timing.inventoryBudget)
+		if err != nil {
+			s.p.report(err)
+			return storageservice.DesignatedSource{}, false
+		}
+		reader = content.NewInventorySourceClient(transport)
 	}
 	stores := make([]string, 0, len(accepted))
 	for _, resource := range accepted {
 		stores = append(stores, strings.TrimPrefix(resource, "store:"))
 	}
-	return storageservice.DesignatedSource{Program: d.Program, Stores: stores,
-		Reader: content.NewInventorySourceClient(transport)}, true
+	return storageservice.DesignatedSource{Program: d.Program, Stores: stores, Reader: reader}, true
+}
+
+// A composition keeps its original child even when it asks for another page.
+// The provider fence can refuse a retired owner, but never chooses a successor.
+type childInventoryTransport struct {
+	supervisor *providerSupervisor
+	child      *providerChildServer
+	exchange   func([]byte, func(int64) ([]byte, error)) ([]byte, error)
+}
+
+func (t childInventoryTransport) ExchangeFrame(frame []byte) ([]byte, error) {
+	return t.ExchangeFrameTimed(frame, nil)
+}
+
+func (t childInventoryTransport) ExchangeFrameTimed(frame []byte, timed func(int64) ([]byte, error)) ([]byte, error) {
+	if t.child == nil || t.child != t.supervisor.liveServerChild() || !t.currentOwner(true) {
+		return nil, listen.ErrServerUntrusted
+	}
+	reply, err := t.exchange(frame, timed)
+	if err != nil {
+		return nil, err
+	}
+	// A complete, already authenticated reply survives child exit. A retired
+	// registration owner still cannot contribute to the current composition.
+	if !t.currentOwner(false) {
+		return nil, listen.ErrServerUntrusted
+	}
+	return reply, nil
+}
+
+func (t childInventoryTransport) currentOwner(requireOpen bool) bool {
+	s := t.supervisor
+	p := s.p
+	name := s.file.Declaration.Name
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return (!requireOpen || !p.closingLocked()) && p.retiring[name] == nil && p.supervisors[name] == s
+}
+
+// Every inventory exchange takes its own image hold. A source retained by
+// a composition cannot return a page after its registration was superseded.
+type attachedInventoryReader struct {
+	ctx        context.Context
+	supervisor *providerSupervisor
+}
+
+func (r attachedInventoryReader) Snapshot(continuation string, limit int64) (content.SourcePage, error) {
+	return r.read(func(client *content.InventorySourceClient) (content.SourcePage, error) {
+		return client.Snapshot(continuation, limit)
+	})
+}
+
+func (r attachedInventoryReader) Verify(target string) (content.SourcePage, error) {
+	return r.read(func(client *content.InventorySourceClient) (content.SourcePage, error) {
+		return client.Verify(target)
+	})
+}
+
+func (r attachedInventoryReader) read(call func(*content.InventorySourceClient) (content.SourcePage, error)) (content.SourcePage, error) {
+	return r.readContext(r.ctx, r.supervisor.p.timing.inventoryBudget, call)
+}
+
+func (r attachedInventoryReader) readContext(parent context.Context, budget time.Duration, call func(*content.InventorySourceClient) (content.SourcePage, error)) (content.SourcePage, error) {
+	ctx, cancel := context.WithTimeout(parent, budget)
+	defer cancel()
+	return r.readHeld(ctx, func() (content.SourcePage, error) {
+		transport, err := r.supervisor.transport(ctx, budget)
+		if err != nil {
+			return content.SourcePage{}, err
+		}
+		return call(content.NewInventorySourceClient(transport))
+	})
+}
+
+func (r attachedInventoryReader) readHeld(ctx context.Context, call func() (content.SourcePage, error)) (content.SourcePage, error) {
+	s := r.supervisor
+	proof, why := s.openAttachedImage(ctx)
+	if why != "" {
+		return content.SourcePage{}, errors.New(why)
+	}
+	defer proof.image.Close()
+	page, err := call()
+	if err != nil {
+		return content.SourcePage{}, err
+	}
+	if why := s.checkHeldProviderImage(ctx, proof, true, nil); why != "" {
+		return content.SourcePage{}, errors.New(why)
+	}
+	return page, nil
 }
 
 // heldRefresh is how often the runtime re-reads what the machine holds. A
@@ -60,6 +182,14 @@ type inventoryProvenance struct {
 	router    *router.Router
 	report    func(error)
 	wake      chan struct{}
+	// pending asks the next demand survey for a refresh: a source or
+	// package folder had no watch coverage at the last read.
+	pending atomic.Bool
+	// lifecycle guards registration of the single producer and its stop.
+	lifecycle sync.Mutex
+	stopped   bool
+	cancel    context.CancelFunc
+	done      chan struct{}
 	// busy reports whether program holds resource with a verified lease (a
 	// loaded engine); nil reports nothing busy.
 	busy func(program, resource string) bool
@@ -69,19 +199,26 @@ type inventoryProvenance struct {
 	// missed counts, per store, the refreshes in a row it went unread
 	// (boundUnread).
 	missed map[string]int
+	// Sources on the last completed composition that did not answer.
+	unansweredSources []string
 	// installed reads the file-backed stores (provider_installed.go).
 	installed installedStores
+	// packing owns OA's admitted packages; nil holds none.
+	packing *runtimePacking
+	rights  *inferenceRightsRecovery
+	borrow  *runtimeBorrow
 }
 
-// installedHeld is the last finished reading of the file-backed stores; a
-// reading whose result changed wakes the next refresh.
-func (p *inventoryProvenance) installedHeld(ctx context.Context) []router.HeldObject {
+// alsoHeld is what the runtime's own stores hold beside the inventory's:
+// the file-backed stores' files and OA's model store's packages.
+func (p *inventoryProvenance) alsoHeld(ctx context.Context, stores []string) []router.HeldObject {
 	report := func(err error) {
 		if ctx.Err() == nil && p.report != nil {
 			p.report(err)
 		}
 	}
-	return p.installed.current(ctx, p.providers.fileBackedStores(ctx), report, p.changed)
+	held := p.installed.current(ctx, stores, report, p.changed)
+	return append(held, p.packing.packagesHeld()...)
 }
 
 func newInventoryProvenance(providers *runtimeProviders, r *router.Router, report func(error)) *inventoryProvenance {
@@ -89,10 +226,14 @@ func newInventoryProvenance(providers *runtimeProviders, r *router.Router, repor
 		return nil
 	}
 	p := &inventoryProvenance{providers: providers, router: r, report: report, wake: make(chan struct{}, 1)}
+	r.SetHeldDemand(func() {
+		if p.pending.Swap(false) {
+			p.changed()
+		}
+	})
 	if providers.disabledPath != "" {
 		p.installed.cache = filepath.Join(filepath.Dir(providers.disabledPath), installedHashesFile)
 	}
-	providers.Watch(p.changed)
 	return p
 }
 
@@ -107,46 +248,268 @@ func (p *inventoryProvenance) changed() {
 	}
 }
 
-// run refreshes provenance until ctx ends: once at the start, whenever a
-// declaration or its reading changes, and on the clock.
+// start runs the single producer until stop or ctx ends.
+func (p *inventoryProvenance) start(ctx context.Context) {
+	if p == nil {
+		return
+	}
+	p.lifecycle.Lock()
+	defer p.lifecycle.Unlock()
+	if p.stopped || p.done != nil || ctx.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	p.cancel, p.done = cancel, done
+	go func() {
+		defer close(done)
+		p.run(ctx)
+	}()
+}
+
+// stop refuses later starts and joins a running producer.
+func (p *inventoryProvenance) stop() {
+	if p == nil {
+		return
+	}
+	p.lifecycle.Lock()
+	p.stopped = true
+	cancel, done := p.cancel, p.done
+	p.lifecycle.Unlock()
+	if done != nil {
+		cancel()
+		<-done
+	}
+}
+
+// run refreshes on change events. Legacy sources and failed watches refresh
+// on the next demand survey (pending); nothing here runs on a timer.
 func (p *inventoryProvenance) run(ctx context.Context) {
 	if p == nil {
 		return
 	}
-	t := time.NewTicker(heldRefresh)
-	defer t.Stop()
-	for {
-		p.refresh(ctx)
+	lostFollows := make(map[*providerSupervisor]inventoryGeneration)
+	var packageWatches [2]*watch.DirSource
+	packageDirs := p.packing.packageRecordDirs()
+	defer func() {
+		for _, source := range packageWatches {
+			if source != nil {
+				_ = source.Close()
+			}
+		}
+		// A file-backed store reading may be saving its digest cache.
+		p.installed.wait()
+	}()
+	for ctx.Err() == nil {
+		// A startup notification that already arrived is covered by this
+		// read. A notification after this point schedules a fresh pass.
+		select {
+		case <-p.wake:
+		default:
+		}
+		rightsEpoch, rightsChanged, rightsRetry := p.rights.policyWatch()
+		readiness := p.providers.inventoryGeneration()
+		packageChanges, packageRetry := armInventoryPackageWatches(packageDirs, &packageWatches)
+		follows := newAttachedInventoryFollow(ctx)
+		observation := p.providers.observeInventory(follows.ctx, rightsRetry)
+		observation.generation.readiness, observation.generation.rights = readiness, rightsEpoch
+		binding := observation.generation
+		follows.start(&observation, lostFollows)
+		p.refresh(follows.ctx, observation)
+		if len(observation.native) != 0 && len(p.unansweredSources) != 0 {
+			// A live invalidation channel cannot repair a failed listing
+			// by itself. Retain the existing checked recovery path.
+			observation.retry = true
+		}
+		// A source or package folder with no watch coverage is read again on
+		// the next demand survey, never on a timer.
+		p.pending.Store(observation.retry || packageRetry)
 		select {
 		case <-ctx.Done():
-			// A file-backed store reading may be saving its digest cache.
-			p.installed.wait()
-			return
 		case <-p.wake:
-		case <-t.C:
+		case <-observation.generation.readiness:
+		case <-observation.generation.registry:
+		case <-rightsChanged:
+		case <-follows.changed:
+			if follows.lost != nil && binding.current() {
+				lostFollows[follows.lost] = binding
+			}
+		case _, open := <-packageChanges[0]:
+			if !open {
+				_ = packageWatches[0].Close()
+				packageWatches[0] = nil
+			}
+		case _, open := <-packageChanges[1]:
+			if !open {
+				_ = packageWatches[1].Close()
+				packageWatches[1] = nil
+			}
+		}
+		follows.close()
+	}
+}
+
+// Arm each directory independently: a native source for one package
+// directory does not prove that the other one is covered.
+func armInventoryPackageWatches(dirs [2]string, sources *[2]*watch.DirSource) ([2]<-chan struct{}, bool) {
+	var changes [2]<-chan struct{}
+	retry := false
+	for i, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		if sources[i] == nil {
+			source, err := watch.NewDirSource([]string{dir}, nil, watch.DefaultEvery)
+			if err != nil {
+				retry = true
+				continue
+			}
+			if source.Mechanism() == watch.Polled {
+				_ = source.Close()
+				retry = true
+				continue
+			}
+			sources[i] = source
+		}
+		changes[i] = sources[i].Changes()
+	}
+	return changes, retry
+}
+
+type inventoryObservation struct {
+	sources    []storageservice.DesignatedSource
+	native     []attachedInventoryReader
+	fileStores []string
+	complete   bool
+	retry      bool
+	generation inventoryGeneration
+}
+
+type inventoryGeneration struct {
+	readiness, registry, rights, native <-chan struct{}
+}
+
+func (g inventoryGeneration) current() bool {
+	select {
+	case <-g.readiness:
+		return false
+	case <-g.registry:
+		return false
+	case <-g.rights:
+		return false
+	case <-g.native:
+		return false
+	default:
+		return true
+	}
+}
+
+// observeInventory uses one Registry discovery for source eligibility,
+// permitted file-backed stores and the path view's completeness.
+func (p *runtimeProviders) observeInventory(ctx context.Context, rightsRetry bool) inventoryObservation {
+	var observation inventoryObservation
+	var evidence providerReadEvidence
+	supervisors := p.sortedSupervisorsObserved(ctx, false, &evidence)
+	observation.generation.registry = evidence.inventoryRegistry
+	observation.fileStores = p.fileBackedStores(ctx, supervisors)
+	observation.retry = evidence.incomplete || len(observation.fileStores) != 0
+	rightsUnwatched := false
+	declared, complete := 0, 0
+	for _, s := range supervisors {
+		d := s.file.Declaration
+		if s.file.Disabled {
+			continue
+		}
+		if rightsRetry && len(d.resources("store")) != 0 {
+			rightsUnwatched = true
+			observation.retry = true
+		}
+		if !slices.Contains(d.Contracts, storageInventorySource) {
+			continue
+		}
+		declared++
+		accepted := s.acceptedInventoryStores()
+		if p.decide != nil {
+			accepted = slices.DeleteFunc(accepted, func(resource string) bool {
+				return !p.decide(ctx, d.Program, ActionInventoryProvide, resource)
+			})
+		}
+		if source, ok := s.designatedInventorySource(ctx, accepted); ok {
+			observation.sources = append(observation.sources, source)
+			if reader, attached := source.Reader.(attachedInventoryReader); attached && !rightsRetry && p.decide != nil && s.inventoryObserveNative() {
+				observation.native = append(observation.native, reader)
+			} else {
+				observation.retry = true
+			}
+			if inventoryStoresComplete(d, source.Stores) {
+				complete++
+			}
+		} else if len(accepted) != 0 {
+			// A permitted source that could not be opened needs the
+			// existing recovery path.
+			observation.retry = true
 		}
 	}
+	observation.complete = !evidence.incomplete && !rightsUnwatched && declared > 0 && declared == complete
+	return observation
+}
+
+func (p *inventoryProvenance) observeSourceAnswers(sources []storageservice.DesignatedSource, incomplete []string) {
+	for _, source := range sources {
+		if slices.Contains(p.unansweredSources, source.Program) && !slices.Contains(incomplete, source.Program) {
+			// An answered redial is a recovery event. It does not
+			// authenticate any host declaration for the binding owner.
+			p.providers.hostBindings.requestSourceRecovery()
+			break
+		}
+	}
+	p.unansweredSources = slices.Clone(incomplete)
 }
 
 // refresh reads every accepted source once and tells the router what the
 // stores hold. A composition that refuses leaves the last answer in place:
 // the router's provenance says what was last read, never that a store went
 // empty because a source was busy.
-func (p *inventoryProvenance) refresh(ctx context.Context) {
-	sources := p.providers.inventorySources(ctx)
+func (p *inventoryProvenance) refresh(ctx context.Context, observation inventoryObservation) {
+	if ctx.Err() != nil || !observation.generation.current() {
+		return
+	}
+	sources := observation.sources
 	if len(sources) == 0 {
+		p.providers.notePathUnread(errors.New("no inventory source is read"))
 		p.held = nil
-		p.router.SetHeld(p.installedHeld(ctx))
+		if p.borrow != nil {
+			p.borrow.models.Store(nil)
+		}
+		p.router.SetHeld(p.alsoHeld(ctx, observation.fileStores))
 		return
 	}
 	call, cancel := context.WithTimeout(ctx, p.providers.timing.inventoryBudget)
 	defer cancel()
 	composed, err := storageservice.Compose(call, sources)
+	if ctx.Err() != nil || !observation.generation.current() {
+		return
+	}
 	if err != nil {
-		if ctx.Err() == nil && p.report != nil {
-			p.report(fmt.Errorf("runtime inventory: %w", err))
+		if p.borrow != nil {
+			p.borrow.models.Store(nil)
+		}
+		p.providers.notePathUnread(fmt.Errorf("the inventory did not compose: %w", err))
+		if ctx.Err() == nil {
+			// With no answered source, Compose returns no partial result.
+			// Retain the exact source names for the next checked redial.
+			p.unansweredSources = make([]string, len(sources))
+			for i, source := range sources {
+				p.unansweredSources[i] = source.Program
+			}
+			if p.report != nil {
+				p.report(fmt.Errorf("runtime inventory: %w", err))
+			}
 		}
 		return
+	}
+	if ctx.Err() == nil {
+		p.observeSourceAnswers(sources, composed.Incomplete)
 	}
 	catalogue := codeCatalogue(ctx)
 	hosted, hostedErr := p.providers.catalogueHosted()
@@ -156,6 +519,9 @@ func (p *inventoryProvenance) refresh(ctx context.Context) {
 		composed = catalogueInventory(composed, hosted, catalogue)
 	} else if p.report != nil {
 		p.report(fmt.Errorf("runtime catalogue hosting: %w", hostedErr))
+	}
+	if ctx.Err() != nil || !observation.generation.current() {
+		return
 	}
 	if p.missed == nil {
 		p.missed = map[string]int{}
@@ -170,7 +536,15 @@ func (p *inventoryProvenance) refresh(ctx context.Context) {
 		}
 	}
 	p.held = held
-	p.router.SetHeld(append(slices.Clone(held), p.installedHeld(ctx)...))
+	if p.borrow != nil {
+		if err := p.borrow.observe(call, current, sources, observation.generation); err != nil && ctx.Err() == nil && p.report != nil {
+			p.report(fmt.Errorf("runtime Borrow permissions: %w", err))
+		}
+	}
+	// The view reads this composition as it came: a store not read now
+	// leaves the view unable to answer.
+	p.providers.notePathFolders(composed, observation.complete, observation.generation)
+	p.router.SetHeld(append(slices.Clone(held), p.alsoHeld(ctx, observation.fileStores)...))
 	if pictureStoreReadIn(current) && p.providers.pictureStoreRead.CompareAndSwap(false, true) {
 		// The router's hosts are built again with the PyTorch set table,
 		// now that the store's holdings are what the router was told.

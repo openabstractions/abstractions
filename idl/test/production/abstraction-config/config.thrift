@@ -288,7 +288,8 @@ struct ConfigObservationV2 {
  7: optional rights.RefusalDetail refusal(omit="absent")
  8: optional i64 age_ms(omit="absent",range="0..9223372036854775807")
  9: optional ConfigReason cause(omit="zero")
-}(unknown_fields="grant",max_encoded="262144",doc="One latest effective snapshot. Values, lock state and restart-pending state invalidate the revision. No process overrides cross the wire or bind this cursor. Restart gives gap. Unchanged carries the original cursor and no snapshot.")
+ 10: optional list<ConfigKey> changed(omit="zero",length="0..64")
+}(unknown_fields="grant",max_encoded="262144",doc="One latest effective snapshot. Values, lock state and restart-pending state invalidate the revision. No process overrides cross the wire or bind this cursor. Restart gives gap. Unchanged carries the original cursor and no snapshot. On changed, changed lists the keys whose entry or refusal differs from the snapshot the supplied cursor names. It is absent when no cursor was supplied or the service no longer holds its snapshot, and the reader then treats every key as changed.")
 service ConfigReaderV2 {
  ReadResult Read(1:list<ConfigKey> names(length="0..64"))(readonly="true",result_present="corrupt_source",result_when="outcome",result_is="corrupt",doc="Read named keys; an empty list asks for every key this caller may read. The runtime-designated provider's exact key grants are checked from rechecked native identity. No self-asserted role or name grants a read. A missing authority callback refuses. Process overrides are overlaid by the generated client only.")
  DescribeResult Describe()(readonly="true",doc="Read the definition-owned validated key catalogue, bounded to 64 descriptors (CFG-S3). No values, identity claims or permission grants are carried.")
@@ -299,11 +300,18 @@ service ConfigEditorV2 {
 }(wire_name="abstraction.config/editor@2",doc="Same-account Program-proven user editor, narrowed by the current native edit policy. Machine locks remain authoritative and cannot be overridden by process values.")
 service ConfigObserverV2 {
  ConfigObservationV2 Observe(1:string cursor(length="0..512",pattern="no_control"),2:i64 wait_ms(range="0..30000"))(readonly="true",observe="cursor",observe_next="cursor",doc="Observe effective values and lock/pending state through the existing invalidation source. changed carries a fresh snapshot; unavailable may carry the last authorized good snapshot with age_ms, absent when none exists. failed ends observation with cause. wait_ms is 0..30000 and cursor at most 512 bytes. Cancellation ends the wait only. Observation remains caller-authorized and keeps no process override binding.")
+ ConfigObservationV2 ObserveKeys(1:list<ConfigKey> names(length="1..64"),2:string cursor(length="0..512",pattern="no_control"),3:i64 wait_ms(range="0..30000"))(readonly="true",observe="cursor",observe_next="cursor",doc="Observe the named keys alone. It answers when a named key's effective value, lock or pending state changes, or when wait_ms passes; a change to another key does not wake it. The snapshot holds the named keys alone and changed is a subset of names. Unchanged carries the current revision cursor, so the next call does not replay changes to other keys. The cursor is Observe's revision cursor, and each method accepts the other's. A runtime without this method answers unknown_method; the caller then uses Observe and filters on changed.")
 }(wire_name="abstraction.config/observer@2",doc="Latest effective settings observation through the existing native source and bounded watch gate; no polling loop.")
 
+enum Mechanism {
+ 1: native
+ 2: polled
+ 3: none
+}(unknown="grant",reader="display",doc="How the observer learns of change (CFG-W1, WATCH-S1). native is the platform's notification, polled is a listing read at an interval, and none is no change detection.")
 struct DescribeResult {
  1: required ReadOutcome outcome
  2: required list<KeyDescriptor> descriptors(length="0..64")
  3: optional rights.RefusalDetail refusal(omit="absent")
-}(unknown_fields="grant",max_encoded="262144",doc="read carries the complete bounded catalogue; every refusal carries an empty list. CFG-S3 declares the bounded-catalogue paging divergence.")
+ 4: optional Mechanism mechanism(omit="absent")
+}(unknown_fields="grant",max_encoded="262144",doc="read carries the complete bounded catalogue; every refusal carries an empty list. CFG-S3 declares the bounded-catalogue paging divergence. mechanism names how observer@2 learns of change. It is none when the provider has no change source, and absent while its source is not running.")
 const list<string> resource_actions = ["abstraction.config/key.read", "abstraction.config/user.replace"](catalogue="closed",closed_by="CFG-A1")

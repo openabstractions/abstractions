@@ -29,7 +29,7 @@ func TestKeptGraphEditUsesOnlyItsLockedConsentChoices(t *testing.T) {
 	details.Origin, details.Purpose, details.EffectDigest = effect.Origin, effect.Purpose, effect.Digest
 	view := trayTypedPermissionView(record, details, nil)
 	want := []trayQuestionChoice{{Label: "Allow once", Option: "once"}, {Label: "Always allow", Option: "allow"}, {Label: "Not now", Option: "refuse"}}
-	if !slices.Equal(view.Choices, want) || view.Default != "refuse" || view.Dismiss != "refuse" || view.Permission.Question != "Allow Recorded App to edit workflows in ComfyUI?" {
+	if !slices.Equal(view.Choices, want) || view.Default != "refuse" || view.Dismiss != "refuse" || view.Permission.Question != "Allow Recorded App to change what is open in ComfyUI?" {
 		t.Fatalf("graph edit consent: %+v", view)
 	}
 	occurrence, err := questionOccurrence(record, view)

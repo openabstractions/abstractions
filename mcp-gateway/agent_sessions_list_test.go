@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -32,7 +33,7 @@ func listFixture(t *testing.T, p startprofile.Profile) ([]receiverSession, error
 	sessions := []receiverSession{}
 	custody := fixtureAgentCustody(t, p, program)
 	custody.list = &sessions
-	r, err := resolveRegisteredAgentStart(context.Background(), p, program, read, selectCLI, custody)
+	r, err := resolveRegisteredAgentStart(testCaller(t), p, program, read, selectCLI, custody)
 	if r != nil {
 		t.Fatal("a listing resolved a start")
 	}
@@ -40,6 +41,26 @@ func listFixture(t *testing.T, p startprofile.Profile) ([]receiverSession, error
 		return nil, err
 	}
 	return sessions, nil
+}
+
+func TestClaudeListingConfigInheritsCallerDeadline(t *testing.T) {
+	caller := testCaller(t)
+	deadline, _ := caller.Deadline()
+	configuration := t.TempDir()
+	status, err := json.Marshal(map[string]string{"configDirectory": configuration})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := claudeListingConfig(caller, func(call context.Context, out io.Writer) error {
+		if got, ok := call.Deadline(); !ok || !got.Equal(deadline) {
+			t.Fatalf("auth deadline = %v (%t), want %v", got, ok, deadline)
+		}
+		_, err := out.Write(status)
+		return err
+	})
+	if err != nil || got != configuration {
+		t.Fatalf("configuration = %q, %v, want %q", got, err, configuration)
+	}
 }
 
 // The registered Codex recipe lists the existing threads with their folder
@@ -50,7 +71,7 @@ func TestAgentSessionsListCodexThreads(t *testing.T) {
 		t.Skip("owned process fixture is Windows-only")
 	}
 	t.Setenv("OA_CODEX_ATTACH_FIXTURE", "1")
-	t.Setenv("OA_CODEX_ATTACH_LOGIN", "Logged in using ChatGPT")
+	t.Setenv("OA_CODEX_ATTACH_ACCOUNT", "chatgpt")
 	startprofiletest.ClearProviderSelectors(t)
 	marker := filepath.Join(t.TempDir(), "codex-delivery.json")
 	t.Setenv("OA_CODEX_ATTACH_MARKER", marker)
@@ -75,6 +96,19 @@ func TestAgentSessionsListCodexThreads(t *testing.T) {
 	if _, e := os.Stat(marker); !errors.Is(e, os.ErrNotExist) {
 		t.Fatal("a listing reached a thread")
 	}
+	// The app-server's account/read decides the sign-in: no account and an
+	// API-key account refuse, and an app-server without the method leaves it
+	// unknown, so the listing goes ahead.
+	for _, account := range []string{"none", "apiKey"} {
+		t.Setenv("OA_CODEX_ATTACH_ACCOUNT", account)
+		if _, err := listFixture(t, p); !errors.Is(err, errCodexSignInUnavailable) {
+			t.Fatalf("account %s listed: %v", account, err)
+		}
+	}
+	t.Setenv("OA_CODEX_ATTACH_ACCOUNT", "")
+	if sessions, err := listFixture(t, p); err != nil || len(sessions) == 0 {
+		t.Fatal("an unknown sign-in stopped the listing", sessions, err)
+	}
 }
 
 // The registered Claude recipe lists the sessions of its signed-in
@@ -89,6 +123,8 @@ func TestAgentSessionsListClaudeSessions(t *testing.T) {
 	startprofiletest.ClearProviderSelectors(t)
 	state, config := t.TempDir(), t.TempDir()
 	t.Setenv("OA_AGENT_START_CONFIG_DIR", config)
+	marker := filepath.Join(t.TempDir(), "claude-launch.json")
+	t.Setenv("OA_AGENT_START_SESSION_MARKER", marker)
 	work := t.TempDir()
 	project := filepath.Join(config, "projects", claudeProjectName(work))
 	if err := os.MkdirAll(project, 0o700); err != nil {
@@ -128,5 +164,8 @@ func TestAgentSessionsListClaudeSessions(t *testing.T) {
 	}
 	if s := byChat[unknown]; s.Origin != "" {
 		t.Fatal("an unknown origin was stated", s)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a listing reached a Claude session", err)
 	}
 }

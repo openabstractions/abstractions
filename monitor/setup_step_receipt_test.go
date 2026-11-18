@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
-	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -27,74 +25,6 @@ func frozenNativeSetupQuestion() setup.StepQuestion {
 		panic(err)
 	}
 	return setup.StepQuestion{Title: body.Title, Instruction: body.Instruction, Details: body.Details, Facts: slots}
-}
-
-func TestSetupQuestionInstalledUnregisteredKeepsIndependentConfirm(t *testing.T) {
-	for _, change := range []string{"", "record-created", "record-changed"} {
-		t.Run(change, func(t *testing.T) {
-			root := t.TempDir()
-			manifest := filepath.Join(root, "application.json")
-			program := filepath.Join(root, "application.exe")
-			targets := stepInstalledApps([]setup.Choice{{ID: setup.AppID("opencode"), Title: "OpenCode", Use: setup.UseCode}}, "", nil,
-				func(string) (string, bool) { return manifest, true }, func(string) (fwire.ApplicationDescriptor, error) {
-					return fwire.ApplicationDescriptor{Name: "opencode", Program: program}, nil
-				}, func(string) string { return root }, func(string) string { return "" })
-			if len(targets) != 1 || targets[0].Manifest != manifest || targets[0].Revision != "" {
-				t.Fatal(targets)
-			}
-			q := frozenNativeSetupQuestion()
-			facts, err := asks.SetupFactsFromSlots(q.Facts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			facts.Targets[0] = asks.SetupTargetFact{Name: targets[0].Name, Title: targets[0].Title, Program: targets[0].Program, Use: targets[0].Use}
-			q.Facts, err = asks.SetupFactSlots(facts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			body, err := asks.SetupQuestionPresentation(q.Facts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			q.Title, q.Instruction, q.Details = body.Title, body.Instruction, body.Details
-			record := pendingFixture()
-			record.Key = asks.SetupModelsKey
-			record.About = strings.Repeat("a", 48)
-			record.Text = q.Instruction
-			record.Options = []string{"setup", "not_now"}
-			retained := maps.Clone(q.Facts)
-			retained["occurrence"] = record.About
-			details := askclient.QuestionDetails{Question: askclient.AttributedQuestion{Question: askclient.OperatorQuestion{Outcome: askclient.OperatorQuestionOutcomeFound, Record: &record}}}
-			op := &fakeOperator{records: []askclient.RecordMetadata{record}, contents: map[string]askclient.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}, Content: &askclient.CatalogueContent{Slots: retained}}}}
-			rules := &fakeRules{}
-			presenter := testPresenter(unlockedSession(), &fakeSurface{option: "setup"}, op, rules)
-			s := setupQuestionSession{report: func(_ context.Context, r applications.SetupPresenterReceipt) (applications.SetupStepReport, error) {
-				if !maps.Equal(r.Facts, q.Facts) {
-					t.Fatal(r)
-				}
-				return applications.SetupStepReport{Outcome: applications.OutcomePage, Question: record.ID}, nil
-			}, present: func(ctx context.Context, id string, f map[string]string) (bool, error) {
-				return presentSetupQuestion(ctx, presenter, id, f)
-			}}
-			yes, err := s.ask(context.Background(), q)
-			if err != nil || !yes {
-				t.Fatal(yes, err)
-			}
-			calls := 0
-			stepConfirm(context.Background(), targets, func(_ context.Context, path string) {
-				calls++
-				if path != manifest {
-					t.Fatal(path)
-				}
-			})
-			if calls != 1 {
-				t.Fatal(calls)
-			}
-			if len(rules.edits) != 0 {
-				t.Fatal("Setup answer bypassed permission owner", rules.edits)
-			}
-		})
-	}
 }
 
 func TestSetupQuestionHistoryRendersSameRetainedBody(t *testing.T) {

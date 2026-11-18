@@ -55,6 +55,9 @@ func TestOpenCodeComfyImageCorrelationRefusesDifferentOutput(t *testing.T) {
 
 func TestOpenCodeStagedImageToolControls(t *testing.T) {
 	if _, err := findOpenCodeProviderSources(filepath.Clean("..")); err != nil {
+		if openCodeProviderAbsent(err) {
+			t.Skip(err)
+		}
 		if !privateWorkspace(t) && strings.Contains(err.Error(), "generated JavaScript packages absent") {
 			t.Skip("OpenCode image integration requires the generated JavaScript package checkouts")
 		}

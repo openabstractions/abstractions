@@ -63,7 +63,7 @@ func (r *messagesReceiver) InboxesForPerson(cursor string) (msg.InboxPage, error
 			if row.chatID == "" || row.subject.Account != caller.Account {
 				continue
 			}
-			peer, subject, session, current, err := nativeInboxPeer(row.pin, d.now())
+			peer, subject, session, current, err := nativeInboxRowPeer(row.pin, row.held, d.now())
 			if err != nil {
 				return nil, "", err
 			}
@@ -77,7 +77,7 @@ func (r *messagesReceiver) InboxesForPerson(cursor string) (msg.InboxPage, error
 			if !allowed || row.admission == nil || !sameNativeInboxAdmission(*row.admission, admission) {
 				continue
 			}
-			starts[messageInboxStartKey("app:"+row.application, row.context)] = messageInboxStart{at: row.opened, word: messageStartedWord}
+			starts[messageInboxStartKey("app:"+row.application, row.context)] = messageNativeInboxStart(r.host.messages, row)
 			visible = append(visible, msg.Inbox{Program: "app:" + row.application, Context: row.context, ChatTitle: row.chatTitle, Status: nativeMessageHeader(row.status), Revision: row.revision, LastSeenUnixMs: row.seen.UnixMilli(), Reach: new(msg.InboxReachOpen)})
 		}
 		sort.Slice(visible, func(i, j int) bool {

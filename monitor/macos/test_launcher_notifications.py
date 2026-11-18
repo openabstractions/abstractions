@@ -53,7 +53,8 @@ print("notification parser fixture passed")
             fixture.write_text((HERE / "PanelLauncher.swift").read_text() + "\n" + r'''import UserNotifications
 var parser = NativeLineParser()
 var frames: [NativeAsksFrame] = []
-let payload: [String: Any] = ["kind": "notification", "id": "a1", "notification": [
+let attempt = "0123456789abcdef0123456789abcdef"
+let payload: [String: Any] = ["kind": "notification", "id": "a1", "notification_attempt": attempt, "notification_deadline_ms": 1200, "notification": [
     "title": "Download finished", "body": "slow.bin is ready.", "sender": "pretend-lemonade", "open": "oa-notification:id=a1&t=t1",
     "actions": [["title": "Copy now", "args": "oa-notification:a=copy&id=a1&t=t1"],
                 ["title": "Turn off notifications from pretend-lemonade", "args": "oa-notification:id=a1&off=1&t=t1"]],
@@ -61,6 +62,29 @@ let payload: [String: Any] = ["kind": "notification", "id": "a1", "notification"
 let data = try! JSONSerialization.data(withJSONObject: payload)
 parser.consume(Data((nativeAsksPrefix + String(data: data, encoding: .utf8)! + "\n").utf8), onPanelURL: { _ in }, onNative: { frames.append($0) })
 precondition(frames.count == 1 && frames[0].kind == "notification")
+precondition(frames[0].notification_attempt == attempt)
+precondition(frames[0].notification_deadline_ms == 1200)
+var pending = AppNotificationPost(id: "a1", attempt: attempt, deadlineMS: 1200)
+precondition(pending.current(at: 1199) && !pending.current(at: 1200))
+precondition(pending.confirmation(id: "other", attempt: attempt, at: 1200) == .unrelated)
+precondition(pending.confirmation(id: "a1", attempt: String(repeating: "f", count: 32), at: 1200) == .unrelated)
+precondition(pending.confirmation(id: "a1", attempt: attempt, at: 1199) == .accept)
+precondition(pending.confirmation(id: "a1", attempt: attempt, at: 1200) == .retire)
+precondition(pending.confirmation(id: "a1", attempt: attempt, at: 1201) == .retire)
+precondition(pending.confirmation(id: "a1", attempt: attempt, at: 1199).reply(id: "a1", attempt: attempt) == [
+    "kind": "notification-confirmed", "id": "a1", "notification_attempt": attempt, "option": "accepted"])
+for time in [Int64(1200), 1201] {
+    precondition(pending.confirmation(id: "a1", attempt: attempt, at: time).reply(id: "a1", attempt: attempt) == [
+        "kind": "notification-confirmed", "id": "a1", "notification_attempt": attempt, "option": "refused"])
+}
+let staleAttempt = String(repeating: "f", count: 32)
+precondition(pending.confirmation(id: "a1", attempt: staleAttempt, at: 1199).reply(id: "a1", attempt: staleAttempt) == [
+    "kind": "notification-confirmed", "id": "a1", "notification_attempt": staleAttempt, "option": "refused"])
+pending.submitted = true
+pending.canceled = true
+precondition(pending.submitted && !pending.current(at: 1199))
+precondition(pending.confirmation(id: "a1", attempt: attempt, at: 1199) == .retire)
+precondition(pending.confirmation(id: "a1", attempt: attempt, at: 1199).reply(id: "a1", attempt: attempt)["option"] == "refused")
 let n = frames[0].notification!
 let category = appNotificationCategory("a1", n)
 precondition(category.identifier == "oa.n.a1" && category.actions.count == 2)

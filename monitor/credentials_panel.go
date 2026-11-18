@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"time"
 	"unicode/utf8"
@@ -130,7 +129,7 @@ func (p *servicePanel) credentials(w http.ResponseWriter, r *http.Request) {
 	defer clear(secret)
 	ctx, cancel := panelCall(r)
 	defer cancel()
-	holder, err := panelMachine().ResolveCredentials(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	holder, err := panelMachine().ResolveCredentialsHolder(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		panelError(w, err)
 		return
@@ -155,23 +154,4 @@ func (p *servicePanel) credentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	panelJSON(w, result)
-}
-
-// credentialsPageHandler serves the credentials page itself, keyed the way /
-// is: the per-run key in the query string, not the header guard() expects
-// from the page's own fetch calls.
-func (p *servicePanel) credentialsPageHandler(key string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/credentials-page" {
-			http.NotFound(w, r)
-			return
-		}
-		if r.URL.Query().Get("k") != key {
-			http.Error(w, "panel key required", 403)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		//unchecked: a failed write means the client is already gone; there is no response left to recover
-		_, _ = io.WriteString(w, panelPage(r, key, "credentials", "OpenAbstractions credentials", credentialsPage))
-	}
 }

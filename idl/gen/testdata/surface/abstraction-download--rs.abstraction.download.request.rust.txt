@@ -10,6 +10,10 @@ pub const CREDENTIAL_GUARANTEES: [&str; 1]
 pub const SCOPED_CREDENTIAL_GUARANTEES: [&str; 1]
 pub const NETWORK_COST_GUARANTEES: [&str; 1]
 pub const WAITING_EXTENSIONS: [&str; 1]
+pub const SCHEDULE_EXTENSIONS: [&str; 1]
+pub const SCHEDULE_CLASSES: [&str; 3]
+pub const SUBMIT_EXTENSIONS: [&str; 1]
+pub const PROVENANCE_EXTENSIONS: [&str; 1]
 pub struct Constraints
   network: ::std::option::Option<Network>
 pub struct Artifact

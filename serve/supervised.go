@@ -25,7 +25,13 @@ func superviseRuntime(parent context.Context, options runtimeFlags, input *os.Fi
 		return errors.New("runtime: --supervised requires a private stdin pipe")
 	}
 	ctx, cancel := context.WithCancelCause(parent)
-	defer cancel(nil)
+	var imageWatchDone chan struct{}
+	defer func() {
+		cancel(nil)
+		if imageWatchDone != nil {
+			<-imageWatchDone
+		}
+	}()
 	go func() {
 		var one [1]byte
 		n, err := input.Read(one[:])
@@ -40,6 +46,21 @@ func superviseRuntime(parent context.Context, options runtimeFlags, input *os.Fi
 	}()
 	// Do not join the stdin reader: SIGTERM must complete while the parent still
 	// holds its writer. Process exit releases the inherited read handle.
+	if image, ok := runtimeImageWatcher(); ok {
+		source, err := image.arm()
+		if err != nil {
+			return err
+		}
+		if source != nil {
+			imageWatchDone = make(chan struct{})
+			go func() {
+				defer close(imageWatchDone)
+				if err := image.run(ctx, source); err != nil {
+					cancel(err)
+				}
+			}()
+		}
+	}
 	err = runRuntimeReady(ctx, options, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -51,14 +72,6 @@ func superviseRuntime(parent context.Context, options runtimeFlags, input *os.Fi
 		if err != nil {
 			cancel(err)
 			return fmt.Errorf("runtime readiness: %w", err)
-		}
-		// A runtime whose program file was moved aside or replaced is one no
-		// client trusts; it ends, and the supervisor starts the installed file.
-		if watch, ok := runtimeImageWatcher(); ok {
-			go watch.run(ctx, runtimeImageCheckEvery, func(err error) {
-				fmt.Fprintln(os.Stderr, err)
-				cancel(err)
-			})
 		}
 		return nil
 	})

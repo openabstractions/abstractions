@@ -1,0 +1,27 @@
+{
+  "version": 2,
+  "generation": "33f8ee153cab64b70ce3fb3d3d5b50e2",
+  "declaration": {
+    "name": "oa-setup-picture",
+    "program": "C:\\Users\\Public\\Documents\\oa-test31-rights\\0.8.1\\allowed\\program\\inventoryd.exe",
+    "arguments": [
+      "serve",
+      "--endpoint",
+      "{endpoint}",
+      "--config",
+      "C:\\Users\\Public\\Documents\\oa-test31-rights\\0.8.1\\allowed\\home\\c\\picture-store\\inventoryd.json",
+      "--config-roots-only"
+    ],
+    "endpoint": "oa_setup_picture",
+    "transport": "oa-native@1",
+    "contracts": [
+      "abstraction.storage/inventory-source@1"
+    ],
+    "resources": [
+      "store:oa-picture"
+    ],
+    "activation": "on_demand"
+  },
+  "declared_by": "C:\\Users\\Public\\Documents\\oa-test31-build\\go-build1172096794\\b001\\Abstraction Panel.exe",
+  "declared_unix_ms": 0
+}

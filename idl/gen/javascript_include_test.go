@@ -109,7 +109,7 @@ func TestJavaScriptTypedIncludes(t *testing.T) {
 	writeNamespaceFile(t, goOut, "go/go.mod", "module example.test\n\ngo 1.23\n")
 	writeNamespaceFile(t, goOut, "go/main.go", jsIncludeGoHost)
 	host := filepath.Join(goOut, "host.exe")
-	build := exec.Command("go", "build", "-o", host, ".")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", host, ".")
 	build.Dir = filepath.Join(goOut, "go")
 	build.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off")
 	if b, e := build.CombinedOutput(); e != nil {

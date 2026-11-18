@@ -19,8 +19,12 @@ import (
 // finished with this hold, and Recheck before that owner starts the program.
 type heldApplicationManifest struct {
 	Bytes []byte
-	Code  identity.Code
-	Proof identity.Proof
+	// Panel is the image's Panel manifest, OA_PANEL_MANIFEST, read in the
+	// same pass as Bytes; nil when the image declares none.
+	Panel        []byte
+	Code         identity.Code
+	Proof        identity.Proof
+	publisherKey string
 	// Signed is a trusted Authenticode signature bound to this held image. An
 	// unsigned or untrusted image carries its pin instead: the SHA-256 and size
 	// of these held bytes. Pinned is set only after a registration compared
@@ -76,14 +80,14 @@ func (h *heldApplicationManifest) Recheck(ctx context.Context) error {
 }
 
 // openSignedApplicationManifest composes the existing fileid locality/link
-// admission, serve's FILE_SHARE_READ-only hold pattern and identity.VerifyFile.
+// admission, serve's FILE_SHARE_READ-only hold pattern and native verification.
 // A trusted signature sets Signed. An unsigned image, or one whose signature
 // Windows refuses, is returned with Signed false and its held SHA-256 and size;
 // the registration owner decides what such an image may do.
 // The ordinary local namespace is revalidated after the final hold. On Windows
 // this non-delete-shared file also blocks renaming its ordinary ancestors; the
 // native counterexample tests retain that property. Reparse paths are refused.
-// Consequently VerifyFile's path and this reader's handle name the same object
+// Consequently the verifier's path and this reader's handle name the same object
 // throughout verification. The verifier uses its ordinary cached/offline policy;
 // this call requests no revocation network access and never executes the PE.
 func openSignedApplicationManifest(ctx context.Context, peer fileid.Peer, program string) (_ *heldApplicationManifest, err error) {
@@ -105,7 +109,8 @@ func openSignedApplicationManifest(ctx context.Context, peer fileid.Peer, progra
 	// Read twice across actual signature verification. Byte equality supplements
 	// native write exclusion and the stable file/namespace evidence.
 	before, readErr := readApplicationManifestResource(h.file, size)
-	h.Code, h.Proof, err = identity.VerifyFile(program, nil)
+	panelBefore, panelErr := readApplicationPanelResource(h.file, size)
+	h.Code, h.Proof, h.publisherKey, err = identity.VerifyFilePublisher(program, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -125,13 +130,21 @@ func openSignedApplicationManifest(ctx context.Context, peer fileid.Peer, progra
 	if readErr != nil {
 		return nil, readErr
 	}
+	if panelErr != nil {
+		return nil, panelErr
+	}
 	after, err := readApplicationManifestResource(h.file, size)
 	if err != nil {
 		return nil, err
 	}
-	if !bytes.Equal(before, after) {
+	panelAfter, err := readApplicationPanelResource(h.file, size)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(before, after) || !bytes.Equal(panelBefore, panelAfter) {
 		return nil, errors.New("application manifest: resource changed during verification")
 	}
+	h.Panel = panelAfter
 	if err = h.Recheck(ctx); err != nil {
 		return nil, err
 	}

@@ -1,4 +1,4 @@
-//go:build windows || darwin
+//go:build windows || darwin || linux
 
 package setup
 
@@ -16,7 +16,11 @@ import (
 func TestAgentRemovalUsesOnlyExactPriorNativeCapture(t *testing.T) {
 	for _, mode := range []string{"retire", "already-inactive", "revision-changed", "image-changed", "unavailable", "set-unknown", "readback-unknown"} {
 		t.Run(mode, func(t *testing.T) {
-			program := filepath.Join(t.TempDir(), agentImageName(AgentClaude))
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			program := filepath.Join(root, agentImageName(AgentClaude))
 			if err := os.WriteFile(program, []byte("old owned fixture"), 0700); err != nil {
 				t.Fatal(err)
 			}

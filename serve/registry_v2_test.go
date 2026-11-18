@@ -113,6 +113,9 @@ func (f registryCompatV1) Declare(revision string, d wire.Declaration) (wire.Dec
 func (f registryCompatV1) Withdraw(revision, name string) (wire.DeclarationChange, error) {
 	return f.registry.Withdraw(context.Background(), f.caller, revision, name), nil
 }
+func (registryCompatV1) TurnOnDeclaration(string, string) (wire.DeclarationChange, error) {
+	return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeForbidden}, nil
+}
 func (f registryCompatV1) Observe(cursor string, wait int64) (wire.DeclarationObservation, error) {
 	return f.registry.Observe(context.Background(), f.caller, cursor, wait), nil
 }
@@ -474,7 +477,7 @@ func TestProviderAddSupportedExtensionUsesRegistryV2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := registry.Declarations(ctx)
+	page, err := registry.WithContext(ctx).Declarations()
 	if err != nil || page.Outcome != wire.DeclarationListOutcomePage || len(page.Declarations) != 1 ||
 		len(page.Declarations[0].SupportedExtensions) != 1 || page.Declarations[0].SupportedExtensions[0] != (wire.DeclarationExtension{Profile: "image", Key: "vendor/steps"}) {
 		t.Fatalf("v2 registry after CLI add: %+v %v", page, err)

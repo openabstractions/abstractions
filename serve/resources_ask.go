@@ -4,9 +4,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strconv"
 	"text/tabwriter"
 	"time"
@@ -158,48 +155,4 @@ func printAsk(output io.Writer, printed askOutput) error {
 			(time.Duration(row.TookMS) * time.Millisecond).String())
 	}
 	return table.Flush()
-}
-
-func resourcesAuditCommand(args []string, output, diagnostics io.Writer) error {
-	if containsHelp(args) {
-		_, err := io.WriteString(output, resourcesAuditUsage)
-		return err
-	}
-	const command = "resources audit"
-	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	// badFlag below prints this program's own three-line mistake shape;
-	flags.Usage = func() {} // the flag package's own per-error usage call must print nothing
-	state := flags.String("state-dir", "", "the runtime's state directory")
-	limit := flags.Int("limit", 64, "the last N records")
-	if err := flags.Parse(args); err != nil {
-		return badFlag(flags, diagnostics, command, resourcesAuditUsage, args, err)
-	}
-	if flags.NArg() != 0 {
-		return flagMistake(diagnostics, command, resourcesAuditUsage, "takes no arguments")
-	}
-	if *state == "" {
-		resolved, err := runtimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
-		if err != nil {
-			return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
-		}
-		*state = resolved
-	}
-	if !filepath.IsAbs(*state) {
-		return flagMistake(diagnostics, command, resourcesAuditUsage, "--state-dir must be absolute")
-	}
-	lines, err := resourceservice.ReadAudit(filepath.Join(*state, "resources", leaseAuditFile), *limit)
-	if err != nil {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
-	}
-	if len(lines) == 0 {
-		_, err := fmt.Fprintln(output, "nothing has been asked")
-		return err
-	}
-	for _, line := range lines {
-		if _, err := fmt.Fprintln(output, line); err != nil {
-			return err
-		}
-	}
-	return nil
 }

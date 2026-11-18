@@ -11,6 +11,7 @@ import (
 
 type heldApplicationManifest struct {
 	Bytes       []byte
+	Panel       []byte
 	Code        identity.Code
 	Proof       identity.Proof
 	Signed      bool

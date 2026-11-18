@@ -34,21 +34,9 @@ With --endpoint, --runtime-program PATH verifies that absolute executable under 
 
 resources ask is this command's old name, accepted until the next release.
 
-Exit codes: 0 acquired, 1 runtime not resolved or transport failure, 2 usage,
-3 a typed refusal (insufficient, holders_refused, not_permitted, invalid),
-4 unavailable.
-`
-
-const resourcesAuditUsage = `Usage: openabstractions resources audit [options]
-
-Prints the runtime's record of every ask, yield and refusal: who asked, who
-was asked, the resource, the bytes the instrument saw freed, the answer and
-the time it took. One JSON document per line, oldest first.
-
-  --state-dir DIR   the runtime's state directory (default: this account's)
-  --limit N         the last N records (default 64)
-
-Exit codes: 0 printed, 1 the record could not be read, 2 usage.
+Exit codes: 0 done (acquired), 1 not now (runtime not resolved, transport
+failure or unavailable), 2 misuse, 3 refused (insufficient, holders_refused,
+not_permitted, invalid).
 `
 
 const resourcesUsage = `Usage: openabstractions resources [options] [resource ...]
@@ -79,14 +67,16 @@ Subcommands:
                           acquire a lease on bytes of a resource and print
                           who was asked to yield; ask is its old name,
                           accepted until the next release
-  audit                   the record of every ask, yield and refusal
+
+Every ask, yield and refusal is a record in the runtime's own log, which the
+Panel's Logs page shows.
 
 Every command accepts --endpoint and --timeout. The endpoint is --endpoint if given, else ABSTRACTION_RUNTIME_ENDPOINT if set, else the installed runtime.
 
 With --endpoint, --runtime-program PATH verifies that absolute executable under this account.
 
-Exit codes: 0 printed, 1 runtime not resolved or transport failure, 2 usage,
-3 typed refusal, 4 unavailable.
+Exit codes: 0 done (printed), 1 not now (runtime not resolved, transport
+failure or unavailable), 2 misuse, 3 refused (a typed refusal).
 `
 
 type holderOutput struct {
@@ -122,8 +112,6 @@ func resourcesCommand(args []string, output, diagnostics io.Writer) error {
 		switch args[0] {
 		case "acquire", "ask": // ask: acquire's old name, accepted for one release
 			return resourcesAskCommand(args[1:], output, diagnostics)
-		case "audit":
-			return resourcesAuditCommand(args[1:], output, diagnostics)
 		}
 	}
 	if containsHelp(args) {

@@ -36,8 +36,8 @@ func TestModelsListGuidesCallerToTheCallableAlias(t *testing.T) {
 	for _, tool := range tools.Tools {
 		descriptions[tool.Name] = tool.Description
 	}
-	if !strings.Contains(descriptions[ToolModels], "pass a servable model's exact alias as model") ||
-		!strings.Contains(descriptions[ToolModels], "name is its display title") ||
+	if !strings.Contains(descriptions[ToolModels], "use the route's alias as model") ||
+		!strings.Contains(descriptions[ToolModels], "name is the display title") ||
 		!strings.Contains(descriptions[ToolComplete], "model (an exact alias from oa_models_list)") {
 		t.Fatalf("model guidance: %q / %q", descriptions[ToolModels], descriptions[ToolComplete])
 	}

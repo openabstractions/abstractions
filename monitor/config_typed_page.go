@@ -31,13 +31,12 @@ var panelSettingLabels = map[string]string{
 	"messages_start_notes":        "Start closed agents for notes",
 	"messages_start_per_hour":     "Start limit for each agent",
 	"messages_start_open_app":     "Open the agent app when it cannot start",
-	"nas_store":                   "Network job folder",
+	"download.archive_folder":     "Download archive",
 	"disabled_download_delegates": "Switched-off download methods",
 	"model_context":               "Context for each local model",
-	"prompt_cache_persist":        "Keep saved prompt data",
-	"prompt_cache_max_use":        "Saved prompt data size limit",
-	"prompt_cache_max_retention":  "Keep saved prompt data for",
-	"prompt_cache_off_for":        "Saved prompt data off for",
+	"storage_app_budget":          "Limit for each app",
+	"prompt_cache_persist":        "Faster replies",
+	"prompt_cache_max_use":        "Faster replies storage",
 }
 
 // Location words come from the published codec; the Panel owns their captions.
@@ -72,11 +71,15 @@ function typedChosen(e){const o=(e&&e.origin)||{};return e&&e.value&&(o.state===
 function typedRender(){
  const rows=el('typed-settings-rows');rows.replaceChildren();const advanced=el('typed-advanced-rows');advanced.replaceChildren();
  for(const d of typedDescriptors){
-  // OA658: persistent conversation memory has no accepted production owner.
-  // Its dormant catalogue entries are not offered as working settings.
-  if(d.key.startsWith('prompt_cache_'))continue;
+  // Faster replies: the model host reads prompt_cache_persist and
+  // prompt_cache_max_use live (ruling 14); the retired keys are not offered.
+  if(d.key.startsWith('prompt_cache_')&&!typedLabels[d.key])continue;
   // The Models page owns each local model's Context chooser.
   if(d.key==='model_context')continue;
+  // The Download archive row owns its folder; a deprecated key is not offered.
+  if(d.key==='download.archive_folder'||d.deprecated)continue;
+  // The Storage page owns the per-app budget.
+  if(d.key==='storage_app_budget')continue;
   // Locations and downloads owns the download keys.
   if(d.group==='downloads')continue;
   const e=typedEntries.find(e=>e.key===d.key),v=e&&e.value||d.default,label=typedLabel(d),caption=typedCaption(d,e);
@@ -99,6 +102,11 @@ function typedRender(){
   if(available&&!locked&&['boolean','choice','bytes','duration'].includes(d.kind)&&typedUserEntries.some(entry=>entry.key===d.key&&entry.value)){
    const reset=document.createElement('button');reset.textContent='Use default';reset.onclick=()=>typedSave(d.key,null,status,reset);controls.append(reset);
   }
+  // Clear writes a fresh prompt_cache_clear token; the model host clears
+  // the account's saved prompt data once per token (batch-2 ruling, item 3).
+  if(d.key==='prompt_cache_persist'&&typedDescriptors.some(x=>x.key==='prompt_cache_clear')){
+   const clear=document.createElement('button');clear.textContent='Clear';clear.disabled=!typedWritable;clear.onclick=()=>typedSave('prompt_cache_clear',{kind:'text',text:typedToken()},status,clear,'Cleared.');controls.append(clear);
+  }
   rows.append(row);
  }
  el('typed-advanced-starts').hidden=!advanced.children.length;
@@ -111,10 +119,11 @@ async function typedLoad(signal){
   typedDescriptors=catalogue.descriptors||[];typedEntries=read.entries||[];typedUserEntries=user.snapshot.entries||[];typedRevision=user.snapshot.revision;typedWritable=true;typedRender();el('typed-settings-status').textContent='';return true;
  }catch(error){if(!signal||!signal.aborted){typedWritable=false;typedRender();el('typed-settings-status').textContent='Settings could not be read. Check again.'}return false}
 }
-async function typedSave(key,value,status,control){
+function typedToken(){return typeof crypto!=='undefined'&&crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)}
+async function typedSave(key,value,status,control,done){
  control.disabled=true;status.textContent='Saving…';
  try{const change={key:key};if(value!==null)change.set=value;const saved=await call('/settings/typed',{revision:typedRevision,changes:[change]});
-  if(saved.outcome==='applied'){await typedLoad();el('typed-settings-status').textContent='Saved.'}
+  if(saved.outcome==='applied'){await typedLoad();el('typed-settings-status').textContent=done||'Saved.'}
   else if(saved.outcome==='conflict'){await typedLoad();el('typed-settings-status').textContent='Settings changed elsewhere. Review the current value.'}
   else{await typedLoad();el('typed-settings-status').textContent=saved.outcome==='not_permitted'?'This setting cannot be changed.':'The setting was not saved: '+saved.outcome+'.'}
  }catch(error){typedWritable=false;typedRender();el('typed-settings-status').textContent='The change could not be confirmed. Check again.'}

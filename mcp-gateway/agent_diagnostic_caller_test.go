@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -85,4 +88,86 @@ func TestAgentDiagnosticDelayedIdentityWalkUsesCreatingCaller(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAgentDiagnosticEndedCallerOpensNothing(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		name := "cancelled"
+		if expired {
+			name = "expired"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir, program := diagnosticCallerFixture(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			if expired {
+				cancel()
+				ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+			}
+			cancel()
+			var opens atomic.Int64
+			stop, ok := fileid.ObserveOpens(func(string) { opens.Add(1) })
+			if !ok {
+				t.Fatal("identity observer already in use")
+			}
+			defer stop()
+			if d := newAgentDiagnostic(ctx, dir, program); d != nil {
+				d.close()
+				t.Fatal("ended creating caller accepted")
+			}
+			if n := opens.Load(); n != 0 {
+				t.Fatal("ended creating caller opened native paths", n)
+			}
+		})
+	}
+}
+
+func TestAgentDiagnosticCallerCancelledDuringImageWalkPublishesNothing(t *testing.T) {
+	dir, program := diagnosticCallerFixture(t)
+	caller, cancel := context.WithCancel(testCaller(t))
+	defer cancel()
+	var observed atomic.Bool
+	stop, ok := fileid.ObserveOpens(func(path string) {
+		if filepath.Clean(path) == filepath.Clean(program) {
+			observed.Store(true)
+			cancel()
+		}
+	})
+	if !ok {
+		t.Fatal("identity observer already in use")
+	}
+	defer stop()
+	if d := newAgentDiagnostic(caller, dir, program); d != nil {
+		d.close()
+		t.Fatal("caller cancelled during self-image walk accepted")
+	}
+	if !observed.Load() {
+		t.Fatal("actual self-image walk was not reached")
+	}
+	if _, err := os.Stat(filepath.Join(dir, agentDiagnosticName)); !os.IsNotExist(err) {
+		t.Fatal("cancelled construction published a lifecycle record", err)
+	}
+}
+
+func TestAgentDiagnosticCreatingCallerRetainsMissingAndLinkedStateRefusals(t *testing.T) {
+	dir, program := diagnosticCallerFixture(t)
+	caller := testCaller(t)
+	t.Run("missing", func(t *testing.T) {
+		if d := newAgentDiagnostic(caller, filepath.Join(dir, "missing"), program); d != nil {
+			d.close()
+			t.Fatal("creating caller accepted missing state")
+		}
+	})
+	t.Run("linked", func(t *testing.T) {
+		linked := filepath.Join(t.TempDir(), "linked-state")
+		if err := os.Symlink(dir, linked); err != nil {
+			if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+				t.Skip("native user cannot create a directory symlink")
+			}
+			t.Fatal(err)
+		}
+		if d := newAgentDiagnostic(caller, linked, program); d != nil {
+			d.close()
+			t.Fatal("creating caller accepted linked state")
+		}
+	})
 }

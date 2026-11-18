@@ -3,14 +3,17 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"log"
 	goruntime "runtime"
 	"slices"
 	"strings"
 
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	model "github.com/openabstractions/abstraction-model/go/client"
+	"github.com/openabstractions/abstraction-provider-kit/go/gpufamily"
 	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
 	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // setupOffer is one reviewed model OpenAbstractions Setup sets up for a use:
@@ -50,11 +53,32 @@ func setupOffers() []setupOffer {
 	for _, f := range z.Files {
 		size += f.Size
 	}
-	// 2026-11-10 on the Radeon 8060S: one 1024x1024 picture in 131 s, load
-	// included (torch ZImageTurboTorch).
-	offers = append(offers, setupOffer{name: z.Name, title: "Z-Image-Turbo", profile: "image", use: "image", download: size, need: z.Lease,
-		presets: []PresetTime{{Size: fmt.Sprintf("%dx%d", z.Preset.Width, z.Preset.Height), Seconds: 131}}})
+	name, title, _ := product.PictureSetupModel()
+	offers = append(offers, setupOffer{name: name, title: title, profile: "image", use: "image", download: size, need: z.Lease,
+		presets: torchPresetTimes(z.Timings, machineFamilies())})
 	return offers
+}
+
+// machineFamilies is this computer's graphics families; an unreadable card
+// is logged and has none, and then no family's timing is shown.
+var machineFamilies = func() []string {
+	families, err := gpufamily.Machine()
+	if err != nil {
+		log.Printf("setup offers: this computer's graphics could not be read: %v", err)
+	}
+	return families
+}
+
+// torchPresetTimes are the set's measured runs a person on a computer with
+// the machine families can expect: each run measured on one of them.
+func torchPresetTimes(timings []torch.TorchTiming, machine []string) []PresetTime {
+	var out []PresetTime
+	for _, run := range timings {
+		if slices.Contains(machine, run.Family) {
+			out = append(out, PresetTime{Size: fmt.Sprintf("%dx%d", run.Width, run.Height), Seconds: run.Seconds})
+		}
+	}
+	return out
 }
 
 // setupOfferNamed is the offer a model name asks for, by name or title.

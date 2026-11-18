@@ -97,6 +97,24 @@ func compatProblems(t *testing.T, published, candidate string) []string {
 	return compatibility(mustParse(t, published), mustParse(t, candidate))
 }
 
+func TestCompatAllowsOnlyTrailingOptionalServiceArguments(t *testing.T) {
+	const old = "Read(1: string id)"
+	const extended = `Read(1: string id, 2: optional string proof(omit="absent"))`
+	candidate := strings.Replace(compatFixture, old, extended, 1)
+	if problems := compatProblems(t, compatFixture, candidate); len(problems) != 0 {
+		t.Fatalf("trailing optional arguments: %v", problems)
+	}
+	for _, change := range []string{
+		`Read(2: string id)`,
+		`Read(1: i64 id)`,
+		`Read(1: optional string id(omit="absent"))`,
+		`Read(1: string id, 2: string proof)`,
+	} {
+		wantProblem(t, compatProblems(t, compatFixture, strings.Replace(compatFixture, old, change, 1)), "changed its arguments or result")
+	}
+	wantProblem(t, compatProblems(t, candidate, compatFixture), "changed its arguments or result")
+}
+
 func wantProblem(t *testing.T, problems []string, pattern string) {
 	t.Helper()
 	re := regexp.MustCompile(pattern)

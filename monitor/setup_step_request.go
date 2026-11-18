@@ -11,6 +11,7 @@ import (
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -77,13 +78,61 @@ func launchSetupStepFor(request applications.SetupRequest) error {
 // default budget of 5 s cut every read short.
 const setupRequestHold = 20 * time.Second
 
-// receiveSetupRequest is the presenter's applications@3 ReceiveSetupRequest.
-func receiveSetupRequest(ctx context.Context, after string) (applications.SetupRequestRead, error) {
-	binding, err := panelMachine().ResolveService(ctx, "abstraction.facade/applications@3", facade.Requirements{Scope: facade.ScopeLocal})
-	if err != nil {
-		return applications.SetupRequestRead{}, err
+// setupRequestSource owns the verified local stream used by the resident
+// Presenter. A successful read rearms on that stream with the same after
+// token the watcher would send on an ordinary read.
+type setupRequestSource struct {
+	session *listen.FrameSession
+}
+
+func setupRequestTransport(transport listen.FrameClient) listen.FrameClient {
+	transport = panelApplicationsTransport(transport)
+	transport.Timeout = panelApplicationsCallBudget
+	return transport
+}
+
+func (s *setupRequestSource) close() {
+	if s.session != nil {
+		s.session.Close()
+		s.session = nil
 	}
-	return applications.NewApplicationsClient(panelApplicationsTransport(binding.Transport()).WithContext(ctx)).ReceiveSetupRequest(after)
+}
+
+func (s *setupRequestSource) read(ctx context.Context, after string) (applications.SetupRequestRead, error) {
+	if s.session == nil {
+		binding, err := panelMachine().ResolveService(ctx, "abstraction.facade/applications@3", facade.Requirements{Scope: facade.ScopeLocal})
+		if err != nil {
+			return applications.SetupRequestRead{}, err
+		}
+		transport := setupRequestTransport(binding.Transport())
+		s.session, err = transport.OpenSession(ctx)
+		if errors.Is(err, listen.ErrNoSession) {
+			// Only the before-send hello refusal permits a legacy exchange.
+			return applications.NewApplicationsClient(transport.WithContext(ctx)).ReceiveSetupRequest(after)
+		}
+		if err != nil {
+			return applications.SetupRequestRead{}, err
+		}
+	}
+	client := applications.NewApplicationsClient(setupRequestSession{ctx: ctx, session: s.session})
+	result, err := client.ReceiveSetupRequest(after)
+	if err != nil {
+		s.close()
+	}
+	return result, err
+}
+
+type setupRequestSession struct {
+	ctx     context.Context
+	session *listen.FrameSession
+}
+
+func (s setupRequestSession) ExchangeFrame(frame []byte) ([]byte, error) {
+	return s.session.ExchangeFrameContext(s.ctx, frame)
+}
+
+func (s setupRequestSession) ExchangeFrameParked(frame []byte, timed func(int64) ([]byte, error), parked func(*int64) ([]byte, error)) ([]byte, bool, error) {
+	return s.session.ExchangeFrameParkedContext(s.ctx, frame, timed, parked)
 }
 
 func exchangeSetupStep(ctx context.Context, receipt applications.SetupPresenterReceipt) (applications.SetupStepReport, error) {
@@ -139,5 +188,9 @@ func setupRequestPause(ctx context.Context) error {
 // startSetupRequestWatch runs watchSetupRequests for the background
 // presenter.
 func startSetupRequestWatch(ctx context.Context) {
-	go watchSetupRequests(ctx, receiveSetupRequest, launchSetupStepFor, setupRequestPause)
+	go func() {
+		var source setupRequestSource
+		defer source.close()
+		watchSetupRequests(ctx, source.read, launchSetupStepFor, setupRequestPause)
+	}()
 }

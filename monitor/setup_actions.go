@@ -2,9 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"time"
+
+	jobwire "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
+	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
 // A Setup package step (setupActionCall) can run for many minutes with no
@@ -40,7 +45,10 @@ type setupOutcome struct {
 	Failure string `json:"failure,omitempty"`
 	// Detail is the failure's technical text, for the row's technical
 	// details.
-	Detail    string `json:"detail,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	// Cause is the failure's cause word (serviceFailureCause), from which
+	// the page words it.
+	Cause     string `json:"cause,omitempty"`
 	Cancelled bool   `json:"cancelled,omitempty"`
 }
 
@@ -48,11 +56,34 @@ type setupOutcome struct {
 func (p *servicePanel) recordSetupOutcome(componentID string, outcome setupOutcome) {
 	outcome.EndedAt = setupNow().UTC().Format(time.RFC3339)
 	p.setupActionsMu.Lock()
-	defer p.setupActionsMu.Unlock()
 	if p.setupOutcomes == nil {
 		p.setupOutcomes = map[string]setupOutcome{}
 	}
 	p.setupOutcomes[componentID] = outcome
+	p.setupActionsMu.Unlock()
+	p.logSetupEnded(outcome.StepID, setupStepResult(outcome.Failure != "", outcome.Cancelled))
+}
+
+func (p *servicePanel) logSetupAccepted(stepID, action, component string) {
+	//unchecked: Panel logging reports delivery failures in its sink state; the step keeps its own result
+	_ = p.log.record(context.Background(), slog.LevelInfo, "setup step accepted",
+		map[string]string{"setup_step": stepID, "action": action, "component": component})
+}
+
+func setupStepResult(failed, cancelled bool) string {
+	if cancelled {
+		return "cancelled"
+	}
+	if failed {
+		return "failed"
+	}
+	return "succeeded"
+}
+
+func (p *servicePanel) logSetupEnded(stepID, outcome string) {
+	//unchecked: Panel logging reports delivery failures in its sink state; the step keeps its own result
+	_ = p.log.record(context.Background(), slog.LevelInfo, "setup step ended",
+		map[string]string{"setup_step": stepID, "outcome": outcome})
 }
 
 // setupOutcomesNow is a copy of the step outcomes; nil when none ended.
@@ -82,6 +113,45 @@ func (p *servicePanel) beginSetupAction(componentID string, ctx context.Context)
 	return end
 }
 
+// runSetupAction keeps the synchronous runner's existing progress view.
+// The exact step it ran is also available in Activity.
+func (p *servicePanel) runSetupAction(ctx context.Context, component, action string, run func() (setup.Status, error)) error {
+	defer p.beginSetupAction(component, ctx)()
+	step := p.setupActionsNow()[component]
+	p.logSetupAccepted(step.StepID, action, component)
+	outcome := "failed"
+	defer func() { p.logSetupEnded(step.StepID, outcome) }()
+	status, err := run()
+	outcome = setupRunnerResult(component, status, err)
+	return err
+}
+
+func setupRunnerResult(component string, status setup.Status, err error) string {
+	if err != nil {
+		return setupStepResult(true, errors.Is(err, context.Canceled))
+	}
+	for _, row := range status.Components {
+		if row.ID != component {
+			continue
+		}
+		if row.Transfer != nil {
+			switch row.Transfer.State {
+			case jobwire.WorkStateCancelled.String():
+				return "cancelled"
+			case jobwire.WorkStateFailed.String():
+				return "failed"
+			}
+		}
+		switch row.Effect.Phase {
+		case "", setup.Failed, setup.Uncertain:
+			return "failed"
+		default:
+			return "succeeded"
+		}
+	}
+	return "failed"
+}
+
 // beginSetupStep records componentID's step of kind as running until end is
 // called. progress records its items done and in all; cancel, when given,
 // is what Cancel (setupCancelStep) calls.
@@ -105,6 +175,9 @@ func (p *servicePanel) beginSetupStep(componentID, kind string, ctx context.Cont
 		p.setupCancels[componentID] = cancel
 	}
 	p.setupActionsMu.Unlock()
+	if kind != "" {
+		p.logSetupAccepted(action.StepID, kind, componentID)
+	}
 	progress = func(done, total int) {
 		p.setupActionsMu.Lock()
 		defer p.setupActionsMu.Unlock()

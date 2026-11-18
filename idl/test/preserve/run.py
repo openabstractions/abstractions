@@ -117,7 +117,7 @@ for policy in args.duplicates or ("refuse", "last"):
         shutil.copyfile(HERE/("driver."+extension), work/("driver."+extension))
         if lang=="go":
             (work/"go.mod").write_text("module preserve.test\n\ngo 1.22\n")
-            run(["go","build","-o","driver.exe","driver.go"],work);command=[str(work/"driver.exe")]
+            run(["go","build","-buildvcs=false","-o","driver.exe","driver.go"],work);command=[str(work/"driver.exe")]
         elif lang=="python":command=[sys.executable,"-B",str(work/"driver.py")]
         elif lang=="javascript":command=["node",str(work/"driver.mjs")]
         elif lang=="rust":

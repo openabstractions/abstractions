@@ -26,7 +26,7 @@ func TestCodexEnrollmentQuestionUnavailableRetainsNativeFactsWithoutExecution(t 
 	image := &claudePanelFixtureImage{program: program, key: id.Key()}
 	failed := applications.AgentEnrollmentResult{Outcome: applications.OutcomeUnavailable, Reason: "question"}
 	native := &agent1478PanelFake{read: applications.AgentEnrollmentResult{Outcome: applications.OutcomePage, Enrollment: &applications.AgentEnrollment{Application: "oa-codex-integration", Program: program, Revision: "pending-revision", State: applications.AgentEnrollmentStatePending}}, setResult: &failed}
-	panel := &servicePanel{comfyApps: native}
+	panel := &servicePanel{setupApps: native}
 	controller := codexPanelFixture(t)
 	controller.prepare = func(context.Context) (claudePanelImage, error) { return image, nil }
 	controller.enroll = panel.enrollCodexImage

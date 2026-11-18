@@ -51,11 +51,15 @@ type hostPlan struct {
 	// holds the account's claim; nil runs none. Only the user-mode host,
 	// which runs in the person's desktop session, sets it.
 	presenter func(context.Context)
-	delays    []time.Duration
-	healthy   time.Duration
-	logf      func(format string, args ...any)
-	now       func() time.Time
-	sleep     func(context.Context, time.Duration) bool
+	// crash passes each launch its crash output file and keeps the report of
+	// a crashed child for the next launches, until one reads ready (LOG-S18);
+	// nil keeps none.
+	crash   *runtimeCrashFiles
+	delays  []time.Duration
+	healthy time.Duration
+	logf    func(format string, args ...any)
+	now     func() time.Time
+	sleep   func(context.Context, time.Duration) bool
 }
 
 var errRuntimeChildExited = errors.New("runtime child exited unexpectedly")
@@ -118,9 +122,15 @@ func (p hostPlan) run(ctx context.Context) error {
 		}
 		began := now()
 		child, err := p.start(ctx)
+		if err != nil {
+			// A child that ended before readiness may have crashed there.
+			p.crash.collect(0, err)
+		}
 		if err == nil {
+			p.crash.started()
 			logf("runtime child %d ready", child.PID())
 			err = child.Wait()
+			p.crash.collect(child.PID(), err)
 			if ctx.Err() != nil {
 				if err != nil {
 					logf("runtime child %d stopped: %v", child.PID(), err)

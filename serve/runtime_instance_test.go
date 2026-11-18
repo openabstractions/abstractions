@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	facade "github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	wire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
 
 // shortClaimWaits keeps losers from waiting the installed two seconds.
@@ -51,10 +53,10 @@ func assertServesEveryCoreService(t *testing.T, o runtimeFlags) {
 			t.Errorf("%s listener %s: %v", name, endpoint, err)
 		}
 	}
-	if sink, err := logging.OpenDefaultRetainedFileSink(o.out); err == nil {
+	if sink, err := logstore.OpenDefaultRetainedFileSink(o.out); err == nil {
 		sink.Close()
 		t.Error("the retained log has no writer")
-	} else if !errors.Is(err, logging.ErrRetentionOwner) {
+	} else if !errors.Is(err, logstore.ErrRetentionOwner) {
 		t.Errorf("retained log: %v", err)
 	}
 }
@@ -182,7 +184,7 @@ func TestRuntimeWithATakenCoreServiceIsNotReady(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(o.out), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				holder, err = logging.OpenDefaultRetainedFileSink(o.out)
+				holder, err = logstore.OpenDefaultRetainedFileSink(o.out)
 			} else {
 				holder, err = listen.ListenFramed(coreEndpoints(t, o)[name], listen.Program)
 			}
@@ -196,11 +198,97 @@ func TestRuntimeWithATakenCoreServiceIsNotReady(t *testing.T) {
 				t.Errorf("a runtime without its %s reported ready", name)
 				return errors.New("unexpected readiness")
 			})
-			if !errors.Is(err, listen.ErrTaken) && !errors.Is(err, logging.ErrRetentionOwner) {
+			if !errors.Is(err, listen.ErrTaken) && !errors.Is(err, logstore.ErrRetentionOwner) {
 				t.Fatalf("err %v, want the taken %s", err, name)
 			}
 		})
 	}
+}
+
+func TestRuntimeReportsHistoryUnavailableWithoutWriterLock(t *testing.T) {
+	if !statusTransportProvesProgram(t) {
+		t.Skip("Program proof is unavailable on the test transport")
+	}
+	o, _ := isolatedRuntime(t)
+	const marker = "already saved runtime record"
+	sink, closer, err := runtimeLogSink(o.out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closer.Close() })
+	writer, err := runtimeAttributedLogWriter(sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Write(logstore.Record{Schema: 1, Level: logstore.LevelWarn, Time: logstore.At(time.Now()), Msg: marker}); err != nil {
+		t.Fatal(err)
+	}
+	if err := closer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(o.out+".history", "writer.lock")
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	server := runtimeExpectation(t)
+	const history = "abstraction.logging/reader@2"
+	withRuntime := func(check func(context.Context, *facade.Machine)) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), runtimeWait)
+		defer cancel()
+		r := startInProcessRuntime(ctx, o)
+		select {
+		case <-r.ready:
+		case err := <-r.done:
+			t.Fatalf("runtime did not become ready: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("runtime did not become ready: %v", ctx.Err())
+		}
+		defer func() {
+			cancel()
+			if err := awaitStopped(t, r.done, "runtime log archive fixture"); err != nil {
+				t.Error(err)
+			}
+		}()
+		check(ctx, facade.NewVerified(o.endpoint, server))
+	}
+	withRuntime(func(ctx context.Context, machine *facade.Machine) {
+		req := facade.Requirements{Scope: facade.ScopeLocal}
+		if _, err := machine.ResolveService(ctx, "abstraction.config/reader@1", req); err != nil {
+			t.Fatalf("logging failure hid another service: %v", err)
+		}
+		for _, contract := range []string{history, "abstraction.logging/view@1"} {
+			_, err := machine.ResolveService(ctx, contract, req)
+			var unavailable *facade.ResolutionError
+			if !errors.As(err, &unavailable) || unavailable.Status != "not_ready" {
+				t.Fatalf("%s did not resolve as not_ready without the writer lock: %v", contract, err)
+			}
+		}
+	})
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	withRuntime(func(ctx context.Context, machine *facade.Machine) {
+		binding, err := machine.ResolveService(ctx, history, facade.Requirements{Scope: facade.ScopeLocal})
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := wire.NewApplicationHistoryReaderClient(binding.Transport())
+		target := wire.ApplicationLogTarget{Selection: wire.ApplicationLogSelectionOneApp, Program: server.Program}
+		p, err := client.ReadComplete(target, "", 256, 65536)
+		if err != nil || p.Outcome != wire.CompleteLogOutcomePage {
+			t.Fatalf("reopened logging did not read completed history: %v, %v", p.Outcome, err)
+		}
+		for _, row := range p.Records {
+			if row.Msg == marker {
+				return
+			}
+		}
+		t.Fatal("logging did not recover its previously saved record")
+	})
 }
 
 // Three supervisors started at once (start, Restart Manager and a client's

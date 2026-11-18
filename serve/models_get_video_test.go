@@ -13,7 +13,10 @@ import (
 // its SHA-256 from its publisher's https source; only Lightricks' gated files
 // carry the named credential, and the flags are refused outside --get.
 func TestGetVideoDownloadsEveryPinnedFileOfTheSet(t *testing.T) {
-	pin := modelhost.SdCppMaster843WindowsVulkan
+	pin, ok := modelhost.PinnedVideoEngine("windows", "amd64")
+	if !ok {
+		t.Fatal("no Windows x64 video engine pin")
+	}
 	files := videoSetFiles(modelhost.LTX25, pin)
 	if len(files) != 1+len(modelhost.LTX25.Files) || files[0].sha256 != pin.ArchiveSHA256 || files[0].size != pin.ArchiveSize {
 		t.Fatalf("files %+v", files)

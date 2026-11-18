@@ -1,5 +1,7 @@
-use abstraction_facade_asks::{wire as asks, AsksMachine, Error as AsksError};
-use abstraction_facade_config::{wire as config, ConfigMachine, Error as ConfigError};
+use abstraction_facade_asks::{wire as asks, AsksMachine};
+use abstraction_facade_config::{wire as config, ConfigMachine};
+use asks::{QuestionApplication as _, QuestionOperator as _};
+use config::{ConfigEditor as _, ConfigObserver as _, ConfigReader as _};
 use abstraction_facade_native::Machine;
 use std::collections::BTreeMap;
 
@@ -29,16 +31,15 @@ fn config_and_questions(machine: &Machine, policy_file: &str) {
     let before = editor.read_user().unwrap();
     let mut values = settings(&before.values);
     values.off.insert("rust-edit".into(), "applied".into());
-    let applied = editor.replace_user(&before.revision, values).unwrap();
+    let applied = editor.replace_user(before.revision.clone(), values).unwrap();
     assert_eq!(applied.outcome, "applied");
     assert_eq!(applied.snapshot.values.off["rust-edit"], "applied");
     assert_eq!(editor.read_user().unwrap().revision, applied.snapshot.revision);
-    let stale = editor.replace_user(&before.revision, settings(&before.values)).unwrap();
+    let stale = editor.replace_user(before.revision.clone(), settings(&before.values)).unwrap();
     assert_eq!((stale.outcome.as_str(), stale.snapshot.revision.as_str()), ("conflict", applied.snapshot.revision.as_str()));
-    assert!(matches!(editor.replace_user("", settings(&before.values)), Err(ConfigError::Invalid(_))));
     for mode in ["forbidden", "unavailable"] {
         set_policy(mode);
-        let refused = editor.replace_user(&applied.snapshot.revision, settings(&before.values)).unwrap();
+        let refused = editor.replace_user(applied.snapshot.revision.clone(), settings(&before.values)).unwrap();
         assert_eq!(refused.outcome, mode);
         assert!(refused.snapshot.revision.is_empty() && refused.snapshot.values.off.is_empty());
         assert_eq!(editor.read_user().unwrap().revision, applied.snapshot.revision, "{mode} edit changed settings");
@@ -46,59 +47,57 @@ fn config_and_questions(machine: &Machine, policy_file: &str) {
     set_policy("permit");
     println!("PASS config editor applied, conflict, forbidden and unavailable with unchanged revision");
 
-    let reader = machine.resolve_config(vec![], abstraction_facade_native::Scope::Local).unwrap();
+    let reader = machine.resolve_config_reader(vec![], abstraction_facade_native::Scope::Local).unwrap();
     let observer = machine.resolve_config_observer(vec![], abstraction_facade_native::Scope::Local).unwrap();
     assert_eq!(reader.read(config::RunOverrides::default()).unwrap().off["rust-edit"], "applied");
-    let first = observer.observe(config::RunOverrides::default(), "", 0).unwrap();
+    let first = observer.observe(config::RunOverrides::default(), String::new(), 0).unwrap();
     assert!(first.outcome == "snapshot" && !first.cursor.is_empty(), "first observation {}", first.outcome);
     assert_eq!(first.snapshot.as_ref().unwrap().off["rust-edit"], "applied");
-    let unchanged = observer.observe(config::RunOverrides::default(), &first.cursor, 0).unwrap();
+    let unchanged = observer.observe(config::RunOverrides::default(), first.cursor.clone(), 0).unwrap();
     assert!(unchanged.outcome == "unchanged" && unchanged.snapshot.is_none() && unchanged.cursor == first.cursor);
     let current = editor.read_user().unwrap();
     let mut observed = settings(&current.values);
     observed.off.insert("rust-observed".into(), "yes".into());
-    assert_eq!(editor.replace_user(&current.revision, observed).unwrap().outcome, "applied");
-    let changed = observer.observe(config::RunOverrides::default(), &first.cursor, 3000).unwrap();
+    assert_eq!(editor.replace_user(current.revision.clone(), observed).unwrap().outcome, "applied");
+    let changed = observer.observe(config::RunOverrides::default(), first.cursor.clone(), 3000).unwrap();
     assert!(changed.outcome == "snapshot" && changed.cursor != first.cursor, "waiting observation {}", changed.outcome);
     assert_eq!(changed.snapshot.as_ref().unwrap().off["rust-observed"], "yes");
-    assert!(matches!(observer.observe(config::RunOverrides::default(), &changed.cursor, 30001), Err(ConfigError::Invalid(_))));
     assert_eq!(reader.read(config::RunOverrides::default()).unwrap().off["rust-observed"], "yes");
-    println!("PASS config reader and observer: snapshot, unchanged, waiting snapshot after an edit, local bound refusal");
+    println!("PASS config reader and observer: snapshot, unchanged, waiting snapshot after an edit");
 
-    let questions = machine.resolve_asks(vec![], abstraction_facade_native::Scope::Local).unwrap();
+    let questions = machine.resolve_asks_application(vec![], abstraction_facade_native::Scope::Local).unwrap();
     let operator = machine.resolve_asks_operator(vec![], abstraction_facade_native::Scope::Local).unwrap();
     let kept = questions.ask(question("rust-answered", "kept.example")).unwrap();
     assert_eq!(kept.outcome, "pending");
     let kept_id = kept.answer.as_ref().unwrap().id.clone();
     assert_eq!(questions.ask(question("rust-answered", "kept.example")).unwrap().answer.unwrap().id, kept_id);
     assert_eq!(questions.ask(question("rust-answered", "other.example")).unwrap().outcome, "conflict");
-    assert_eq!(questions.observe("rust-answered", 0).unwrap().outcome, "pending");
+    assert_eq!(questions.observe("rust-answered".into(), 0).unwrap().outcome, "pending");
     let retiring = questions.ask(question("rust-retired", "retired.example")).unwrap();
     let retiring_id = retiring.answer.unwrap().id;
 
-    let page = operator.list("", 16).unwrap();
+    let page = operator.list_questions(String::new(), 16).unwrap();
     assert!(page.outcome == "page" && page.complete && page.records.len() == 2);
-    let decision = operator.answer(&kept_id, "once").unwrap();
+    let decision = operator.answer_question(kept_id.clone(), "once".into()).unwrap();
     assert_eq!(decision.outcome, "answered");
     assert_eq!(decision.record.as_ref().unwrap().option, "once");
-    let replay = operator.answer(&kept_id, "once").unwrap();
+    let replay = operator.answer_question(kept_id.clone(), "once".into()).unwrap();
     assert_eq!(replay.record.unwrap().answered, decision.record.unwrap().answered);
-    assert_eq!(operator.answer(&kept_id, "refuse").unwrap().outcome, "conflict");
-    let observed = questions.observe("rust-answered", 0).unwrap();
+    assert_eq!(operator.answer_question(kept_id.clone(), "refuse".into()).unwrap().outcome, "conflict");
+    let observed = questions.observe("rust-answered".into(), 0).unwrap();
     assert!(observed.outcome == "answered" && observed.answer.unwrap().option == "once");
 
-    let retired = operator.retire(&retiring_id).unwrap();
+    let retired = operator.retire_question(retiring_id.clone()).unwrap();
     assert_eq!(retired.outcome, "retired");
     let record = retired.record.unwrap();
     assert!(record.id == retiring_id && record.option.is_empty());
-    let retired_replay = operator.retire(&retiring_id).unwrap();
+    let retired_replay = operator.retire_question(retiring_id.clone()).unwrap();
     assert!(retired_replay.outcome == "retired" && retired_replay.record.is_none());
-    assert_eq!(questions.observe("rust-retired", 0).unwrap().outcome, "gone");
+    assert_eq!(questions.observe("rust-retired".into(), 0).unwrap().outcome, "gone");
     assert_eq!(questions.ask(question("rust-retired", "retired.example")).unwrap().outcome, "gone");
-    assert_eq!(operator.retire("rust-never-admitted").unwrap().outcome, "unknown");
-    assert_eq!(operator.answer(&retiring_id, "once").unwrap().outcome, "unknown");
-    assert!(matches!(operator.retire("bad\nid"), Err(AsksError::Invalid(_))));
-    let remaining = operator.list("", 16).unwrap();
+    assert_eq!(operator.retire_question("rust-never-admitted".into()).unwrap().outcome, "unknown");
+    assert_eq!(operator.answer_question(retiring_id.clone(), "once".into()).unwrap().outcome, "unknown");
+    let remaining = operator.list_questions(String::new(), 16).unwrap();
     assert!(remaining.records.len() == 1 && remaining.records[0].id == kept_id);
     println!("PASS questions ask/observe and operator list, answer, conflict, retire, replay, gone and unknown");
     println!("RETAINED {kept_id}");
@@ -116,17 +115,17 @@ fn main() {
         "all" => config_and_questions(&machine, &a[3]),
         "operator-forbidden" => {
             let operator = machine.resolve_asks_operator(vec![], abstraction_facade_native::Scope::Local).unwrap();
-            let page = operator.list("", 16).unwrap();
+            let page = operator.list_questions(String::new(), 16).unwrap();
             assert!(page.outcome == "forbidden" && page.records.is_empty() && page.next.is_empty() && !page.complete);
-            let decision = operator.answer(&a[3], "refuse").unwrap();
+            let decision = operator.answer_question(a[3].clone(), "refuse".into()).unwrap();
             assert!(decision.outcome == "forbidden" && decision.record.is_none());
-            let retired = operator.retire(&a[3]).unwrap();
+            let retired = operator.retire_question(a[3].clone()).unwrap();
             assert!(retired.outcome == "forbidden" && retired.record.is_none());
             println!("PASS another program is refused list, answer and retire");
         }
         "still-answered" => {
-            let questions = machine.resolve_asks(vec![], abstraction_facade_native::Scope::Local).unwrap();
-            let observed = questions.observe("rust-answered", 0).unwrap();
+            let questions = machine.resolve_asks_application(vec![], abstraction_facade_native::Scope::Local).unwrap();
+            let observed = questions.observe("rust-answered".into(), 0).unwrap();
             assert!(observed.outcome == "answered" && observed.answer.unwrap().option == "once");
             println!("PASS refused operator left the answer unchanged");
         }

@@ -9,9 +9,24 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
+
+func TestDesktopUpgradeRecoveryOnlyRetriesPendingRefusals(t *testing.T) {
+	var delay time.Duration
+	for _, minutes := range []time.Duration{2, 3, 5, 9, 17, 33, 65, 65} {
+		delay = desktopUpgradeRecoveryDelay(delay, true, nil)
+		if delay != minutes*time.Minute {
+			t.Fatalf("recovery delay %v, want %v", delay, minutes*time.Minute)
+		}
+	}
+	if desktopUpgradeRecoveryDelay(delay, false, nil) != 0 ||
+		desktopUpgradeRecoveryDelay(delay, true, os.ErrNotExist) != 0 {
+		t.Fatal("recovery timer outlived its staged refusal")
+	}
+}
 
 func TestInstallerDesktopUpgradeDefersTheVerifiedPackageUntilOpenCodeCloses(t *testing.T) {
 	busy, kept, action := true, true, "update"
@@ -23,8 +38,8 @@ func TestInstallerDesktopUpgradeDefersTheVerifiedPackageUntilOpenCodeCloses(t *t
 	})
 	setup.LocalPackageFolder = t.TempDir()
 	readCatalogDesktopPackage = func(setup.DesktopIntegration) (string, error) { return action, nil }
-	verifyCatalogDesktopHost = func(setup.AppID) error { return nil }
-	desktopUpgradeKept = func(context.Context, *servicePanel, setup.AppID) (bool, error) { return kept, nil }
+	verifyCatalogDesktopHost = func(setup.OfficialProgram) error { return nil }
+	desktopUpgradeKept = func(context.Context, *servicePanel, setup.DesktopIntegration) (bool, error) { return kept, nil }
 	desktopUpgradeBusy = func(setup.DesktopIntegration) (bool, error) { return busy, nil }
 	applyKeptDesktopUpgrade = func(setup.DesktopIntegration, context.Context, setup.Transfer, func(context.Context) error) error {
 		t.Fatal("a busy fixture must not run Windows Installer")
@@ -33,7 +48,7 @@ func TestInstallerDesktopUpgradeDefersTheVerifiedPackageUntilOpenCodeCloses(t *t
 	body := []byte("inert exact OpenCode MSI bytes")
 	pin := &setup.DesktopIntegration{App: setup.OpenCode, Title: "OpenCode", File: "opencode-0.8.0.msi",
 		URL:    "https://github.com/openabstractions/redist/releases/download/v0.8.0/opencode-0.8.0.msi",
-		SHA256: fmt.Sprintf("%x", sha256.Sum256(body)), Bytes: int64(len(body))}
+		SHA256: fmt.Sprintf("%x", sha256.Sum256(body)), Bytes: int64(len(body)), Host: &setup.OfficialProgram{LocalAppData: "Programs/opencode/OpenCode.exe"}}
 	source := filepath.Join(setup.LocalPackageFolder, pin.File)
 	config := filepath.Join(t.TempDir(), "setup")
 	if err := os.WriteFile(source, body, 0600); err != nil {
@@ -88,86 +103,5 @@ func TestInstallerDesktopUpgradeDefersTheVerifiedPackageUntilOpenCodeCloses(t *t
 	staged := filepath.Join(config, "deferred-desktop-integration-"+pin.SHA256, pin.File)
 	if _, err := os.Stat(staged); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the cancelled staging file remains: %v", err)
-	}
-}
-
-func TestInstallerIntegrationUpgradeConfirmsComfyUIOutcome(t *testing.T) {
-	for _, tc := range []struct {
-		name, connector string
-		want, installs  int
-		sameConnector   bool
-	}{
-		{"verified", connectorBytes, desktopUpgradeSettled, 1, false},
-		{"refused", "changed unexpected connector", desktopUpgradeRefused, 1, false},
-		{"new package with the current connector", connectorBytes, desktopUpgradeSettled, 1, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newUpgradeFixture(t)
-			f.installed = tc.connector
-			claim := officialPicture.claim
-			t.Cleanup(func() { officialPicture.claim = claim })
-			officialPicture.claim = func() (func(), bool, error) { return func() {}, true, nil }
-			if tc.sameConnector {
-				if err := f.writeConnector(f.found.Base, connectorBytes); err != nil {
-					t.Fatal(err)
-				}
-				revision, _, err := officialPicture.extension.Revision(f.journal.Catalog())
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := officialPicture.changeRecord(t.Context(), func(record *setup.PackageMaintenanceRecord) {
-					record.Kept, record.Seen, record.Recorded = revision, revision, revision
-					record.KeptPackageSHA256 = comfyTestSum("earlier MSI")
-				}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			got := f.panel.finishIntegrationUpgrades(t.Context(), *f.journal, desktopUpgradeSettled)
-			if got != tc.want || f.installs != tc.installs {
-				t.Fatalf("maintenance = %d after %d installs, want %d after %d", got, f.installs, tc.want, tc.installs)
-			}
-		})
-	}
-}
-
-func TestInstallerIntegrationUpgradeDefersSignedComfyCatalogPackage(t *testing.T) {
-	f := newUpgradeFixture(t)
-	claim, source, transfer := officialPicture.claim, setup.LocalPackageFolder, maintainedPackageTransfer
-	t.Cleanup(func() {
-		officialPicture.claim, setup.LocalPackageFolder, maintainedPackageTransfer = claim, source, transfer
-	})
-	officialPicture.claim = func() (func(), bool, error) { return func() {}, true, nil }
-	pin := f.journal.Catalog().LegacyConnectorPin
-	raw, err := os.ReadFile(filepath.Join(source, pin.File))
-	if err != nil {
-		t.Fatal(err)
-	}
-	document := bytes.Replace(comfyExtensionFixturePins(), []byte(pin.SHA256), []byte(fmt.Sprintf("%x", sha256.Sum256(raw))), 1)
-	journal, err := f.journal.WithAdopterAssets(document)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.journal = &journal
-	if err := setup.UseRuntimeState(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(setup.UseUserState)
-	home, err := setup.CurrentHome()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(home.Config, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	setup.LocalPackageFolder = ""
-	download := &codingPanelTransfer{panelTransfer: &panelTransfer{data: raw}}
-	maintainedPackageTransfer = func(*servicePanel) setup.Transfer { return download }
-	stubComfyProcesses(t, 100)
-	if got := f.panel.finishIntegrationUpgrades(t.Context(), *f.journal, desktopUpgradeSettled); got != desktopUpgradeLater || f.installs != 0 {
-		t.Fatalf("active signed candidate = %d, installs=%d", got, f.installs)
-	}
-	stubComfyProcesses(t)
-	if got := f.panel.finishIntegrationUpgrades(t.Context(), *f.journal, desktopUpgradeSettled); got != desktopUpgradeSettled || f.installs != 1 || download.reserves != 1 {
-		t.Fatalf("closed signed candidate = %d, installs=%d, transfers=%d", got, f.installs, download.reserves)
 	}
 }

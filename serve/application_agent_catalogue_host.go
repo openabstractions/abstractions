@@ -17,6 +17,41 @@ import (
 var catalogueHostParty = product.InstalledAgentConnectionParty()
 var catalogueAgentApplication = nativecli.AgentApplicationForParty(catalogueHostParty)
 
+func catalogueDeclarationName() string {
+	return nativecli.AgentDeclarationName(catalogueAgentApplication)
+}
+
+type catalogueBindingHold struct {
+	host           catalogueHostRecord
+	vendor         *heldApplicationManifest
+	adopter        activationImageHold
+	snapshot       *panelAdopterSnapshot
+	previewRuntime activationImageHold
+}
+
+func (p catalogueBindingHold) recheckLocked(ctx context.Context, d *applicationDirectory, name string) error {
+	if p.adopter != nil && !d.panelAdopterUnchangedLocked(ctx, name, p.snapshot, p.adopter) {
+		return errors.New("applications: catalogue declaration changed")
+	}
+	if p.previewRuntime != nil {
+		if err := p.previewRuntime.Recheck(ctx); err != nil {
+			return err
+		}
+	}
+	return p.vendor.Recheck(ctx)
+}
+
+func (p catalogueBindingHold) close() error {
+	err := p.vendor.Close()
+	if p.adopter != nil {
+		err = errors.Join(err, p.adopter.Close())
+	}
+	if p.previewRuntime != nil {
+		err = errors.Join(err, p.previewRuntime.Close())
+	}
+	return err
+}
+
 func (d *applicationDirectory) prepareCatalogueHost(ctx context.Context, image applicationAgentImage) (catalogueHostRecord, func() error, func(), error) {
 	config, err := layout.SetupConfig()
 	if err != nil {
@@ -34,43 +69,46 @@ func (d *applicationDirectory) prepareCatalogueHost(ctx context.Context, image a
 	fail := func(err error) (catalogueHostRecord, func() error, func(), error) {
 		return catalogueHostRecord{}, nil, nil, errors.Join(err, held.Close())
 	}
-	source, err := installedApplicationAgentSource(ctx)
-	if err != nil || !d.installedAgentRelease(ctx, source).provenFor(source) {
-		return fail(errors.Join(errors.New("applications: installed connector source is unproven"), err))
-	}
-	copy, err := updateImage(ctx, program)
-	if err != nil || copy.Key != image.Key || copy.Key != applicationV3HeldKey(held) || copy.Hash != source.Hash || copy.Bytes != source.Bytes {
-		return fail(errors.Join(errors.New("applications: connector differs from installed source"), err))
+	if image.Key != applicationV3HeldKey(held) {
+		return fail(errors.New("applications: connector changed"))
 	}
 	data, err := layout.AccountData()
 	if err != nil {
 		return fail(err)
 	}
-	hostImage, sourceImage, err := holdCatalogueHost(ctx, fileid.Self, catalogueHostParty, data, openRegistryProgramImage)
+	proof, err := d.holdCatalogueBinding(ctx, catalogueDeclarationName(), image, data, catalogueHostRecord{})
 	if err != nil {
 		return fail(err)
+	}
+	// A signed runtime has proven the helper is the kept, OA-signed declaring
+	// image of the registered declaration name (RULING-2026-12-05-batch-2
+	// 7(e)). The compiled preview pin still needs the core gateway's bytes.
+	if proof.adopter == nil {
+		if err := d.checkInstalledConnectorSource(ctx, program, image, held); err != nil {
+			return fail(errors.Join(err, proof.close()))
+		}
 	}
 	ref, err := applicationToken()
 	if err != nil {
-		hostImage.Close()
-		return fail(err)
+		return fail(errors.Join(err, proof.close()))
 	}
-	host := catalogueHostRecord{Reference: ref, Source: catalogueHostSource, Image: sourceImage}
-	return host, func() error { return errors.Join(held.Recheck(ctx), hostImage.Recheck(ctx)) },
-		func() { _ = held.Close(); _ = hostImage.Close() }, nil
+	proof.host.Reference = ref
+	return proof.host, func() error {
+			return errors.Join(held.Recheck(ctx), proof.recheckLocked(ctx, d, catalogueDeclarationName()))
+		},
+		func() { _ = errors.Join(held.Close(), proof.close()) }, nil
 }
 
 // Capture the pending reference under the registration lock, then open the
 // official image outside it. The answer commit checks the exact row again.
-func (d *applicationDirectory) holdAgentAnswerCatalogueHost(ctx context.Context, name, revision, question string) (catalogueHostRecord, *heldApplicationManifest, error) {
+func (d *applicationDirectory) holdAgentAnswerCatalogueHost(ctx context.Context, name, revision, question string, image applicationAgentImage) (*catalogueBindingHold, error) {
 	if name != catalogueAgentApplication {
-		return catalogueHostRecord{}, nil, nil
+		return nil, nil
 	}
 	if !d.lock(ctx) {
-		return catalogueHostRecord{}, nil, ctx.Err()
+		return nil, ctx.Err()
 	}
 	var host catalogueHostRecord
-	var reference string
 	err := d.withRegistrationStorageLocked(ctx, func(map[string]wire.ApplicationDescriptor) error {
 		marks, _, err := d.readSelfMarksAtDescriptorLocked(ctx)
 		if err != nil {
@@ -86,18 +124,30 @@ func (d *applicationDirectory) holdAgentAnswerCatalogueHost(ctx context.Context,
 		}
 		if value.samePending(name, m) {
 			host = value.Host
-			reference = host.Reference
 		}
 		return nil
 	})
 	d.unlock()
-	if err != nil || reference == "" {
-		return catalogueHostRecord{}, nil, err
+	if err != nil || host.Reference == "" {
+		return nil, err
 	}
 	local, err := layout.AccountData()
 	if err != nil {
-		return catalogueHostRecord{}, nil, err
+		return nil, err
 	}
-	held, err := holdKeptCatalogueHost(ctx, fileid.Self, catalogueHostParty, local, reference, host, openRegistryProgramImage)
-	return host, held, err
+	return d.holdCatalogueBinding(ctx, catalogueDeclarationName(), image, local, host)
+}
+
+// checkInstalledConnectorSource requires the connector to be a byte copy of
+// the installed core gateway, whose release OA proved.
+func (d *applicationDirectory) checkInstalledConnectorSource(ctx context.Context, program string, image applicationAgentImage, held *heldApplicationManifest) error {
+	source, err := installedApplicationAgentSource(ctx)
+	if err != nil || !d.installedAgentRelease(ctx, source).provenFor(source) {
+		return errors.Join(errors.New("applications: installed connector source is unproven"), err)
+	}
+	copy, err := updateImage(ctx, program)
+	if err != nil || copy.Key != image.Key || copy.Key != applicationV3HeldKey(held) || copy.Hash != source.Hash || copy.Bytes != source.Bytes {
+		return errors.Join(errors.New("applications: connector differs from installed source"), err)
+	}
+	return nil
 }

@@ -60,7 +60,7 @@ func (s *messageStore) reserveReceiverNotice(ctx context.Context, account, progr
 func (h *applicationsHost) postMessageNotice(ctx context.Context, q awire.NotificationRequest, guard func() error) (awire.NotificationObservation, error) {
 	a := h.messageNotices
 	if a == nil || a.book == nil || a.rights == nil {
-		return awire.NotificationObservation{}, errors.New("messages: notifications unavailable")
+		return awire.NotificationObservation{}, errMessageNotificationsUnavailable
 	}
 	program := a.rights.self().Program
 	result, _, err := a.book.PostNotificationFrom(a.scope, program, q, listen.Seen{Why: "runtime message notification"}, asks.Publisher{}, func() error {
@@ -72,7 +72,7 @@ func (h *applicationsHost) postMessageNotice(ctx context.Context, q awire.Notifi
 				return err
 			}
 		}
-		decision := a.rights.decide(ctx, rights.Subject{Account: a.rights.owner, Program: program}, notificationPostAction, notificationPostResource)
+		decision := a.rights.decideOwn(ctx, notificationPostAction, notificationPostResource)
 		if decision.Outcome == rights.DecisionOutcomePermitted {
 			return nil
 		}
@@ -85,7 +85,14 @@ func (h *applicationsHost) postMessageNotice(ctx context.Context, q awire.Notifi
 }
 
 func messageNoticeSettled(outcome awire.NotificationOutcome) bool {
-	return outcome == awire.NotificationOutcomePosted || outcome == awire.NotificationOutcomeScheduled || outcome == awire.NotificationOutcomeConflict || outcome == awire.NotificationOutcomeSuppressed || outcome == awire.NotificationOutcomeExpired
+	switch outcome {
+	case awire.NotificationOutcomePosted, awire.NotificationOutcomeScheduled, awire.NotificationOutcomeConflict,
+		awire.NotificationOutcomeSuppressed, awire.NotificationOutcomeExpired, awire.NotificationOutcomeActed,
+		awire.NotificationOutcomeDismissed, awire.NotificationOutcomeWithdrawn, awire.NotificationOutcomeGone:
+		return true
+	default:
+		return false
+	}
 }
 
 func (h *applicationsHost) receiverRunning(ctx context.Context, program string) (bool, error) {
@@ -97,7 +104,7 @@ func (h *applicationsHost) receiverRunning(ctx context.Context, program string) 
 	// An unexpired native presence conservatively suppresses the notice. The
 	// established presence owner expires/revokes it; this check creates none.
 	for _, lease := range d.instances {
-		if d.now().Before(lease.deadline) && samePrograms(lease.owner.Program, program) {
+		if !lease.expiredAt(d.now()) && samePrograms(lease.owner.Program, program) {
 			return true, nil
 		}
 	}
@@ -120,7 +127,7 @@ func (h *applicationsHost) receiverNoticeRunning(ctx context.Context, program, c
 	present, codexOnly := false, true
 	if messageCanonicalChatContext(contextName) {
 		for _, lease := range d.instances {
-			if d.now().Before(lease.deadline) && samePrograms(lease.owner.Program, program) && d.messageContextOpenLocked(lease.application, contextName) {
+			if !lease.expiredAt(d.now()) && samePrograms(lease.owner.Program, program) && d.messageContextOpenLocked(lease.application, contextName) {
 				d.unlock()
 				return true, nil
 			}
@@ -129,7 +136,7 @@ func (h *applicationsHost) receiverNoticeRunning(ctx context.Context, program, c
 		return false, nil
 	}
 	for _, lease := range d.instances {
-		if d.now().Before(lease.deadline) && samePrograms(lease.owner.Program, program) {
+		if !lease.expiredAt(d.now()) && samePrograms(lease.owner.Program, program) {
 			present = true
 			codexOnly = codexOnly && messageCodexReceiver(lease.application)
 		}
@@ -174,7 +181,7 @@ func messageNoticeName(name string) string {
 }
 
 func (s *messageStore) updateMessageNotice(ctx context.Context, key, token string, update func(*messageRecord)) error {
-	written := false
+	written, changedStart := false, false
 	err := cas.ChangeLimitContext(ctx, s.recordPath(key), messageRecordLimit, func(raw []byte) ([]byte, error) {
 		written = false
 		var current messageRecord
@@ -187,17 +194,25 @@ func (s *messageStore) updateMessageNotice(ctx context.Context, key, token strin
 		if current.Profile != "messages-record@1" || current.Token != token || current.ExpiresUnixMs <= s.now().UnixMilli() {
 			return raw, nil
 		}
+		var before messageStartAttempt
+		if current.Start != nil {
+			before = *current.Start
+		}
 		update(&current)
+		changedStart = current.Start != nil && (current.Start.State != before.State || current.Start.Delivery != before.Delivery)
 		written = true
 		return json.Marshal(current)
 	})
 	if err == nil && written {
 		s.advance()
+		if changedStart {
+			s.progressRecordChanged(ctx, key, token)
+		}
 	}
 	return err
 }
 
-func (h *applicationsHost) progressMessageNotifications(ctx context.Context, key string, r *messageRecord) error {
+func (h *applicationsHost) progressMessageNotifications(ctx context.Context, key string, r *messageRecord) (resultErr error) {
 	if h.messageNotices == nil || r.Alias || r.Control || r.ExpiresUnixMs <= h.messages.now().UnixMilli() {
 		return nil
 	}
@@ -205,21 +220,15 @@ func (h *applicationsHost) progressMessageNotifications(ctx context.Context, key
 	if err != nil {
 		return err
 	}
-	day := h.messages.now().UnixMilli()/int64(24*time.Hour/time.Millisecond) + 1
-	if r.PairNoticeDay != day {
-		posted, err := h.progressPairNotification(ctx, r.Actor, r.Receiver, *request)
-		if err != nil {
-			return err
-		}
-		if posted > 0 {
-			if err = h.messages.updateMessageNotice(ctx, key, r.Token, func(record *messageRecord) { record.PairNoticeDay = posted }); err != nil {
-				return err
-			}
-		}
-	}
 	if request.Kind != msg.KindQuestion {
 		return nil
 	}
+	flushFailure := h.messages.waitingNoticeNeedsReport(key, r)
+	defer func() {
+		if flushFailure {
+			resultErr = errors.Join(resultErr, h.flushWaitingNoticePostFailure(ctx, key, r.Token))
+		}
+	}()
 	state, err := h.messages.currentState(ctx, key, r)
 	if err != nil {
 		return err
@@ -259,8 +268,10 @@ func (h *applicationsHost) progressMessageNotifications(ctx context.Context, key
 		}
 	}
 	if current.WaitingNotice.Settled {
+		flushFailure = flushFailure || waitingNoticeFailurePending(current)
 		return nil
 	}
+	flushFailure = flushFailure || waitingNoticeFailurePending(current)
 	selected, owned, err := h.messages.reserveReceiverNotice(ctx, h.messageNotices.rights.owner, r.Receiver, key, r.Token, *current.WaitingNotice)
 	if err != nil {
 		return err
@@ -271,6 +282,24 @@ func (h *applicationsHost) progressMessageNotifications(ctx context.Context, key
 	if err = h.messages.at("notification_reserved"); err != nil {
 		return err
 	}
+	post := h.messages.beginWaitingNoticePost(key, r.Token)
+	if post == nil {
+		return nil
+	}
+	var postFailure *waitingNoticeFailure
+	defer func() {
+		h.messages.finishWaitingNoticePost(key, post, postFailure)
+		flushFailure = flushFailure || postFailure != nil
+	}()
+	// Confirm the original occurrence after taking ownership. Expiry or key
+	// reuse may already have won while the receiver reservation was read.
+	current, err = h.messages.readRecord(ctx, key)
+	if err != nil || current == nil || current.Token != r.Token || current.Profile != "messages-record@1" ||
+		current.ExpiresUnixMs <= h.messages.now().UnixMilli() || current.WaitingNotice == nil ||
+		current.WaitingNotice.Settled || current.WaitingNotice.Request.RequestRef != selected.Request.RequestRef {
+		return err
+	}
+	flushFailure = flushFailure || waitingNoticeFailurePending(current)
 	result, err := h.postMessageNotice(ctx, selected.Request, func() error {
 		current, e := h.messages.readRecord(ctx, key)
 		if e != nil {
@@ -286,22 +315,28 @@ func (h *applicationsHost) progressMessageNotifications(ctx context.Context, key
 		if state.Refused || messageTerminal(state.TaskState) || request.AnswerByUnixMs <= h.messages.now().UnixMilli() {
 			return asks.ErrNotificationSuppressed
 		}
-		return nil
+		return h.messages.at("notification_post_authorized")
 	})
 	if err != nil {
-		return err
+		postFailure = h.messages.observeWaitingNoticeFailure(ctx, current, "post_error", err)
+		return waitingNoticePostError{cause: err}
 	}
 	if err = h.messages.at("notification_posted"); err != nil {
 		return err
 	}
 	if !messageNoticeSettled(result.Outcome) {
-		return errors.New("messages: waiting notification pending")
+		postFailure = h.messages.observeWaitingNoticeFailure(ctx, current, result.Outcome.String(), errMessageNotificationPending)
+		return waitingNoticePostError{cause: errMessageNotificationPending}
 	}
 	return h.messages.updateMessageNotice(ctx, key, r.Token, func(record *messageRecord) {
 		record.WaitingNotice.Settled = true
 		record.WaitingNotice.NotificationID = result.ID
-		record.WaitingNotice.Closed = result.ID == ""
+		record.WaitingNotice.Closed = result.ID == "" || !messageNoticeLive(result.Outcome)
 	})
+}
+
+func messageNoticeLive(outcome awire.NotificationOutcome) bool {
+	return outcome == awire.NotificationOutcomePosted || outcome == awire.NotificationOutcomeScheduled
 }
 
 func (h *applicationsHost) closeMessageNotice(ctx context.Context, key, token string) error {
@@ -328,36 +363,4 @@ func (h *applicationsHost) closeMessageNotice(ctx context.Context, key, token st
 		return h.messages.updateMessageNotice(ctx, key, token, func(record *messageRecord) { record.WaitingNotice.Closed = true })
 	}
 	return errors.New("messages: waiting notice withdrawal pending")
-}
-
-// progressPairNotification posts the one notice of a paused budget scope
-// (architect ruling 2026-11-09): what paused, when it resumes, and Resume.
-func (h *applicationsHost) progressPairNotification(ctx context.Context, actor messageActor, receiver string, request msg.SendRequest) (int64, error) {
-	if h.messageNotices == nil {
-		return 0, nil
-	}
-	raw, err := cas.ReadLimitContext(ctx, h.messages.pairPath(actor, receiver), messageIndexLimit)
-	if err != nil {
-		return 0, err
-	}
-	pair, err := readMessagePair(raw)
-	if err != nil {
-		return 0, err
-	}
-	now := h.messages.now().UnixMilli()
-	scope := messageBudgetScope(actor, receiver, request)
-	budget := pair.peekBudget(scope, now)
-	if !budget.paused(now) {
-		return 0, nil
-	}
-	day := now / int64(24*time.Hour/time.Millisecond)
-	q := h.messagePauseNotice(ctx, actor, receiver, request, scope, budget.PausedUntil)
-	result, err := h.postMessageNotice(ctx, q, nil)
-	if err != nil {
-		return 0, err
-	}
-	if !messageNoticeSettled(result.Outcome) {
-		return 0, errors.New("messages: pair notification pending")
-	}
-	return day + 1, nil
 }

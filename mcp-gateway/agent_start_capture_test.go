@@ -11,9 +11,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
-	logclient "github.com/openabstractions/abstraction-logging/go/client"
 	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
 )
 
@@ -43,10 +43,10 @@ func TestAgentStartExitLogOmitsPeerAnswerAndSecrets(t *testing.T) {
 	}
 }
 
-type agentStartHistoryFunc func(context.Context, logclient.ApplicationLogTarget, string, int64, int64) (logclient.ApplicationLogPage, error)
+type agentStartObserverFunc func(logwire.ApplicationLogTarget, string, int64, int64, int64) (logwire.ApplicationLogPage, error)
 
-func (f agentStartHistoryFunc) ReadContext(ctx context.Context, target logclient.ApplicationLogTarget, cursor string, records, bytes int64) (logclient.ApplicationLogPage, error) {
-	return f(ctx, target, cursor, records, bytes)
+func (f agentStartObserverFunc) Observe(target logwire.ApplicationLogTarget, cursor string, records, bytes, waitMS int64) (logwire.ApplicationLogPage, error) {
+	return f(target, cursor, records, bytes, waitMS)
 }
 
 func TestAgentStartRetentionRequiresExactNativeTargetAndEvent(t *testing.T) {
@@ -54,14 +54,17 @@ func TestAgentStartRetentionRequiresExactNativeTargetAndEvent(t *testing.T) {
 	program := filepath.Join(t.TempDir(), "kept-helper.exe")
 	for _, variant := range []string{"exact", "denied", "mismatch"} {
 		t.Run(variant, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			reader := agentStartHistoryFunc(func(_ context.Context, target logclient.ApplicationLogTarget, _ string, records, bytes int64) (logclient.ApplicationLogPage, error) {
+			reader := agentStartObserverFunc(func(target logwire.ApplicationLogTarget, _ string, records, bytes, waitMS int64) (logwire.ApplicationLogPage, error) {
 				if target.Selection != logwire.ApplicationLogSelectionOneApp || target.Program != program || records != 64 || bytes != 65536 {
 					t.Fatal("widened native log read", target)
 				}
+				if waitMS <= 0 || waitMS > 30000 {
+					t.Fatal("a read that does not wait on the observer", waitMS)
+				}
 				if variant == "denied" {
-					return logclient.ApplicationLogPage{Outcome: logwire.HistoryPageOutcomeForbidden}, nil
+					return logwire.ApplicationLogPage{Outcome: logwire.HistoryPageOutcomeForbidden}, nil
 				}
 				copyAttrs := map[string]string{}
 				for k, v := range attrs {
@@ -71,7 +74,7 @@ func TestAgentStartRetentionRequiresExactNativeTargetAndEvent(t *testing.T) {
 					copyAttrs["exit_metadata"] = "other-event"
 					cancel()
 				}
-				return logclient.ApplicationLogPage{Outcome: logwire.HistoryPageOutcomePage, Records: []logwire.Record{{Attrs: copyAttrs}}, AtEnd: true, Next: "opaque-cursor"}, nil
+				return logwire.ApplicationLogPage{Outcome: logwire.HistoryPageOutcomePage, Records: []logwire.Record{{Attrs: copyAttrs}}, AtEnd: true, Next: "opaque-cursor"}, nil
 			})
 			if found := retainedAgentStartMetadata(ctx, reader, program, attrs); found != (variant == "exact") {
 				t.Fatal(variant, found)
@@ -132,5 +135,35 @@ func TestAgentStartDirectInvocationHasNoRuntimeAdmission(t *testing.T) {
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 3 || len(output) != 0 {
 		t.Fatal("direct unadmitted helper invocation", string(output), err)
+	}
+}
+
+// WORK-FOLLOWED-BY-PUSH: a runtime without the memory ring confirms the exit
+// record through observer@2. The read at the history's end waits there for
+// the record, with a wait derived from the capture's deadline: one read for
+// the history and one for the record's arrival.
+func TestAgentStartRetentionWaitsOnTheObserver(t *testing.T) {
+	attrs := map[string]string{"capture_id": "c", "oa_event": "agent.start.exit", "exit_metadata": "m"}
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(agentStartCaptureBudget))
+	defer cancel()
+	var cursors []string
+	var waits []int64
+	observer := agentStartObserverFunc(func(_ logwire.ApplicationLogTarget, cursor string, _, _, waitMS int64) (logwire.ApplicationLogPage, error) {
+		cursors, waits = append(cursors, cursor), append(waits, waitMS)
+		if cursor == "" {
+			return logwire.ApplicationLogPage{Outcome: logwire.HistoryPageOutcomePage, Records: []logwire.Record{{Attrs: map[string]string{"oa_event": "other"}}}, AtEnd: true, Next: "end"}, nil
+		}
+		return logwire.ApplicationLogPage{Outcome: logwire.HistoryPageOutcomePage, Records: []logwire.Record{{Attrs: attrs}}, AtEnd: true, Next: "after"}, nil
+	})
+	if !retainedAgentStartMetadata(ctx, observer, "program", attrs) {
+		t.Fatal("the record was not confirmed")
+	}
+	if len(cursors) != 2 || cursors[1] != "end" {
+		t.Fatalf("reads after %q", cursors)
+	}
+	for _, wait := range waits {
+		if wait <= 0 || time.Duration(wait)*time.Millisecond > agentStartCaptureBudget {
+			t.Fatalf("waits %v outside the capture's deadline", waits)
+		}
 	}
 }

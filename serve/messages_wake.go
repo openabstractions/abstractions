@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -25,10 +26,6 @@ import (
 // a loop or a runaway more often than a task the person asked for, and each
 // step that starts an agent costs one start from the person's hourly start setting.
 const messageWakeHopLimit = 2
-
-// messageWakeCheck is how often a running woken turn is checked again. A stop
-// from Activity or a withdrawn start permit ends the turn within it.
-const messageWakeCheck = 2 * time.Second
 
 type messageOriginKey struct{}
 
@@ -157,28 +154,252 @@ func (w *messageWakes) origin(application, contextName string, now time.Time) []
 	return slices.Clone(row.origin)
 }
 
-// superviseMessageStartAuthority checks authority every interval while a woken
-// turn runs and cancels it at the first refusal. The returned function ends
-// the supervision.
-func superviseMessageStartAuthority(ctx context.Context, authority func(context.Context) error, interval time.Duration, cancel context.CancelFunc) func() {
-	done := make(chan struct{})
-	var once sync.Once
-	go func() {
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if authority(ctx) != nil {
-					cancel()
-					return
-				}
-			}
+// messageStartTurn identifies a claimed attempt and its exact message record.
+// The expiry is fixed by that record.
+type messageStartTurn struct {
+	message, attempt string
+	expiresUnixMs    int64
+}
+
+// A wokenTurn is one running woken turn: its continue check and the cancel
+// of its lifetime. done closes once the turn's session has closed, and
+// settled once the recheck that refused it has settled its launch. Guarded
+// by the launcher's lock: launch is the tree its launcher runs in once
+// started, with the turn's hold on it; ended is set once a check refused the
+// turn, after which that recheck settles the launch; and abandoned once that
+// settlement ran out of time before the launch was attached.
+type wokenTurn struct {
+	id        messageStartTurn
+	check     func(context.Context) error
+	cancel    context.CancelFunc
+	done      chan struct{}
+	settled   chan struct{}
+	settleErr error // read after settled closes
+	launch    *ownedLaunch
+	ended     bool
+	abandoned bool
+}
+
+// holdTurn records a running woken turn for recheckTurns and returns it with
+// its release, which the turn calls once its session has closed. A turn that
+// ended normally drops its hold on the launch there; the recheck that
+// refused a turn drops that turn's hold.
+func (b *ownedMessageStarts) holdTurn(id messageStartTurn, check func(context.Context) error, cancel context.CancelFunc) (*wokenTurn, func()) {
+	turn := &wokenTurn{id: id, check: check, cancel: cancel, done: make(chan struct{}), settled: make(chan struct{})}
+	b.mu.Lock()
+	b.pruneTurnExitFailuresLocked()
+	if b.turns == nil {
+		b.turns = map[*wokenTurn]struct{}{}
+	}
+	b.turns[turn] = struct{}{}
+	b.mu.Unlock()
+	return turn, func() {
+		b.mu.Lock()
+		var launch *ownedLaunch
+		if !turn.ended {
+			delete(b.turns, turn)
+			launch, turn.launch = turn.launch, nil
 		}
-	}()
-	return func() { once.Do(func() { close(done) }) }
+		b.mu.Unlock()
+		launch.drop()
+		b.mu.Lock()
+		close(turn.done)
+		select {
+		case <-turn.settled:
+			delete(b.turns, turn)
+		default:
+		}
+		b.mu.Unlock()
+	}
+}
+
+// attachLaunch gives turn a hold on the tree its launcher runs in. A turn
+// whose settlement already ran out of time has its launch stopped at once.
+func (b *ownedMessageStarts) attachLaunch(turn *wokenTurn, launch *ownedLaunch) {
+	if turn == nil || !launch.keep() {
+		return
+	}
+	b.mu.Lock()
+	abandoned := turn.abandoned
+	if !abandoned {
+		turn.launch = launch
+	}
+	b.mu.Unlock()
+	if abandoned {
+		//unchecked: the refused turn's launch is ended; its stop is reported where it was abandoned
+		_ = launch.stop()
+		launch.drop()
+	}
+}
+
+// recheckTurns decides every running woken turn again and cancels each one
+// its check refuses: the person's stop or a withdrawn or expired start
+// permit. It returns once every refused turn's session has closed and its
+// launch, the launcher and every process it started, has exited, so a
+// revoke or a stop answers after the turn has ended (rights RIGHTS-R23). A
+// turn another recheck refused first is waited for until that recheck has
+// settled it. A launch still running when ctx ends is stopped through its
+// job, and the recheck returns once it has exited. When ctx ends before a
+// refused turn's session has closed, its launch is stopped and ctx's error
+// returns.
+func (b *ownedMessageStarts) recheckTurns(ctx context.Context) error {
+	return b.settleTurns(ctx, messageStartTurn{})
+}
+
+// stopTurn consumes a Stop already committed for this exact attempt. A later
+// failing record read cannot undo that decision. A future hold for the same
+// attempt must still pass the canonical start guard before it can launch.
+func (b *ownedMessageStarts) stopTurn(ctx context.Context, id messageStartTurn) error {
+	if id.message == "" || id.attempt == "" {
+		return errors.New("messages: stopped turn identity unavailable")
+	}
+	return b.settleTurns(ctx, id)
+}
+
+func (b *ownedMessageStarts) settleTurns(ctx context.Context, target messageStartTurn) error {
+	if b == nil {
+		return nil
+	}
+	exact := target != (messageStartTurn{})
+	b.mu.Lock()
+	priorFailure := b.turnExitFailures[target]
+	now := b.pruneTurnExitFailuresLocked()
+	turns := make([]*wokenTurn, 0, len(b.turns))
+	for turn := range b.turns {
+		if !exact || turn.id == target {
+			turns = append(turns, turn)
+		}
+	}
+	b.mu.Unlock()
+	if priorFailure != nil {
+		return priorFailure
+	}
+	if exact && len(turns) == 0 && target.expiresUnixMs > 0 && target.expiresUnixMs <= now {
+		// A caller that committed before expiry may still be waiting after
+		// it. An expired failure receipt cannot confirm launch exit.
+		return errors.New("messages: stopped turn expired before exit could be checked")
+	}
+	// ended are the turns this pass refused; ending are those another pass
+	// refused first, which settles their launch.
+	var ended, ending []*wokenTurn
+	for _, turn := range turns {
+		if err := ctx.Err(); err != nil {
+			return b.abandonTurns(ended, err)
+		}
+		if !exact && turn.check(ctx) == nil {
+			continue
+		}
+		b.mu.Lock()
+		_, live := b.turns[turn]
+		ours := live && !turn.ended
+		joining := turn.ended
+		turn.ended = turn.ended || live
+		b.mu.Unlock()
+		turn.cancel()
+		if ours {
+			ended = append(ended, turn)
+		} else if joining {
+			ending = append(ending, turn)
+		}
+	}
+	for i, turn := range ended {
+		select {
+		case <-turn.done:
+		case <-ctx.Done():
+			return b.abandonTurns(ended[i:], ctx.Err())
+		}
+		b.mu.Lock()
+		launch := turn.launch
+		b.mu.Unlock()
+		err := launch.settle(ctx)
+		b.mu.Lock()
+		turn.launch = nil
+		b.mu.Unlock()
+		launch.drop()
+		b.finishTurnSettlement(turn, err)
+		if err != nil {
+			return b.abandonTurns(ended[i+1:], err)
+		}
+	}
+	for _, turn := range ending {
+		select {
+		case <-turn.settled:
+			if turn.settleErr != nil {
+				return turn.settleErr
+			}
+			continue
+		case <-ctx.Done():
+		}
+		// The other recheck still settles this launch; this one's deadline
+		// stops it.
+		b.mu.Lock()
+		launch := turn.launch
+		kept := launch.keep()
+		b.mu.Unlock()
+		var err error
+		if kept {
+			err = launch.stop()
+			launch.drop()
+		}
+		return errors.Join(ctx.Err(), err)
+	}
+	// Every refused turn has ended; a launch stopped at the deadline has
+	// exited too.
+	return nil
+}
+
+// finishTurnSettlement preserves a prior recheck's result for a concurrent
+// Stop. The turn stays discoverable after session close until that result.
+func (b *ownedMessageStarts) finishTurnSettlement(turn *wokenTurn, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err != nil && turn.id.expiresUnixMs > 0 {
+		if b.turnExitFailures == nil {
+			b.turnExitFailures = make(map[messageStartTurn]error)
+		}
+		b.turnExitFailures[turn.id] = err
+	}
+	turn.settleErr = err
+	close(turn.settled)
+	select {
+	case <-turn.done:
+		delete(b.turns, turn)
+	default:
+	}
+}
+
+func (b *ownedMessageStarts) pruneTurnExitFailuresLocked() int64 {
+	clock := time.Now
+	if b.d != nil && b.d.now != nil {
+		clock = b.d.now
+	}
+	now := clock().UnixMilli()
+	for id := range b.turnExitFailures {
+		if id.expiresUnixMs <= now {
+			delete(b.turnExitFailures, id)
+		}
+	}
+	return now
+}
+
+// abandonTurns stops the launch of each refused turn whose settlement failed,
+// and marks the turn so a launch attached later is stopped too.
+func (b *ownedMessageStarts) abandonTurns(turns []*wokenTurn, cause error) error {
+	failure := cause
+	for _, turn := range turns {
+		b.mu.Lock()
+		launch := turn.launch
+		turn.launch, turn.abandoned = nil, true
+		b.mu.Unlock()
+		var stopErr error
+		if launch != nil {
+			stopErr = launch.stop()
+			launch.drop()
+		}
+		b.finishTurnSettlement(turn, errors.Join(cause, stopErr))
+		if stopErr != nil {
+			failure = errors.Join(failure, stopErr)
+		}
+	}
+	return failure
 }

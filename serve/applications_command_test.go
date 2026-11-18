@@ -28,11 +28,11 @@ func init() {
 func runApplicationCommandAnnouncer(endpoint string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	apps, err := client.New(endpoint).ResolveApplications(ctx, client.Requirements{Scope: client.ScopeLocal})
+	apps, err := client.New(endpoint).ResolveApplicationsV2(ctx, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		return 2
 	}
-	result, err := apps.Announce(ctx, wire.ApplicationPresence{Application: "editor", LeaseMs: 60000,
+	result, err := apps.WithContext(ctx).Announce(wire.ApplicationPresence{Application: "editor", LeaseMs: 60000,
 		Interfaces: []wire.ApplicationInterface{{Name: "tools", Protocol: "mcp", Contract: "example/tools@1"}},
 		Contexts:   []wire.ApplicationContext{{Name: "document-1", Title: "Example document", Revision: "r1"}}})
 	if err != nil || result.Outcome != wire.ApplicationOutcomeApplied {
@@ -64,14 +64,14 @@ func TestApplicationsCommandListsFilteredMetadataAndReusesReadyPresence(t *testi
 	options := gatedRuntime(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	apps, err := client.NewVerified(options.endpoint, runtimeExpectation(t)).ResolveApplications(ctx, client.Requirements{Scope: client.ScopeLocal})
+	apps, err := client.NewVerified(options.endpoint, runtimeExpectation(t)).ResolveApplicationsV2(ctx, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
 	program := copyTestBinary(t, "oa-applications-command-fixture")
 	descriptor := wire.ApplicationDescriptor{Name: "editor", Title: "Example editor", Program: program, StartGuidance: "private guidance",
 		Activation: &wire.ApplicationActivationRecipe{Arguments: []string{"--must-not-launch"}, Readiness: wire.ApplicationInterface{Name: "tools", Protocol: "mcp", Contract: "example/tools@1"}, ReadinessTimeoutMs: 5000}}
-	if change, err := apps.Register(ctx, descriptor); err != nil || change.Outcome != wire.ApplicationOutcomeApplied {
+	if change, err := apps.WithContext(ctx).Register(descriptor); err != nil || change.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatalf("register: %+v %v", change, err)
 	}
 
@@ -168,13 +168,13 @@ func TestApplicationsRemoveDeletesARegisteredApplicationAndReportsAnUnknownOne(t
 	options := gatedRuntime(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	apps, err := client.NewVerified(options.endpoint, runtimeExpectation(t)).ResolveApplications(ctx, client.Requirements{Scope: client.ScopeLocal})
+	apps, err := client.NewVerified(options.endpoint, runtimeExpectation(t)).ResolveApplicationsV2(ctx, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
 	program := copyTestBinary(t, "oa-applications-remove-fixture")
 	descriptor := wire.ApplicationDescriptor{Name: "editor", Title: "Example editor", Program: program}
-	if change, err := apps.Register(ctx, descriptor); err != nil || change.Outcome != wire.ApplicationOutcomeApplied {
+	if change, err := apps.WithContext(ctx).Register(descriptor); err != nil || change.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatalf("register: %+v %v", change, err)
 	}
 

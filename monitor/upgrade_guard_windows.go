@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/openabstractions/abstraction-facade/go-core/childproc"
@@ -21,19 +22,35 @@ import (
 // file again, and Windows listed it in the files-in-use question the early
 // stop exists to avoid. The runtime already refuses to start then; the Panel
 // and the presenter now do the same: while the installation's own CLI answers
-// `service upgrade-check` with status 3, they exit 3 before opening anything.
-// A missing CLI, a development build and any other answer start normally.
+// `service upgrade-check` with status 1 (the CLI table's not now) and a record
+// naming the upgrade exclusion, they exit 3 before opening anything. A missing
+// CLI, a development build and any other answer start normally.
 
 const upgradeInProgressExit = 3
 
+// upgradeCheckNotNow and upgradeCheckRecord are the CLI's answer while an
+// installer holds the upgrade exclusion (serve/CONTRACT.md RUN-U1).
+const (
+	upgradeCheckNotNow = 1
+	upgradeCheckRecord = "an upgrade of this installation is in progress"
+)
+
+// upgradeCheckStartBudget is how long a starting Panel or presenter waits on
+// the CLI's answer before it starts normally.
+const upgradeCheckStartBudget = 5 * time.Second
+
 func exitDuringUpgrade() {
-	if upgradeReplacingThisInstallation(os.Executable, runUpgradeCheck) {
+	ctx, cancel := context.WithTimeout(context.Background(), upgradeCheckStartBudget)
+	defer cancel()
+	if upgradeReplacingThisInstallation(ctx, os.Executable, runUpgradeCheck) {
 		fmt.Fprintln(os.Stderr, "OpenAbstractions is being updated; open it again when the update finishes")
 		os.Exit(upgradeInProgressExit)
 	}
 }
 
-func upgradeReplacingThisInstallation(executable func() (string, error), check func(cli string) (int, error)) bool {
+// upgradeReplacingThisInstallation asks the installation's CLI within the
+// caller's deadline.
+func upgradeReplacingThisInstallation(ctx context.Context, executable func() (string, error), check func(ctx context.Context, cli string) (int, string, error)) bool {
 	self, err := executable()
 	if err != nil {
 		return false
@@ -42,20 +59,35 @@ func upgradeReplacingThisInstallation(executable func() (string, error), check f
 	if info, err := os.Stat(cli); err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	code, err := check(cli)
-	return err == nil && code == upgradeInProgressExit
+	code, record, err := check(ctx, cli)
+	return err == nil && code == upgradeCheckNotNow && strings.Contains(record, upgradeCheckRecord)
 }
 
-func runUpgradeCheck(cli string) (int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	err := childproc.Hidden(exec.CommandContext(ctx, cli, "service", "upgrade-check")).Run()
+// runUpgradeCheck returns the CLI's exit status and the start of its
+// diagnostics.
+func runUpgradeCheck(ctx context.Context, cli string) (int, string, error) {
+	cmd := childproc.Hidden(exec.CommandContext(ctx, cli, "service", "upgrade-check"))
+	var record boundedRecord
+	cmd.Stderr = &record
+	err := cmd.Run()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return exit.ExitCode(), nil
+		return exit.ExitCode(), record.String(), nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	return 0, nil
+	return 0, record.String(), nil
 }
+
+// boundedRecord keeps the first 4 KiB written to it.
+type boundedRecord struct{ b []byte }
+
+func (r *boundedRecord) Write(p []byte) (int, error) {
+	if room := 4096 - len(r.b); room > 0 {
+		r.b = append(r.b, p[:min(room, len(p))]...)
+	}
+	return len(p), nil
+}
+
+func (r *boundedRecord) String() string { return string(r.b) }

@@ -5,8 +5,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -16,6 +18,7 @@ import (
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
+	hostdeclaration "github.com/openabstractions/abstraction-provider-modelhost/go/declaration"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 )
@@ -35,10 +38,16 @@ type keptModelHost struct {
 
 func newKeptModelHost(t *testing.T, adjust ...func(*hostSettings)) *keptModelHost {
 	t.Helper()
+	return newKeptModelHostIn(t, t.TempDir(), adjust...)
+}
+
+// newKeptModelHostIn is newKeptModelHost with modelhostd placed in dir.
+func newKeptModelHostIn(t *testing.T, dir string, adjust ...func(*hostSettings)) *keptModelHost {
+	t.Helper()
 	if !statusTransportProvesProgram(t) {
 		t.Skip("Program proof unavailable on current native transport")
 	}
-	program := recordingModelHost(t, t.TempDir())
+	program := recordingModelHost(t, dir)
 	t.Setenv("STANDIN_ARGS", filepath.Join(t.TempDir(), "executed"))
 	run := newSelfRegisteredRun(t)
 	if err := run.d.attachApplicationV3(run.ctx, registration1459Decoder); err != nil {
@@ -55,7 +64,8 @@ func newKeptModelHost(t *testing.T, adjust ...func(*hostSettings)) *keptModelHos
 	}
 	run.d.programConfigKeep = rights.keepProviderConfig
 	run.d.programConfigRemove = rights.removeProviderConfig
-	run.d.programConfigReconcile = rights.retireProviderConfig
+	run.d.programConfigReconcile = rights.retireProviderConfigChecked
+	t.Cleanup(run.d.followProviderConfig(run.ctx))
 	r.providers.registrationDirectory = func() *applicationDirectory { return run.d }
 	r.providers.installation = ""
 	endpoint := shortMediationEndpoint(t)
@@ -159,14 +169,18 @@ func (k *keptModelHost) facet(t *testing.T) (registration.Registration, registra
 // gains qwen2.5-0.5b.
 func (k *keptModelHost) reconcile(t *testing.T) string {
 	t.Helper()
-	composed := storageservice.ComposedInventory{Stores: readStores("huggingface"), Manifests: []content.ManifestHolders{
-		heldGGUF("huggingface", "sha256:aa", "sha256:aa", map[string]string{"family": "qwen2.5-0.5b"}),
-	}}
-	wrote, err := k.registry.providers.reconcileModelHost(t.Context(), composed, func(string, string) bool { return false })
+	wrote, err := k.reconcileResult(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	return wrote
+}
+
+func (k *keptModelHost) reconcileResult(ctx context.Context) (string, error) {
+	composed := storageservice.ComposedInventory{Stores: readStores("huggingface"), Manifests: []content.ManifestHolders{
+		heldGGUF("huggingface", "sha256:aa", "sha256:aa", map[string]string{"family": "qwen2.5-0.5b"}),
+	}}
+	return k.registry.providers.reconcileModelHost(ctx, composed, func(string, string) bool { return false })
 }
 
 // REG-CFG2: the runtime's reconcile after a store gains a model changes only
@@ -175,7 +189,7 @@ func (k *keptModelHost) reconcile(t *testing.T) string {
 func TestModelHostReconcileKeepsTheKeepAndTheFacet(t *testing.T) {
 	k := newKeptModelHost(t)
 	before, kept := k.facet(t)
-	if !slices.Equal(kept.ConfigKeys, []string{"model_context"}) || len(kept.Engines) != 1 || len(kept.Recipes) != 1 {
+	if !slices.Equal(kept.ConfigKeys, hostdeclaration.ChatConfigKeys()) || len(kept.Engines) != 1 || len(kept.Recipes) != 1 {
 		t.Fatalf("kept facet %+v", kept)
 	}
 	if wrote := k.reconcile(t); wrote == "" {
@@ -333,6 +347,16 @@ func TestModelHostCallerDeclarationCarriesNoKeep(t *testing.T) {
 // has another FileKey, carries nothing.
 func TestModelHostReconcileAfterTheImageChangedCarriesNothing(t *testing.T) {
 	k := newKeptModelHost(t)
+	ctx := t.Context()
+	before, beforeFacet := k.facet(t)
+	beforeImage, revision, err := k.run.d.programImage(ctx, k.key)
+	if err != nil || beforeImage == nil || revision != before.Revision || !k.carried(t) {
+		t.Fatalf("original kept image: %+v %q %v", beforeImage, revision, err)
+	}
+	beforeDesignations, err := k.run.d.providerConfigCandidates(ctx, k.program, "model_context")
+	if err != nil || len(beforeDesignations) != 1 {
+		t.Fatalf("original designation: %+v %v", beforeDesignations, err)
+	}
 	raw, err := os.ReadFile(k.program)
 	if err != nil {
 		t.Fatal(err)
@@ -347,11 +371,26 @@ func TestModelHostReconcileAfterTheImageChangedCarriesNothing(t *testing.T) {
 	if err := os.Rename(replacement, k.program); err != nil {
 		t.Fatal(err)
 	}
-	if wrote := k.reconcile(t); wrote == "" {
-		t.Fatal("the reconciler wrote nothing")
+	if wrote, err := k.reconcileResult(ctx); wrote != "" || err == nil || err.Error() != "model host declaration: conflict program:changed" {
+		t.Fatalf("reconcile over a changed image: wrote %q, error %v", wrote, err)
 	}
-	if k.carried(t) || k.designated(t) {
-		t.Fatal("a reconcile over a changed image carried the Keep")
+	after, afterFacet := k.facet(t)
+	afterImage, revision, err := k.run.d.programImage(ctx, k.key)
+	if err != nil || afterImage == nil || revision != before.Revision || *afterImage != *beforeImage ||
+		!reflect.DeepEqual(after, before) || !reflect.DeepEqual(afterFacet, beforeFacet) || !k.carried(t) {
+		t.Fatalf("reconcile changed the original kept registration: %+v %+v %q %v", after, afterImage, revision, err)
+	}
+	afterDesignations, err := k.run.d.providerConfigCandidates(ctx, k.program, "model_context")
+	if err != nil || !slices.Equal(afterDesignations, beforeDesignations) {
+		t.Fatalf("reconcile changed the saved designation: %+v %v", afterDesignations, err)
+	}
+	held, err := recaptureProgramKeepImage(ctx, *afterImage)
+	if held != nil {
+		err = errors.Join(err, held.Close())
+		t.Fatalf("replaced image acquired the old Keep: %v", err)
+	}
+	if !errors.Is(err, errKeptProgramImageChanged) {
+		t.Fatalf("old Keep image recapture: %v", err)
 	}
 }
 

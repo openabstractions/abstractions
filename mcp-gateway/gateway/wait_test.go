@@ -59,7 +59,7 @@ func TestCompleteWaitAnswersWorkingWithProgress(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(seen) < 2 || !strings.HasPrefix(seen[len(seen)-1], "Working: 5 of 9 tokens") {
+	if len(seen) != 1 || !strings.HasPrefix(seen[0], "Working: 5 of 9 tokens") {
 		t.Fatalf("progress %q", seen)
 	}
 }
@@ -71,7 +71,6 @@ func TestWaitingBudgetsFollowWaitMS(t *testing.T) {
 	}{
 		{ToolImageGenerate, `{"prompt":"a fox"}`, defaultCallWait + callStartRoom + callFinishRoom},
 		{ToolImageGenerate, `{"prompt":"a fox","wait_ms":600000}`, 10*time.Minute + callStartRoom + callFinishRoom},
-		{ToolComplete, `{"operation_id":"o","cursor":0,"wait_ms":1800000}`, 30*time.Minute + callStartRoom + callFinishRoom},
 		{ToolApplicationsCall, `{"tool":"workflow.run"}`, appCommandWait + callFinishRoom},
 		{ToolApplicationsCall, `{"tool":"workflow.run","wait_ms":900000}`, 15*time.Minute + callFinishRoom},
 	} {
@@ -81,6 +80,9 @@ func TestWaitingBudgetsFollowWaitMS(t *testing.T) {
 	}
 	if _, ok := waitingBudget(ToolModels, nil); ok {
 		t.Error("a tool without wait_ms got a waiting budget")
+	}
+	if _, ok := waitingBudget(ToolComplete, json.RawMessage(`{"operation_id":"o","cursor":0,"wait_ms":1800000}`)); ok {
+		t.Error("a chat observation budget became a tool deadline")
 	}
 }
 
@@ -102,19 +104,21 @@ func TestAppCommandHeartbeatReportsWhileRunning(t *testing.T) {
 	every := appCommandHeartbeatEvery
 	appCommandHeartbeatEvery = 20 * time.Millisecond
 	t.Cleanup(func() { appCommandHeartbeatEvery = every })
-	var mu sync.Mutex
-	var seen []string
+	reported := make(chan string, 1)
 	ctx := context.WithValue(context.Background(), progressKey{}, progressSink(func(message string, _, _ float64) {
-		mu.Lock()
-		seen = append(seen, message)
-		mu.Unlock()
+		select {
+		case reported <- message:
+		default:
+		}
 	}))
 	stop := appCommandHeartbeat(ctx)
-	time.Sleep(150 * time.Millisecond)
-	stop()
-	mu.Lock()
-	defer mu.Unlock()
-	if len(seen) == 0 || !strings.HasPrefix(seen[0], "Running the command: ") {
-		t.Fatalf("heartbeat %q", seen)
+	defer stop()
+	select {
+	case first := <-reported:
+		if !strings.HasPrefix(first, "Running the command: ") {
+			t.Fatalf("heartbeat %q", first)
+		}
+	case <-time.After(testBound(t)):
+		t.Fatal("no heartbeat while the command ran")
 	}
 }

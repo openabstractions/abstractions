@@ -27,7 +27,7 @@ type check struct {
 	Pass   bool   `json:"pass"`
 	Detail string `json:"detail,omitempty"`
 	// Unbuilt names the release a deferred check waits for
-	// (backlog/JOURNEY-SCOPE.md); it reports as expected unbuilt, not FAIL.
+	// (done/JOURNEY-SCOPE.md); it reports as expected unbuilt, not FAIL.
 	Unbuilt string `json:"unbuilt,omitempty"`
 	// Pending names the branch whose fix this check waits for; while the
 	// checkout under test lacks that branch (-unmerged), a failure reports
@@ -40,14 +40,16 @@ type check struct {
 
 // result is one journey's outcome.
 type result struct {
-	Journey string   `json:"journey"`
-	Pass    bool     `json:"pass"`
-	Skipped string   `json:"skipped,omitempty"`
-	Note    string   `json:"note,omitempty"`
-	Seconds float64  `json:"seconds"`
-	Checks  []check  `json:"checks"`
-	Calls   int      `json:"calls,omitempty"`
-	Asked   []string `json:"asked,omitempty"`
+	Journey string                    `json:"journey"`
+	Pass    bool                      `json:"pass"`
+	Skipped string                    `json:"skipped,omitempty"`
+	Note    string                    `json:"note,omitempty"`
+	Seconds float64                   `json:"seconds"`
+	Checks  []check                   `json:"checks"`
+	Calls   int                       `json:"calls,omitempty"`
+	Asked   []string                  `json:"asked,omitempty"`
+	Images  *installedMessagingImages `json:"installed_images,omitempty"`
+	Attempt string                    `json:"attempt,omitempty"`
 }
 
 func (r *result) check(name string, pass bool, detail string, args ...any) bool {
@@ -97,7 +99,7 @@ func (c check) waitsFor() string {
 }
 
 // deferred records a check the architect deferred to a later release
-// (backlog/JOURNEY-SCOPE.md). It stays in the report as "expected unbuilt
+// (done/JOURNEY-SCOPE.md). It stays in the report as "expected unbuilt
 // (<release>)" and never fails the journey; its detail says whether OA built
 // it, refused it with a sentence, or refused it bare. A bare refusal is the
 // RIGHTS-FLOW bug that the journey's own refusal checks report.
@@ -149,8 +151,9 @@ type journey struct {
 }
 
 type options struct {
-	bin, work string
-	tools     string
+	bin, work          string
+	tools              string
+	installedMessaging *installedMessagingImages
 	// runtimeTools is where the isolated runtime and its Panel start from
 	// (runtimeTools in tools_copy.go).
 	runtimeTools string
@@ -162,6 +165,8 @@ type options struct {
 	chatModel, engineBundle string
 	// comfyManifest is the ComfyUI connector's application manifest.
 	comfyManifest string
+	// An optional separate volume for J-NAS's disposable archive.
+	nasArchiveParent string
 }
 
 // journeys run in the order they are registered by order; each journey file
@@ -188,7 +193,10 @@ func main() {
 	flag.StringVar(&o.chatModel, "chat-model", "", "J-COLD-CHAT, J-PIC-COLD: a chat GGUF on this computer the real model host loads cold (hard-linked, never copied or changed)")
 	flag.StringVar(&o.engineBundle, "engine-bundle", "", "J-COLD-CHAT, J-PIC-COLD: the llama.cpp bundle ZIP (default: the one in -tools\\engines)")
 	flag.StringVar(&o.comfyManifest, "comfy-manifest", "", "J-CONNECT: the ComfyUI connector's application-manifest.json")
+	flag.StringVar(&o.nasArchiveParent, "nas-archive-parent", "", "J-NAS: existing volume or share for a disposable archive folder (default: the work volume)")
 	pending := flag.String("unmerged", "", "comma-separated fix branches the checkout under test lacks; checks awaiting them fail as expected")
+	installedMessaging := flag.Bool("installed-messaging", false, "run only the three messaging journeys with the registered runtime and shipped gateway")
+	receiptAttempt := flag.String("receipt-attempt", "", "Sandbox invocation identifier to retain in results")
 	flag.StringVar(&o.work, "work", "", "empty folder for the isolated runtime's state and logs")
 	flag.DurationVar(&o.answerDelay, "answer-delay", 3*time.Second, "how long the person takes to answer a question after it appears")
 	flag.StringVar(&o.pytorch, "pytorch", "", "J-PIC: use this pytorch picture model declaration instead of the test image provider (empty: test provider)")
@@ -220,6 +228,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "oa-journeys: -bin and -work are required; run release/testing/journeys.py instead")
 		os.Exit(2)
 	}
+	if *installedMessaging && !validInstalledMessagingAttempt(*receiptAttempt) {
+		fmt.Fprintln(os.Stderr, "oa-journeys: strict installed messaging requires a valid host receipt attempt")
+		os.Exit(2)
+	}
 	o.bin, _ = filepath.Abs(o.bin)
 	o.work, _ = filepath.Abs(o.work)
 	if o.tools == "" {
@@ -235,12 +247,17 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	staged, err := runtimeTools(o.tools, filepath.Join(o.work, "tools"))
+	var err error
+	o.runtimeTools = o.tools
+	if *installedMessaging {
+		o.installedMessaging, err = selectInstalledMessaging(context.Background(), o.tools, *only, *pending)
+	} else {
+		o.runtimeTools, err = runtimeTools(o.tools, filepath.Join(o.work, "tools"))
+	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "oa-journeys: private copy of the installed tools:", err)
+		fmt.Fprintln(os.Stderr, "oa-journeys: choose runtime and tools:", err)
 		os.Exit(1)
 	}
-	o.runtimeTools = staged
 	// The fixture home lies in a short temporary folder: the model host's
 	// engine socket under its LOCALAPPDATA must fit an AF_UNIX address (107
 	// bytes), which a home under a deep work folder outgrows.
@@ -288,7 +305,10 @@ func main() {
 		if len(selected) > 0 && !selected[j.name] {
 			continue
 		}
-		r := result{Journey: j.name, Checks: []check{}}
+		r := result{Journey: j.name, Checks: []check{}, Attempt: *receiptAttempt}
+		if o.installedMessaging != nil {
+			r.Images = o.installedMessaging
+		}
 		start := time.Now()
 		logf("=== %s", j.name)
 		// Each journey meets a fresh isolated runtime, as a person meets a
@@ -359,7 +379,7 @@ func startJourneyEnv(ctx context.Context, name string, o *options, r *result, lo
 		return nil, err
 	}
 	if name == "J-NAS" {
-		if err := nasPreflight(o.work); err != nil {
+		if err := nasPreflight(o.work, o.nasArchiveParent); err != nil {
 			r.check("archive fixture capacity", false, "%v", err)
 			return nil, err
 		}
@@ -369,7 +389,7 @@ func startJourneyEnv(ctx context.Context, name string, o *options, r *result, lo
 	if name == asksAgentJourney {
 		isolated = playgroundIsolatedPrefix + newID()[:16]
 	}
-	e, err := startEnv(ctx, o.bin, o.runtimeTools, o.work, isolated, logf)
+	e, err := startEnv(ctx, o.bin, o.runtimeTools, o.work, isolated, logf, o.installedMessaging)
 	if err != nil {
 		r.check("isolated runtime started", false, "%v", err)
 	}

@@ -94,7 +94,7 @@ def main():
         return output
 
     run(['go', 'version'])
-    run(['go', 'build', '-o', host, HERE / 'host.go'])
+    run(['go', 'build', '-buildvcs=false', '-o', host, HERE / 'host.go'])
     token = uuid.uuid4().hex[:8]
     with ExitStack() as stack:
         stage = stack.enter_context(installed_sdk(cmake, 'aggregate', env))

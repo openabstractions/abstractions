@@ -20,6 +20,7 @@ import (
 type runtimeInferenceJobExecutor struct {
 	base          acceptanceprovider.Executor
 	inference     *inference.JobExecution
+	content       *runtimeContent
 	legacyResolve inference.JobSubjectResolver
 }
 
@@ -53,7 +54,7 @@ func composeInferenceJobs(base acceptanceprovider.Executor, runtime *runtimeInfe
 	// A job that has not ended holds the edit input or first frame it names
 	// (INF-V4, STO-T7).
 	runtime.content.addInputHolder(execution.NamedInputs)
-	return &runtimeInferenceJobExecutor{base: base, inference: execution, legacyResolve: resolve}
+	return &runtimeInferenceJobExecutor{base: base, inference: execution, content: runtime.content, legacyResolve: resolve}
 }
 
 // pendingJobQuestions is inference.JobPendingQuestions: which of the
@@ -144,42 +145,42 @@ func (e *runtimeInferenceJobExecutor) RecoveryGuarantees() []string {
 	return appendDistinct(values, e.inference.RecoveryGuarantees()...)
 }
 
-func (e *runtimeInferenceJobExecutor) CheckAdmission(scope, kind string, spec []byte, required []string) (api.AcceptanceOutcome, string) {
+func (e *runtimeInferenceJobExecutor) CheckAdmission(ctx context.Context, scope, kind string, spec []byte, required []string) (api.AcceptanceOutcome, string) {
 	if kind == inference.InferenceJobKind {
-		return e.inference.CheckAdmission(scope, kind, spec, required)
+		return e.inference.CheckAdmission(ctx, scope, kind, spec, required)
 	}
 	if checker, ok := e.base.(acceptanceprovider.AdmissionChecker); ok {
-		return checker.CheckAdmission(scope, kind, spec, required)
+		return checker.CheckAdmission(ctx, scope, kind, spec, required)
 	}
 	return api.AcceptanceOutcomeAccepted, ""
 }
 
-func (e *runtimeInferenceJobExecutor) CheckSubjectAdmission(binding acceptanceprovider.Binding, kind string, spec []byte, required []string) (api.AcceptanceOutcome, string) {
+func (e *runtimeInferenceJobExecutor) CheckSubjectAdmission(ctx context.Context, binding acceptanceprovider.Binding, kind string, spec []byte, required []string) (api.AcceptanceOutcome, string) {
 	if binding.Subject == nil {
 		return api.AcceptanceOutcomeUnavailable, "caller:unavailable"
 	}
 	if kind == inference.InferenceJobKind {
-		return e.inference.CheckAdmissionForSubject(binding.Scope, kind, spec, required, inference.Subject{Account: binding.Subject.Account, Program: binding.Subject.Program}, binding.Peer)
+		return e.inference.CheckAdmissionForSubject(ctx, binding.Scope, kind, spec, required, inference.Subject{Account: binding.Subject.Account, Program: binding.Subject.Program}, binding.Peer)
 	}
 	if checker, ok := e.base.(acceptanceprovider.SubjectAdmissionChecker); ok {
-		return checker.CheckSubjectAdmission(binding, kind, spec, required)
+		return checker.CheckSubjectAdmission(ctx, binding, kind, spec, required)
 	}
-	return e.CheckAdmission(binding.Scope, kind, spec, required)
+	return e.CheckAdmission(ctx, binding.Scope, kind, spec, required)
 }
 
 var _ acceptanceprovider.QuestionAdmissionChecker = (*runtimeInferenceJobExecutor)(nil)
 
 // AdmissionQuestions is the kind owner's questions-only admission for a
 // submitter still waiting on its acceptance.submit question (job JOB-A16).
-func (e *runtimeInferenceJobExecutor) AdmissionQuestions(binding acceptanceprovider.Binding, kind string, spec []byte, required []string) []string {
+func (e *runtimeInferenceJobExecutor) AdmissionQuestions(ctx context.Context, binding acceptanceprovider.Binding, kind string, spec []byte, required []string) []string {
 	if binding.Subject == nil {
 		return nil
 	}
 	if kind == inference.InferenceJobKind {
-		return e.inference.AdmissionQuestionsForSubject(binding.Scope, kind, spec, required, inference.Subject{Account: binding.Subject.Account, Program: binding.Subject.Program}, binding.Peer)
+		return e.inference.AdmissionQuestionsForSubject(ctx, binding.Scope, kind, spec, required, inference.Subject{Account: binding.Subject.Account, Program: binding.Subject.Program}, binding.Peer)
 	}
 	if checker, ok := e.base.(acceptanceprovider.QuestionAdmissionChecker); ok {
-		return checker.AdmissionQuestions(binding, kind, spec, required)
+		return checker.AdmissionQuestions(ctx, binding, kind, spec, required)
 	}
 	return nil
 }
@@ -187,11 +188,19 @@ func (e *runtimeInferenceJobExecutor) AdmissionQuestions(binding acceptanceprovi
 func (e *runtimeInferenceJobExecutor) Serve(ctx context.Context, store job.Store) error {
 	return serveInferenceWorkers(ctx,
 		func(ctx context.Context) error { return e.base.Serve(ctx, store) },
-		func(ctx context.Context) error { return e.inference.Serve(ctx, store) },
+		func(ctx context.Context) error { return e.serveWithRetention(ctx, store) },
 	)
 }
 
 func (e *runtimeInferenceJobExecutor) ServeWithSubjectLookup(ctx context.Context, store job.Store, lookup acceptanceprovider.SubjectLookup) error {
+	return e.serveWithLookups(ctx, store, lookup, nil)
+}
+
+func (e *runtimeInferenceJobExecutor) ServeWithMigrationLookup(ctx context.Context, store job.Store, lookup acceptanceprovider.SubjectLookup, migration acceptanceprovider.MigrationLookup) error {
+	return e.serveWithLookups(ctx, store, lookup, migration)
+}
+
+func (e *runtimeInferenceJobExecutor) serveWithLookups(ctx context.Context, store job.Store, lookup acceptanceprovider.SubjectLookup, migration acceptanceprovider.MigrationLookup) error {
 	e.inference.SetOperationSubjectResolver(func(ctx context.Context, operationID, scope, credential string) (inference.Subject, inference.ContentOutcome) {
 		subject, found, err := lookup(operationID, scope)
 		if err != nil || !found {
@@ -204,13 +213,49 @@ func (e *runtimeInferenceJobExecutor) ServeWithSubjectLookup(ctx context.Context
 	})
 	return serveInferenceWorkers(ctx,
 		func(ctx context.Context) error {
+			if base, ok := e.base.(acceptanceprovider.MigrationServingExecutor); ok && migration != nil {
+				return base.ServeWithMigrationLookup(ctx, store, lookup, migration)
+			}
 			if base, ok := e.base.(acceptanceprovider.SubjectServingExecutor); ok {
 				return base.ServeWithSubjectLookup(ctx, store, lookup)
 			}
 			return e.base.Serve(ctx, store)
 		},
-		func(ctx context.Context) error { return e.inference.Serve(ctx, store) },
+		func(ctx context.Context) error { return e.serveWithRetention(ctx, store) },
 	)
+}
+
+// serveWithRetention uses the existing job store's shared change source.
+// Notifying retention reads no job records until a content hold needs review.
+func (e *runtimeInferenceJobExecutor) serveWithRetention(ctx context.Context, store job.Store) error {
+	if e.content == nil {
+		return e.inference.Serve(ctx, store)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	changes := job.WatchChanges(store)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case _, open := <-changes.Changes():
+				if !open {
+					return
+				}
+				e.content.retentionChanged(contentHolderChanged)
+			}
+		}
+	}()
+	defer func() {
+		cancel()
+		<-done
+		if err := changes.Close(); err != nil {
+			e.content.reportErr(err)
+		}
+	}()
+	return e.inference.Serve(ctx, store)
 }
 
 func serveInferenceWorkers(ctx context.Context, workers ...func(context.Context) error) error {
@@ -243,6 +288,45 @@ func (e *runtimeInferenceJobExecutor) DeriveLabel(kind string, spec []byte) stri
 		return labels.DeriveLabel(kind, spec)
 	}
 	return ""
+}
+
+// SubmitExtensions forwards the record extensions the base kind declares
+// settable at submission (abstraction-job JOB-A20). Inference declares none.
+func (e *runtimeInferenceJobExecutor) SubmitExtensions(kind string) []string {
+	if kind == inference.InferenceJobKind {
+		return nil
+	}
+	if declarer, ok := e.base.(acceptanceprovider.ExtensionDeclarer); ok {
+		return declarer.SubmitExtensions(kind)
+	}
+	return nil
+}
+
+// HonoursPause forwards the base kind's pause declaration (abstraction-job
+// JOB-A21). Inference declares none, and the job operator records no pause
+// on its jobs.
+func (e *runtimeInferenceJobExecutor) HonoursPause(kind string) bool {
+	if kind == inference.InferenceJobKind {
+		return false
+	}
+	h, ok := e.base.(acceptanceprovider.PauseHonourer)
+	return ok && h.HonoursPause(kind)
+}
+
+// KindOperatorContract and KindOperatorService serve the download
+// operator of the executor this one composes (DL-O1).
+func (e *runtimeInferenceJobExecutor) KindOperatorContract() string {
+	if server, ok := e.base.(acceptanceprovider.KindOperatorServer); ok {
+		return server.KindOperatorContract()
+	}
+	return ""
+}
+
+func (e *runtimeInferenceJobExecutor) KindOperatorService(view *acceptanceprovider.KindView) api.ServedService {
+	if server, ok := e.base.(acceptanceprovider.KindOperatorServer); ok {
+		return server.KindOperatorService(view)
+	}
+	return nil
 }
 
 func (e *runtimeInferenceJobExecutor) OperationWaiting(record *job.Record) string {

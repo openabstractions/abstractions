@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	gotoken "go/token"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -183,6 +186,70 @@ func TestGoAliasUnsupportedAndFlags(t *testing.T) {
 	for _, flag := range []string{"--go-alias-package=", "--go-alias-package=bad path"} {
 		if run([]string{schema, t.TempDir(), "go", flag}, &out) == nil {
 			t.Fatal(flag)
+		}
+	}
+}
+
+func TestGoAliasPrintingErrorFails(t *testing.T) {
+	saved := goFormatNode
+	defer func() { goFormatNode = saved }()
+	goFormatNode = func(io.Writer, *gotoken.FileSet, any) error { return errors.New("printer refused node") }
+	if _, err := goExportAliases("package p;func Read(word string) string { return word }", "example/core"); err == nil ||
+		!strings.Contains(err.Error(), "printer refused node") {
+		t.Fatalf("printing error = %v", err)
+	}
+}
+
+func TestGoClientAliasRootsFile(t *testing.T) {
+	dir := t.TempDir()
+	const path = "github.com/openabstractions/example/go/wire"
+	file := filepath.Join(dir, "published_aliases.tsv")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("# published aliases\n\nLegacy\t" + path + ".Unreachable\r\nQualifiedNested\t" + path + ".Nested\n")
+	retained := map[string]clientType{}
+	if err := readClientAliasRoots(file, retained); err != nil {
+		t.Fatal(err)
+	}
+	if retained["Legacy"] != (clientType{path, "Unreachable"}) || retained["QualifiedNested"] != (clientType{path, "Nested"}) || len(retained) != 2 {
+		t.Fatalf("roots: %v", retained)
+	}
+	for _, bad := range []string{
+		"Legacy " + path + ".Unreachable\n",                                   // one tab separates the columns
+		"legacy\t" + path + ".Unreachable\n",                                  // an exported alias name
+		"Legacy\texample.com/wire.Unreachable\n",                              // a repository import path
+		"Legacy\t" + path + ".Unreachable\nLegacy\t" + path + ".Nested\n",     // one row per name
+		"Legacy\t" + path + ".Unreachable\nOther\t" + path + ".Unreachable\n", // one row per type
+	} {
+		write(bad)
+		if err := readClientAliasRoots(file, map[string]clientType{}); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+// The facade Go client keeps every alias its published releases exported:
+// each published root is an alias in the generated contract.go.
+func TestFacadeClientKeepsPublishedAliases(t *testing.T) {
+	client := privateInput(t, "..", "..", "openabstractions-flat", "abstraction-facade", "go", "client")
+	roots := map[string]clientType{}
+	if err := readClientAliasRoots(filepath.Join(client, "published_aliases.tsv"), roots); err != nil {
+		t.Fatal(err)
+	}
+	contract, err := os.ReadFile(filepath.Join(client, "contract.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(roots) < 100 {
+		t.Fatalf("only %d published alias roots", len(roots))
+	}
+	for name, r := range roots {
+		if !bytes.Contains(contract, []byte("\ntype "+name+" = ")) {
+			t.Errorf("contract.go lacks published alias %s (%s.%s)", name, r.path, r.name)
 		}
 	}
 }

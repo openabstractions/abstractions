@@ -151,3 +151,8 @@ func TestASharedFileIsStagedOnce(t *testing.T) {
 		}
 	}
 }
+
+func (f *choiceTransferFake) Follow(ctx context.Context, work WorkIdentity, _ string, _ int64) (TransferObservation, string, error) {
+	observation, err := f.Observe(ctx, work)
+	return observation, "next", err
+}

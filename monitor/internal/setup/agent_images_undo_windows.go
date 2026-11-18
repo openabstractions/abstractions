@@ -13,7 +13,7 @@ import (
 // Publication reuses the existing all-member native custody barrier.
 func HoldRetainedAgentUpdate(ctx context.Context, machine *client.Machine, party AgentParty, program, retained, key string, verify func(context.Context, string, string) error) (*StagedAgentUpdate, error) {
 	if verify == nil || key == "" || !identity.SamePathName(filepath.Dir(program), filepath.Dir(retained)) {
-		return nil, errors.New("retained update scope unavailable")
+		return nil, AgentStop(ErrAgentStopSave, errors.New("retained update scope unavailable"))
 	}
 	old, err := HoldEnrolledAgentImageFrom(ctx, machine, party, program)
 	if err != nil {
@@ -36,7 +36,7 @@ func HoldRetainedAgentUpdate(ctx context.Context, machine *client.Machine, party
 
 func retainedHeldAgentUpdate(ctx context.Context, old *EnrolledAgentImage, source, image *AgentImage, key string, verify func(context.Context, string, string) error) (*StagedAgentUpdate, error) {
 	if verify == nil || key == "" || image.FileKey() != key || !identity.SamePathName(filepath.Dir(old.Program()), filepath.Dir(image.Program())) {
-		return nil, errors.New("retained update differs from the captured image")
+		return nil, AgentStop(ErrAgentStopCheck, errors.New("retained update differs from the captured image"))
 	}
 	previous, err := pinAgentImage(ctx, old.image)
 	if err != nil {

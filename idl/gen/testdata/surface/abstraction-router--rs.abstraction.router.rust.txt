@@ -54,6 +54,16 @@ pub enum ModalityOutcome
   pub const ALL: [Self; 6]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum HostsObservationOutcome
+  Changed
+  Unchanged
+  Gap
+  Forbidden
+  Unavailable
+  Invalid
+  pub const ALL: [Self; 6]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub mod service_error_code
   pub const HANDLER_ERROR: &str
   pub const INVALID_RESULT: &str
@@ -91,6 +101,10 @@ pub struct ReasoningSupport
   efforts: ::std::vec::Vec<::std::string::String>
   budget: bool
   default_effort: ::std::option::Option<::std::string::String>
+pub struct Voice
+  id: ::std::string::String
+  name: ::std::string::String
+  languages: ::std::vec::Vec<::std::string::String>
 pub struct ModelCapabilities
   input: ::std::vec::Vec<::std::string::String>
   output: ::std::vec::Vec<::std::string::String>
@@ -98,6 +112,10 @@ pub struct ModelCapabilities
   structured_output: ::std::option::Option<bool>
   reasoning: ::std::option::Option<ReasoningSupport>
   extensions: ::std::vec::Vec<::std::string::String>
+  voices: ::std::vec::Vec<Voice>
+  tools_strict: ::std::option::Option<bool>
+  tools_required: ::std::option::Option<bool>
+  tools_parallel: ::std::option::Option<bool>
 pub struct Alias
   host: ::std::string::String
   name: ::std::string::String
@@ -109,6 +127,7 @@ pub struct Alias
   context_length: i64
   effective_context_length: i64
   capabilities: ::std::option::Option<ModelCapabilities>
+  output_length: i64
 pub struct Component
   store: ::std::string::String
   role: ::std::string::String
@@ -118,6 +137,8 @@ pub struct Engine
   name: ::std::string::String
   version: ::std::string::String
   source: ::std::string::String
+  binding: ::std::string::String
+  binding_reason: ::std::string::String
 pub struct ModelEngine
   host: ::std::string::String
   model: ::std::string::String
@@ -145,9 +166,18 @@ pub struct Family
   components: ::std::vec::Vec<Component>
   title: ::std::string::String
   objects: ::std::vec::Vec<ModelObject>
+  offered: ::std::vec::Vec<ModelEngine>
 pub struct ModelsSnapshot
   observation: Observation
   models: ::std::vec::Vec<Family>
+pub struct ResidentModel
+  model: ::std::string::String
+  cards: ::std::vec::Vec<::std::string::String>
+  bytes: i64
+  last_used: ::std::string::String
+  unload_at: ::std::string::String
+  loaded_by: ::std::string::String
+  load_reason: ::std::string::String
 pub struct HostState
   host: ::std::string::String
   base: ::std::string::String
@@ -164,6 +194,7 @@ pub struct HostState
   domain: ::std::string::String
   availability_cause: ::std::option::Option<::std::string::String>
   engines: ::std::vec::Vec<Engine>
+  residents: ::std::vec::Vec<ResidentModel>
 pub struct Ask
   at: ::std::string::String
   caller: ::std::string::String
@@ -206,6 +237,7 @@ pub struct Offer
   input: i64
   unknown: ::std::vec::Vec<::std::string::String>
   title: ::std::string::String
+  output: i64
 pub struct OfferSnapshot
   observation: Observation
   offers: ::std::vec::Vec<Offer>
@@ -220,6 +252,9 @@ pub struct ModalityPage
   modalities: ::std::vec::Vec<::std::string::String>
   next: ::std::string::String
   complete: bool
+pub struct HostsObservation
+  outcome: HostsObservationOutcome
+  next: ::std::string::String
 pub fn encode(v: &PickRequest) -> ::std::vec::Vec<u8>
 pub struct Refusal
   word: &'static str
@@ -245,9 +280,11 @@ pub trait Router
   fn pick(&self, request: PickRequest) -> ::std::result::Result<PickResult, Self::Error>
   fn offer(&self, request: OfferRequest) -> ::std::result::Result<OfferSnapshot, Self::Error>
   fn observe_offer(&self, request: OfferRequest, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<OfferObservation, Self::Error>
+  fn observe_hosts(&self, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<HostsObservation, Self::Error>
 pub struct RouterClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn observe_hosts_pages(&self, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<HostsObservation,CallError<T::Error>>> + '_
 pub mod internal
   pub fn micros_timestamp(text: &str) -> bool
   pub fn wide_timestamp(text: &str) -> bool

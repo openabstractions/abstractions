@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -80,8 +81,11 @@ func TestApplicationV3CommandAnswersWithinTheCallersWait(t *testing.T) {
 	if again.Outcome != applications.OutcomeApplied || again.Answer == nil || again.Answer.Result == nil || again.Answer.Result.Outcome != appmodel.CommandOutcomeApplied {
 		t.Fatalf("the command after an abandoned one: %+v", again)
 	}
+	// The abandoned command's receipt is settled with its typed unknown: the
+	// retry reads it and sends nothing.
 	replayed, err := f.c.Call(key, call)
-	if err != nil || replayed.Outcome != applications.OutcomeUnknown || replayed.Reason != "receipt" || replayed.Answer != nil {
+	if err != nil || replayed.Outcome != applications.OutcomeApplied || replayed.Answer == nil || replayed.Answer.Result == nil ||
+		replayed.Answer.Result.Outcome != appmodel.CommandOutcomeUnknown || replayed.Answer.Result.Reason != "answer:wait_ended" || replayed.Answer.Result.IdempotencyKey != "abandoned-command" {
 		t.Fatalf("same-key replay of the abandoned command: %+v %v", replayed, err)
 	}
 	if f.effects.Load() != 3 || !sessionOpen(f) {
@@ -137,5 +141,77 @@ func TestApplicationV3DuplicateStartKeepsTheRunningSession(t *testing.T) {
 	result, _ := f.call(t, 5)
 	if result.Answer == nil || result.Answer.Result == nil || result.Answer.Result.Outcome != appmodel.CommandOutcomeApplied {
 		t.Fatalf("a command after the duplicate opens: %+v", result)
+	}
+}
+
+// Review r3b, 2026-12-06: an application whose command handler hung kept its
+// session for good. The first caller left and its command's drain waited for
+// an answer that never came; every later caller waited behind it until its
+// own deadline. The second caller's ended wait now retires the session, and
+// the next open starts the application again.
+func TestApplicationV3HungCommandRetiresTheSession(t *testing.T) {
+	f := newApplicationV3GatewayFixture(t)
+	hung := make(chan struct{})
+	t.Cleanup(func() { close(hung) })
+	f.mu.Lock()
+	f.answer = func(name string, _ json.RawMessage) []byte {
+		if name == "note.read" {
+			<-hung
+		}
+		return nil
+	}
+	f.mu.Unlock()
+	saved := applicationsCallBudget
+	applicationsCallBudget = 300 * time.Millisecond
+	t.Cleanup(func() { applicationsCallBudget = saved })
+	call := appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: "note.read", Arguments: `{}`}
+	for i, key := range []int{2, 3} {
+		if _, err := f.client(400*time.Millisecond).Call(receiptKey(key, time.Now()), call); err == nil {
+			t.Fatalf("caller %d of a hung command got an answer", i+1)
+		}
+		if i == 0 && !sessionOpen(f) {
+			t.Fatal("the first caller that stopped waiting retired the session")
+		}
+	}
+	select {
+	case <-f.s.done:
+	case <-testWait(t):
+		t.Fatal("the second caller's ended wait left the hung session open")
+	}
+	if failure := f.s.failure.Load(); failure == nil || !strings.Contains(failure.err.Error(), "never answered") {
+		t.Fatalf("the retired session's reason: %v", failure.err)
+	}
+	// The application exits once its input closes; its launch owner reports
+	// the exit. The next open reaches the start path for a fresh session.
+	_ = f.s.processExited()
+	var launches, starts atomic.Int32
+	f.g.directory.unsignedLaunch = func(string, bool) { launches.Add(1) }
+	f.g.mu.Lock()
+	f.g.start = func(context.Context, ownedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
+		starts.Add(1)
+		return nil, errors.New("fixture start")
+	}
+	f.g.mu.Unlock()
+	ctx, stop := testWaitContext(t, t.Context())
+	defer stop()
+	k, err := f.g.load(ctx, nil, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An open first looks for the running session, which withdraws the
+	// exited instance, then starts the application.
+	if running, _, err := f.g.activationSession(ctx, k, ""); running != nil || err != nil {
+		t.Fatalf("the open found a running session after the exit: %v %v", running != nil, err)
+	}
+	desktop := f.s.bindingValue().desktop
+	s, started, openErr := f.g.beginOwnedApplicationAs(ctx, f.subject.Account, func() (string, bool) { return desktop, true }, k, f.subject.Program)
+	if s == f.s || launches.Load() != 1 {
+		t.Fatalf("the open after the retired session: same=%v started=%v launches=%d starts=%d %v", s == f.s, started, launches.Load(), starts.Load(), openErr)
+	}
+	f.g.mu.Lock()
+	kept := len(f.g.owned)
+	f.g.mu.Unlock()
+	if kept != 0 {
+		t.Fatalf("the retired session stayed in the gateway: %d", kept)
 	}
 }

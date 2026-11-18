@@ -18,11 +18,12 @@ import (
 // This is registration intent and a reference to the existing Asks answer.
 // The Asks book remains the sole authority for the person's decision.
 type registrationProgramApproval struct {
-	Pending        bool   `json:"pending,omitempty"`
-	Question       string `json:"question,omitempty"`
-	Revision       string `json:"revision,omitempty"`
-	Removing       bool   `json:"removing,omitempty"`
-	KeptGeneration string `json:"kept_generation,omitempty"`
+	Pending        bool                `json:"pending,omitempty"`
+	Question       string              `json:"question,omitempty"`
+	Revision       string              `json:"revision,omitempty"`
+	Removing       bool                `json:"removing,omitempty"`
+	KeptGeneration string              `json:"kept_generation,omitempty"`
+	OwnKeep        ownRegistrationKeep `json:"own_keep,omitzero"`
 	// Review is the revision a grouped program review asked the person
 	// about. That review carries across a restart; a registration nobody
 	// asked about waits in the Panel (pendingProgramReviewCandidates).
@@ -35,6 +36,11 @@ type registrationProgramApproval struct {
 	Served      string `json:"served,omitempty"`
 	ServedImage string `json:"served_image,omitempty"`
 	ServedBy    string `json:"served_by,omitempty"`
+}
+
+// A group may have marked this revision before the local review owner starts.
+func (a registrationProgramApproval) groupedReviewFor(revision string) bool {
+	return a.Review != "" && (a.Review == revision || strings.HasPrefix(a.Review, revision+":"))
 }
 
 // lastServed is what serves key while a change waits: the registration,
@@ -90,7 +96,8 @@ func (s *applicationV3Registrations) servedFiles(key string, served registration
 			kind = registration.FacetKindRemote
 		}
 		ref := registration.FacetReference{Kind: kind, Name: files[i].Declaration.Name}
-		files[i].Source = registrationSourceWord(registrationFacetSourceOf(s, key, ref))
+		files[i].registrationSource = registrationFacetSourceOf(s, key, ref)
+		files[i].Source = registrationSourceWord(files[i].registrationSource)
 		files[i].Disabled = files[i].Disabled || registrationConditionOf(s, key, ref).Disabled
 		for _, change := range pending {
 			if change.Declaration.Name != files[i].Declaration.Name {
@@ -106,12 +113,44 @@ func (s *applicationV3Registrations) servedFiles(key string, served registration
 	return files
 }
 
+// canRebindShippedProgram applies D11 after the installer image verifier proved
+// containment and the embedded digest. Installation admission by itself carries
+// no person's Keep. An existing or waiting Keep crosses only to the same signer.
+// A Remove stays bound to its original image.
+func (s *applicationV3Registrations) canRebindShippedProgram(key string, record registration.Registration, image applicationV3Source) bool {
+	approval := s.programApprovals[key]
+	if approval.Removing {
+		return false
+	}
+	if approval.KeptGeneration == "" && !s.programPending(key, record) {
+		return true
+	}
+	old := s.programSources[key]
+	return old.signed() && image.signed() && sameShippedPublisher(old.Code, image.Code)
+}
+
+// rebindShippedProgram moves a served registration and keeps its pending
+// question. A grouped review about the replaced bytes ends.
+func (s *applicationV3Registrations) rebindShippedProgram(key string, image applicationV3Source) {
+	previous := s.programSources[key].FileKey
+	s.keepProgramSource(key, image)
+	approval, ok := s.programApprovals[key]
+	if !ok {
+		return
+	}
+	if approval.Served != "" && previous != "" && approval.ServedImage == previous {
+		approval.ServedImage = image.FileKey
+	}
+	approval.Review = ""
+	s.programApprovals[key] = approval
+}
+
 // servedWhilePending is the registration of key the runtime keeps serving
 // while record's change waits for Keep: Served, when the image it served
 // with is the image held now.
 func (s *applicationV3Registrations) servedWhilePending(key string, record registration.Registration) (registration.Registration, bool) {
 	approval := s.programApprovals[key]
-	if approval.Served == "" || approval.Removing || !s.programPending(key, record) || s.programSources[key].FileKey != approval.ServedImage ||
+	if record.State == registration.StateDisabled || approval.Served == "" || approval.Removing || !s.programPending(key, record) || s.programSources[key].FileKey != approval.ServedImage ||
 		record.Verification == registration.VerificationChanged || record.Verification == registration.VerificationMissing {
 		return registration.Registration{}, false
 	}
@@ -128,18 +167,28 @@ func registrationProgramCodeAccepted(code identity.Code, proof identity.Proof) b
 	return code.Trusted && proof == identity.ProofBound || !code.Trusted && proof == identity.ProofUnsigned
 }
 
+var errKeptProgramImageChanged = errors.New("registration: captured image changed")
+var errRegistryProgramInvalidSignature = errors.New("registration image: invalid signature")
+
 func recaptureProgramKeepImage(ctx context.Context, source applicationV3Source) (activationImageHold, error) {
 	held, err := openRegistryProgramImage(ctx, fileid.Self, source.Program)
 	if err != nil {
 		return nil, err
 	}
 	if applicationV3HeldKey(held) != source.FileKey || held.Proof != source.Proof || held.Code != source.Code {
-		return nil, errors.Join(errors.New("registration: captured image changed"), held.Close())
+		return nil, errors.Join(errKeptProgramImageChanged, held.Close())
 	}
-	if source.ImageSHA256 != "" {
+	if source.MachineCore {
+		if err := validateRetainedMachineCoreImage(ctx, held, source.ImageSHA256); err != nil {
+			return nil, errors.Join(err, held.Close())
+		}
+	} else if source.ImageSHA256 != "" {
 		hash, err := registryHeldImageSHA256(ctx, held)
-		if err != nil || hash != source.ImageSHA256 {
-			return nil, errors.Join(errors.New("registration: configured recipe image changed"), err, held.Close())
+		if err != nil {
+			return nil, errors.Join(err, held.Close())
+		}
+		if hash != source.ImageSHA256 {
+			return nil, errors.Join(errKeptProgramImageChanged, held.Close())
 		}
 	}
 	return held, nil
@@ -165,6 +214,11 @@ func (s *applicationV3Registrations) programPending(key string, record registrat
 func (s *applicationV3Registrations) programSelfEntryLocked(key string) (registration.Registration, applicationV3Source, selfMark, bool) {
 	record, ok := s.programRecord(key)
 	source, hasImage := s.programSources[key]
+	for _, app := range record.Spec.Applications {
+		if connectorEntryName(app.Name) || s.entries[app.Name].LegacyJoin.Predecessor != "" {
+			return registration.Registration{}, applicationV3Source{}, selfMark{}, false
+		}
+	}
 	if !ok || !hasImage || !registrationProgramCodeAccepted(source.Code, source.Proof) || source.FileKey == "" || record.IdentityEvidence != registration.IdentityEvidenceProgram || !s.programPending(key, record) {
 		return registration.Registration{}, applicationV3Source{}, selfMark{}, false
 	}
@@ -199,7 +253,10 @@ func (d *applicationDirectory) reaskKeep(key string) {
 }
 
 func (d *applicationDirectory) programSelfEntry(key string) (registration.Registration, applicationV3Source, selfMark, bool) {
-	ctx := context.Background()
+	return d.programSelfEntryContext(context.Background(), key)
+}
+
+func (d *applicationDirectory) programSelfEntryContext(ctx context.Context, key string) (registration.Registration, applicationV3Source, selfMark, bool) {
 	if d == nil || !d.lock(ctx) {
 		return registration.Registration{}, applicationV3Source{}, selfMark{}, false
 	}
@@ -229,6 +286,24 @@ func (d *applicationDirectory) programSelfEntry(key string) (registration.Regist
 		return nil
 	})
 	return record, source, mark, found && err == nil
+}
+
+func (d *applicationDirectory) ordinaryProgramReviewCurrent(ctx context.Context, reviewed programReviewQuestion) bool {
+	if d == nil || !d.lock(ctx) {
+		return false
+	}
+	defer d.unlock()
+	if d.v3 == nil {
+		return false
+	}
+	current := false
+	err := d.withRegistrationReadLocked(ctx, func(map[string]legacy.ApplicationDescriptor) error {
+		record, source, mark, found := d.v3.programSelfEntryLocked(reviewed.key)
+		approval := d.v3.programApprovals[reviewed.key]
+		current = found && reviewed.matches(record, source) && !mark.Removing && !approval.groupedReviewFor(reviewed.revision)
+		return nil
+	})
+	return err == nil && current
 }
 
 func (d *applicationDirectory) programSelfEntries() map[string]selfMark {
@@ -268,7 +343,7 @@ func (d *applicationDirectory) programSelfName(name string) (string, bool) {
 	key := ""
 	err := d.withRegistrationReadLocked(ctx, func(map[string]legacy.ApplicationDescriptor) error {
 		f, ok := d.v3.files[name]
-		if !ok {
+		if !ok || !d.v3.entries[name].servesApplication(name) {
 			return nil
 		}
 		for _, candidate := range d.v3.programKeys() {
@@ -290,22 +365,34 @@ func (d *applicationDirectory) programSelfName(name string) (string, bool) {
 // (FileKey), so the comparison under CAS reads no file
 // (applicationRegistrationPrograms).
 func (d *applicationDirectory) setProgramQuestion(ctx context.Context, key, program, question, revision string) bool {
-	if question == "" || len(question) > 1024 || strings.ContainsAny(question, "\x00\r\n") {
+	return d.setProgramQuestionForReview(ctx, key, program, question, revision, nil)
+}
+
+func (d *applicationDirectory) setProgramQuestionForReview(ctx context.Context, key, program, question, revision string, reviewed *programReviewQuestion) bool {
+	if !validProgramQuestionID(question) {
 		return false
 	}
 	programKey := identity.ProgramKey(program)
 	out := d.editProgramRegistration(ctx, func(s *applicationV3Registrations, _ map[string]applicationV3Registration) (registration.Change, error) {
-		record, source, _, ok := s.programSelfEntryLocked(key)
+		record, source, mark, ok := s.programSelfEntryLocked(key)
 		if !ok || !applicationRegistrationPrograms(source.Program, program, source.FileKey, programKey) || record.Revision != revision || s.programApprovals[key].Removing {
 			return registration.Change{Outcome: registration.OutcomeConflict}, nil
 		}
 		approval := s.programApprovals[key]
+		if reviewed != nil && (!reviewed.matches(record, source) ||
+			approval.groupedReviewFor(revision) || mark.Question != "" && mark.Question != question) {
+			return registration.Change{Outcome: registration.OutcomeConflict}, nil
+		}
 		approval.Question = question
 		approval.Revision = revision
 		s.programApprovals[key] = approval
 		return registration.Change{Outcome: registration.OutcomeApplied, Revision: revision}, nil
 	})
 	return out.Outcome == registration.OutcomeApplied
+}
+
+func validProgramQuestionID(question string) bool {
+	return question != "" && len(question) <= 1024 && !strings.ContainsAny(question, "\x00\r\n")
 }
 
 func (d *applicationDirectory) keepProgramOwned(ctx context.Context, key, program, question string) bool {
@@ -341,12 +428,25 @@ func (d *applicationDirectory) keepProgramOwned(ctx context.Context, key, progra
 			return false
 		}
 	}
-	out := d.editProgramRegistration(ctx, func(s *applicationV3Registrations, next map[string]applicationV3Registration) (registration.Change, error) {
+	p := d.hostBindingOwner.Load()
+	release, openEdit := p.lockRegistrationEdit(ctx)
+	if !openEdit {
+		return false
+	}
+	var keptRevision string
+	out := d.editProgramRegistrationWithEffects(ctx, release, programRegistrationEffects{hostCarryKey: key}, func(s *applicationV3Registrations, next map[string]applicationV3Registration) (registration.Change, error) {
 		record, exists := s.programRecord(key)
 		source := s.programSources[key]
 		approval := s.programApprovals[key]
-		if !exists || record.Revision != before.Revision || source != capturedSource || question == "" || approval.Question != question || approval.Revision != record.Revision || approval.Removing || !applicationRegistrationPrograms(source.Program, program, source.FileKey, programKey) || !registrationProgramCodeAccepted(source.Code, source.Proof) || source.FileKey == "" || record.Verification == registration.VerificationChanged || record.Verification == registration.VerificationMissing {
+		if !exists || record.Revision != before.Revision || source != capturedSource ||
+			!programKeepCurrent(record, source, approval, program, programKey, question) {
 			return registration.Change{Outcome: registration.OutcomeConflict}, nil
+		}
+		if held.Recheck(ctx) != nil {
+			return registration.Change{Outcome: registration.OutcomeConflict}, nil
+		}
+		if !p.hostFacetsAvailableLocked(record.Spec) {
+			return registration.Change{Outcome: registration.OutcomeConflict, Reason: "retiring"}, nil
 		}
 		if approval.KeptGeneration == record.Epoch {
 			return registration.Change{Outcome: registration.OutcomeApplied, Revision: record.Revision}, nil
@@ -355,90 +455,106 @@ func (d *applicationDirectory) keepProgramOwned(ctx context.Context, key, progra
 		if err != nil {
 			return registration.Change{}, err
 		}
+		if _, opaque := s.legacyPrograms[key]; opaque && !p.hostFacetsAvailableLocked(spec) {
+			return registration.Change{Outcome: registration.OutcomeConflict, Reason: "retiring"}, nil
+		}
 		revision, err := applicationToken()
 		if err != nil {
 			return registration.Change{}, err
 		}
-		conditions := maps.Clone(s.programFacetConditions[key])
-		if conditions == nil {
-			conditions = map[registration.FacetReference]registrationFacetCondition{}
-		}
-		for _, facet := range registrationReferences(spec) {
-			condition := registrationConditionOf(s, key, facet)
-			if condition.Pending || record.State == registration.StatePendingApproval {
-				condition.Pending = false
-			}
-			conditions[facet] = condition
-			if facet.Kind == registration.FacetKindApplication {
-				if e, ok := next[facet.Name]; ok && e.State == "pending" {
-					if e.KeepIdentity == "" {
-						e.KeepIdentity = e.FileRevision
-					}
-					e.State = "enabled"
-					if condition.Disabled {
-						e.State = "disabled"
-					}
-					e.Question = ""
-					e.Revision = revision
-					next[facet.Name] = e
-				}
-			}
-		}
-		s.programFacetConditions[key] = conditions
-		record.State = registrationIntent(spec, conditions, registration.StateEnabled)
-		record.Revision = revision
-		approval.Revision = revision
-		approval.KeptGeneration = record.Epoch
-		approval.Pending = false
-		approval.Served, approval.ServedImage, approval.ServedBy = "", "", ""
-		s.programApprovals[key] = approval
-		s.keepProgramShape(key, record, spec)
+		s.applyProgramKeepLocked(next, record, spec, record.Revision, revision)
+		keptRevision = revision
 		return registration.Change{Outcome: registration.OutcomeApplied, Revision: revision}, nil
 	})
 	if out.Outcome != registration.OutcomeApplied {
 		return false
 	}
+	if strings.HasPrefix(question, connectQuestionPrefix) {
+		// Connect applies its hold grants after publishing the exact image
+		// receipt for this one-time Keep token.
+		return true
+	}
 	// A kept OA integration image holds the card and memory (owner ruling
 	// 2026-11-12, architect R35). A failed write leaves the Keep standing.
-	d.writeKeptHolds(ctx)
+	d.writeKeptHoldsAfterKeep(ctx, func(current keptIntegration) bool {
+		return keptRevision != "" && current.Key == key && current.Revision == keptRevision
+	})
 	return true
 }
 
-func (d *applicationDirectory) removeProgramSelfRegistered(ctx context.Context, key, program, question string, block func() error) error {
-	if block == nil {
+func programKeepCurrent(record registration.Registration, source applicationV3Source, approval registrationProgramApproval, program, programKey, question string) bool {
+	return validProgramQuestionID(question) && approval.Question == question && approval.Revision == record.Revision && !approval.Removing &&
+		applicationRegistrationPrograms(source.Program, program, source.FileKey, programKey) &&
+		registrationProgramCodeAccepted(source.Code, source.Proof) && source.FileKey != "" &&
+		record.Verification != registration.VerificationChanged && record.Verification != registration.VerificationMissing
+}
+
+// applyProgramKeepLocked publishes the common final Keep shape within its
+// caller's registry transaction after the bound answer and image were checked.
+func (s *applicationV3Registrations) applyProgramKeepLocked(next map[string]applicationV3Registration, record registration.Registration, spec registration.RegistrationSpec, requested, revision string) {
+	key := record.Key
+	approval := s.programApprovals[key]
+	conditions := maps.Clone(s.programFacetConditions[key])
+	if conditions == nil {
+		conditions = map[registration.FacetReference]registrationFacetCondition{}
+	}
+	for _, facet := range registrationReferences(spec) {
+		if facet.Kind == registration.FacetKindApplication && !next[facet.Name].servesApplication(facet.Name) {
+			continue
+		}
+		condition := registrationConditionOf(s, key, facet)
+		if condition.Pending || record.State == registration.StatePendingApproval {
+			condition.Pending = false
+		}
+		conditions[facet] = condition
+		if facet.Kind == registration.FacetKindApplication {
+			if e, ok := next[facet.Name]; ok && e.State == "pending" {
+				if e.KeepIdentity == "" {
+					e.KeepIdentity = e.FileRevision
+				}
+				e.State = "enabled"
+				if condition.Disabled {
+					e.State = "disabled"
+				}
+				e.Question = ""
+				e.Revision = revision
+				next[facet.Name] = e
+			}
+		}
+	}
+	s.programFacetConditions[key] = conditions
+	record.State = registrationIntent(spec, conditions, registration.StateEnabled)
+	approval.OwnKeep = ownRegistrationKeep{Question: approval.Question, RequestedRevision: requested, CommittedRevision: revision}
+	record.Revision = revision
+	approval.Revision = revision
+	approval.KeptGeneration = record.Epoch
+	approval.Pending = false
+	approval.Served, approval.ServedImage, approval.ServedBy = "", "", ""
+	s.programApprovals[key] = approval
+	s.keepProgramShape(key, record, spec)
+}
+
+func (d *applicationDirectory) removeProgramSelfRegistered(ctx context.Context, key, program, question string, admit func(context.Context) error, block func() error) error {
+	defer d.settleAgentAdmissionChange(ctx)()
+	if admit == nil || block == nil {
 		return errors.New("registration: Rights owner unavailable")
 	}
 	programKey := identity.ProgramKey(program)
-	before, _, _, found := d.programSelfEntry(key)
-	if !found {
+	before, source, mark, found := d.programSelfEntry(key)
+	if !found || !validProgramQuestionID(question) || mark.Question != question ||
+		!applicationRegistrationPrograms(source.Program, program, source.FileKey, programKey) {
 		return errors.New("registration: stale Remove answer")
 	}
-	reserved := d.editProgramRegistration(ctx, func(s *applicationV3Registrations, _ map[string]applicationV3Registration) (registration.Change, error) {
-		record, source, _, ok := s.programSelfEntryLocked(key)
-		approval := s.programApprovals[key]
-		if !ok || !applicationRegistrationPrograms(source.Program, program, source.FileKey, programKey) || question == "" || approval.Question != question || approval.Revision != record.Revision {
-			return registration.Change{Outcome: registration.OutcomeConflict}, nil
-		}
-		if approval.Removing {
-			return registration.Change{Outcome: registration.OutcomeApplied, Revision: record.Revision}, nil
-		}
-		revision, err := applicationToken()
-		if err != nil {
-			return registration.Change{}, err
-		}
-		record.Revision = revision
-		approval.Revision = revision
-		approval.Removing = true
-		s.programApprovals[key] = approval
-		if _, opaque := s.legacyPrograms[key]; opaque {
-			s.legacyPrograms[key] = record
-		} else {
-			s.programs[key] = record
-		}
-		return registration.Change{Outcome: registration.OutcomeApplied, Revision: revision}, nil
-	})
-	if reserved.Outcome != registration.OutcomeApplied {
-		return errors.New("registration: stale Remove answer")
+	removal := selfProgramRemoval{key: key, question: question, revision: before.Revision, source: source, removing: mark.Removing}
+	p := d.hostBindingOwner.Load()
+	held, err := d.markProgramRemoving(ctx, p, &removal, admit)
+	owners := make(map[string]*hostRemoval, len(held))
+	for _, reservation := range held {
+		owners[reservation.old.Declaration.Name] = reservation
+		defer reservation.finish()
+	}
+	if err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -457,17 +573,35 @@ func (d *applicationDirectory) removeProgramSelfRegistered(ctx context.Context, 
 	if err := block(); err != nil {
 		return err
 	}
-	removed := d.editProgramRegistration(ctx, func(s *applicationV3Registrations, next map[string]applicationV3Registration) (registration.Change, error) {
+	release, open := p.lockRegistrationEdit(ctx)
+	if !open {
+		return errors.New("registration: host permission owner unavailable")
+	}
+	from := map[string]string{}
+	if current, err := p.servingProgramHosts(key); err == nil {
+		for name, file := range current {
+			from[name] = file.bindingID()
+		}
+	}
+	effects := programRegistrationEffects{hostCarryKey: key, hostCarryFrom: from}
+	removed := d.editProgramRegistrationWithEffects(ctx, release, effects, func(s *applicationV3Registrations, next map[string]applicationV3Registration) (registration.Change, error) {
 		record, ok := s.programRecord(key)
 		approval := s.programApprovals[key]
-		if !ok || !approval.Removing || approval.Question != question || approval.Revision != record.Revision || !applicationRegistrationPrograms(s.programSources[key].Program, program, s.programSources[key].FileKey, programKey) {
+		if !ok || !approval.Removing || approval.Question != question || approval.Revision != record.Revision || record.Revision != removal.revision ||
+			s.programSources[key] != source || p != d.hostBindingOwner.Load() {
 			return registration.Change{Outcome: registration.OutcomeConflict}, nil
 		}
 		spec, err := s.programSpec(ctx, key, next)
 		if err != nil {
 			return registration.Change{}, err
 		}
-		for _, facet := range registrationReferences(spec) {
+		facets := registrationReferences(spec)
+		for _, facet := range facets {
+			if !p.admitsHostRemovalOwnerLocked(facet.Name, owners[facet.Name]) {
+				return registration.Change{Outcome: registration.OutcomeConflict, Reason: "retiring"}, nil
+			}
+		}
+		for _, facet := range facets {
 			condition := registrationConditionOf(s, key, facet)
 			if !condition.Pending && record.State != registration.StatePendingApproval {
 				continue
@@ -506,4 +640,234 @@ func (d *applicationDirectory) removeProgramSelfRegistered(ctx context.Context, 
 	// A removed integration no longer holds the card and memory.
 	d.writeKeptHolds(ctx)
 	return nil
+}
+
+type selfProgramRemoval struct {
+	key, question, revision string
+	source                  applicationV3Source
+	removing                bool
+}
+
+func (r selfProgramRemoval) read(s *applicationV3Registrations) (registration.Registration, error) {
+	record, source, mark, found := s.programSelfEntryLocked(r.key)
+	if !found || source != r.source || record.Revision != r.revision || mark.Question != r.question || mark.Removing != r.removing {
+		return registration.Registration{}, errors.New("registration: stale Remove answer")
+	}
+	return record, nil
+}
+
+// markProgramRemoving makes every selected binding's retirement durable
+// before the Registry can stop serving this Program's predecessors.
+func (d *applicationDirectory) markProgramRemoving(ctx context.Context, p *runtimeProviders, removal *selfProgramRemoval, admit func(context.Context) error) ([]*hostRemoval, error) {
+	if err := admit(ctx); err != nil {
+		return nil, err
+	}
+	if p != nil {
+		if p.hostBindings == nil || p.registrationDirectory == nil || p.registrationDirectory() != d {
+			return nil, errors.New("registration: host permission owner unavailable")
+		}
+		publication := p.hostBindings.current.Load()
+		if publication == nil || !publication.adopted {
+			return nil, errors.New("registration: host permission adoption incomplete")
+		}
+	}
+	ctx, finish := p.beginHostRemovalEdit(ctx, "")
+	if finish == nil {
+		return nil, errors.New("registration: host permission owner unavailable")
+	}
+	defer finish()
+	owners := map[string]*hostRemoval{}
+	var continuing map[string]string
+	check := func(s *applicationV3Registrations, entries map[string]applicationV3Registration) (registration.Registration, error) {
+		record, err := removal.read(s)
+		if err != nil {
+			return record, err
+		}
+		if p != d.hostBindingOwner.Load() {
+			return record, errors.New("registration: host permission owner changed")
+		}
+		spec, err := s.programSpec(ctx, removal.key, entries)
+		if err != nil {
+			return record, err
+		}
+		for _, facet := range registrationReferences(spec) {
+			if !p.admitsHostRemovalOwnerLocked(facet.Name, owners[facet.Name]) {
+				return record, errors.New("registration: host retirement in progress")
+			}
+		}
+		if p == nil {
+			if removal.removing && len(spec.Providers)+len(spec.Servers)+len(spec.Remotes) != 0 {
+				return record, errors.New("registration: host permission owner unavailable")
+			}
+			projected, err := s.projectProgramProviders(ctx, removal.key)
+			if err != nil || slices.ContainsFunc(servingView(projected), func(f providerFile) bool {
+				return !f.Disabled && hostRightsDeclaration(f)
+			}) {
+				return record, errors.New("registration: host permission owner unavailable")
+			}
+			if served := s.programApprovals[removal.key].Served; removal.removing && served != "" {
+				prior, err := registration.DecodeRegistration([]byte(served))
+				if err != nil || prior == nil || len(prior.Spec.Providers)+len(prior.Spec.Servers)+len(prior.Spec.Remotes) != 0 {
+					return record, errors.New("registration: host permission owner unavailable")
+				}
+			}
+		}
+		if p != nil && !removal.removing {
+			observed, err := s.continuingProgramHosts(ctx, record)
+			if err != nil {
+				return record, err
+			}
+			if continuing == nil {
+				continuing = observed
+			} else if !maps.Equal(continuing, observed) {
+				return record, errors.New("registration: surviving Program hosts changed")
+			}
+		}
+		return record, nil
+	}
+
+	release, open := p.lockRegistrationEdit(ctx)
+	if !open {
+		return nil, errors.New("registration: host permission owner unavailable")
+	}
+	if err := d.checkProgramRemoval(ctx, check); err != nil {
+		if release != nil {
+			release()
+		}
+		return nil, err
+	}
+	if removal.removing {
+		if release != nil {
+			release()
+		}
+		return nil, nil
+	}
+	selected, err := p.servingProgramHosts(removal.key)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	for name := range selected {
+		if p.hostRemovalPendingLocked(name) {
+			release()
+			return nil, errors.New("registration: host retirement in progress")
+		}
+	}
+	var held, retired []*hostRemoval
+	for _, name := range slices.Sorted(maps.Keys(selected)) {
+		receipt := p.newHostRemoval()
+		if !receipt.reserveLocked(selected[name]) {
+			release()
+			return held, errors.New("registration: host retirement in progress")
+		}
+		owners[name] = receipt
+		held = append(held, receipt)
+		if continuing[name] != selected[name].bindingID() {
+			retired = append(retired, receipt)
+		}
+	}
+	if release != nil {
+		release()
+	}
+	for _, receipt := range retired {
+		if err := receipt.retire(ctx); err != nil {
+			return held, err
+		}
+	}
+	if err := admit(ctx); err != nil {
+		return held, err
+	}
+	release, open = p.lockRegistrationEdit(ctx)
+	if !open {
+		return held, errors.New("registration: host permission owner unavailable")
+	}
+	current, err := p.servingProgramHosts(removal.key)
+	if err != nil || len(current) != len(held) {
+		if release != nil {
+			release()
+		}
+		return held, errors.Join(errors.New("registration: serving Program changed"), err)
+	}
+	for name, receipt := range owners {
+		if !p.admitsHostRemovalOwnerLocked(name, receipt) || !receipt.matches(current[name]) {
+			release()
+			return held, errors.New("registration: serving Program changed")
+		}
+	}
+	reserved := d.editProgramRegistrationWithEffects(ctx, release, programRegistrationEffects{hostRemovals: retired}, func(s *applicationV3Registrations, entries map[string]applicationV3Registration) (registration.Change, error) {
+		record, err := check(s, entries)
+		if err != nil {
+			return registration.Change{Outcome: registration.OutcomeConflict}, nil
+		}
+		revision, err := applicationToken()
+		if err != nil {
+			return registration.Change{}, err
+		}
+		approval := s.programApprovals[removal.key]
+		record.Revision, approval.Revision, approval.Removing = revision, revision, true
+		s.programApprovals[removal.key] = approval
+		if _, opaque := s.legacyPrograms[removal.key]; opaque {
+			s.legacyPrograms[removal.key] = record
+		} else {
+			s.programs[removal.key] = record
+		}
+		return registration.Change{Outcome: registration.OutcomeApplied, Revision: revision}, nil
+	})
+	for _, receipt := range retired {
+		receipt.confirm()
+	}
+	if reserved.Outcome != registration.OutcomeApplied {
+		return held, errors.New("registration: could not mark the exact Program for removal")
+	}
+	removal.revision = reserved.Revision
+	return held, nil
+}
+
+// A retained facet may keep serving through Removing when the existing
+// declaration would serve independently of the pending predecessor.
+func (s *applicationV3Registrations) continuingProgramHosts(ctx context.Context, record registration.Registration) (map[string]string, error) {
+	files, err := s.programProviderProjection(ctx, record.Key, false)
+	if err != nil {
+		return nil, err
+	}
+	continuing := map[string]string{}
+	for name, file := range selectedHostFiles(files) {
+		facet := legacyProviderFacet(file)
+		if !file.Disabled && hostRightsDeclaration(file) && record.State != registration.StatePendingApproval &&
+			!registrationConditionOf(s, record.Key, facet).Pending {
+			continuing[name] = file.bindingID()
+		}
+	}
+	return continuing, nil
+}
+
+func (d *applicationDirectory) checkProgramRemoval(ctx context.Context, check func(*applicationV3Registrations, map[string]applicationV3Registration) (registration.Registration, error)) error {
+	if !d.lock(ctx) {
+		return errors.New("registration: could not read current Program")
+	}
+	defer d.releaseDirectoryLock()
+	if d.v3 == nil {
+		return errors.New("registration: could not read current Program")
+	}
+	return d.withRegistrationReadLocked(ctx, func(map[string]legacy.ApplicationDescriptor) error {
+		_, err := check(d.v3, d.v3.entries)
+		return err
+	})
+}
+
+func (p *runtimeProviders) servingProgramHosts(key string) (map[string]providerFile, error) {
+	if p == nil {
+		return nil, nil
+	}
+	files, err := p.selectedHostDeclarations()
+	if err != nil {
+		return nil, err
+	}
+	selected := map[string]providerFile{}
+	for name, file := range selectedHostFiles(files) {
+		if file.RegistrationKey == key && !file.Disabled && hostRightsDeclaration(file) {
+			selected[name] = file
+		}
+	}
+	return selected, nil
 }

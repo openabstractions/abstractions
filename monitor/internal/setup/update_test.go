@@ -2,11 +2,12 @@ package setup
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,17 +30,6 @@ func crashAt(step string) func(string) error {
 // matches fixturePackagePins.
 func packageEntries(componentID, version string) []archiveEntry {
 	switch componentID {
-	case "comfyui-app":
-		provenance, _ := json.Marshal(map[string]string{
-			"corresponding_comfyui_source_zip_sha256": strings.Repeat("d", 64),
-			"private_python_records_sha256":           strings.Repeat("e", 64),
-		})
-		return []archiveEntry{
-			{name: "OA-PROVENANCE.json", data: string(provenance)},
-			{name: comfyPythonRelativePath, data: "python " + version},
-			{name: comfyPortableDirectory + "/" + comfyLauncherName, data: "launcher " + version},
-			{name: comfyPortableDirectory + "/ComfyUI/main.py", data: "main " + version},
-		}
 	case fixtureComponent:
 		return []archiveEntry{
 			{name: fixtureProgram, data: "fixture " + version},
@@ -60,12 +50,9 @@ type updateFixture struct {
 	transfer  *fakeTransfer
 }
 
-// choicesFor makes the update fixture's engine selection explicit. The catalog
-// continues to refuse a Comfy-only production plan as incomplete.
+// choicesFor makes the update fixture's engine selection explicit.
 func choicesFor(componentID string) []AppID {
 	switch componentID {
-	case "comfyui-app":
-		return []AppID{ComfyUI, Lemonade}
 	case fixtureComponent:
 		return []AppID{fixtureApp}
 	}
@@ -135,9 +122,7 @@ func newUpdateFixture(t *testing.T, componentID string, v2 []archiveEntry) *upda
 
 // runner is a fresh process: it reads only the journal and the disk.
 func (f *updateFixture) runner() Runner {
-	r := NewRunner(f.journal, f.transfer)
-	r.RetireGuard = func(context.Context, string, string) error { return nil }
-	return r
+	return NewRunner(f.journal, f.transfer)
 }
 
 func (f *updateFixture) effect() Effect {
@@ -207,14 +192,80 @@ func TestUpdateStagesBesideTheInstalledVersionAndActivatesAfterItsHealthCheck(t 
 		t.Fatal("the earlier version was removed before cleanup")
 	}
 	effect = f.advance(r, Installed)
-	if len(effect.Retired) != 0 || !f.installed(f.v2, f.root2) {
-		t.Fatalf("cleanup did not finish: %+v", effect)
+	if len(effect.Retired) != 1 || !f.installed(f.v1, f.root1) || !f.installed(f.v2, f.root2) {
+		t.Fatalf("plain advance changed the kept files or records: %+v", effect)
 	}
-	if _, err := os.Lstat(f.root1); !os.IsNotExist(err) {
-		t.Fatalf("earlier version still on disk: %v", err)
+	if done, err := r.AdvanceAutomatic(f.ctx); err != nil || !done {
+		t.Fatalf("the earlier version blocked automatic completion: %v, %v", done, err)
 	}
 	if f.transfer.reserve != 1 || f.transfer.copy != 1 {
 		t.Fatalf("update transferred more than once: %+v", f.transfer)
+	}
+}
+
+func TestAutomaticFailureKeepsItsFolderAndLetsAnIndependentPackageFinish(t *testing.T) {
+	f := newUpdateFixture(t, fixtureComponent, []archiveEntry{{name: fixtureSettings, data: `{"version":"2.0.0"}`}})
+	const otherID = "fixture-independent"
+	otherZip, built := archiveFixture(t, archiveEntry{name: "data.txt", data: "ordinary fixture"})
+	other := f.v2
+	other.InstallIdentity = "oa-setup-" + otherID
+	other.SHA256, other.Bytes, other.PeakBytes = built.SHA256, built.Bytes, built.PeakBytes
+	catalog := *f.journal.catalogOverride
+	catalog.Choices = slices.Clone(catalog.Choices)
+	for i, choice := range catalog.Choices {
+		if choice.ID == fixtureApp {
+			catalog.Choices[i].Components = append(slices.Clone(choice.Components), otherID)
+		}
+	}
+	catalog.Components = append(slices.Clone(catalog.Components), Component{ID: otherID, Title: "Independent fixture", Artifact: &other})
+	f.journal.catalogOverride = &catalog
+	plan := mustPlanOf(t, catalog, fixtureApp)
+	saved, err := f.journal.SavePlan(f.ctx, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.journal.Update(f.ctx, plan.ID, otherID, saved.Effects[otherID], Effect{Phase: Verified, StagedPath: otherZip}); err != nil {
+		t.Fatal(err)
+	}
+
+	r := f.runner()
+	for _, phase := range []Phase{Requested, Verified, Staged} {
+		f.advance(r, phase)
+	}
+	status, err := r.AdvanceAutomaticComponent(f.ctx, f.component)
+	if err != nil || status.Ready {
+		t.Fatalf("the package driver stopped before reporting the kept copy: %+v, %v", status, err)
+	}
+	row := status.Components[0]
+	want := "Old " + status.Plan.Components[0].Title + " files were kept at " + f.root2 + ". They still use disk space."
+	if row.Effect.Phase != Failed || !strings.Contains(row.Effect.Reason, "lacks its program") || !slices.Equal(row.KeptFiles, []string{want}) {
+		t.Fatalf("automatic failure lost its reason or kept location: %+v", row)
+	}
+	if next := status.NextAutomatic(); next != otherID {
+		t.Fatalf("the failed package blocked the other package: next=%q", next)
+	}
+	before := f.effect()
+
+	// A fresh runner reads the same journal before continuing another
+	// component's normal verified step.
+	r = f.runner()
+	if done, err := r.AdvanceAutomatic(f.ctx); done || err != nil {
+		t.Fatalf("the independent package did not advance: %v, %v", done, err)
+	}
+	latest, err := r.Status(f.ctx)
+	if err != nil || latest.Ready || len(latest.Components) != 2 || latest.Components[1].ID != otherID ||
+		latest.Components[1].Effect.Phase != Installed || latest.NextAutomatic() != "" {
+		t.Fatalf("independent installation or combined status is wrong: %+v, %v", latest, err)
+	}
+	otherRoot, err := installPath(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.installed(other, otherRoot) || !f.installed(f.v2, f.root2) || !reflect.DeepEqual(before, f.effect()) {
+		t.Fatal("the independent install changed the failed package or its saved effect")
+	}
+	if done, err := r.AdvanceAutomatic(f.ctx); done || err == nil || !strings.Contains(err.Error(), "lacks its program") || strings.Contains(err.Error(), f.root2) {
+		t.Fatalf("the step's terminal failure disclosed a folder or lost its own reason: %v, %v", done, err)
 	}
 }
 
@@ -260,29 +311,28 @@ func TestUpdateRecoversAfterACrashAtEachStep(t *testing.T) {
 		t.Fatalf("activation lost the earlier version: %+v", effect)
 	}
 
-	// Crash during cleanup: the tree was moved aside and partly removed.
+	// An earlier build may leave a moved-aside folder. Restart keeps it.
 	aside := filepath.Join(filepath.Dir(f.root1), "."+filepath.Base(f.root1)+".removing")
-	if err := os.Rename(f.root1, aside); err != nil {
+	if err := os.Mkdir(aside, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(aside, filepath.FromSlash(fixtureProgram))); err != nil {
+	note := filepath.Join(aside, "kept.txt")
+	if err := os.WriteFile(note, []byte("keep this"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	effect = f.advance(f.runner(), Installed)
-	if len(effect.Retired) != 0 {
-		t.Fatalf("interrupted cleanup did not resume: %+v", effect)
+	if len(effect.Retired) != 1 || effect.Retired[0] != f.v1 {
+		t.Fatalf("restart lost a kept entry: %+v", effect)
 	}
-	for _, path := range []string{f.root1, aside} {
-		if _, err := os.Lstat(path); !os.IsNotExist(err) {
-			t.Fatalf("cleanup left %s: %v", path, err)
-		}
+	if data, err := os.ReadFile(note); err != nil || string(data) != "keep this" {
+		t.Fatalf("restart changed the moved-aside files: %q, %v", data, err)
 	}
 	if !f.installed(f.v2, f.root2) || f.active() != f.v2 {
 		t.Fatal("recovery disturbed the activated version")
 	}
 }
 
-func TestUnhealthyUpdateIsRemovedAndTheEarlierVersionStaysActive(t *testing.T) {
+func TestUnhealthyUpdateIsKeptAndTheEarlierVersionStaysActive(t *testing.T) {
 	f := newUpdateFixture(t, fixtureComponent, []archiveEntry{{name: fixtureSettings, data: `{"version":"2.0.0"}`}})
 	r := f.runner()
 	f.advance(r, Requested)
@@ -292,99 +342,72 @@ func TestUnhealthyUpdateIsRemovedAndTheEarlierVersionStaysActive(t *testing.T) {
 		t.Fatalf("a package without its program passed its health check: %v", err)
 	}
 	effect := f.effect()
-	if effect.Phase != Failed || effect.Retained == nil || *effect.Retained != f.v1 || len(effect.Retired) != 0 {
+	if effect.Phase != Failed || effect.Retained == nil || *effect.Retained != f.v1 || len(effect.Retired) != 1 || effect.Retired[0] != f.v2 {
 		t.Fatalf("failed update did not keep the earlier version: %+v", effect)
 	}
-	if _, err := os.Lstat(f.root2); !os.IsNotExist(err) {
-		t.Fatalf("unhealthy version remains: %v", err)
+	if !f.installed(f.v2, f.root2) {
+		t.Fatal("the failed version's exact files were changed")
 	}
 	if !f.installed(f.v1, f.root1) || f.active() != f.v1 {
 		t.Fatal("earlier version is no longer the active one")
 	}
 	status, err := r.Retry(f.ctx, f.component)
-	if err != nil || status.Components[0].Effect.Phase != Verified {
-		t.Fatalf("explicit retry of the verified download refused: %+v, %v", status, err)
+	if err != nil || status.Ready || status.Components[0].Effect.Phase != Staged || len(f.effect().Retired) != 0 {
+		t.Fatalf("retry did not return the exact failed copy to its normal checks: %+v, %v", status, err)
+	}
+	if _, err := r.Advance(f.ctx, f.component); err == nil || !strings.Contains(err.Error(), "lacks its program") {
+		t.Fatalf("the retried copy bypassed its health check: %v", err)
 	}
 }
 
-func TestComfyUpdateRefusesUpstreamUpdatersAndPairsSourceAndRecords(t *testing.T) {
-	for name, mutate := range map[string]func([]archiveEntry) []archiveEntry{
-		"update folder": func(entries []archiveEntry) []archiveEntry {
-			return append(entries, archiveEntry{name: comfyPortableDirectory + "/update/update_comfyui.bat", data: "git pull"})
-		},
-		"manager node": func(entries []archiveEntry) []archiveEntry {
-			return append(entries, archiveEntry{name: comfyPortableDirectory + "/ComfyUI/custom_nodes/ComfyUI-Manager/__init__.py", data: "x"})
-		},
-		"other source": func(entries []archiveEntry) []archiveEntry {
-			entries[0].data = `{"corresponding_comfyui_source_zip_sha256":"` + strings.Repeat("0", 64) +
-				`","private_python_records_sha256":"` + strings.Repeat("e", 64) + `"}`
-			return entries
-		},
-		"other records": func(entries []archiveEntry) []archiveEntry {
-			entries[0].data = `{"corresponding_comfyui_source_zip_sha256":"` + strings.Repeat("d", 64) +
-				`","private_python_records_sha256":"` + strings.Repeat("0", 64) + `"}`
-			return entries
-		},
-	} {
+func TestRetryOfKeptFailedCopyUsesOnlyExactFilesOrVerifiedDownload(t *testing.T) {
+	for _, name := range []string{"missing", "extra file", "moved-aside folder"} {
 		t.Run(name, func(t *testing.T) {
-			f := newUpdateFixture(t, "comfyui-app", mutate(packageEntries("comfyui-app", "2.0.0")))
-			r := NewRunner(f.journal, f.transfer) // no retire guard: a never-active version needs none
-			f.advance(r, Requested)
-			f.advance(r, Verified)
-			f.advance(r, Staged)
-			if _, err := r.Advance(f.ctx, f.component); err == nil || !strings.Contains(err.Error(), "failed its health check") {
-				t.Fatalf("unhealthy ComfyUI package was not refused: %v", err)
+			f := newUpdateFixture(t, fixtureComponent, []archiveEntry{{name: fixtureSettings, data: `{"version":"2.0.0"}`}})
+			r := f.runner()
+			for _, phase := range []Phase{Requested, Verified, Staged} {
+				f.advance(r, phase)
 			}
-			if effect := f.effect(); effect.Phase != Failed || len(effect.Retired) != 0 {
-				t.Fatalf("unhealthy ComfyUI version not removed: %+v", effect)
+			if _, err := r.Advance(f.ctx, f.component); err == nil {
+				t.Fatal("a package without its program passed its health check")
 			}
-			paths, err := OpenInstalledComfy(f.ctx, f.journal)
-			if err != nil || !identity.Inside(paths.Program(), f.root1) {
-				t.Fatalf("earlier ComfyUI is not the one that launches: %+v, %v", paths, err)
+			before := f.effect()
+			switch name {
+			case "missing":
+				if err := os.Rename(f.root2, filepath.Join(filepath.Dir(f.root2), "test-offline-copy")); err != nil {
+					t.Fatal(err)
+				}
+			case "extra file":
+				if err := os.WriteFile(filepath.Join(f.root2, "notes.txt"), []byte("keep this"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "moved-aside folder":
+				aside := filepath.Join(filepath.Dir(f.root2), "."+filepath.Base(f.root2)+".removing")
+				if err := os.Mkdir(aside, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			status, err := r.Retry(f.ctx, f.component)
+			after := f.effect()
+			if name == "missing" {
+				if err != nil || status.Ready || after.Phase != Verified || len(after.Retired) != 0 ||
+					after.Revision != before.Revision+1 || after.StagedPath != before.StagedPath {
+					t.Fatalf("the saved download did not return to Verified: %+v, %v", after, err)
+				}
+				if err := absent(f.root2); err != nil {
+					t.Fatalf("retry published an install before its normal step: %v", err)
+				}
+				return
+			}
+			want := "The files in " + f.root2 + " can't be safely reused, so nothing was changed."
+			if err == nil || err.Error() != want || status.Ready || !reflect.DeepEqual(before, after) {
+				t.Fatalf("retry failed to keep the uncertain files and record: %+v, %v", after, err)
 			}
 		})
 	}
 }
 
-func TestComfyUpdateKeepsTheEarlierVersionUntilItsRegistrationMoves(t *testing.T) {
-	f := newUpdateFixture(t, "comfyui-app", packageEntries("comfyui-app", "2.0.0"))
-	r := NewRunner(f.journal, f.transfer)
-	f.advance(r, Requested)
-	f.advance(r, Verified)
-	f.advance(r, Staged)
-	paths, err := OpenInstalledComfy(f.ctx, f.journal)
-	if err != nil || !identity.Inside(paths.Program(), f.root1) {
-		t.Fatalf("the earlier version must stay the launched one during an update: %+v, %v", paths, err)
-	}
-	f.advance(r, Checked)
-	f.advance(r, Installed)
-	paths, err = OpenInstalledComfy(f.ctx, f.journal)
-	if err != nil || !identity.Inside(paths.Program(), f.root2) || paths.records != f.v2.RecordsSHA256 {
-		t.Fatalf("activation did not switch the launched version: %+v, %v", paths, err)
-	}
-	earlier, err := EarlierComfyDescriptors(f.ctx, f.journal)
-	if err != nil || len(earlier) != 1 || !ProgramWithin(f.root1, earlier[0].Program) {
-		t.Fatalf("the earlier registration is not recognizable for replacement: %+v, %v", earlier, err)
-	}
-	if _, err := r.Advance(f.ctx, f.component); err == nil || !f.installed(f.v1, f.root1) {
-		t.Fatal("earlier ComfyUI was removed without a registration check")
-	}
-	r.RetireGuard = func(_ context.Context, _ string, root string) error {
-		if ProgramWithin(root, earlier[0].Program) {
-			return errors.New("the registered comfyui entry still names this version")
-		}
-		return nil
-	}
-	if _, err := r.Advance(f.ctx, f.component); err == nil || !f.installed(f.v1, f.root1) {
-		t.Fatal("earlier ComfyUI was removed while its registration still named it")
-	}
-	r.RetireGuard = func(context.Context, string, string) error { return nil }
-	if effect := f.advance(r, Installed); len(effect.Retired) != 0 {
-		t.Fatalf("earlier ComfyUI not removed after its registration moved: %+v", effect)
-	}
-}
-
-func TestRemovingAnEarlierVersionKeepsFilesOutsideItsReceipt(t *testing.T) {
+func TestKeepingAnEarlierVersionPreservesPackageAndPersonalFiles(t *testing.T) {
 	f := newUpdateFixture(t, fixtureComponent, packageEntries(fixtureComponent, "2.0.0"))
 	r := f.runner()
 	for _, phase := range []Phase{Requested, Verified, Staged, Checked, Installed} {
@@ -398,22 +421,22 @@ func TestRemovingAnEarlierVersionKeepsFilesOutsideItsReceipt(t *testing.T) {
 		}
 	}
 	effect := f.advance(r, Installed)
-	if len(effect.Retired) != 0 || !strings.Contains(effect.Reason, "kept 2 files") {
-		t.Fatalf("cleanup did not report the kept files: %+v", effect)
+	if len(effect.Retired) != 1 || effect.Retired[0] != f.v1 {
+		t.Fatalf("the earlier version is missing from the journal: %+v", effect)
 	}
 	for _, path := range []string{notes, edited} {
 		if data, err := os.ReadFile(path); err != nil || string(data) != "the person's own words" {
 			t.Fatalf("a file outside the receipt was touched: %s, %q, %v", path, data, err)
 		}
 	}
-	for _, gone := range []string{filepath.Join(f.root1, filepath.FromSlash(fixtureProgram)), filepath.Join(f.root1, archiveMarker)} {
-		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
-			t.Fatalf("package file %s was not removed: %v", gone, err)
+	for _, kept := range []string{filepath.Join(f.root1, filepath.FromSlash(fixtureProgram)), filepath.Join(f.root1, archiveMarker)} {
+		if _, err := os.Lstat(kept); err != nil {
+			t.Fatalf("package file %s was not kept: %v", kept, err)
 		}
 	}
 }
 
-func TestRemovingAnEarlierVersionWaitsWhileItIsInUse(t *testing.T) {
+func TestKeepingAnEarlierVersionWithAnOpenFile(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows refuses to move a folder with an open file")
 	}
@@ -426,17 +449,15 @@ func TestRemovingAnEarlierVersionWaitsWhileItIsInUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Advance(f.ctx, f.component); err == nil {
+	if _, err := r.Advance(f.ctx, f.component); err != nil {
 		open.Close()
-		t.Fatal("an earlier version with an open file was removed")
+		t.Fatalf("the open earlier version blocked an installed package: %v", err)
 	}
-	if !f.installed(f.v1, f.root1) || len(f.effect().Retired) != 1 {
-		open.Close()
-		t.Fatal("a refused removal changed the earlier version")
+	if err := open.Close(); err != nil {
+		t.Fatal(err)
 	}
-	open.Close()
-	if effect := f.advance(r, Installed); len(effect.Retired) != 0 {
-		t.Fatalf("removal did not finish after the file closed: %+v", effect)
+	if effect := f.advance(r, Installed); len(effect.Retired) != 1 || !f.installed(f.v1, f.root1) {
+		t.Fatalf("closing the earlier file changed what was kept: %+v", effect)
 	}
 }
 
@@ -518,21 +539,14 @@ func TestVersionStringsNameOneSafeFolder(t *testing.T) {
 	}
 }
 
-func TestRetirePassesOverAGuardedVersionToRemoveAFailedCopy(t *testing.T) {
-	f := newUpdateFixture(t, "comfyui-app", packageEntries("comfyui-app", "2.0.0"))
+func TestKeepingSeveralVersionsPreservesTheNewFailedCopy(t *testing.T) {
+	f := newUpdateFixture(t, fixtureComponent, packageEntries(fixtureComponent, "2.0.0"))
 	r := NewRunner(f.journal, f.transfer)
-	r.RetireGuard = func(_ context.Context, _ string, root string) error {
-		if root == f.root1 {
-			return errors.New("the registered comfyui entry still starts the earlier version")
-		}
-		return nil
-	}
 	for _, phase := range []Phase{Requested, Verified, Staged, Checked, Installed} {
 		f.advance(r, phase)
 	}
-	broken := packageEntries("comfyui-app", "3.0.0")
-	broken = append(broken, archiveEntry{name: comfyPortableDirectory + "/update/update_comfyui.bat", data: "git pull"})
-	zip3, built3 := archiveFixture(t, broken...)
+	// The third version lacks its program, so its health check refuses it.
+	zip3, built3 := archiveFixture(t, archiveEntry{name: fixtureSettings, data: `{"version":"3.0.0"}`})
 	third := f.v2
 	third.Version, third.SHA256, third.Bytes, third.PeakBytes = "3.0.0", built3.SHA256, built3.Bytes, built3.PeakBytes
 	release := *f.journal.catalogOverride
@@ -544,7 +558,7 @@ func TestRetirePassesOverAGuardedVersionToRemoveAFailedCopy(t *testing.T) {
 	}
 	release.PreviousInstallPins = []KnownInstallPin{{ComponentID: f.component, Artifact: f.v1}, {ComponentID: f.component, Artifact: f.v2}}
 	f.journal.catalogOverride = &release
-	if _, err := f.journal.SavePlan(f.ctx, mustPlanOf(t, release, ComfyUI, Lemonade)); err != nil {
+	if _, err := f.journal.SavePlan(f.ctx, mustPlanOf(t, release, choicesFor(f.component)...)); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(zip3)
@@ -564,11 +578,18 @@ func TestRetirePassesOverAGuardedVersionToRemoveAFailedCopy(t *testing.T) {
 		t.Fatal("an unhealthy third version passed")
 	}
 	effect := f.effect()
-	if effect.Phase != Failed || len(effect.Retired) != 1 || effect.Retired[0] != f.v1 {
-		t.Fatalf("the failed copy is not removed while the guarded version waits: %+v", effect)
+	if effect.Phase != Failed || len(effect.Retired) != 2 || effect.Retired[0] != f.v1 || effect.Retired[1] != third {
+		t.Fatalf("the earlier or failed copy is missing from the journal: %+v", effect)
 	}
-	if _, err := os.Lstat(root3); !os.IsNotExist(err) {
-		t.Fatalf("the failed copy remains: %v", err)
+	if !f.installed(third, root3) {
+		t.Fatal("the failed copy was changed")
+	}
+	if _, err := r.Retry(f.ctx, f.component); err != nil {
+		t.Fatal(err)
+	}
+	effect = f.effect()
+	if effect.Phase != Staged || len(effect.Retired) != 1 || effect.Retired[0] != f.v1 {
+		t.Fatalf("retry changed another kept entry: %+v", effect)
 	}
 	if !f.installed(f.v1, f.root1) || !f.installed(f.v2, f.root2) {
 		t.Fatal("the guarded or the active version was touched")
@@ -586,7 +607,6 @@ func TestPackageUpdateProviderFollowsCompiledComponentOwnership(t *testing.T) {
 		{"lemonade-engine", lemonadeProviderID, true},
 		{"thenoise-engine", theNoiseProviderID, true},
 		{"pytorch-engine", pyTorchProviderID, true},
-		{retainedArchiveComponent, "", true},
 		{OpenCodeOfficialComponent, "", false},
 		{fixtureComponent, "", true},
 		{"foreign-engine", "", false},
@@ -601,7 +621,7 @@ func TestPackageUpdateProviderFollowsCompiledComponentOwnership(t *testing.T) {
 }
 
 func TestFirstInstallRunsThePackageHealthCheck(t *testing.T) {
-	for _, componentID := range []string{"comfyui-app", fixtureComponent} {
+	for _, componentID := range []string{fixtureComponent} {
 		t.Run(componentID, func(t *testing.T) {
 			ctx := context.Background()
 			standInHome(t)
@@ -663,8 +683,10 @@ func TestFirstInstallRunsThePackageHealthCheck(t *testing.T) {
 			if _, err := r.Advance(ctx, componentID); err == nil || phase(journal) != Failed {
 				t.Fatalf("an unhealthy first install was accepted: %s, %v", phase(journal), err)
 			}
-			if _, err := os.Lstat(root); !os.IsNotExist(err) {
-				t.Fatalf("the unhealthy first install remains: %v", err)
+			// The retired engine files ruling keeps a failed install's
+			// files in place.
+			if info, err := os.Lstat(root); err != nil || !info.IsDir() {
+				t.Fatalf("the unhealthy first install's files were not kept: %v", err)
 			}
 		})
 	}

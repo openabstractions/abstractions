@@ -111,13 +111,13 @@ func gpuFaultOf(record wire.Record) (gpuFaultFound, bool) {
 // advance reads up to gpuFaultPagesPerRead pages from the scan's cursor.
 // It returns the logging outcome when one stopped the read.
 func (s *gpuFaultScan) advance(ctx context.Context) (string, error) {
-	reader, err := panelMachine().ResolveLogReader(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	reader, err := panelMachine().ResolveLoggingReader(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return "", err
 	}
 	restarted := false
 	for pages := 0; pages < gpuFaultPagesPerRead; pages++ {
-		page, err := reader.ReadContext(ctx, s.cursor, gpuFaultPageRecords, logPageBytes)
+		page, err := reader.WithContext(ctx).Read(s.cursor, gpuFaultPageRecords, logPageBytes)
 		if err != nil {
 			return "", err
 		}
@@ -171,7 +171,7 @@ func cardProviders(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	list, err := registry.Declarations(ctx)
+	list, err := registry.WithContext(ctx).Declarations()
 	if err != nil {
 		return nil, err
 	}

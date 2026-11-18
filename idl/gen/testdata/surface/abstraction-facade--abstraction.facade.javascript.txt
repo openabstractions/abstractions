@@ -91,6 +91,7 @@ class RegistryClient
   declarations()
   declare(expectedRevision, declaration)
   withdraw(expectedRevision, name)
+  turnOnDeclaration(name, revision)
   observe(cursor, waitMs)
 object RegistryService {wireName, Client}
 class RegistryV2Client
@@ -128,10 +129,12 @@ enum ServiceErrorCode
   UnknownService
   UnknownMethod
   WrongMode
+  Internal
 enum ServiceReadiness
   Ready
   NotReady
   Unknown
+string applicationsV2Contract
 const declarationResourceKinds
 function decode(data)
 function decodeApplicationActivationRecipe(data)
@@ -432,4 +435,9 @@ function newServiceState()
   guarantees
   capabilities
 const registryActions
+string registryContract
+string registryV2Contract
+function resolveApplicationsV2(machine, options)
+function resolveRegistry(machine, options)
+function resolveRegistryV2(machine, options)
 function toJson(kind, value)

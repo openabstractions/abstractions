@@ -54,7 +54,7 @@ func (p *runtimePairing) postStateWarning() error {
 			if err := p.ctx.Err(); err != nil {
 				return err
 			}
-			decision := p.rights.decide(p.ctx, rwire.Subject{Account: p.rights.owner, Program: program}, notificationPostAction, notificationPostResource)
+			decision := p.rights.decideOwn(p.ctx, notificationPostAction, notificationPostResource)
 			if decision.Outcome == rwire.DecisionOutcomePermitted {
 				return nil
 			}

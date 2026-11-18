@@ -23,10 +23,11 @@ import (
 const messageRecordLimit = 96 << 10
 const messageIndexLimit = 4 << 20
 
+var errInvalidExpiredMessage = errors.New("messages: invalid expired record")
+
 // A pair index contains small recoverable pointers, never message bodies.
-// Actual messages are bounded by20/hour and7 days. Fresh-key aliases are
-// indexed separately in bounded expiry pages and never enlarge this array
-// after publication. Pending pointers are reconciled before fresh admission.
+// The index bounds recent content deduplication metadata. Inbox capacity
+// bounds pending delivery. Accepted identities and expiry live separately.
 const messageIndexEntries = 4096
 
 type messageActor struct {
@@ -82,6 +83,7 @@ type messageRecord struct {
 	AuditDone                   bool                  `json:",omitempty"`
 	AuditOutcome                string                `json:",omitempty"`
 	WaitingNotice               *messageNotice        `json:",omitempty"`
+	WaitingNoticePostFailure    *waitingNoticeFailure `json:",omitempty"`
 	PairNoticeDay               int64                 `json:",omitempty"`
 	Start                       *messageStartAttempt  `json:",omitempty"`
 	Delivery                    *messageDeliveryState `json:",omitempty"`
@@ -103,28 +105,37 @@ type messagePointer struct {
 type messagePair struct {
 	Profile  string
 	Pointers []messagePointer
-	messageBudget
-	Starts []messageStartCharge `json:",omitempty"`
-	Chats  []messageChatBudget  `json:",omitempty"`
+	Starts   []messageStartCharge `json:",omitempty"`
 }
 
 // messageStore owns one host's finite operations. Cross-process serialization
 // and publication use the existing CAS owner. A callback never waits for a
 // message, invokes enrollment or calls policy while holding a CAS lock.
 type messageStore struct {
-	mu         sync.RWMutex
-	noteMu     sync.Mutex
-	noteOwners map[string]bool
-	noteChange chan struct{}
-	eventMu    sync.Mutex // Excludes recovery of a live canonical event reservation.
-	dir        string
-	ownerNonce string
-	now        func() time.Time
-	idNonce    func() (string, error) // Inert allocator entropy seam; nil uses applicationToken.
-	boundary   func(string) error     // Inert crash-boundary receiving seam; nil normally.
-	inspect    func(string, int)      // Bounded-work receiving observations; nil normally.
-	gate       *watch.Gate
-	audit      *messageAudit
+	mu               sync.RWMutex
+	noteMu           sync.Mutex
+	noteOwners       map[string]bool
+	noteChange       chan struct{}
+	eventMu          sync.Mutex // Excludes recovery of a live canonical event reservation.
+	noticePostMu     sync.Mutex
+	noticePosts      map[string]*waitingNoticePost // Owned by this runtime's exclusive state-directory claim.
+	dir              string
+	ownerNonce       string
+	now              func() time.Time
+	idNonce          func() (string, error) // Inert allocator entropy seam; nil uses applicationToken.
+	boundary         func(string) error     // Inert crash-boundary receiving seam; nil normally.
+	inspect          func(string, int)      // Bounded-work receiving observations; nil normally.
+	gate             *watch.Gate
+	progress         messageProgressChanges
+	expiry           messageExpirySchedule
+	audit            *messageAudit
+	loopLimit        func(context.Context, string) (int, error)
+	loopReportsDirty atomic.Bool
+	loopReportMu     sync.Mutex
+	loopSweepNext    atomic.Int64
+	loopSweepShard   atomic.Uint32
+	loopSweepMu      sync.Mutex
+	loopSweepCursor  map[string]int
 	// wakeIndex maps each projected wake key to its record while the record is
 	// retained; messageWakeIndexed bounds it. TurnWake falls back to the
 	// durable wake order files after a restart.
@@ -133,6 +144,27 @@ type messageStore struct {
 	// changes counts every gate advance: a stored message, a rights edit or a
 	// directory edit. Progress skips a settled record while it is unchanged.
 	changes atomic.Uint64
+	// chats remembers each chat binding record this store wrote, keyed by its
+	// file key, with the runtime's latest observation of the chat. An
+	// unchanged renewal reads and writes nothing (messages_chat_store.go).
+	chatsMu sync.Mutex
+	chats   map[string]*messageChatMemo
+	// retained holds every chat binding record of the sequences folder by
+	// file name once read; retainedRead says it is current. A write of any
+	// chat binding record clears retainedRead, and the next read lists the
+	// folder again. Send, listings and the same-app check read it on every
+	// call (owner's PC, 0.8.1: 160 records read from disk per call).
+	retained     map[string]messageChatBindingRecord
+	retainedRead bool
+	// chatStarts holds each bound chat's first-bound time in Unix
+	// milliseconds by canonical context, as its start record holds it.
+	chatStarts map[string]int64
+	// chatWrites orders chat binding record writes; each is taken under the
+	// written record's file lock.
+	chatWrites atomic.Uint64
+	// chatWrite is an inert seam run before each durable chat binding record
+	// write; nil normally. The presence load test slows it.
+	chatWrite func()
 }
 
 // advance publishes a change to message waiters and to the progress worker.
@@ -152,15 +184,19 @@ func messageTargetValid(key, token string) bool {
 
 func openMessageStore(root string, now func() time.Time) (*messageStore, error) {
 	dir := filepath.Join(root, "messages")
-	for _, name := range []string{"keys", "pairs", "sequences", "cursors", "expiry", "queues", "ids", "states", "notices", "threads"} {
+	for _, name := range []string{"keys", "pairs", "sequences", "cursors", "expiry", "queues", "ids", "states", "notices", "threads", "starts"} {
 		if err := os.MkdirAll(filepath.Join(dir, name), 0700); err != nil {
 			return nil, err
 		}
 	}
-	store := &messageStore{dir: dir, now: now, gate: watch.NewGate(watch.DefaultWaiters)}
+	store := &messageStore{dir: dir, now: now, gate: watch.NewGate(watch.DefaultWaiters),
+		progress: messageProgressChanges{wake: make(chan struct{}, 1)},
+		expiry:   messageExpirySchedule{wake: make(chan struct{}, 1), published: 1}}
 	if err := store.initializeOwner(); err != nil {
 		return nil, err
 	}
+	store.loopReportsDirty.Store(true)
+	store.progress.publish(false, true) // Recover any retained loop audit once after restart.
 	return store, nil
 }
 
@@ -227,9 +263,9 @@ func (s *messageStore) readRecord(ctx context.Context, key string) (*messageReco
 	if profile.Profile == "messages-expired@1" {
 		var tombstone messageExpiredRecord
 		if err = messageStoredJSON(raw, &tombstone); err != nil || !agentHex(tombstone.Token, 24) || tombstone.ExpiresUnixMs > s.now().UnixMilli() && !tombstone.Lost || !messageTargetValid(tombstone.TargetKey, tombstone.TargetToken) || tombstone.Lost && (!agentHex(tombstone.LostDigest, 32) || tombstone.Delivery == nil || tombstone.Delivery.State == msg.DeliveryQueued) {
-			return nil, errors.New("messages: invalid expired record")
+			return nil, errInvalidExpiredMessage
 		}
-		return &messageRecord{Profile: tombstone.Profile, Pair: tombstone.Pair, Token: tombstone.Token, ID: tombstone.ID, ContextID: tombstone.ContextID, AcceptedAt: tombstone.AcceptedAt, ExpiresUnixMs: tombstone.ExpiresUnixMs, Alias: tombstone.Alias, Control: tombstone.Control, Terminal: tombstone.Terminal, TargetKey: tombstone.TargetKey, TargetToken: tombstone.TargetToken, Audit: tombstone.Audit, AuditDone: tombstone.AuditDone, AuditOutcome: tombstone.AuditOutcome, Start: tombstone.Start, Delivery: tombstone.Delivery, Lost: tombstone.Lost, LostDigest: tombstone.LostDigest, Actor: tombstone.Actor, Held: tombstone.Held, Refused: tombstone.Refused, SenderRemoved: tombstone.SenderRemoved}, nil
+		return &messageRecord{Profile: tombstone.Profile, Pair: tombstone.Pair, Token: tombstone.Token, ID: tombstone.ID, ContextID: tombstone.ContextID, AcceptedAt: tombstone.AcceptedAt, ExpiresUnixMs: tombstone.ExpiresUnixMs, Alias: tombstone.Alias, Control: tombstone.Control, Terminal: tombstone.Terminal, TargetKey: tombstone.TargetKey, TargetToken: tombstone.TargetToken, Audit: tombstone.Audit, AuditDone: tombstone.AuditDone, AuditOutcome: tombstone.AuditOutcome, Start: tombstone.Start, Delivery: tombstone.Delivery, Lost: tombstone.Lost, LostDigest: tombstone.LostDigest, Actor: tombstone.Actor, Held: tombstone.Held, Refused: tombstone.Refused, SenderRemoved: tombstone.SenderRemoved, WaitingNoticePostFailure: tombstone.WaitingNoticePostFailure}, nil
 	}
 	if profile.Profile == messageForwardProfile {
 		return readForwardRecord(raw, key)
@@ -277,11 +313,17 @@ func readMessagePair(raw []byte) (messagePair, error) {
 	if raw == nil {
 		return p, nil
 	}
-	if err := messageStoredJSON(raw, &p); err != nil || p.Profile != "messages-pair@1" || p.Pointers == nil || len(p.Pointers) > messageIndexEntries || !p.messageBudget.valid() || !validMessageChatBudgets(p.Chats) {
+	// Published pair files also carry the retired pause fields. Read them
+	// as inert JSON so neither their value nor their absence gates Send.
+	stored := struct {
+		*messagePair
+		Hour, Count, Day, Exhaustions, Paused, PausedUntil, ResumedAt, Chats json.RawMessage
+	}{messagePair: &p}
+	if err := messageStoredJSON(raw, &stored); err != nil || p.Profile != "messages-pair@1" || p.Pointers == nil || len(p.Pointers) > messageIndexEntries {
 		return p, errors.New("messages: invalid pair index")
 	}
 	seen := map[string]bool{}
-	if len(p.Starts) > 20 {
+	if len(p.Starts) > messageStartChargeLimit {
 		return p, errors.New("messages: invalid startup charges")
 	}
 	for _, charge := range p.Starts {
@@ -405,26 +447,15 @@ func (s *messageStore) recoverPair(ctx context.Context, p *messagePair, now int6
 		out = append(out, ref)
 	}
 	p.Pointers = out
-	p.Hour, p.Count = now/int64(time.Hour/time.Millisecond), 0
-	// The person's Resume starts a fresh count (architect ruling 2026-11-09).
+	// Launch attempts retain their own hour-sized resource budget.
 	starts := p.Starts[:0]
+	hour := now / time.Hour.Milliseconds()
 	for _, charge := range p.Starts {
-		if charge.At/int64(time.Hour/time.Millisecond) == p.Hour {
+		if charge.At/time.Hour.Milliseconds() == hour {
 			starts = append(starts, charge)
-			if charge.At >= p.ResumedAt {
-				p.Count++
-			}
 		}
 	}
 	p.Starts = starts
-	for _, ref := range out {
-		if !ref.Pending && ref.AcceptedAt/int64(time.Hour/time.Millisecond) == p.Hour && ref.AcceptedAt >= p.ResumedAt {
-			p.Count++
-		}
-	}
-	// A same-app pair is budgeted per chat pair; its program-level count
-	// only records the hour's traffic.
-	p.Count = min(p.Count, messageBudgetPerHour)
 	return nil
 }
 
@@ -498,6 +529,7 @@ func (s *messageStore) expireRecord(ctx context.Context, ref messagePointer) err
 			}
 		}
 	}
+	expired := false
 	err = cas.ChangeLimitContext(ctx, s.recordPath(ref.Key), messageRecordLimit, func(raw []byte) ([]byte, error) {
 		if raw == nil {
 			return nil, nil
@@ -519,12 +551,20 @@ func (s *messageStore) expireRecord(ctx context.Context, ref messagePointer) err
 			r.Audit = audit
 			r.AuditDone = r.AuditDone && (r.AuditOutcome == audit.Outcome || r.AuditOutcome == "" && before.Audit.Outcome == audit.Outcome)
 		}
-		return json.Marshal(messageExpiredRecord{Profile: "messages-expired@1", Pair: r.Pair, Token: r.Token, ID: r.ID, AcceptedAt: r.AcceptedAt, ExpiresUnixMs: r.ExpiresUnixMs, Alias: r.Alias, Control: r.Control, Terminal: terminal, TargetKey: r.TargetKey, TargetToken: r.TargetToken, Audit: r.Audit, AuditDone: r.AuditDone, AuditOutcome: r.AuditOutcome, Start: r.Start, Delivery: r.Delivery, Actor: r.Actor, ContextID: r.ContextID, Held: r.Held, Refused: r.Refused, SenderRemoved: r.SenderRemoved})
+		var pendingNoticeFailure *waitingNoticeFailure
+		if waitingNoticeFailurePending(&r) {
+			pendingNoticeFailure = r.WaitingNoticePostFailure
+		}
+		expired = !r.Alias
+		return json.Marshal(messageExpiredRecord{Profile: "messages-expired@1", Pair: r.Pair, Token: r.Token, ID: r.ID, AcceptedAt: r.AcceptedAt, ExpiresUnixMs: r.ExpiresUnixMs, Alias: r.Alias, Control: r.Control, Terminal: terminal, TargetKey: r.TargetKey, TargetToken: r.TargetToken, Audit: r.Audit, AuditDone: r.AuditDone, AuditOutcome: r.AuditOutcome, Start: r.Start, Delivery: r.Delivery, Actor: r.Actor, ContextID: r.ContextID, Held: r.Held, Refused: r.Refused, SenderRemoved: r.SenderRemoved, WaitingNoticePostFailure: pendingNoticeFailure})
 	})
 	if errors.Is(err, cas.ErrNoValue) {
 		return s.expireWakeOrder(ctx, ref.Key, ref.Token) // Abandoned reservation published no body.
 	}
 	if err == nil {
+		if expired {
+			s.progressRecordChanged(ctx, ref.Key, ref.Token)
+		}
 		if err := s.expireWakeOrder(ctx, ref.Key, ref.Token); err != nil {
 			return err
 		}
@@ -547,9 +587,10 @@ type messageExpiredRecord struct {
 	Alias                               bool
 	Control, Terminal                   bool
 	TargetKey, TargetToken              string
-	Audit                               *messageAuditEntry `json:",omitempty"`
-	AuditDone                           bool               `json:",omitempty"`
-	AuditOutcome                        string             `json:",omitempty"`
+	Audit                               *messageAuditEntry    `json:",omitempty"`
+	AuditDone                           bool                  `json:",omitempty"`
+	AuditOutcome                        string                `json:",omitempty"`
+	WaitingNoticePostFailure            *waitingNoticeFailure `json:",omitempty"`
 }
 
 // accept receives facts already admitted by the native/registration/policy
@@ -661,6 +702,7 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 	var err error
 	now := s.now().UnixMilli()
 	if old != nil && old.ExpiresUnixMs <= now && old.Audit != nil {
+		s.queueLegacyMessageStart(key, old)
 		entry, e := s.auditProjection(ctx, key, old)
 		if e != nil || old.AuditOutcome != entry.Outcome && !(old.AuditOutcome == "" && old.Audit.Outcome == entry.Outcome) {
 			return unknown
@@ -668,10 +710,13 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 	}
 	// Pending metadata must survive expired-key reuse until its attributed log
 	// append is confirmed. The host repairs it outside native/CAS admission.
-	if old != nil && old.ExpiresUnixMs <= now && old.Audit != nil && !old.AuditDone {
+	if old != nil && old.ExpiresUnixMs <= now && (old.Audit != nil && !old.AuditDone || messageStartAuditPending(old.Audit, old.Start)) {
 		return unknown
 	}
 	if old != nil && old.ExpiresUnixMs <= now && old.Delivery != nil && !old.Delivery.Reported {
+		return unknown
+	}
+	if old != nil && old.ExpiresUnixMs <= now && (waitingNoticeFailurePending(old) || s.waitingNoticePosting(key, old.Token)) {
 		return unknown
 	}
 	if old != nil && old.ExpiresUnixMs > now {
@@ -682,6 +727,16 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 			return unknown
 		}
 		return messageReceipt(old)
+	}
+	launcherTarget := request.Withdraw == "" && requestToLauncherChat(&request)
+	if launcherTarget {
+		_, err := s.launcherDeliveryTarget(ctx, actor.Account, receiver, request.Context)
+		if errors.Is(err, errMessageChatRetired) {
+			return retiredLauncherSendResult(held)
+		}
+		if err != nil {
+			return unknown
+		}
 	}
 	if old != nil {
 		if _, err = s.retainTerminal(ctx, old, key); err != nil {
@@ -708,6 +763,7 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 	if request.ExpiresUnixMs <= now || request.ExpiresUnixMs > now+int64(7*24*time.Hour/time.Millisecond) {
 		return msg.SendResult{Outcome: msg.OutcomeInvalid}
 	}
+	loop := s.prepareMessageLoop(ctx, actor, receiver, request, contextID, held)
 	id, err := s.sequence(ctx, actor)
 	if err != nil {
 		return msg.SendResult{Outcome: msg.OutcomeUnavailable}
@@ -737,7 +793,6 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 		ref.Queued = false
 	}
 	path := s.pairPath(actor, receiver)
-	scope := messageBudgetScope(actor, receiver, request)
 	result := unknown
 	reserved := false
 	var original *messageRecord
@@ -759,17 +814,20 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 				break
 			}
 		}
-		if budget := p.budget(scope, now); original == nil && (budget == nil || budget.full(now)) {
-			// Every kept chat pair is still in use: a new pair waits for the
-			// next hour, when an idle one can give way.
-			result = msg.SendResult{Outcome: msg.OutcomeExhausted, Reason: messageChatPairsFull, RetryAfterMs: (now/messageHourMs+1)*messageHourMs - now}
-			if budget != nil {
-				result.Reason, result.RetryAfterMs = "", budget.refuse(now)
-			}
-			return json.Marshal(p)
-		}
 		if len(p.Pointers) >= messageIndexEntries {
-			return nil, errors.New("messages: derived retention bound exceeded")
+			// The existing exact-key receipt and receive queue are independent.
+			// Evict old deduplication metadata to keep fresh work admissible.
+			dropped := false
+			for i, prior := range p.Pointers {
+				if !prior.Pending {
+					p.Pointers = append(p.Pointers[:i], p.Pointers[i+1:]...)
+					dropped = true
+					break
+				}
+			}
+			if !dropped {
+				return nil, errors.New("messages: pair publication reservations unavailable")
+			}
 		}
 		if original != nil {
 			ref.Alias, ref.Queued = true, false
@@ -824,6 +882,23 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 			return unknown
 		}
 	}
+	committed, attempted, visible := false, false, false
+	defer func() {
+		if accepted.Alias || !committed && !attempted {
+			return
+		}
+		if !visible {
+			s.progress.verifyAcceptance(key, accepted.Token)
+		}
+		if !committed {
+			return
+		}
+		s.progress.publish(false, false,
+			messageExpiryIdentity{key, accepted.Token},
+			messageExpiryIdentity{accepted.TargetKey, accepted.TargetToken},
+		)
+	}()
+	loopReplies := 0
 	err = cas.ChangeLimitContext(ctx, path, messageIndexLimit, func(raw []byte) ([]byte, error) {
 		p, err := readMessagePair(raw)
 		if err != nil {
@@ -846,9 +921,11 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 			return nil, errors.New("messages: reservation expired before publication")
 		}
 		publish := func() error {
-			if err := s.appendExpiry(ctx, ref); err != nil {
+			finish, err := s.beginExpiryPublication(ctx, ref)
+			if err != nil {
 				return err
 			}
+			defer finish()
 			if err := s.at("expiry_linked"); err != nil {
 				return err
 			}
@@ -858,26 +935,33 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 				}
 			}
 			writeRecord := func() error {
-				return cas.ChangeLimitContext(ctx, s.recordPath(key), messageRecordLimit, func(current []byte) ([]byte, error) {
+				err := cas.ChangeLimitContext(ctx, s.recordPath(key), messageRecordLimit, func(current []byte) ([]byte, error) {
 					if s.now().UnixMilli() >= accepted.ExpiresUnixMs {
 						return nil, errors.New("messages: acceptance expired at canonical publication")
 					}
 					if current != nil {
 						var previous struct {
-							Profile       string
-							ExpiresUnixMs int64 `json:"ExpiresAt"`
-							Audit         *messageAuditEntry
-							AuditDone     bool
-							Delivery      *messageDeliveryState
+							Token                    string
+							ExpiresUnixMs            int64 `json:"ExpiresAt"`
+							Audit                    *messageAuditEntry
+							AuditDone                bool
+							Start                    *messageStartAttempt
+							Delivery                 *messageDeliveryState
+							WaitingNoticePostFailure *waitingNoticeFailure
 						}
-						if err := json.Unmarshal(current, &previous); err != nil || previous.ExpiresUnixMs > now || previous.Audit != nil && !previous.AuditDone || previous.Delivery != nil && !previous.Delivery.Reported {
+						if err := json.Unmarshal(current, &previous); err != nil || previous.ExpiresUnixMs > now ||
+							previous.Audit != nil && !previous.AuditDone || previous.Delivery != nil && !previous.Delivery.Reported ||
+							messageStartAuditPending(previous.Audit, previous.Start) ||
+							previous.WaitingNoticePostFailure.pending() || s.waitingNoticePosting(key, previous.Token) {
 							return nil, errors.New("messages: key publication raced")
 						}
 					}
+					attempted = true
 					return json.Marshal(accepted)
 				})
+				committed = err == nil
+				return err
 			}
-			var err error
 			if question != nil && !accepted.Alias {
 				err = s.publishReply(ctx, question, key, token, writeRecord)
 			} else {
@@ -897,7 +981,14 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 		if accepted.Alias || accepted.Control {
 			err = publish()
 		} else {
-			err = s.publishQueue(ctx, actor, receiver, ref, publish)
+			err = s.publishQueue(ctx, actor, receiver, ref, launcherTarget, func() error {
+				var e error
+				loopReplies, e = s.publishWithMessageLoop(ctx, loop, key, token, publish)
+				if loopReplies != 0 {
+					return errMessageReplyLoop
+				}
+				return e
+			})
 		}
 		if err != nil {
 			return nil, err
@@ -906,20 +997,27 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 			p.Pointers = append(p.Pointers[:index], p.Pointers[index+1:]...)
 		} else {
 			p.Pointers[index].Pending = false
-			p.Count = min(p.Count+1, messageBudgetPerHour)
-			if scope != "" {
-				if budget := p.budget(scope, s.now().UnixMilli()); budget != nil {
-					budget.Count = min(budget.Count+1, messageBudgetPerHour)
-				}
-			}
 		}
 		return json.Marshal(p)
 	})
-	if err != nil || s.at("index_published") != nil {
+	if errors.Is(err, errMessageChatRetired) {
+		return retiredLauncherSendResult(held)
+	}
+	if errors.Is(err, errMessageReplyLoop) {
+		return msg.SendResult{Outcome: msg.OutcomeForbidden, Reason: "loop", LoopReplies: int64(loopReplies)}
+	}
+	if err != nil {
 		return unknown
 	}
+	visible = true
+	receiptErr := s.at("index_published")
 	if !accepted.Alias {
+		// The message is already visible. Wake its readers even if the
+		// sender cannot obtain a definite receipt.
 		s.advance()
+	}
+	if receiptErr != nil {
+		return unknown
 	}
 	return messageReceipt(accepted)
 }

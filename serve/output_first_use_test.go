@@ -82,10 +82,11 @@ func syncOutputApp(t *testing.T, complete bool) (runtimeFlags, string, func(path
 	}
 	self = filepath.Clean(self)
 	endpoint := []string{"--endpoint", options.endpoint, "--timeout", "30s"}
-	out, diagnostics, err := runCredentials(t, gwFixtureSecret+"\n", append([]string{"add", "gw-cred", "--target", "127.0.0.1",
+	out, diagnostics, err := runCredentialsWithRuntimeProof(t, gwFixtureSecret+"\n", append([]string{"add", "gw-cred", "--target", "127.0.0.1",
 		"--for", inference.SpeechContract, "--for", inference.ImageContract, "--for", "abstraction.router/router@1",
 		"--from-stdin", "--use-by", self}, endpoint...)...)
 	requireUserScopeAdd(t, err, out+diagnostics)
+	gwGrantWindowClient(t, options, self, "gw-cred")
 	if complete {
 		gwGrant(t, options, self, inference.ActionComplete, inference.ResourceHost("gwhost"))
 	}
@@ -97,18 +98,20 @@ func syncOutputApp(t *testing.T, complete bool) (runtimeFlags, string, func(path
 	if err := json.Unmarshal([]byte(out), &issued); err != nil || !strings.HasPrefix(issued.Key, localKeyPrefix) {
 		t.Fatalf("key issue: %v\n%s", err, out)
 	}
-	client := &http.Client{Timeout: 20 * time.Second}
+	// A call held for its question waits at most the window's question wait
+	// (INF-W10); the client's own deadline is longer. post runs on any
+	// goroutine: a failed request reads as status 0 with the error.
+	client := &http.Client{Timeout: gatewayQuestionWait + 20*time.Second}
 	post := func(path string, body string) (int, string) {
-		t.Helper()
 		req, err := http.NewRequest(http.MethodPost, "http://"+options.gateway+path, bytes.NewReader([]byte(body)))
 		if err != nil {
-			t.Fatal(err)
+			return 0, err.Error()
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+issued.Key)
 		resp, err := client.Do(req)
 		if err != nil {
-			t.Fatalf("POST %s: %v", path, err)
+			return 0, fmt.Sprintf("POST %s: %v", path, err)
 		}
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(resp.Body)
@@ -133,28 +136,40 @@ func pendingQuestionOn(t *testing.T, options runtimeFlags, program, action, reso
 // INF-S7, research/wake-and-inference-rights/REPORT.md recommendation 7: a
 // synchronous image@1 or speech@1 call refused for want of its output
 // profile admits the paired first-use question on output:image or
-// output:speech, as a job refused for its output does. The call is refused at
-// once (refuse and retry, as for jobs); one Allow writes content.write and
-// content.read on that profile, and the retry completes.
+// output:speech, as a job refused for its output does. The window holds the
+// call on that question (INF-W10); one Allow writes content.write and
+// content.read on that profile, and the held call is admitted again and
+// completes.
 func TestASynchronousOutputRefusalAdmitsThePairedQuestion(t *testing.T) {
 	options, self, post := syncOutputApp(t, true)
 	for _, c := range syncOutputCalls {
 		t.Run(c.name, func(t *testing.T) {
-			code, body := post(c.path, c.body)
-			if code == http.StatusOK {
-				t.Fatalf("a call without %s completed: %s", c.resource, body)
+			type reply struct {
+				code int
+				body string
 			}
-			question := pendingQuestionOn(t, options, self, contentWriteAction, c.resource)
-			if question == "" {
-				t.Fatalf("no paired question on %s after a refused call (%d %s): %+v", c.resource, code, body, pendingFirstUse(t, options))
+			held := make(chan reply, 1)
+			go func() {
+				code, body := post(c.path, c.body)
+				held <- reply{code, body}
+			}()
+			var question string
+			eventuallyInTest(t, "the paired question on "+c.resource, func() bool {
+				question = pendingQuestionOn(t, options, self, contentWriteAction, c.resource)
+				return question != ""
+			})
+			select {
+			case r := <-held:
+				t.Fatalf("the call without %s answered before the person did: %d %s", c.resource, r.code, r.body)
+			default:
 			}
 			allowed := answerFirstUse(t, options, question, "allow")
 			if allowed.Edit == nil || allowed.Edit.Outcome.String() != "applied" || allowed.PairedEdit == nil || allowed.PairedEdit.Outcome.String() != "applied" ||
 				allowed.Paired == nil || allowed.Paired.Action != contentReadAction || allowed.Paired.Resource != c.resource {
 				t.Fatalf("one Allow on %s %+v", c.resource, allowed)
 			}
-			if code, body := post(c.path, c.body); code != http.StatusOK {
-				t.Fatalf("retry after Allow on %s: %d %s", c.resource, code, body)
+			if r := <-held; r.code != http.StatusOK {
+				t.Fatalf("the held call after Allow on %s: %d %s", c.resource, r.code, r.body)
 			}
 		})
 	}
@@ -166,29 +181,3 @@ func TestASynchronousOutputRefusalAdmitsThePairedQuestion(t *testing.T) {
 // the account for its own host checks, so the account question cannot be
 // reached here. runtime_hosted_use_test.go covers it
 // (TestHostedServerFirstUseAsksOnceAboutItsAccount).
-
-// refusalReason is the reason of the last refused window call of profile
-// the audit records for program.
-func refusalReason(t *testing.T, options runtimeFlags, program, profile string) string {
-	t.Helper()
-	out, err := runInference(t, "audit", "--json", "--endpoint", options.endpoint, "--timeout", "30s")
-	if err != nil {
-		t.Fatalf("audit: %v\n%s", err, out)
-	}
-	var audit struct {
-		Entries []struct{ Route, Program, Profile, Outcome, Reason string }
-	}
-	if err := json.Unmarshal([]byte(out), &audit); err != nil {
-		t.Fatalf("audit json: %v\n%s", err, out)
-	}
-	reason := ""
-	for _, e := range audit.Entries {
-		if e.Route == inference.RouteWindow && e.Profile == profile && e.Outcome != "completed" && samePrograms(e.Program, program) {
-			reason = e.Reason
-		}
-	}
-	if reason == "" {
-		t.Fatalf("no refused %s window call in the audit:\n%s", profile, out)
-	}
-	return reason
-}

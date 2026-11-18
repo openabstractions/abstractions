@@ -156,6 +156,22 @@ fn service_encode<T>(value: &T, check: fn(&T) -> ::std::result::Result<(), Refus
     Ok(data)
 }
 `, "@SERVICE_ENCODE_DEPTH@", "0", 1))
+		if s.SharedRustTransport && hasReplies(s) {
+			b.WriteString(`
+fn service_exchange_timed<T: FrameTransport>(transport: &T, mut request: OAServiceFrame) -> ::std::result::Result<::std::vec::Vec<u8>, CallError<T::Error>> {
+    let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
+    request.timeout_ms = Some(0);
+    let timed = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
+    // The closed, depth-zero envelope writes timeout_ms last. Anchor the
+    // split after the arguments, which can contain opaque JSON.
+    let prefix = timed.strip_suffix(b"\"timeout_ms\": 0\n}").ok_or_else(|| {
+        CallError::Refusal(Refusal { word: "malformed", offset: timed.len() })
+    })?;
+    let value = prefix.len() + b"\"timeout_ms\": ".len();
+    transport.exchange_frame_timed(&frame, &timed[..value], &timed[value + 1..]).map_err(CallError::Transport)
+}
+`)
+		}
 	}
 	for _, svc := range s.Services {
 		if svc.Doc != "" {
@@ -165,55 +181,135 @@ fn service_encode<T>(value: &T, check: fn(&T) -> ::std::result::Result<(), Refus
 		}
 		fmt.Fprintf(b, "pub trait %s {\n    type Error;\n", svc.Name)
 		for _, m := range svc.Methods {
+			legacy := legacyServiceMethod(m)
 			b.WriteString(rsDocComment(m.Doc, "    "))
-			fmt.Fprintf(b, "    fn %s(&self%s) -> ::std::result::Result<%s, Self::Error>;\n", rustIdent(m.Name), rsServiceArgs(s, m), rsServiceResult(s, m))
+			fmt.Fprintf(b, "    fn %s(&self%s) -> ::std::result::Result<%s, Self::Error>;\n", rustIdent(m.Name), rsServiceArgs(s, legacy), rsServiceResult(s, m))
+			if f, ok := serviceOptionalTail(m); ok {
+				var names []string
+				for _, arg := range legacy.Args {
+					names = append(names, arg.Ident("rust"))
+				}
+				fmt.Fprintf(b, "    fn %s(&self%s, _: %s) -> ::std::result::Result<%s, Self::Error> {\n        self.%s(%s)\n    }\n", rustIdent(extendedServiceName(m, f)), rsServiceArgs(s, legacy), rsExtendedOptional(s, f), rsServiceResult(s, m), rustIdent(m.Name), strings.Join(names, ", "))
+			}
 		}
 		b.WriteString("}\n")
 		if s.NoIPC {
 			continue
 		}
-		fmt.Fprintf(b, "\npub struct %sClient<T> {\n    transport: T,\n}\n\nimpl<T> %sClient<T> {\n    pub fn new(transport: T) -> Self {\n        Self { transport }\n    }\n\n    pub fn transport(&self) -> &T {\n        &self.transport\n    }\n}\n", svc.Name, svc.Name)
+		if svcHasExtension(svc) {
+			fmt.Fprintf(b, "\npub struct %sClient<T> {\n    transport: T,\n    described_arguments: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>,\n}\n\nimpl<T> %sClient<T> {\n    pub fn new(transport: T) -> Self {\n        Self { transport, described_arguments: Default::default() }\n    }\n\n    pub fn transport(&self) -> &T {\n        &self.transport\n    }\n", svc.Name, svc.Name)
+			fmt.Fprintf(b, `
+    /// Use the Describe result of this retained session.
+    pub fn with_description(mut self, description: &EndpointDescription) -> Self {
+        self.described_arguments.clear();
+        if description.outcome == EndpointDescriptionOutcome::Described {
+            let mut candidates = description.services.iter().filter(|row| row.service == %q);
+            if let Some(row) = candidates.next() {
+                if candidates.next().is_none() && row.readiness == EndpointServiceReadiness::Ready {
+                    self.described_arguments = row.capabilities.clone();
+                }
+            }
+        }
+        self
+    }
+}
+`, svc.WireName)
+		} else {
+			fmt.Fprintf(b, "\npub struct %sClient<T> {\n    transport: T,\n}\n\nimpl<T> %sClient<T> {\n    pub fn new(transport: T) -> Self {\n        Self { transport }\n    }\n\n    pub fn transport(&self) -> &T {\n        &self.transport\n    }\n}\n", svc.Name, svc.Name)
+		}
 		fmt.Fprintf(b, "\nimpl<T: FrameTransport> %s for %sClient<T> {\n    type Error = CallError<T::Error>;\n", svc.Name, svc.Name)
 		for i, m := range svc.Methods {
 			if i > 0 {
 				b.WriteString("\n")
 			}
-			fmt.Fprintf(b, "    fn %s(&self%s) -> ::std::result::Result<%s, Self::Error> {\n", rustIdent(m.Name), rsServiceArgs(s, m), rsServiceResult(s, m))
-			var names []string
-			for _, f := range m.Args {
-				names = append(names, f.Ident("rust"))
-			}
-			if len(names) == 0 {
-				fmt.Fprintf(b, "        let args = %s {};\n", argsName(svc, m))
-			} else {
-				fmt.Fprintf(b, "        let args = %s { %s };\n", argsName(svc, m), strings.Join(names, ", "))
-			}
-			fmt.Fprintf(b, "        let arguments = service_encode(&args, service_check_%s, enc_%s, decode_%s).map_err(CallError::Refusal)?;\n", rsFn(argsName(svc, m)), rsFn(argsName(svc, m)), rsFn(argsName(svc, m)))
-			fmt.Fprintf(b, "        let request = OAServiceFrame { version: 1, service: %q.into(), method: %q.into(), arguments };\n", svc.WireName, m.Name)
-			b.WriteString("        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;\n")
-			if m.Oneway {
-				b.WriteString("        self.transport.write_frame(&frame).map_err(CallError::Transport)\n    }\n")
-				continue
-			}
-			b.WriteString("        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;\n        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;\n        if reply.version != 1 {\n            return Err(CallError::Dispatch(\"unknown_version\"));\n        }\n")
-			fmt.Fprintf(b, "        if reply.service != %q || reply.method != %q {\n            return Err(CallError::Dispatch(\"mismatched_response\"));\n        }\n", svc.WireName, m.Name)
-			b.WriteString("        if !reply.ok {\n            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;\n            if error.code.is_empty() {\n                return Err(CallError::Dispatch(\"invalid_error\"));\n            }\n            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));\n        }\n")
-			if m.Result.Type == "void" {
-				fmt.Fprintf(b, "        service_decode(&reply.payload, decode_%s).map_err(CallError::Refusal)?;\n        Ok(())\n", rsFn(resultName(svc, m)))
-			} else {
-				mutable := ""
-				if m.ResultPostcondition != nil && m.ResultPostcondition.Cleanup != nil {
-					mutable = "mut "
+			legacy := legacyServiceMethod(m)
+			fmt.Fprintf(b, "    fn %s(&self%s) -> ::std::result::Result<%s, Self::Error> {\n", rustIdent(m.Name), rsServiceArgs(s, legacy), rsServiceResult(s, m))
+			rsServiceClientArguments(b, svc, m, "Default::default()")
+			if f, ok := serviceOptionalTail(m); ok {
+				send := "send_" + rustIdent(m.Name)
+				fmt.Fprintf(b, "        self.%s(args)\n    }\n", send)
+				arg := f.Ident("rust")
+				fmt.Fprintf(b, "    fn %s(&self%s, %s: %s) -> ::std::result::Result<%s, Self::Error> {\n", rustIdent(extendedServiceName(m, f)), rsServiceArgs(s, legacy), arg, rsExtendedOptional(s, f), rsServiceResult(s, m))
+				fmt.Fprintf(b, "        if self.described_arguments.get(%q).map(|value| value.as_str()) != Some(\"true\") {\n            return Err(CallError::Dispatch(\"unknown_field\"));\n        }\n", serviceArgumentCapability(m, f))
+				if !rsOptional(s, f) {
+					arg += ".unwrap_or_default()"
 				}
-				fmt.Fprintf(b, "        let %sresult = service_decode(&reply.payload, decode_%s).map_err(CallError::Refusal)?;\n", mutable, rsFn(resultName(svc, m)))
-				emitClientResultPostcondition(b, m, "rust", "result.value")
-				b.WriteString("        Ok(result.value)\n")
+				rsServiceClientArguments(b, svc, m, arg)
+				fmt.Fprintf(b, "        self.%s(args)\n", send)
+			} else {
+				rsServiceSend(b, s, svc, m)
 			}
 			b.WriteString("    }\n")
 		}
 		b.WriteString("}\n")
+		if svcHasExtension(svc) {
+			fmt.Fprintf(b, "\nimpl<T: FrameTransport> %sClient<T> {\n", svc.Name)
+			for _, m := range svc.Methods {
+				if _, ok := serviceOptionalTail(m); ok {
+					fmt.Fprintf(b, "    fn send_%s(&self, args: %s) -> ::std::result::Result<%s, CallError<T::Error>> {\n", rustIdent(m.Name), argsName(svc, m), rsServiceResult(s, m))
+					rsServiceSend(b, s, svc, m)
+					b.WriteString("    }\n")
+				}
+			}
+			b.WriteString("}\n")
+		}
 		rsObserve(b, s, svc)
+		rsCrashHook(b, s, svc)
 	}
+}
+
+func rsServiceClientArguments(b *strings.Builder, svc Service, m Method, value string) {
+	var names []string
+	for _, f := range legacyServiceMethod(m).Args {
+		names = append(names, f.Ident("rust"))
+	}
+	if f, ok := serviceOptionalTail(m); ok {
+		names = append(names, f.Ident("rust")+": "+value)
+	}
+	if len(names) == 0 {
+		fmt.Fprintf(b, "        let args = %s {};\n", argsName(svc, m))
+		return
+	}
+	fmt.Fprintf(b, "        let args = %s { %s };\n", argsName(svc, m), strings.Join(names, ", "))
+}
+
+func rsServiceSend(b *strings.Builder, s *Definition, svc Service, m Method) {
+	fmt.Fprintf(b, "        let arguments = service_encode(&args, service_check_%s, enc_%s, decode_%s).map_err(CallError::Refusal)?;\n", rsFn(argsName(svc, m)), rsFn(argsName(svc, m)), rsFn(argsName(svc, m)))
+	fmt.Fprintf(b, "        let request = OAServiceFrame { version: 1, service: %q.into(), method: %q.into(), arguments, timeout_ms: None };\n", svc.WireName, m.Name)
+	if m.Oneway || !s.SharedRustTransport {
+		b.WriteString("        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;\n")
+	}
+	if m.Oneway {
+		b.WriteString("        self.transport.write_frame(&frame).map_err(CallError::Transport)\n")
+		return
+	}
+	if s.SharedRustTransport {
+		b.WriteString("        let reply = service_exchange_timed(&self.transport, request)?;\n")
+	} else {
+		b.WriteString("        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;\n")
+	}
+	b.WriteString("        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;\n        if reply.version != 1 {\n            return Err(CallError::Dispatch(\"unknown_version\"));\n        }\n")
+	fmt.Fprintf(b, "        if reply.service != %q || reply.method != %q {\n            return Err(CallError::Dispatch(\"mismatched_response\"));\n        }\n", svc.WireName, m.Name)
+	b.WriteString("        if !reply.ok {\n            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;\n            if error.code.is_empty() {\n                return Err(CallError::Dispatch(\"invalid_error\"));\n            }\n            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));\n        }\n")
+	if m.Result.Type == "void" {
+		fmt.Fprintf(b, "        service_decode(&reply.payload, decode_%s).map_err(CallError::Refusal)?;\n        Ok(())\n", rsFn(resultName(svc, m)))
+		return
+	}
+	mutable := ""
+	if m.ResultPostcondition != nil && m.ResultPostcondition.Cleanup != nil {
+		mutable = "mut "
+	}
+	fmt.Fprintf(b, "        let %sresult = service_decode(&reply.payload, decode_%s).map_err(CallError::Refusal)?;\n", mutable, rsFn(resultName(svc, m)))
+	emitClientResultPostcondition(b, m, "rust", "result.value")
+	b.WriteString("        Ok(result.value)\n")
+}
+
+func rsExtendedOptional(s *Definition, f Field) string {
+	name := rsType(s, f)
+	if rsOptional(s, f) {
+		return name
+	}
+	return "::std::option::Option<" + name + ">"
 }
 
 func rsServiceArgs(s *Definition, m Method) string {

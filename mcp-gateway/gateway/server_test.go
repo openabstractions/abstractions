@@ -13,7 +13,7 @@ import (
 	jobwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/job"
 )
 
-// The job tools carry video only (backlog/PICTURES-STORAGE.md ruling 4): the
+// The job tools carry video only (done/PICTURES-STORAGE.md ruling 4): the
 // profile names video, a picture is refused with its sentence, and another
 // word never reaches the backend.
 func TestJobSubmitSchemaAdvertisesVideoOnly(t *testing.T) {
@@ -141,9 +141,14 @@ func (b *fixtureBackend) Cancel(_ context.Context, in JobHandleInput) (JobCancel
 
 func connected(t *testing.T, b Backend, clientName, version string) (*mcp.ServerSession, *mcp.ClientSession) {
 	t.Helper()
+	return connectedToServer(t, NewServer(b), clientName, version)
+}
+
+func connectedToServer(t *testing.T, server *mcp.Server, clientName, version string) (*mcp.ServerSession, *mcp.ClientSession) {
+	t.Helper()
 	ctx := context.Background()
 	st, ct := mcp.NewInMemoryTransports()
-	ss, err := NewServer(b).Connect(ctx, st, nil)
+	ss, err := server.Connect(ctx, st, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,11 +193,26 @@ func TestProtocolMatrixAndCuratedToolList(t *testing.T) {
 			for _, tool := range listed.Tools {
 				names = append(names, tool.Name)
 			}
-			want := []string{ToolApplications, ToolComplete, ToolJobCancel, ToolJobDiagnose, ToolJobStatus, ToolModels, ToolSetupFit, ToolSetupPrepare, ToolVideoGenerate}
+			// The core this backend serves; the rest join through groups.
+			want := []string{ToolComplete, ToolModels, ToolToolsMore, ToolVideoGenerate}
 			slices.Sort(names)
 			slices.Sort(want)
 			if !slices.Equal(names, want) {
 				t.Fatalf("tools = %v, want %v", names, want)
+			}
+			all, err := listAllTools(context.Background(), cs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names = nil
+			for _, tool := range all.Tools {
+				names = append(names, tool.Name)
+			}
+			want = append(want, ToolApplications, ToolJobCancel, ToolJobDiagnose, ToolJobStatus, ToolSetupFit, ToolSetupPrepare)
+			slices.Sort(names)
+			slices.Sort(want)
+			if !slices.Equal(names, want) {
+				t.Fatalf("disclosed tools = %v, want %v", names, want)
 			}
 			if _, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "oa_unimplemented", Arguments: map[string]any{}}); err == nil {
 				t.Fatal("unimplemented tool was not refused")

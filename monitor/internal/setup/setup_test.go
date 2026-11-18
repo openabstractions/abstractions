@@ -103,11 +103,6 @@ func TestCatalogHoldsEachPackageKindToItsPairedPins(t *testing.T) {
 		component string
 		change    func(*Artifact)
 	}{
-		{"comfyui-app", func(a *Artifact) { a.RecordsSHA256 = "" }},
-		{"comfyui-app", func(a *Artifact) { a.SourceArchiveURL, a.SourceArchiveSHA256, a.SourceArchiveBytes = "", "", 0 }},
-		{"comfyui-app", func(a *Artifact) {
-			a.SourceArchiveURL = "https://github.com/openabstractions/other/releases/download/v9/comfyui-app-source.zip"
-		}},
 		{"lemonade-engine", func(a *Artifact) { a.TestedBackendSHA256, a.TestedModelRevision = "", "" }},
 		{"lemonade-engine", func(a *Artifact) { a.TestedModelRevision = strings.Repeat("1", 40) }},
 		{"lemonade-engine", func(a *Artifact) { a.TestedBackendSHA256 = strings.Repeat("2", 64) }},
@@ -145,7 +140,7 @@ func TestInstallPinRecordCarriesEveryEarlierPin(t *testing.T) {
 			t.Fatalf("current %s pin is not in install_pins.json; append it so the next change keeps it recognizable", component.ID)
 		}
 	}
-	cpuArchive := theNoiseArtifact()
+	cpuArchive := checkedEngineArtifact()
 	if cpuArchive.SHA256 != thenoise.EngineZIPSHA256 || cpuArchive.Bytes != thenoise.EngineZIPBytes {
 		t.Fatalf("legacy CPU archive no longer matches the provider pin: %+v", cpuArchive)
 	}
@@ -204,10 +199,21 @@ func TestReviewedLemonadeIsOnePhysicalPackageAndModelStillPending(t *testing.T) 
 		t.Fatalf("Lemonade choice must name local image setup: %+v", lemonade)
 	}
 	a := lemonade.Components[0].Artifact
-	if a == nil || a.SHA256 != "235c2361be3a9729a06b92c97e40a9530ebb8e5088bd3334524472d6da7fbbca" ||
-		a.SourceCommit != "6ce82052b69c5ffd9157ed102b739d180cdc24a5" || a.Signature != "unsigned" ||
-		a.Platform != "windows/amd64" || a.SourceURL != "https://github.com/lemonade-sdk/lemonade/commit/"+a.SourceCommit {
+	if a == nil || a.Version != "v2026.39.1+oa.0.9.0" || a.SHA256 != "87c17d68d73bc197c8716d3311d05495d81d9bd6b650d17c0f80a9a14e1fa77e" || a.Bytes != 5370219 ||
+		a.SourceCommit != "6ce82052b69c5ffd9157ed102b739d180cdc24a5" || a.Signature != "unsigned" || a.Publisher != "openabstractions" ||
+		a.Platform != "windows/amd64" || a.SourceURL != "https://github.com/lemonade-sdk/lemonade/commit/"+a.SourceCommit ||
+		a.URL != releaseAssetURL("v0.9.0", "lemonade-embeddable-2026.39.1-oa-0.9.0-windows-x64.zip") {
 		t.Fatalf("Lemonade release pin changed: %+v", a)
+	}
+	var previous bool
+	for _, pin := range c.PreviousInstallPins {
+		if pin.ComponentID == "lemonade-engine" && pin.Artifact.Version == "v2026.39.1" &&
+			pin.Artifact.SHA256 == "235c2361be3a9729a06b92c97e40a9530ebb8e5088bd3334524472d6da7fbbca" && pin.Artifact.Publisher == "lemonade-sdk" {
+			previous = true
+		}
+	}
+	if !previous {
+		t.Fatal("the prior upstream package has no retained install pin")
 	}
 	// OpenCode installs through its official installer; the component is the
 	// Get started row's seam and stays pending until Setup runs that route.

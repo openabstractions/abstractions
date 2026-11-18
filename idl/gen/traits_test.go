@@ -188,11 +188,18 @@ service Acceptance {
 	if !reflect.DeepEqual(definitionHashes(before), definitionHashes(after)) {
 		t.Fatal("trait metadata changed canonical wire form")
 	}
+	// A keyed method adds the definition's key function and changes no call.
+	if !strings.Contains(genGo(after), "func NewIdempotencyKey() (string, error)") || strings.Contains(genGo(before), "NewIdempotencyKey") {
+		t.Fatal("a keyed method generates the key function")
+	}
+	keyHelpers = false
+	defer func() { keyHelpers = true }()
 	for name, generate := range map[string]func(*Definition) string{"go": genGo, "python": genPy, "javascript": genJS, "rust": genRust, "cpp": genCpp} {
 		if generate(before) != generate(after) {
 			t.Fatalf("%s trait metadata changed generated calls", name)
 		}
 	}
+	keyHelpers = true
 	for _, path := range []string{"submission.optional_identity.key", "submission.identity.note", "submission.missing.key", "submission.identity.key.more", "submission.identity.", "submission..key"} {
 		_, err := parse(constraintHead + strings.Replace(annotated, "submission.identity.key", path, 1))
 		if err == nil || !strings.Contains(err.Error(), "names no required string") {

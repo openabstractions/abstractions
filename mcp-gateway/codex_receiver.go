@@ -147,7 +147,7 @@ func runCodexInboxReceiverProgress(ctx context.Context, binding codexReceiverBin
 			submitted = kept
 		}
 	}
-	waitMs := int64(25000)
+	waitMs := int64(codexHeadersLegacyWaitMs)
 	lastWake := progress.lastWake
 	defer func() {
 		progress.revision, progress.submitted = revision, submitted
@@ -241,7 +241,7 @@ func runCodexInboxReceiverProgress(ctx context.Context, binding codexReceiverBin
 		recoveryEnd = time.Time{}
 		revision = page.Revision
 		at := now()
-		waitMs = 25000
+		waitMs = codexHeadersLegacyWaitMs
 		fresh := page.Wake != "" && page.Wake > submitted
 		if fresh && (lastWake.IsZero() || at.Sub(lastWake) >= codexWakeCooldown) {
 			if err := binding.dispatch(ctx, run); err != nil {
@@ -306,6 +306,11 @@ func runCodexInboxReceiverProgress(ctx context.Context, binding codexReceiverBin
 			// A newly eligible revision during cooldown must not disappear into
 			// a fresh 25-second long poll. Recheck it on the bounded local cadence.
 			waitMs = 0
+		}
+		// A real parked change or a new session's seed may immediately
+		// rearm. Busy, cooldown and older hosts retain their local pace.
+		if headers, ok := watch.(*codexInboxHeaders); ok && headers.rearm && waitMs == codexHeadersLegacyWaitMs {
+			continue
 		}
 		// Preserve a finite cadence even when the host returns immediately.
 		if err := pause(ctx, time.Second); err != nil {

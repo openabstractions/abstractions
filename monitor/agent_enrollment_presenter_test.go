@@ -32,9 +32,10 @@ func agentConsentPendingNativeBridge(t *testing.T, key string, slots map[string]
 	if err != nil || outcome != "pending" {
 		t.Fatal(outcome, err)
 	}
-	fresh, operator, unavailable := pollTray(context.Background(), panelMachine(), newTrayAnnouncer())
-	if unavailable || operator == nil || len(fresh) != 1 || fresh[0].ID != record.ID {
-		t.Fatalf("pending enrollment not presented: unavailable=%t records=%d", unavailable, len(fresh))
+	observed, operator := trayObserve(t, "", newTrayAnnouncer())
+	fresh := observed.fresh
+	if len(fresh) != 1 || fresh[0].ID != record.ID {
+		t.Fatalf("pending enrollment not presented: records=%d", len(fresh))
 	}
 	bridge, frames := nativeBridgeFixture(t)
 	bridge.session(true)

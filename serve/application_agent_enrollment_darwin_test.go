@@ -15,6 +15,7 @@ import (
 	asks "github.com/openabstractions/abstraction-asks/go"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
+	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
 )
 
 func darwinAgentImage(t *testing.T, name string) string {
@@ -80,13 +81,13 @@ func TestDarwinAgentMachORefusesForeignSlicesAndLibraries(t *testing.T) {
 			if err := binary.Write(&image, binary.LittleEndian, []uint32{macho.Magic64, uint32(tc.cpu), 0, uint32(tc.kind), 0, 0, 0, 0}); err != nil {
 				t.Fatal(err)
 			}
-			err := applicationAgentMachO(bytes.NewReader(image.Bytes()), int64(image.Len()))
+			err := nativecli.NativeExecutable(bytes.NewReader(image.Bytes()), int64(image.Len()))
 			if (err == nil) != tc.ok {
 				t.Fatal("native classification", err)
 			}
 		})
 	}
-	if err := applicationAgentMachO(bytes.NewReader([]byte("not Mach-O")), 10); err == nil {
+	if err := nativecli.NativeExecutable(bytes.NewReader([]byte("not Mach-O")), 10); err == nil {
 		t.Fatal("malformed image accepted")
 	}
 }

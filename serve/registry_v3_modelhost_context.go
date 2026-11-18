@@ -13,7 +13,8 @@ import (
 // the runtime; empty when none is.
 var ownModelHost = func() string { return siblingProgram(modelHostProgram) }
 
-// upgradeModelHostContext names model_context on each chat facet of a kept
+// upgradeModelHostContext names model_context and the Faster replies
+// settings (hostdeclaration.ChatConfigKeys) on each chat facet of a kept
 // registration of this installation's own model host that predates the key
 // (declaration.ReadsContext; the declaration named it from 2026-11-10). The
 // person kept that program, and Setup's next `models host` writes the same
@@ -22,8 +23,16 @@ var ownModelHost = func() string { return siblingProgram(modelHostProgram) }
 // undesignated for its own setting after every update, and each load ran at
 // Automatic.
 func (d *applicationDirectory) upgradeModelHostContext(ctx context.Context, program string) error {
-	key := hostdeclaration.ContextKey
-	if d == nil || program == "" || d.programConfigKeyKnown == nil || !d.programConfigKeyKnown(key) || d.programConfigKeep == nil {
+	if d == nil || program == "" || d.programConfigKeyKnown == nil || d.programConfigKeep == nil {
+		return nil
+	}
+	var keys []string
+	for _, key := range hostdeclaration.ChatConfigKeys() {
+		if d.programConfigKeyKnown(key) {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
 		return nil
 	}
 	var upgraded []string
@@ -43,9 +52,14 @@ func (d *applicationDirectory) upgradeModelHostContext(ctx context.Context, prog
 			spec.Providers = slices.Clone(spec.Providers)
 			changed := false
 			for i, facet := range spec.Providers {
-				if hostdeclaration.ReadsContext(facet) && !slices.Contains(facet.ConfigKeys, key) {
-					spec.Providers[i].ConfigKeys = append(slices.Clone(facet.ConfigKeys), key)
-					changed = true
+				if !hostdeclaration.ReadsContext(facet) {
+					continue
+				}
+				for _, key := range keys {
+					if !slices.Contains(spec.Providers[i].ConfigKeys, key) {
+						spec.Providers[i].ConfigKeys = append(slices.Clone(spec.Providers[i].ConfigKeys), key)
+						changed = true
+					}
 				}
 			}
 			if !changed || registrationSpecValid(spec) != "" {
@@ -74,7 +88,7 @@ func (d *applicationDirectory) upgradeModelHostContext(ctx context.Context, prog
 	}
 	defer d.reconcileProviderConfigAttempt(ctx)
 	for _, program := range upgraded {
-		if err := d.programConfigKeep(ctx, program, []string{key}); err != nil {
+		if err := d.programConfigKeep(ctx, program, keys); err != nil {
 			return err
 		}
 	}

@@ -9,7 +9,7 @@ import (
 )
 
 func TestAgentConnectionUndoAppActivationRequiresNativeAct(t *testing.T) {
-	for _, outcome := range []askclient.NotificationDecisionOutcome{askclient.NotificationDecisionActed, askclient.NotificationDecisionConflict, askclient.NotificationDecisionExpired} {
+	for _, outcome := range []askclient.NotificationDecisionOutcome{askclient.NotificationDecisionOutcomeActed, askclient.NotificationDecisionOutcomeConflict, askclient.NotificationDecisionOutcomeExpired} {
 		record := postedRecord(t, "undo-id", "native-token", time.Now())
 		record.Request.Actions = []askclient.NotificationAction{{ID: "undo", Title: "Undo", Activation: askclient.NotificationActivationApp}}
 		operator := &fakeNotificationOperator{record: record, outcome: outcome}
@@ -22,7 +22,7 @@ func TestAgentConnectionUndoAppActivationRequiresNativeAct(t *testing.T) {
 			return nil
 		}, surface: &fakeToastSurface{}, budget: time.Second}
 		_ = clicks.handle(t.Context(), notificationClickArgs("undo-id", "undo", "native-token", false))
-		if (outcome == askclient.NotificationDecisionActed && calls != 1) || (outcome != askclient.NotificationDecisionActed && calls != 0) {
+		if (outcome == askclient.NotificationDecisionOutcomeActed && calls != 1) || (outcome != askclient.NotificationDecisionOutcomeActed && calls != 0) {
 			t.Fatal("unauthenticated app activation", outcome, calls)
 		}
 	}

@@ -1,45 +1,182 @@
 package main
 
 import (
+	"context"
 	"errors"
-	identity "github.com/openabstractions/abstraction-identity"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	"fmt"
 	"os"
+	"path/filepath"
+
+	host "github.com/openabstractions/abstraction-facade/go/runtime"
+	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstraction-identity/listen"
+	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
+	logservice "github.com/openabstractions/abstraction-logging/go/service"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
+
+// runtimeSetupMilestones recognizes the two records owned by the installed
+// native Panel. An isolated operator image does not supply this evidence.
+func runtimeSetupMilestones(r *runtimeRights, signed func(context.Context, *identity.Peer, fileid.Handle, string) bool) func(context.Context, *identity.Peer, string) bool {
+	if r == nil || len(r.operators) == 0 {
+		return nil
+	}
+	installed := filepath.Join(filepath.Dir(r.self().Program), oaProgramFiles([]string{oaPanelProgramStem})[0])
+	return func(ctx context.Context, peer *identity.Peer, message string) bool {
+		if (message != "setup step accepted" && message != "setup step ended") || boxedPeer(peer) {
+			return false
+		}
+		subject, err := identity.SubjectOf(peer, listen.Program)
+		if err != nil || subject.Account != r.owner || !identity.SamePathName(subject.Program, installed) {
+			return false
+		}
+		held, err := openPanelImage(ctx, peer, subject.Program, fileid.RefuseLinks)
+		if err != nil {
+			return false
+		}
+		defer held.Close()
+		image := held.FileID()
+		return currentImage(ctx, image, subject.Program, r.panels.images, r.panels.imagePaths) &&
+			!r.panels.excludes(ctx, image) && signed(ctx, peer, held, r.self().Program)
+	}
+}
 
 // runtimeAttributedLogWriter is only for trusted self-generated events. The
 // raw provider remains the receiving service's sink and retention consumer.
-func runtimeAttributedLogWriter(out logging.Sink) (logging.Sink, error) {
-	if out == nil {
-		return nil, nil
-	}
-	provider, ok := out.(*logging.FileSink)
-	if !ok || !provider.ApplicationHistoryAvailable() {
-		return out, nil
+func runtimeAttributedLogWriter(out logstore.Sink) (logstore.Sink, error) {
+	self, _, err := runtimeLogWriters(out)
+	return self, err
+}
+
+// runtimeCallerLogWriter carries the runtime's successful owned-writer
+// construction to inference, which unwraps it before asking for a stamp.
+type runtimeCallerLogWriter struct{ logstore.Sink }
+
+func runtimeLogWriters(out logstore.Sink) (self, caller logstore.Sink, err error) {
+	provider, ok := out.(*logstore.FileSink)
+	if !ok || provider == nil || !provider.ApplicationHistoryAvailable() {
+		return out, out, nil
 	}
 	emitter, err := runtimeLogEmitter()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return logging.WithEmitter(provider, emitter)
+	self, err = logstore.WithEmitter(provider, emitter)
+	if err != nil {
+		return nil, nil, err
+	}
+	return self, runtimeCallerLogWriter{self}, nil
 }
 
-func runtimeLogEmitter() (logging.Emitter, error) {
+func runtimeLogEmitter() (logstore.Emitter, error) {
+	image, err := os.Executable()
+	if err != nil {
+		return logstore.Emitter{}, err
+	}
+	return programLogEmitter(image)
+}
+
+// programLogEmitter is the emitter of a program this runtime runs as or
+// launched, under this runtime's account.
+func programLogEmitter(image string) (logstore.Emitter, error) {
 	principal, err := identity.Self()
 	if err != nil {
-		return logging.Emitter{}, err
+		return logstore.Emitter{}, err
 	}
 	account, err := principal.Account()
 	if err != nil {
-		return logging.Emitter{}, errors.New("runtime: native self log account unavailable")
+		return logstore.Emitter{}, errors.New("runtime: native self log account unavailable")
 	}
+	resource, err := logstore.PrepareApplicationResource(image)
+	if err != nil {
+		return logstore.Emitter{}, err
+	}
+	return logstore.Emitter{Version: 1, Account: account, Program: resource.Program, Key: resource.CapturedFileKey}, nil
+}
+
+// runtimeLogTargets lists the runtime's own program, which emitter names, as
+// the one target the person's own log viewer reads through reader@2 Read and
+// observer@2 Observe (logging LOG-P11). It is the program the runtime's own
+// records name and its services' bindings name as Server.Program. Without it
+// the viewer reads no target this way, and the runtime log says why.
+func runtimeLogTargets(emitter func() (logstore.Emitter, error), report func(error)) func(context.Context) []logwire.ApplicationLogResource {
+	own, err := emitter()
+	if err != nil {
+		report(fmt.Errorf("runtime log viewer target: %w", err))
+		return nil
+	}
+	targets := []logwire.ApplicationLogResource{own.Resource()}
+	return func(context.Context) []logwire.ApplicationLogResource { return targets }
+}
+
+// runtimeServingProcess recognizes the serving runtime process: the bound
+// peer's process id and creation time equal this process's own. Every other
+// process of the runtime's image is an ordinary program for log reads
+// (logging LOG-P11 and LOG-P12; ruling 2026-11-27). When this process cannot
+// read its own identity, nobody is recognized and the runtime log says why.
+func runtimeServingProcess(report func(error)) func(*identity.Peer) bool {
+	self, err := identity.SelfProcess()
+	if err != nil {
+		report(fmt.Errorf("runtime serving process: %w", err))
+		return nil
+	}
+	return logservice.ServingProcess(self)
+}
+
+// composeServingLog gives the logging service the serving runtime process
+// and its program: the runtime's own records are matched by the serving
+// process, and another process of its image reads as an ordinary program
+// (logging LOG-P11 and LOG-P12; ruling 2026-11-27).
+func composeServingLog(options *host.Options, report func(error)) error {
+	program, err := runtimeServingProgram()
+	if err != nil {
+		return err
+	}
+	serving := runtimeServingProcess(report)
+	options.LogApplicationHistoryPolicy.ServingProgram = program
+	options.LogApplicationHistoryPolicy.Serving = serving
+	options.LogHistoryPolicy = servingHistory(options.LogHistoryPolicy, program, serving)
+	return nil
+}
+
+// runtimeServingProgram is the runtime's own program, the one whose records
+// only the serving process reads as its own. The runtime does not start
+// without it: an empty program would leave the file-identity match in place.
+func runtimeServingProgram() (string, error) {
 	image, err := os.Executable()
 	if err != nil {
-		return logging.Emitter{}, err
+		return "", fmt.Errorf("runtime serving program: %w", err)
 	}
-	resource, err := logging.PrepareApplicationResource(image)
-	if err != nil {
-		return logging.Emitter{}, err
+	program := identity.NormalizeSubjectProgram(image)
+	if program == "" {
+		return "", errors.New("runtime serving program: this process's image has no program name")
 	}
-	return logging.Emitter{Version: 1, Account: account, Program: resource.Program, Key: resource.CapturedFileKey}, nil
+	return program, nil
+}
+
+// errNotServing refuses a whole-history read to a process of the runtime's
+// image other than the serving runtime.
+var errNotServing = errors.New("runtime: another process of the runtime's image reads the log as an ordinary program")
+
+// servingHistory narrows the reader@1 and observer@1 whole-history policy:
+// the installation rule names the runtime's program and its twin image, and
+// a process of either image other than the serving runtime holds it only as
+// an ordinary program
+// (ruling 2026-11-27). Every other caller is decided by history unchanged.
+func servingHistory(history func(context.Context, *identity.Peer) error, program string, serving func(*identity.Peer) bool) func(context.Context, *identity.Peer) error {
+	if history == nil {
+		return nil
+	}
+	return func(ctx context.Context, peer *identity.Peer) error {
+		if peer != nil {
+			if path, proof := peer.Path.Get(); proof > identity.ProofNone && runtimeImageOf(program, path) && (serving == nil || !serving(peer)) {
+				return errNotServing
+			}
+		}
+		// The decision names the reading process: a rule the runtime wrote
+		// for its own program admits only the serving process
+		// (runtime_serving.go).
+		return history(withCallerPeer(ctx, peer), peer)
+	}
 }

@@ -1,0 +1,13 @@
+[package]
+name = "ipc-caller-budget-probe"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+abstraction-facade-native = { path = "../../../openabstractions-flat/abstraction-facade/rust-native" }
+abstraction-frame = { path = "../../../openabstractions-flat/abstraction-identity/rust-frame" }
+abstraction-ipc = { path = "../../../openabstractions-flat/abstraction-identity/rust" }
+
+[[bin]]
+name = "ipc-caller-budget-probe"
+path = "main.rs"

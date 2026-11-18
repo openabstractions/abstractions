@@ -25,6 +25,15 @@ pub enum AcquireOutcome
   pub const ALL: [Self; 7]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum PendingOutcome
+  Waiting
+  None
+  Invalid
+  Forbidden
+  Unavailable
+  pub const ALL: [Self; 5]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub enum AcquireFreeOutcome
   Acquired
   Insufficient
@@ -50,6 +59,18 @@ pub enum ProcessBindOutcome
   Forbidden
   Unavailable
   pub const ALL: [Self; 6]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum GroupChangeOutcome
+  Applied
+  UnknownLease
+  NotPermitted
+  OtherPool
+  Full
+  Invalid
+  Unavailable
+  Forbidden
+  pub const ALL: [Self; 8]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub mod service_error_code
@@ -108,6 +129,10 @@ pub struct AcquireResult
   outcome: AcquireOutcome
   lease: ::std::option::Option<Lease>
   asked: ::std::vec::Vec<YieldRecord>
+pub struct PendingAcquire
+  outcome: PendingOutcome
+  word: ::std::string::String
+  revision: i64
 pub struct AcquireFreeResult
   outcome: AcquireFreeOutcome
   lease: ::std::option::Option<Lease>
@@ -138,6 +163,9 @@ pub struct LeaseChangeResult
   change: ::std::option::Option<LeaseChange>
 pub struct ProcessBindResult
   outcome: ProcessBindOutcome
+pub struct GroupChangeResult
+  outcome: GroupChangeOutcome
+  borrowers: i64
 pub fn encode(v: &ResourceState) -> ::std::vec::Vec<u8>
 pub struct Refusal
   word: &'static str
@@ -166,6 +194,8 @@ pub trait Leases
   type Error
   fn acquire_for(&self, subject: OAImported0, resource: ::std::string::String, amount: i64, wait_ms: i64) -> ::std::result::Result<AcquireResult, Self::Error>
   fn acquire(&self, resource: ::std::string::String, amount: i64, wait_ms: i64) -> ::std::result::Result<AcquireResult, Self::Error>
+  fn acquire_request(&self, request: ::std::string::String, resource: ::std::string::String, amount: i64, wait_ms: i64) -> ::std::result::Result<AcquireResult, Self::Error>
+  fn observe_pending(&self, request: ::std::string::String, revision: i64, wait_ms: i64) -> ::std::result::Result<PendingAcquire, Self::Error>
   fn acquire_free(&self, resource: ::std::string::String, amount: i64) -> ::std::result::Result<AcquireFreeResult, Self::Error>
   fn renew(&self, lease: ::std::string::String) -> ::std::result::Result<LeaseChangeResult, Self::Error>
   fn release(&self, lease: ::std::string::String) -> ::std::result::Result<LeaseChangeResult, Self::Error>
@@ -173,6 +203,9 @@ pub trait Leases
   fn answer(&self, request: ::std::string::String, answer: YieldAnswer, reason: ::std::string::String) -> ::std::result::Result<AnswerCallResult, Self::Error>
   fn bind_process(&self, lease: ::std::string::String, pid: i64) -> ::std::result::Result<ProcessBindResult, Self::Error>
   fn label(&self, lease: ::std::string::String, text: ::std::string::String) -> ::std::result::Result<LeaseChangeResult, Self::Error>
+  fn add_borrower(&self, holding: ::std::string::String, borrower_lease: ::std::string::String, borrower_program: ::std::string::String) -> ::std::result::Result<GroupChangeResult, Self::Error>
+  fn remove_borrower(&self, holding: ::std::string::String, borrower_lease: ::std::string::String) -> ::std::result::Result<GroupChangeResult, Self::Error>
+  fn yield_borrowers(&self, holding: ::std::string::String, reason: ::std::string::String) -> ::std::result::Result<GroupChangeResult, Self::Error>
 pub struct LeasesClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
@@ -192,6 +225,8 @@ pub fn encode_yield_record_document(v: &YieldRecord) -> ::std::result::Result<::
 pub fn decode_yield_record_document(data: &[u8]) -> ::std::result::Result<YieldRecord, Refusal>
 pub fn encode_acquire_result_document(v: &AcquireResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_acquire_result_document(data: &[u8]) -> ::std::result::Result<AcquireResult, Refusal>
+pub fn encode_pending_acquire_document(v: &PendingAcquire) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_pending_acquire_document(data: &[u8]) -> ::std::result::Result<PendingAcquire, Refusal>
 pub fn encode_acquire_free_result_document(v: &AcquireFreeResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_acquire_free_result_document(data: &[u8]) -> ::std::result::Result<AcquireFreeResult, Refusal>
 pub fn encode_yield_request_document(v: &YieldRequest) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -210,6 +245,8 @@ pub fn encode_lease_change_result_document(v: &LeaseChangeResult) -> ::std::resu
 pub fn decode_lease_change_result_document(data: &[u8]) -> ::std::result::Result<LeaseChangeResult, Refusal>
 pub fn encode_process_bind_result_document(v: &ProcessBindResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_process_bind_result_document(data: &[u8]) -> ::std::result::Result<ProcessBindResult, Refusal>
+pub fn encode_group_change_result_document(v: &GroupChangeResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_group_change_result_document(data: &[u8]) -> ::std::result::Result<GroupChangeResult, Refusal>
 pub mod internal
   pub fn micros_timestamp(text: &str) -> bool
   pub fn wide_timestamp(text: &str) -> bool
@@ -237,6 +274,9 @@ pub mod internal
   pub fn decode_acquire_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::AcquireResult, usize), super::Refusal>
   pub fn check_acquire_result(v: &super::AcquireResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_acquire_result_at(v: &super::AcquireResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_pending_acquire_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PendingAcquire, usize), super::Refusal>
+  pub fn check_pending_acquire(v: &super::PendingAcquire, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_pending_acquire_at(v: &super::PendingAcquire, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_acquire_free_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::AcquireFreeResult, usize), super::Refusal>
   pub fn check_acquire_free_result(v: &super::AcquireFreeResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_acquire_free_result_at(v: &super::AcquireFreeResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -264,3 +304,6 @@ pub mod internal
   pub fn decode_process_bind_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ProcessBindResult, usize), super::Refusal>
   pub fn check_process_bind_result(v: &super::ProcessBindResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_process_bind_result_at(v: &super::ProcessBindResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_group_change_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::GroupChangeResult, usize), super::Refusal>
+  pub fn check_group_change_result(v: &super::GroupChangeResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_group_change_result_at(v: &super::GroupChangeResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

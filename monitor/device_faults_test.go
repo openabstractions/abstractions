@@ -8,10 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go/client"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	"github.com/openabstractions/abstraction-identity/listen"
 	logging "github.com/openabstractions/abstraction-logging/go"
 	wire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"github.com/openabstractions/abstraction-resource/go/gpufault"
 )
 
@@ -26,7 +28,7 @@ func faultRuntime(t *testing.T, registry cardRegistry) *slog.Logger {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sink, err := logging.OpenFileSink(path)
+	sink, err := logstore.OpenFileSink(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +47,7 @@ func faultRuntime(t *testing.T, registry cardRegistry) *slog.Logger {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return slog.New(logging.NewResolvedHandler("lemonaded", endpoint, listen.ServerExpectation{Principal: principal, Program: exe}))
+	return slog.New(logging.NewDefaultHandler(&logging.Options{Program: "lemonaded", Machine: client.NewVerified(endpoint, listen.ServerExpectation{Principal: principal, Program: exe})}))
 }
 
 // readFaults polls /card/faults until the scan reached the history's end

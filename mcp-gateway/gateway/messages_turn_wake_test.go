@@ -33,6 +33,9 @@ func TestModelMessageToolsCarryNoTurnWake(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for _, tool := range append(tools.Tools, receiver.Tools...) {
+		if tool.Name == "oa_messages_person_turn" {
+			t.Fatal("person turn is a native host operation")
+		}
 		if tool.Name == "oa_messages_watch" {
 			continue
 		}

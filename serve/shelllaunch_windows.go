@@ -79,38 +79,53 @@ func comRelease(object unsafe.Pointer) {
 // process's, so a caller running as another account never launches into the
 // desktop owner's session.
 func shellIsThisAccount(frame *shellFrame) error {
+	process, err := openSameAccountDesktopShell(frame, windows.PROCESS_QUERY_LIMITED_INFORMATION)
+	if err != nil {
+		return err
+	}
+	_ = windows.CloseHandle(process)
+	return nil
+}
+
+func openSameAccountDesktopShell(frame *shellFrame, access uint32) (windows.Handle, error) {
 	//unchecked: the HWND primary return is checked below; Call's raw GetLastError third field carries no separate information here
 	window, _, _ := getShellWindow.Call()
 	if window == 0 {
-		return errNoShell
+		return 0, errNoShell
 	}
 	//unchecked: a failure leaves frame.pid zero, and the OpenProcess call right below fails naturally on that
 	getWindowThreadProcessID.Call(window, uintptr(unsafe.Pointer(&frame.pid)))
-	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, frame.pid)
+	process, err := windows.OpenProcess(access, false, frame.pid)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errNoShell, err)
+		return 0, fmt.Errorf("%w: %v", errNoShell, err)
 	}
-	defer windows.CloseHandle(process)
+	keep := false
+	defer func() {
+		if !keep {
+			_ = windows.CloseHandle(process)
+		}
+	}()
 	var token windows.Token
 	if err := windows.OpenProcessToken(process, windows.TOKEN_QUERY, &token); err != nil {
-		return fmt.Errorf("%w: %v", errNoShell, err)
+		return 0, fmt.Errorf("%w: %v", errNoShell, err)
 	}
 	defer token.Close()
 	if err := requireUnelevatedShell(token, windows.GetTokenInformation); err != nil {
-		return err
+		return 0, err
 	}
 	shellUser, err := token.GetTokenUser()
 	if err != nil {
-		return fmt.Errorf("%w: %v", errNoShell, err)
+		return 0, fmt.Errorf("%w: %v", errNoShell, err)
 	}
 	self, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !windows.EqualSid(shellUser.User.Sid, self.User.Sid) {
-		return fmt.Errorf("%w: the desktop shell runs as %s", errNoShell, shellUser.User.Sid)
+		return 0, fmt.Errorf("%w: the desktop shell runs as %s", errNoShell, shellUser.User.Sid)
 	}
-	return nil
+	keep = true
+	return process, nil
 }
 
 func requireUnelevatedShell(token windows.Token, inspect func(windows.Token, uint32, *byte, uint32, *uint32) error) error {

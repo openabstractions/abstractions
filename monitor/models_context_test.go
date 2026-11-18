@@ -23,9 +23,10 @@ func TestLibraryContextOffersOnlySizesThatFit(t *testing.T) {
 	if !reflect.DeepEqual(small.Sizes, want) || small.Automatic != (libraryContextOption{262144, 1}) {
 		t.Fatalf("36 GiB chooser %+v", small)
 	}
-	// Unknown memory: Automatic alone, the measured profile.
+	// Unknown memory: Automatic alone, the model's trained context in one
+	// slot (ruling BB).
 	unknown := planLibraryContext("qwen3.6-35b-a3b", libraryPool(nil))
-	if len(unknown.Sizes) != 0 || unknown.Automatic != (libraryContextOption{32768, 2}) {
+	if len(unknown.Sizes) != 0 || unknown.Automatic != (libraryContextOption{262144, 1}) {
 		t.Fatalf("unknown-memory chooser %+v", unknown)
 	}
 	if planLibraryContext("no-such-family", 128<<30) != nil {

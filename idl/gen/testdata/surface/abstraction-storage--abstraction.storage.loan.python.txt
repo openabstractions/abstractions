@@ -1,0 +1,135 @@
+enum Backing
+  SECTION = 'section'
+  MEMFD = 'memfd'
+  FILE = 'file'
+enum BorrowOutcome
+  LENT = 'lent'
+  UNKNOWN_MODEL = 'unknown_model'
+  NO_ACCEPTABLE_DELIVERY = 'no_acceptable_delivery'
+  BUSY = 'busy'
+  NOT_PERMITTED = 'not_permitted'
+  INVALID = 'invalid'
+  UNAVAILABLE = 'unavailable'
+  FORBIDDEN = 'forbidden'
+dataclass BorrowResult
+  outcome: BorrowOutcome | None
+  loan: Loan | None
+  detail: str
+  refusal: _dependency_rights.RefusalDetail | None
+class Borrowing
+  borrow(model: str, launch: str, accepts: list[Delivery], devices: list[DeviceHandle], resource_lease: str) -> BorrowResult
+  return_(loan: str) -> ReturnResult
+  loans(continuation: str, limit: int) -> LoanPage
+class BorrowingClient(Borrowing)
+  __init__(transport)
+  borrow(model: str, launch: str, accepts: list[Delivery], devices: list[DeviceHandle], resource_lease: str) -> BorrowResult
+  return_(loan: str) -> ReturnResult
+  loans(continuation: str, limit: int) -> LoanPage
+class BorrowingDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
+enum Delivery
+  BYTES = 'bytes'
+  MAPPING = 'mapping'
+  DEVICE = 'device'
+  PROMISE = 'promise'
+enum DeviceHandle
+  VK_NT = 'vk_nt'
+  VK_FD = 'vk_fd'
+  HIP_IPC = 'hip_ipc'
+  CUDA_VMM = 'cuda_vmm'
+  D3D12_HEAP = 'd3d12_heap'
+  DMABUF = 'dmabuf'
+  METAL_SHARED = 'metal_shared'
+class DispatchError(ValueError)
+  __init__(code)
+const LOAN_ERROR_CODES
+dataclass Loan
+  id: str
+  model: str
+  parts: list[Part]
+  lease: int
+  residence: Residence | str
+  proven: bool
+dataclass LoanPage
+  outcome: LoansOutcome | None
+  loans: list[Loan]
+  continuation: str
+  complete: bool
+enum LoansOutcome
+  PAGE = 'page'
+  NOT_PERMITTED = 'not_permitted'
+  INVALID = 'invalid'
+  UNAVAILABLE = 'unavailable'
+  FORBIDDEN = 'forbidden'
+const MAX_LOAN_BYTES
+dataclass Part
+  role: str
+  digest: str
+  length: int
+  delivery: Delivery | None
+  backing: Backing | None
+  device: DeviceHandle | None
+  handle: int
+  offset: int
+  writable: bool
+class ReceiveError(Exception)
+  __init__(word)
+class ReceivedLoan
+  __init__(document, ops)
+  mapped(key)
+  release()
+class Refusal(ValueError)
+  __init__(word, offset)
+enum Residence
+  STORED = 'stored'
+  MEMORY = 'memory'
+  DEVICE = 'device'
+enum ReturnOutcome
+  RETURNED = 'returned'
+  UNKNOWN = 'unknown'
+  NOT_PERMITTED = 'not_permitted'
+  INVALID = 'invalid'
+  UNAVAILABLE = 'unavailable'
+  FORBIDDEN = 'forbidden'
+dataclass ReturnResult
+  outcome: ReturnOutcome | None
+  detail: str
+class ServiceError(Exception)
+  __init__(code, message)
+enum ServiceErrorCode
+  HANDLER_ERROR = 'handler_error'
+  INVALID_RESULT = 'invalid_result'
+  UNKNOWN_VERSION = 'unknown_version'
+  UNKNOWN_SERVICE = 'unknown_service'
+  UNKNOWN_METHOD = 'unknown_method'
+  WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
+  CALLER_UNAVAILABLE = 'caller_unavailable'
+  IDENTITY_REQUIRED = 'identity_required'
+def call_context()
+def decode(data)
+def decode_borrow_result(data)
+def decode_loan(data)
+def decode_loan_page(data)
+def decode_part(data)
+def decode_return_result(data)
+def encode(v)
+def encode_borrow_result(v)
+def encode_loan(v)
+def encode_loan_page(v)
+def encode_part(v)
+def encode_return_result(v)
+def from_json(kind, data)
+def receive_loan(handle, ops)
+def serve_endpoint(frame, program, version, *services, closed)
+def to_json(value)

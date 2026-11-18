@@ -55,7 +55,45 @@ func TestAsksResponderHelper(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), runtimeWait)
 	defer cancel()
-	machine := client.NewVerified(endpoint, listen.ServerExpectation{Principal: who, Program: runtimeProgram})
+	expected := listen.ServerExpectation{Principal: who, Program: runtimeProgram}
+	if role == "permission-wait" {
+		if len(args) != 3 || !asks.ValidRequestKey(args[2]) {
+			fmt.Fprintln(os.Stderr, "permission-wait helper needs the fixture's question ID")
+			os.Exit(2)
+		}
+		view, err := readPermissionWaitFixture(ctx, listen.FrameClient{Endpoint: endpoint, Server: &expected}, args[2])
+		if err == nil {
+			err = json.NewEncoder(os.Stdout).Encode(view)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		os.Exit(0)
+	}
+	machine := client.NewVerified(endpoint, expected)
+	if role == "wait" {
+		wait, err := machine.ResolveAsksResponderWait(ctx, local)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		outcomes := make([]string, 0, 2)
+		var ids []string
+		for range 2 {
+			page, err := wait.ListWaitingContext(ctx, "", 16)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			outcomes = append(outcomes, page.Outcome.String())
+			ids = append(ids, page.IDs...)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(responderWaitView{PID: os.Getpid(), Outcomes: outcomes, IDs: ids}); err != nil {
+			os.Exit(2)
+		}
+		os.Exit(0)
+	}
 	responder, err := machine.ResolveAsksResponder(ctx, local)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -102,6 +140,12 @@ func TestAsksResponderHelper(t *testing.T) {
 	os.Exit(0)
 }
 
+type responderWaitView struct {
+	PID      int
+	Outcomes []string
+	IDs      []string
+}
+
 // runHelper runs a copied test executable in one role and decodes its output.
 func runHelper(t *testing.T, program string, options runtimeFlags, role string, args ...string) []byte {
 	t.Helper()
@@ -118,7 +162,7 @@ func runHelper(t *testing.T, program string, options runtimeFlags, role string, 
 	var out, diagnostics bytes.Buffer
 	command.Stdout, command.Stderr = &out, &diagnostics
 	runErr := command.Run()
-	if _, exited := runErr.(*exec.ExitError); runErr != nil && (!exited || role == "responder") {
+	if _, exited := runErr.(*exec.ExitError); runErr != nil && (!exited || role != "probe") {
 		t.Fatalf("%s %v: %v\n%s", role, args, runErr, diagnostics.String())
 	}
 	return out.Bytes()
@@ -163,7 +207,14 @@ func delegate(t *testing.T, options runtimeFlags, program, scope string, ttl tim
 	}
 }
 
-func TestDelegatedFirstUseAnswerIsScopedAndReplayCannotRestoreRevokedRule(t *testing.T) {
+func checkPermissionAnswerRefusal(t *testing.T, answer responderView) {
+	t.Helper()
+	if answer.Outcome != "forbidden" || answer.Record != "" || answer.Effect != "none" || answer.Target != "" {
+		t.Fatalf("permission answer refusal disclosed or did work: %+v", answer)
+	}
+}
+
+func TestExactDelegationsCannotAnswerPermissionsOverIPC(t *testing.T) {
 	options := gatedRuntime(t)
 	bin := probeBinary(t)
 	responder := copyTestBinary(t, "oa-responder")
@@ -174,101 +225,38 @@ func TestDelegatedFirstUseAnswerIsScopedAndReplayCannotRestoreRevokedRule(t *tes
 	if len(pending) != 1 || pending[0].About != bin {
 		t.Fatalf("pending %+v", pending)
 	}
-	if page := respondAs(t, responder, options, "list"); page.Outcome != "page" || len(page.Records) != 0 {
-		t.Fatalf("ungranted page %+v", page)
-	}
-	if out := respondAs(t, responder, options, "answer", pending[0].ID, "allow"); out.Outcome != "forbidden" {
-		t.Fatalf("ungranted answer %+v", out)
-	}
-	scope, err := asks.FirstUseAnswerResource(bin, host.ModelLookupAction, "hf", "allow")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// The runtime asked this question; its own program never answers it,
-	// whatever a delegation names (ASK-R3).
-	delegate(t, options, probeSelf().Program, scope, 10*time.Minute)
-	ctx, cancel := context.WithTimeout(context.Background(), runtimeWait)
+	ctx, cancel := context.WithTimeout(t.Context(), runtimeWait)
 	defer cancel()
 	machine := client.NewVerified(options.endpoint, runtimeExpectation(t))
-	asker, err := machine.ResolveAsksResponder(ctx, local)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if page, err := asker.ListAnswerableContext(ctx, "", 16); err != nil || len(page.Records) != 0 {
-		t.Fatalf("the asking program was offered its own question %+v %v", page, err)
-	}
-	if out, err := asker.AnswerContext(ctx, pending[0].ID, "allow"); err != nil || out.Outcome.String() != "forbidden" {
-		t.Fatalf("the asking program answered its own question %+v %v", out, err)
-	}
-
-	delegate(t, options, responder, scope, 10*time.Minute)
-	page := respondAs(t, responder, options, "list")
-	if page.Outcome != "page" || len(page.Records) != 1 || page.Records[0].ID != pending[0].ID || len(page.Records[0].Options) != 1 || page.Records[0].Options[0] != "allow" {
-		t.Fatalf("scoped page %+v", page)
-	}
-	answer := respondAs(t, responder, options, "answer", pending[0].ID, "allow")
-	if answer.Outcome != "answered" || answer.Effect != "applied" || answer.Target != "permitted" {
-		t.Fatalf("answer %+v", answer)
-	}
 	operator, err := machine.ResolveRightsOperator(ctx, local)
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, option := range []string{"allow", "refuse"} {
+		scope, err := asks.FirstUseAnswerResource(bin, host.ModelLookupAction, "hf", option)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delegate(t, options, responder, scope, 10*time.Minute)
+	}
 	target := rightsclient.Subject{Account: probeSelf().Account, Program: bin}
-	read, err := operator.ReadRuleContext(ctx, target, host.ModelLookupAction, "hf")
-	if err != nil || read.Outcome.String() != "found" || read.Record == nil || read.Record.Expires == "" {
-		t.Fatalf("bounded target rule %+v %v", read, err)
+	before, err := operator.ReadRuleContext(ctx, target, host.ModelLookupAction, "hf")
+	if err != nil || before.Outcome.String() != "unknown" {
+		t.Fatal(before, err)
 	}
-	expires, err := time.Parse(time.RFC3339Nano, read.Record.Expires)
-	if err != nil || time.Until(expires) > 5*time.Minute || time.Until(expires) <= 0 {
-		t.Fatalf("target expiry %q %v", read.Record.Expires, err)
+	if page := respondAs(t, responder, options, "list"); page.Outcome != "page" || len(page.Records) != 0 {
+		t.Fatalf("exact delegations listed a permission question: %+v", page)
 	}
-	// Undo uses the exact question identity even for an exact delegation.
-	revoke, err := operator.RevokeAnswerPermitsContext(ctx, read.Revision,
-		rightsclient.Subject{Account: probeSelf().Account, Program: responder}, target,
-		[]string{host.ModelLookupAction}, "hf", pending[0].ID)
-	if err != nil || revoke.Outcome.String() != "applied" {
-		t.Fatalf("revoke %+v %v", revoke, err)
+	for _, option := range []string{"allow", "refuse"} {
+		checkPermissionAnswerRefusal(t, respondAs(t, responder, options, "answer", pending[0].ID, option))
 	}
-	replay := respondAs(t, responder, options, "answer", pending[0].ID, "allow")
-	if replay.Outcome != "answered" || replay.Effect != "conflict" || replay.Target != "not_granted" {
-		t.Fatalf("replay after revoke %+v", replay)
+	after, err := operator.ReadRuleContext(ctx, target, host.ModelLookupAction, "hf")
+	if err != nil || after.Outcome.String() != "unknown" || after.Revision != before.Revision {
+		t.Fatalf("exact delegations changed the target or themselves: %+v %v", after, err)
 	}
-	read, err = operator.ReadRuleContext(ctx, target, host.ModelLookupAction, "hf")
-	if err != nil || read.Outcome.String() != "unknown" {
-		t.Fatalf("replay restored revoked target %+v %v", read, err)
-	}
-	refuseScope, err := asks.FirstUseAnswerResource(bin, host.ModelLookupAction, "hf", "refuse")
-	if err != nil {
-		t.Fatal(err)
-	}
-	delegate(t, options, responder, refuseScope, 10*time.Minute)
-	if conflict := respondAs(t, responder, options, "answer", answer.Record, "refuse"); conflict.Outcome != "conflict" {
-		t.Fatalf("different delegated option %+v", conflict)
-	}
-	if result, _ := probeAs(t, bin, options, "model", "resolve", "ollama:library/model@not/a/revision"); result.Outcome != "forbidden" {
-		t.Fatalf("second first use %+v", result)
-	}
-	pending = pendingFirstUse(t, options)
-	if len(pending) != 1 {
-		t.Fatalf("second pending %+v", pending)
-	}
-	if out := respondAs(t, responder, options, "answer", pending[0].ID, "allow"); out.Outcome != "forbidden" {
-		t.Fatalf("out-of-scope target %+v", out)
-	}
-	expiringScope, err := asks.FirstUseAnswerResource(bin, host.ModelLookupAction, "ollama", "allow")
-	if err != nil {
-		t.Fatal(err)
-	}
-	delegate(t, options, responder, expiringScope, time.Millisecond)
-	time.Sleep(20 * time.Millisecond)
-	if out := respondAs(t, responder, options, "answer", pending[0].ID, "allow"); out.Outcome != "forbidden" {
-		t.Fatalf("expired delegation %+v", out)
-	}
-	read, err = operator.ReadRuleContext(ctx, target, host.ModelLookupAction, "ollama")
-	if err != nil || read.Outcome.String() != "unknown" {
-		t.Fatalf("expired delegation wrote target %+v %v", read, err)
+	pendingAgain := pendingFirstUse(t, options)
+	if len(pendingAgain) != 1 || pendingAgain[0].ID != pending[0].ID {
+		t.Fatalf("exact delegation closed the person's permission question: %+v", pendingAgain)
 	}
 }
 

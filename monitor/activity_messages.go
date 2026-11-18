@@ -16,15 +16,16 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/remote"
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
-	logclient "github.com/openabstractions/abstraction-logging/go/client"
 )
 
 type messagePersonReader interface {
 	ReadForPerson(string) (msg.Page, error)
 	StopForPerson(string) (msg.StopResult, error)
 }
+
+// messageHistoryReader is reader@2's Read, bound to the request's context.
 type messageHistoryReader interface {
-	ReadContext(context.Context, logclient.ApplicationLogTarget, string, int64, int64) (logclient.ApplicationLogPage, error)
+	Read(logwire.ApplicationLogTarget, string, int64, int64) (logwire.ApplicationLogPage, error)
 }
 
 var messagePersonOperator = func(ctx context.Context) (messagePersonReader, error) {
@@ -36,21 +37,24 @@ var messagePersonOperator = func(ctx context.Context) (messagePersonReader, erro
 	if t.Server == nil || t.Server.Program == "" {
 		return nil, errors.New("native message operator is unavailable")
 	}
-	return msg.NewMessagesClient(t.WithContext(ctx)), nil
+	return &nativeMessagePersonOperator{MessagesClient: msg.NewMessagesClient(t.WithContext(ctx)), transport: t, ctx: ctx}, nil
 }
 
-var messageActivityHistory = func(ctx context.Context) (messageHistoryReader, logclient.ApplicationLogTarget, error) {
+var messageActivityHistory = func(ctx context.Context) (messageHistoryReader, logwire.ApplicationLogTarget, error) {
 	binding, err := panelMachine().ResolveService(ctx, "abstraction.facade/messages@1", facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
-		return nil, logclient.ApplicationLogTarget{}, err
+		return nil, logwire.ApplicationLogTarget{}, err
 	}
 	t := binding.Transport()
 	if t.Server == nil || t.Server.Program == "" {
-		return nil, logclient.ApplicationLogTarget{}, errors.New("native message history is unavailable")
+		return nil, logwire.ApplicationLogTarget{}, errors.New("native message history is unavailable")
 	}
 	program := t.Server.Program // trusted installation/provider expectation, never a log attribute
-	reader, err := panelMachine().ResolveLogApplicationReader(ctx, facade.Requirements{Scope: facade.ScopeLocal})
-	return reader, logclient.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: program}, err
+	reader, err := panelMachine().ResolveLoggingReaderV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		return nil, logwire.ApplicationLogTarget{}, err
+	}
+	return reader.WithContext(ctx), logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: program}, nil
 }
 
 type activityMessage struct {
@@ -141,7 +145,7 @@ func (p *servicePanel) activityMessages(w http.ResponseWriter, r *http.Request) 
 		panelError(w, err)
 		return
 	}
-	page, err := reader.ReadContext(ctx, target, cursor, 64, 65536)
+	page, err := reader.Read(target, cursor, 64, 65536)
 	if err != nil {
 		panelError(w, err)
 		return
@@ -201,6 +205,12 @@ func (p *servicePanel) activityMessages(w http.ResponseWriter, r *http.Request) 
 		if id == "" || len(id) > 128 || !utf8.ValidString(id) || messageActivityLabel(id) != id {
 			continue
 		}
+		if a["outcome"] == "loop" {
+			if stopped, ok := activityMessageLoopStop(id, a, names); ok {
+				out.Events = append(out.Events, stopped)
+			}
+			continue
+		}
 		at, e1 := strconv.ParseInt(a["accepted_at"], 10, 64)
 		expiry, e2 := strconv.ParseInt(a["expires_at"], 10, 64)
 		if e1 != nil || e2 != nil || at <= 0 || expiry <= at {
@@ -245,6 +255,30 @@ func (p *servicePanel) activityMessages(w http.ResponseWriter, r *http.Request) 
 		out.Events[len(out.Events)-1].ToChat = names.chatTitle(a["to_program"], a["to_context"])
 	}
 	panelJSON(w, out)
+}
+
+func activityMessageLoopStop(id string, attrs map[string]string, names *programTitler) (activityMessage, bool) {
+	stopped, err := strconv.ParseInt(attrs["stopped_at"], 10, 64)
+	if err != nil || stopped <= 0 || attrs["kind"] != "reply" || attrs["metadata_only"] != "1" ||
+		!strings.HasPrefix(id, "loop-") || attrs["conversation"] == "" {
+		return activityMessage{}, false
+	}
+	party := func(program string) string {
+		if title, ok := names.title(program); ok {
+			return messageActivityLabel(title)
+		}
+		return "Unidentified app"
+	}
+	return activityMessage{
+		ID: id, At: stopped, UpdatedAt: stopped, Kind: "reply", Outcome: "loop", MetadataOnly: true,
+		From: party(attrs["from_program"]), To: party(attrs["to_program"]),
+		FromChat: names.chatTitle(attrs["from_program"], attrs["from_context"]),
+		ToChat:   names.chatTitle(attrs["to_program"], attrs["to_context"]),
+		Technical: map[string]string{
+			"conversation": attrs["conversation"], "from_context": attrs["from_context"],
+			"to_context": attrs["to_context"], "loop_replies": attrs["loop_replies"],
+		},
+	}, true
 }
 
 type activityMessageBody struct {
@@ -303,6 +337,7 @@ func (p *servicePanel) activityMessageBody(w http.ResponseWriter, r *http.Reques
 
 func (p *servicePanel) messageActivityRoutes(mux *http.ServeMux, key string) {
 	mux.HandleFunc("/activity/messages", guard(key, p.activityMessages))
+	mux.HandleFunc("/activity/messages/loops", guard(key, p.activityMessageLoops))
 	mux.HandleFunc("/activity/message", guard(key, p.activityMessageBody))
 	mux.HandleFunc("/activity/message/stop", guard(key, p.activityMessageStop))
 }

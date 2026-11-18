@@ -83,14 +83,21 @@ func (s *providerSupervisor) startFailure() string {
 // launch once its retry time has passed. It never blocks.
 func (s *providerSupervisor) retryStopped() {
 	s.mu.Lock()
-	if s.stopped.IsZero() || time.Since(s.stopped) < s.startRetryAfter() {
-		s.mu.Unlock()
+	retry := s.takeStoppedRetryLocked()
+	s.mu.Unlock()
+	if !retry {
 		return
 	}
-	s.stopped = time.Time{}
-	s.mu.Unlock()
 	select {
 	case s.retry <- struct{}{}:
 	default:
 	}
+}
+
+func (s *providerSupervisor) takeStoppedRetryLocked() bool {
+	if s.stopped.IsZero() || time.Since(s.stopped) < s.startRetryAfter() {
+		return false
+	}
+	s.stopped = time.Time{}
+	return true
 }

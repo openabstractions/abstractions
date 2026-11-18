@@ -30,10 +30,10 @@ const loggingSection = `<section id="logging"><h2>Logging</h2><p class="oa-note"
 <div><label>Program <select id="log-program-select" aria-label="Program"></select></label> <input id="log-program" placeholder="Program name" hidden></div>
 <div id="log-level-seg"></div>
 <div><label>Show <select id="log-count" aria-label="Record count"><option value="50">50</option><option value="200">200</option><option value="1000">1000</option></select></label></div>
-<div class="oa-toolbar"><button id="log-next" disabled hidden>Show more</button><button id="log-follow">Follow live</button></div><pre id="log-status" role="status" aria-live="polite"></pre><p id="log-sink"></p><div id="log-records"></div></section>`
+<div class="oa-toolbar"><button id="log-next" disabled hidden>Show more</button><button id="log-follow">Follow live</button><button id="log-package" type="button">Save debug package</button></div><pre id="log-status" role="status" aria-live="polite"></pre><p id="log-sink"></p><div id="log-records"></div></section>`
 
 const loggingScript = `
-let logCursor=null,logFollowing=false,logLastDate='',logEpoch=0,logRequest=null;const logKept=1000;
+let logCursor=null,logMemoryCursor=null,logFollowing=false,logLastDate='',logEpoch=0,logRequest=null;const logKept=1000;
 // logTimeParts used to build its own 24-hour clock by hand ("20:32:56")
 // while every other page's time reads through oaLocalTime's 12-hour one
 // ("8:42 PM") — two formats for the same thing (task 2026-09-23, twelfth
@@ -88,27 +88,31 @@ function logRebuildProgramSelect(){const select=el('log-program-select');const c
  for(const p of[...logPrograms].sort()){const o=document.createElement('option');o.value=p;o.textContent=shortName(p);o.title=p;select.append(o)}
  const other=document.createElement('option');other.value='__other__';other.textContent='Other…';select.append(other);
  select.value=current&&(logPrograms.has(current)||current==='__other__')?current:''}
-function logQuery(extra){const custom=!!el('log-custom-active').value;const since=custom?isoOrEmpty(el('log-since').value):logRangeSince(logRangeKey);const until=custom?isoOrEmpty(el('log-until').value):'';return '/logging?'+new URLSearchParams({cursor:logCursor||'',program:logProgramFilter,level:logLevel,since,until,count:el('log-count').value,...extra})}
+function logQuery(extra){const custom=!!el('log-custom-active').value;const since=custom?isoOrEmpty(el('log-since').value):logRangeSince(logRangeKey);const until=custom?isoOrEmpty(el('log-until').value):'';return '/logging?'+new URLSearchParams({cursor:logCursor||'',memory:logMemoryCursor||'',program:logProgramFilter,level:logLevel,since,until,count:el('log-count').value,...extra})}
 // logEmptyOffer names the quick choice one step wider than the one just
 // read, so an empty page offers exactly where to look next instead of
 // leaving the person to guess (task 2026-09-23, eleventh first-time
 // visitor, requirement 2: "No records in the last hour." with the next
 // quick choice offered).
 function logEmptyOffer(){const i=logQuickChoices.findIndex(c=>c[0]===logRangeKey);const next=logQuickChoices[i+1];if(!next)return null;const b=document.createElement('button');b.type='button';b.textContent=next[1];b.onclick=()=>{logRangeKey=next[0];el('log-custom-active').value='';el('log-custom').hidden=true;logRenderQuick();return logRestart()};return b}
-function logPage(v,replace){show('log-sink',sinkText(v.sink));const list=el('log-records');if(replace){list.replaceChildren();logLastDate=''}if(v.outcome!=='page'){logStop();el('log-next').disabled=true;el('log-next').hidden=true;if(v.outcome==='gap'){logCursor=null;const g=document.createElement('div');g.className='oa-row';g.setAttribute('data-state','gap');g.textContent=logOutcomes.gap;list.append(g)}show('log-status',logOutcomes[v.outcome]||'Logging service outcome: '+v.outcome);return false}logCursor=v.next;
+function logPage(v,replace){show('log-sink',sinkText(v.sink));const list=el('log-records');if(replace){list.replaceChildren();logLastDate=''}if(v.outcome!=='page'){logStop();el('log-next').disabled=true;el('log-next').hidden=true;if(v.outcome==='gap'){logCursor=null;logMemoryCursor=null;const g=document.createElement('div');g.className='oa-row';g.setAttribute('data-state','gap');g.textContent=logOutcomes.gap;list.append(g)}show('log-status',logOutcomes[v.outcome]||'Logging service outcome: '+v.outcome);return false}logCursor=v.next;if(v.memoryNext)logMemoryCursor=v.memoryNext;
 for(const r of v.records){logDateHeading(list,r.time);list.append(logEntry(r));if(r.program)logPrograms.add(r.program)}
 if(replace&&!v.records.length){const status=el('log-status');status.replaceChildren();const rangeLabel=(logQuickChoices.find(c=>c[0]===logRangeKey)||['','a custom range'])[1].toLowerCase();status.textContent='No records in '+(logRangeKey==='all'?'this runtime\'s retained history':rangeLabel)+'.';const offer=logEmptyOffer();if(offer)status.append(' ',offer)}
 else show('log-status',(v.mode==='follow'?'Following live. ':'')+(v.atEnd?'At the current end of history.':'More history remains.')+(v.hidden?' '+v.hidden+' records on this page hidden by the filter.':''));
 logRebuildProgramSelect();
 if(list.children.length>logKept)list.replaceChildren(...[...list.children].slice(-logKept));el('log-next').disabled=v.atEnd||v.mode==='follow';el('log-next').hidden=el('log-next').disabled;return true}
 async function logRead(){logStop();const epoch=logEpoch;const request=logRequest=new AbortController();try{const v=await call(logQuery({}),null,request.signal);if(epoch===logEpoch)logPage(v,true)}catch(e){if(epoch===logEpoch){logStop();fail('log-status',e)}}finally{if(logRequest===request)logRequest=null}}
-function logRestart(){logStop();logCursor=null;return logRead()}
+function logRestart(){logStop();logCursor=null;logMemoryCursor=null;return logRead()}
 el('log-next').onclick=()=>{logStop();return logRead()};
 el('log-program-select').onchange=()=>{const v=el('log-program-select').value;if(v==='__other__'){el('log-program').hidden=false;logProgramFilter=el('log-program').value;return}el('log-program').hidden=true;logProgramFilter=v;return logRestart()};
 el('log-program').addEventListener('input',()=>{logProgramFilter=el('log-program').value});
 el('log-program').addEventListener('change',logRestart);
 el('log-custom-apply').onclick=()=>{el('log-custom-active').value='1';logRenderQuick();return logRestart()};
-el('log-follow').onclick=async()=>{if(logFollowing){logStop();return}logStop();const epoch=logEpoch;logFollowing=true;el('log-follow').textContent='Stop following';while(logFollowing&&epoch===logEpoch){const request=logRequest=new AbortController();try{const v=await call(logQuery({cursor:logCursor||'end',follow:'1',wait:'10000'}),null,request.signal);if(epoch!==logEpoch||!logPage(v,false))break}catch(e){if(epoch===logEpoch){logStop();fail('log-status',e)}break}finally{if(logRequest===request)logRequest=null}}};
+el('log-follow').onclick=async()=>{if(logFollowing){logStop();return}logStop();const epoch=logEpoch;logFollowing=true;el('log-follow').textContent='Stop following';while(logFollowing&&epoch===logEpoch){const request=logRequest=new AbortController();try{const v=await call(logQuery({cursor:logCursor||'end',memory:logMemoryCursor||'end',follow:'1',wait:'10000'}),null,request.signal);if(epoch!==logEpoch||!logPage(v,false))break}catch(e){if(epoch===logEpoch){logStop();fail('log-status',e)}break}finally{if(logRequest===request)logRequest=null}}};
+// log-package saves a debug package of the window and program shown
+// (LOG-K5). The logging service prepares it and the browser saves the
+// download where the person chooses; a package covers at most 7 days.
+el('log-package').onclick=()=>{const custom=!!el('log-custom-active').value;const until=custom&&isoOrEmpty(el('log-until').value)||new Date().toISOString();let since=custom?isoOrEmpty(el('log-since').value):logRangeSince(logRangeKey);const floor=new Date(Date.parse(until)-7*86400e3+60e3).toISOString();if(!since||since<floor)since=floor;const q=new URLSearchParams({k:key,since,until});if(logProgramFilter)q.set('program',logProgramFilter);return oaSavePackage('log-status',q)};
 el('log-count').onchange=logRestart;
 el('log-custom-active').value='';
 el('log-program').hidden=true;

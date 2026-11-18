@@ -22,16 +22,20 @@ func TestCredentialsMetadataResultPostconditionCoverage(t *testing.T) {
 	}
 	plain := string(raw)
 	for _, annotation := range []string{`result_present="current",result_when="outcome",result_is="found",`, `result_present="value",result_when="outcome",result_is="read",`} {
-		if strings.Count(plain, annotation) != 1 {
+		// holder@2 and manager@1 Metadata, reader@1 and reader@2 Read.
+		if strings.Count(plain, annotation) != 2 {
 			t.Fatal("missing/duplicate credential relation", annotation)
 		}
-		plain = strings.Replace(plain, annotation, "", 1)
+		plain = strings.ReplaceAll(plain, annotation, "")
 	}
-	before := mustParse(t, plain)
+	before, err := parseWithIncludes(plain, func(name string) (*Definition, error) { return loadDefinition(filepath.Join(filepath.Dir(path), name)) })
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, svc := range d.Services {
 		for _, m := range svc.Methods {
 			p := m.ResultPostcondition
-			wanted := map[string]string{"ScopedHolder.Metadata": "current:found", "SecretReader.Read": "value:read"}[svc.Name+"."+m.Name]
+			wanted := map[string]string{"ScopedHolder.Metadata": "current:found", "Manager.Metadata": "current:found", "SecretReader.Read": "value:read", "SecretReaderV2.Read": "value:read"}[svc.Name+"."+m.Name]
 			if wanted != "" {
 				if p == nil || p.Payload.Name+":"+strings.Join(p.Members, ",") != wanted || p.Discriminator.Name != "outcome" {
 					t.Fatal(svc.Name, m.Name, p)
@@ -210,7 +214,7 @@ func TestStorageResultPostconditionCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain := string(raw)
-	want := map[string]string{"ContentReader.Open": "resource:opened", "ContentReader.Read": "chunk:data", "ContentWriter.Begin": "upload:started", "ContentWriter.Commit": "stored:committed"}
+	want := map[string]string{"ContentReader.Open": "resource:opened", "ContentReader.Read": "chunk:data", "ContentWriter.Begin": "upload:started", "ContentWriter.Commit": "stored:committed", "ContentWriter.Usage": "usage:available", "ContentRemover.Usage": "usage:available"}
 	for _, svc := range d.Services {
 		for _, m := range svc.Methods {
 			key := svc.Name + "." + m.Name
@@ -245,7 +249,7 @@ func TestProductionResultPostconditionAllLanguages(t *testing.T) {
 	out := t.TempDir()
 	for _, source := range []string{"abstraction-download/request.thrift", "abstraction-storage/content.thrift", "abstraction-model/model.thrift", "abstraction-config/config.thrift", "abstraction-rights/rights.thrift", "abstraction-asks/asks.thrift", "abstraction-credentials/credentials.thrift"} {
 		args := []string{productionFile(t, source), out, "--named-codecs", "go", "cpp", "python", "rust", "javascript"}
-		if source == "abstraction-asks/asks.thrift" || source == "abstraction-config/config.thrift" {
+		if source == "abstraction-asks/asks.thrift" || source == "abstraction-config/config.thrift" || source == "abstraction-credentials/credentials.thrift" {
 			jsRights := "../../rights/api/index.mjs"
 			if source == "abstraction-config/config.thrift" {
 				jsRights = "../rights/api/index.mjs"
@@ -562,7 +566,7 @@ func TestProductionResultPostconditionAllLanguages(t *testing.T) {
 						"resolve(Ref::default())", snakeName(tc.method)+"("+rustArgs+")",
 						`"Resolve"`, fmt.Sprintf("%q", tc.method)).Replace(code)
 					if language == "go" {
-						extraHandlers = `func(handler)Close(string)(r.CloseResult,error){return r.CloseResult{Outcome:r.CloseOutcomeClosed},nil}`
+						extraHandlers = `func(handler)Close(string)(r.CloseResult,error){return r.CloseResult{Outcome:r.CloseOutcomeClosed},nil};` + "\n" + `func(handler)Missing([]string)(r.MissingResult,error){return r.MissingResult{Outcome:r.MissingOutcomeUnavailable},nil}`
 						if tc.method == "Open" {
 							extraHandlers += ";\n" + `func(handler)Read(string,int64,int64)(r.ReadResult,error){return r.ReadResult{Outcome:r.ReadOutcomeUnavailable},nil}`
 						} else {
@@ -570,7 +574,7 @@ func TestProductionResultPostconditionAllLanguages(t *testing.T) {
 						}
 					}
 					if language == "cpp" {
-						extraHandlers = `r::CloseResult close(const std::string&)override{return {r::CloseOutcome::Closed};}`
+						extraHandlers = `r::CloseResult close(const std::string&)override{return {r::CloseOutcome::Closed};}r::MissingResult missing(const std::vector<std::string>&)override{return {r::MissingOutcome::Unavailable,{}};}`
 						if tc.method == "Open" {
 							extraHandlers += `r::ReadResult read(const std::string&,const std::int64_t&,const std::int64_t&)override{return {r::ReadOutcome::Unavailable,{}};}`
 						} else {
@@ -584,15 +588,20 @@ func TestProductionResultPostconditionAllLanguages(t *testing.T) {
 							{"Append", "string,int64,[]byte", "const std::string&,const std::int64_t&,const std::vector<std::uint8_t>&"},
 							{"Commit", "string", "const std::string&"},
 							{"Abort", "string", "const std::string&"},
+							{"Usage", "", ""},
 						} {
 							if method.name == tc.method {
 								continue
 							}
+							result := method.name + "Result"
+							if method.name == "Usage" {
+								result = "WriterUsageResult"
+							}
 							if language == "go" {
-								extraHandlers += fmt.Sprintf("func(handler)%s(%s)(r.%sResult,error){return r.%sResult{},nil};\n", method.name, method.goParams, method.name, method.name)
+								extraHandlers += fmt.Sprintf("func(handler)%s(%s)(r.%s,error){return r.%s{},nil};\n", method.name, method.goParams, result, result)
 							}
 							if language == "cpp" {
-								extraHandlers += fmt.Sprintf("r::%sResult %s(%s)override{return {};}", method.name, snakeName(method.name), method.cppParams)
+								extraHandlers += fmt.Sprintf("r::%s %s(%s)override{return {};}", result, snakeName(method.name), method.cppParams)
 							}
 						}
 					}
@@ -709,7 +718,7 @@ func TestResourceResultPostconditionCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"Resources": "list:ok", "Holders": "state:ok", "AcquireFor": "lease:acquired", "Acquire": "lease:acquired", "AcquireFree": "lease:acquired", "Renew": "change:ok", "Release": "change:ok", "Label": "change:ok", "Observe": "page:ok", "Answer": "answer:ok"}
+	want := map[string]string{"Resources": "list:ok", "Holders": "state:ok", "AcquireFor": "lease:acquired", "Acquire": "lease:acquired", "AcquireRequest": "lease:acquired", "AcquireFree": "lease:acquired", "Renew": "change:ok", "Release": "change:ok", "Label": "change:ok", "Observe": "page:ok", "Answer": "answer:ok"}
 	plain := string(raw)
 	for _, svc := range d.Services {
 		for _, m := range svc.Methods {

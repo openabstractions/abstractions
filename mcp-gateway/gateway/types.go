@@ -88,11 +88,20 @@ type Model struct {
 	// name): its profiles, input and output modalities, tools, structured
 	// output, context and reasoning controls, from that alias's own
 	// capabilities. Two hosts of one family are two lines, never merged.
-	Capabilities  []string     `json:"capabilities,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	// Routes names the text completion routes this caller can use or request.
+	Routes        []ModelRoute `json:"routes,omitempty"`
 	SetupNeeded   bool         `json:"setup_needed,omitempty"`
 	SetupUse      string       `json:"setup_use,omitempty"`
 	DownloadBytes int64        `json:"download_bytes,omitempty"`
 	PresetTimes   []PresetTime `json:"preset_times,omitempty"`
+}
+
+// ModelRoute gives one alias and the routing arguments a caller can use with it.
+type ModelRoute struct {
+	Alias      string `json:"alias"`
+	Hosting    string `json:"hosting"`
+	Credential string `json:"credential,omitempty"`
 }
 
 type ModelsInput struct {
@@ -145,6 +154,7 @@ type CompleteOutput struct {
 	QuestionIDs []string `json:"question_ids,omitempty"`
 	Waiting     bool     `json:"waiting,omitempty"`
 	Message     string   `json:"message,omitempty"`
+	refused     bool
 }
 
 type CompleteReasoningApplied struct {
@@ -227,7 +237,21 @@ type JobStatusOutput struct {
 	// Phase is one short line of what the job does now: starting the video
 	// engine, loading the model (N GB), generating: step x of y, saving.
 	Phase string `json:"phase,omitempty"`
+	// Reason is one of the JobReason words on the outcome above.
+	Reason string `json:"reason,omitempty"`
 }
+
+// The reason words of a job status. They are reason words on the existing
+// outcomes of video@1; their typed members come with video@2 (rulings 47.23
+// and 49.6).
+const (
+	// JobReasonHandleGone is outcome unknown for a handle this gateway holds
+	// no readable record of. The job cannot be read through it again.
+	JobReasonHandleGone = "handle_gone"
+	// JobReasonClipSaving is a complete video job whose clip another read is
+	// saving now. A later read answers its path.
+	JobReasonClipSaving = "clip_saving"
+)
 
 // JobDiagnosisOutput is a bounded, handle-scoped explanation. It deliberately
 // carries typed failure fields and guidance, never failure text or job content.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -39,6 +40,11 @@ func (s *providerSupervisor) recheckProgram() bool {
 	missing := programImageMissing(d.Program)
 	s.mu.Lock()
 	changed := s.missing != missing
+	if changed && s.child == nil && checksSavedProviderImage(s.file) {
+		// A return clears the presence bit and adds the proof fence in one
+		// publication. Router refresh cannot observe an unchecked return.
+		s.imageWhy = programUnverifiedReason
+	}
 	s.missing = missing
 	s.mu.Unlock()
 	if s.p != nil {
@@ -47,11 +53,31 @@ func (s *providerSupervisor) recheckProgram() bool {
 	return changed
 }
 
-// programMissing reports the last reading of recheckProgram.
-func (s *providerSupervisor) programMissing() bool {
+// programUnavailable reports whether a local image can be offered.
+func (s *providerSupervisor) programUnavailable() bool {
+	return s.imageBlockReason() != ""
+}
+
+func (s *providerSupervisor) imageBlockReason() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.missing
+	if s.missing {
+		return programMissingReason
+	}
+	if s.child == nil {
+		return s.imageWhy
+	}
+	return ""
+}
+
+func (s *providerSupervisor) setImageWhy(why string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.child != nil || s.imageWhy == why {
+		return false
+	}
+	s.imageWhy = why
+	return true
 }
 
 // recheckPrograms re-reads every supervised declaration's program image and
@@ -59,14 +85,25 @@ func (s *providerSupervisor) programMissing() bool {
 // list and the registry listing follow a removed or restored program. It
 // must be called without p.mu held.
 func (p *runtimeProviders) recheckPrograms() {
+	p.recheckProgramsContext(context.Background())
+}
+
+func (p *runtimeProviders) recheckProgramsContext(ctx context.Context) {
 	changed := false
+	review := false
 	for _, s := range p.sorted() {
 		if s.recheckProgram() {
 			changed = true
 		}
+		imageChanged, needsReview := s.recheckSavedProvider(ctx)
+		changed = changed || imageChanged
+		review = review || needsReview
 	}
 	if changed {
 		p.notify()
+	}
+	if worker := p.returnedImageReview.Load(); worker != nil && (review || len(p.returnedMissingProviders()) != 0) {
+		worker.Request()
 	}
 }
 

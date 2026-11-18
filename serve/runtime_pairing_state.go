@@ -75,6 +75,53 @@ type runtimePairingState struct {
 	activity                 map[string]*pairingActivity
 }
 
+type pairingNotificationsKey struct{ state *runtimePairingState }
+
+type pairingNotifications struct {
+	mu      sync.Mutex
+	closed  bool
+	pending []func()
+}
+
+// deferNotifications lets a Book-pinned caller release its pin before it
+// runs the notifications for its pairing changes.
+func (s *runtimePairingState) deferNotifications(ctx context.Context) (context.Context, func()) {
+	n := &pairingNotifications{}
+	finish := func() {
+		n.mu.Lock()
+		if n.closed {
+			n.mu.Unlock()
+			return
+		}
+		n.closed = true
+		pending := n.pending
+		n.pending = nil
+		n.mu.Unlock()
+		// Run in arrival order, including notifications after one that panics.
+		for i := len(pending) - 1; i >= 0; i-- {
+			defer pending[i]()
+		}
+	}
+	return context.WithValue(ctx, pairingNotificationsKey{s}, n), finish
+}
+
+func (s *runtimePairingState) notifyChanged(ctx context.Context) {
+	notify := s.onChanged
+	if notify == nil {
+		return
+	}
+	if n, _ := ctx.Value(pairingNotificationsKey{s}).(*pairingNotifications); n != nil {
+		n.mu.Lock()
+		if !n.closed {
+			n.pending = append(n.pending, notify)
+			n.mu.Unlock()
+			return
+		}
+		n.mu.Unlock()
+	}
+	notify()
+}
+
 // The state has one lock. Reserved operations and authenticated admission wait
 // within the caller's lifetime. Snapshot and edit probes retain TryLock.
 type pairingStateLock struct {
@@ -511,9 +558,7 @@ func (s *runtimePairingState) change(ctx context.Context, expected uint64, edit 
 	}
 	defer func() {
 		s.mu.Unlock()
-		if s.onChanged != nil {
-			s.onChanged()
-		}
+		s.notifyChanged(ctx)
 	}()
 	d, base, err := s.read(ctx)
 	if err != nil {

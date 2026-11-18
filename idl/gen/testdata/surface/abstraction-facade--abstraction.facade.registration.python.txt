@@ -3,8 +3,12 @@ enum Activation
   ATTACH = 'attach'
 dataclass ActivationVerb
   name: str
-  class_: _ImportedEnum3 | None
+  class_: _ImportedEnum5 | None
   input_schema: bytes | str
+dataclass AgentHost
+  program: str
+  signer: str
+  uninstall_key: str
 dataclass ApplicationFacet
   name: str
   manifest: Manifest
@@ -13,6 +17,17 @@ dataclass ApplicationReading
   manifest_digest: str
   instances: list[_dependency_facade.ApplicationInstance]
   owned_instances: list[str]
+dataclass BoxDeclaration
+  widenings: list[BoxWidening]
+  host: AgentHost | None
+dataclass BoxWidening
+  kind: str
+  reason: str
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
 dataclass Change
   outcome: Outcome | None
   revision: str
@@ -53,6 +68,13 @@ class EndpointV2
 class EndpointV2Client(EndpointV2)
   __init__(transport)
   describe() -> Description
+class EndpointV2Dispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass EngineFact
   id: str
   name: str
@@ -92,6 +114,16 @@ dataclass ModelNeed
   minimum_context: int
   placement: Placement | None
   reserve: int
+dataclass ModelOffer
+  model: str
+  title: str
+  engine: str
+  modalities: list[str]
+  license: str
+  terms: str
+  files: list[OfferFile]
+dataclass ModelOffers
+  offers: list[ModelOffer]
 dataclass ModelRecipe
   model: str
   engine: str
@@ -102,6 +134,15 @@ dataclass Needs
   models: list[ModelNeed]
 dataclass NetworkRequirement
   hosts: list[str]
+dataclass OfferFile
+  role: str
+  name: str
+  artifact: _dependency_request.Artifact
+  sources: list[_dependency_request.Source]
+dataclass OffersPage
+  outcome: Outcome | None
+  providers: list[ProviderOffers]
+  next: str
 enum Outcome
   APPLIED = 'applied'
   PAGE = 'page'
@@ -120,6 +161,42 @@ dataclass Page
   removals: list[RemovalReceipt]
   reason: str
   refusal: _dependency_rights.RefusalDetail | None
+dataclass PanelDeclaration
+  sections: list[PanelSection]
+dataclass PanelInput
+  command: str
+  member: str
+  source: PanelInputSource | str
+enum PanelInputSource
+  ENTITY = 'entity'
+  FOLDER = 'folder'
+dataclass PanelManifest
+  name: str
+  settings: list[SettingDeclaration]
+  panel: PanelDeclaration | None
+  agent_host: AgentHost | None
+  box: BoxDeclaration | None
+dataclass PanelPane
+  bundle: str
+  sha256: str
+  api: str
+dataclass PanelSection
+  id: str
+  title: str
+  kind: PanelSectionKind | str
+  context: str
+  keys: list[str]
+  setup: bool
+  pane: PanelPane | None
+  inputs: list[PanelInput]
+  commands: list[str]
+enum PanelSectionKind
+  STATUS = 'status'
+  COMMANDS = 'commands'
+  SETTINGS = 'settings'
+  FOLDERS = 'folders'
+  PANE = 'pane'
+  AGENT = 'agent'
 enum Placement
   LOCAL = 'local'
   HOSTED = 'hosted'
@@ -149,6 +226,9 @@ dataclass ProviderFacet
   engines: list[EngineFact]
   recipes: list[ModelRecipe]
   config_keys: list[str]
+dataclass ProviderOffers
+  provider: str
+  offers: list[ModelOffer]
 dataclass Publisher
   key: str
   subject: str
@@ -193,6 +273,8 @@ class RegistryV3
   remove(expected_revision: str, facet: FacetReference) -> Change
   set_enabled(expected_revision: str, facet: FacetReference, enabled: bool) -> Change
   observe(cursor: str, wait_ms: int) -> Page
+  declare_offers(provider: str, offers: list[ModelOffer]) -> Change
+  list_offers(cursor: str) -> OffersPage
 class RegistryV3Client(RegistryV3)
   __init__(transport)
   registrations(cursor: str, limit: int) -> Page
@@ -201,6 +283,15 @@ class RegistryV3Client(RegistryV3)
   remove(expected_revision: str, facet: FacetReference) -> Change
   set_enabled(expected_revision: str, facet: FacetReference, enabled: bool) -> Change
   observe(cursor: str, wait_ms: int) -> Page
+  declare_offers(provider: str, offers: list[ModelOffer]) -> Change
+  list_offers(cursor: str) -> OffersPage
+class RegistryV3Dispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass RemoteFacet
   name: str
   endpoint: str
@@ -241,6 +332,7 @@ enum ServiceErrorCode
   UNKNOWN_SERVICE = 'unknown_service'
   UNKNOWN_METHOD = 'unknown_method'
   WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
 dataclass ServiceState
   service: str
   readiness: _ImportedEnum0 | None
@@ -248,6 +340,24 @@ dataclass ServiceState
   guarantees: list[str]
   capabilities: dict[str, str]
   definition_hash: str
+dataclass SettingDeclaration
+  key: str
+  kind: SettingKind | str
+  description: str
+  minimum: int | None
+  maximum: int | None
+  choices: list[str]
+  lockable: bool
+  default_boolean: bool
+  default_number: int | None
+  default_text: str
+enum SettingKind
+  BOOLEAN = 'boolean'
+  INTEGER = 'integer'
+  BYTES = 'bytes'
+  DURATION = 'duration'
+  TEXT = 'text'
+  CHOICE = 'choice'
 enum Source
   INSTALLATION = 'installation'
   OPERATOR = 'operator'
@@ -263,10 +373,14 @@ enum Verification
   MISSING = 'missing'
   CHANGED = 'changed'
   UNVERIFIED = 'unverified'
+def call_context()
 def decode(data)
 def decode_activation_verb(data)
+def decode_agent_host(data)
 def decode_application_facet(data)
 def decode_application_reading(data)
+def decode_box_declaration(data)
+def decode_box_widening(data)
 def decode_change(data)
 def decode_chooser(data)
 def decode_choosers(data)
@@ -277,12 +391,22 @@ def decode_facet_reference(data)
 def decode_host_recipe(data)
 def decode_manifest(data)
 def decode_model_need(data)
+def decode_model_offer(data)
+def decode_model_offers(data)
 def decode_model_recipe(data)
 def decode_needs(data)
 def decode_network_requirement(data)
+def decode_offer_file(data)
+def decode_offers_page(data)
 def decode_page(data)
+def decode_panel_declaration(data)
+def decode_panel_input(data)
+def decode_panel_manifest(data)
+def decode_panel_pane(data)
+def decode_panel_section(data)
 def decode_producer_check(data)
 def decode_provider_facet(data)
+def decode_provider_offers(data)
 def decode_publisher(data)
 def decode_recipe_object(data)
 def decode_registration(data)
@@ -294,10 +418,14 @@ def decode_required_extension(data)
 def decode_scoped_model(data)
 def decode_server_facet(data)
 def decode_service_state(data)
+def decode_setting_declaration(data)
 def encode(v)
 def encode_activation_verb(v)
+def encode_agent_host(v)
 def encode_application_facet(v)
 def encode_application_reading(v)
+def encode_box_declaration(v)
+def encode_box_widening(v)
 def encode_change(v)
 def encode_chooser(v)
 def encode_choosers(v)
@@ -308,12 +436,22 @@ def encode_facet_reference(v)
 def encode_host_recipe(v)
 def encode_manifest(v)
 def encode_model_need(v)
+def encode_model_offer(v)
+def encode_model_offers(v)
 def encode_model_recipe(v)
 def encode_needs(v)
 def encode_network_requirement(v)
+def encode_offer_file(v)
+def encode_offers_page(v)
 def encode_page(v)
+def encode_panel_declaration(v)
+def encode_panel_input(v)
+def encode_panel_manifest(v)
+def encode_panel_pane(v)
+def encode_panel_section(v)
 def encode_producer_check(v)
 def encode_provider_facet(v)
+def encode_provider_offers(v)
 def encode_publisher(v)
 def encode_recipe_object(v)
 def encode_registration(v)
@@ -325,6 +463,8 @@ def encode_required_extension(v)
 def encode_scoped_model(v)
 def encode_server_facet(v)
 def encode_service_state(v)
+def encode_setting_declaration(v)
 def from_json(kind, data)
+def serve_endpoint(frame, program, version, *services, closed)
 def service_name(frame)
 def to_json(value)

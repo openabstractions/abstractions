@@ -19,7 +19,7 @@ func awaitWindowCompletion(t *testing.T, notified <-chan struct{}, actions *wind
 	t.Helper()
 	select {
 	case <-notified:
-	case <-time.After(3 * time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("worker completion did not arrive")
 	}
 	result, ok := actions.take()
@@ -48,7 +48,7 @@ func TestWindowOneClickOneCallUntilCompletionConsumed(t *testing.T) {
 	close(release)
 	select {
 	case <-notified:
-	case <-time.After(3 * time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("worker did not finish")
 	}
 	if a.start(windowAction{"read", "alpha"}) {
@@ -83,7 +83,7 @@ func TestWindowCloseCancelsAndSuppressesLateResult(t *testing.T) {
 	a.close()
 	select {
 	case <-cancelled:
-	case <-time.After(3 * time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("close did not cancel the adapter")
 	}
 	if a.start(windowAction{"use", "alpha"}) {

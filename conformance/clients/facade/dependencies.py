@@ -12,10 +12,12 @@ import subprocess
 PREFIX = "github.com/openabstractions/"
 FACADE = PREFIX + "abstraction-facade/go"
 TARGETS = (FACADE, FACADE + "/client")
-# Existing pure owners: STO-D1 (ARCHITECTURE.md), the ASK-O14 catalogue and
+# Existing pure owners: STO-D1 (ARCHITECTURE.md), the STO-L1 location owner
+# the asks catalogue reads the account home from, the ASK-O14 catalogue and
 # authority presentation. Dependencies remain traversed; these exact package
 # classifications cannot conceal a provider import or admit other subpackages.
 PURE_OWNERS = {PREFIX + "abstraction-storage/go/digest",
+               PREFIX + "abstraction-storage/go/layout",
                PREFIX + "abstraction-asks/go/catalogue",
                PREFIX + "abstraction-asks/go/typedpermission"}
 # Capability modules combine protocol/client packages with concrete providers.

@@ -80,7 +80,7 @@ pub mod open_handle_state
   pub const REFUSED: &str
   pub const ALL: [&str; 4]
 pub const VERSIONS: [&str; 1]
-pub const EXTENSIONS: [&str; 4]
+pub const EXTENSIONS: [&str; 6]
 pub const BINDING_TOOLS: [&str; 7]
 pub const GATEWAY_TOOLS: [&str; 4]
 pub const META_KEYS: [&str; 2]
@@ -263,6 +263,9 @@ pub struct GatewayCall
   context: ::std::string::String
   proposal: ::std::string::String
   require_read_permit: ::std::option::Option<bool>
+pub struct ApplicationCause
+  reason: ::std::string::String
+  detail: ::std::string::String
 pub struct CallRecord
   subject: ::std::string::String
   client_label: ::std::string::String
@@ -375,6 +378,8 @@ pub fn encode_command_listing_document(v: &CommandListing) -> ::std::result::Res
 pub fn decode_command_listing_document(data: &[u8]) -> ::std::result::Result<CommandListing, Refusal>
 pub fn encode_gateway_call_document(v: &GatewayCall) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_gateway_call_document(data: &[u8]) -> ::std::result::Result<GatewayCall, Refusal>
+pub fn encode_application_cause_document(v: &ApplicationCause) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_application_cause_document(data: &[u8]) -> ::std::result::Result<ApplicationCause, Refusal>
 pub fn encode_call_record_document(v: &CallRecord) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_call_record_document(data: &[u8]) -> ::std::result::Result<CallRecord, Refusal>
 pub fn encode_envelope_document(v: &Envelope) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -485,6 +490,9 @@ pub mod internal
   pub fn decode_gateway_call_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::GatewayCall, usize), super::Refusal>
   pub fn check_gateway_call(v: &super::GatewayCall, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_gateway_call_at(v: &super::GatewayCall, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_application_cause_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ApplicationCause, usize), super::Refusal>
+  pub fn check_application_cause(v: &super::ApplicationCause, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_application_cause_at(v: &super::ApplicationCause, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_call_record_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::CallRecord, usize), super::Refusal>
   pub fn check_call_record(v: &super::CallRecord, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_call_record_at(v: &super::CallRecord, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

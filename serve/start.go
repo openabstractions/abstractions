@@ -26,9 +26,10 @@ start ignores it and waits on this installation's own registered endpoint.
 Options:
   --timeout D   deadline for activation and readiness (default 20s)
 
-Exit codes: 0 ready, 2 a flag mistake, 3 an installer holds the upgrade
-exclusion, 4 this caller sees a packaged app's private copy of AppData,
-1 otherwise.
+Exit codes: 0 done (ready), 1 not now (an installer holds the upgrade
+exclusion), 2 misuse (a flag mistake), 3 refused (this caller sees a
+packaged app's private copy of AppData), 5 failed (any other failure, the
+end of --timeout included).
 `
 
 type startHooks struct {
@@ -160,6 +161,10 @@ func startReady(ctx context.Context, endpoint string) (bool, error) {
 		}
 		client = resolution.NewVerifiedClient(endpoint, time.Second, selection.Server)
 	}
+	return startReadyWith(ctx, client)
+}
+
+func startReadyWith(ctx context.Context, client *resolution.Client) (bool, error) {
 	for _, item := range runtimeContracts() {
 		result, err := client.Resolve(ctx, wire.ResolveRequest{Capability: item[0], Contracts: []string{item[1]}, Scope: wire.ScopeLocal})
 		if err != nil {

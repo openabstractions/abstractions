@@ -9,24 +9,21 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
+	"github.com/openabstractions/abstraction-identity/go/recordfile"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // HealthCheck decides whether a staged package version may be activated. It
 // returns an *UnhealthyError for a definitive refusal; any other error leaves
 // the version staged for another attempt.
 type HealthCheck func(ctx context.Context, componentID string, a Artifact, root string) error
-
-// RetireGuard refuses removal of an earlier version that something still
-// uses. The Panel supplies one for ComfyUI, whose registered application entry
-// names one version's program.
-type RetireGuard func(ctx context.Context, componentID, root string) error
 
 type UnhealthyError struct{ Reason string }
 
@@ -55,7 +52,6 @@ type packageLifecycle struct {
 	health        func(context.Context, Artifact, string) error
 	activate      func(context.Context, Runner, Artifact, Effect) error
 	afterActivate string
-	retire        func(context.Context, Runner, Artifact, *Artifact) error
 }
 
 var providerPackageLifecycles = map[string]packageLifecycle{
@@ -69,7 +65,7 @@ func packageLifecycleFor(componentID string) packageLifecycle {
 // firstInstallChecked names the packages that also pass Staged and Checked
 // on their first installation.
 func firstInstallChecked(componentID string) bool {
-	if componentID == retainedArchiveComponent || testPackageKinds[componentID] != nil || packageLifecycleFor(componentID).health != nil {
+	if testPackageKinds[componentID] != nil || packageLifecycleFor(componentID).health != nil {
 		return true
 	}
 	switch packageUpdateProvider[componentID] {
@@ -80,28 +76,9 @@ func firstInstallChecked(componentID string) bool {
 	}
 }
 
-// retiresAfterRegistration keeps the previous registered build until its
-// successor owns registration. Automatic driving and removal share this rule.
-func retiresAfterRegistration(componentID string) bool {
-	return componentID == retainedArchiveComponent
-}
-
 // packageHealth is the health check of each package kind. It reads the
 // receipt-verified tree and runs none of the package's programs.
 func packageHealth(ctx context.Context, componentID string, a Artifact, root string) error {
-	if a.NativeResources != nil {
-		installed, err := archiveInstalledContext(ctx, a, root)
-		if err != nil {
-			return err
-		}
-		if !installed {
-			return errors.New("native logical installation is incomplete")
-		}
-		return nil
-	}
-	if componentID == retainedArchiveComponent {
-		return comfyHealth(a, root)
-	}
 	if check := packageLifecycleFor(componentID).health; check != nil {
 		return check(ctx, a, root)
 	}
@@ -109,46 +86,6 @@ func packageHealth(ctx context.Context, componentID string, a Artifact, root str
 		return check(a, root)
 	}
 	return unhealthy("no health check is defined for %s", componentID)
-}
-
-// comfyHealth: the package's provenance names the catalog's paired source
-// archive and RECORD-set pin, upstream updaters are absent, and the launch
-// entry points the activation recipe names are regular files.
-func comfyHealth(a Artifact, root string) error {
-	var provenance struct {
-		SourceArchiveSHA256 *string `json:"corresponding_comfyui_source_zip_sha256"`
-		RecordsSHA256       *string `json:"private_python_records_sha256"`
-	}
-	if err := readPackageJSON(filepath.Join(root, "OA-PROVENANCE.json"), &provenance); err != nil {
-		return unhealthy("ComfyUI package provenance: %v", err)
-	}
-	if provenance.SourceArchiveSHA256 == nil || *provenance.SourceArchiveSHA256 != a.SourceArchiveSHA256 {
-		return unhealthy("the ComfyUI package names a different source archive than its catalog pair")
-	}
-	if provenance.RecordsSHA256 == nil || *provenance.RecordsSHA256 != a.RecordsSHA256 {
-		return unhealthy("the ComfyUI package's private Python differs from its catalog RECORD-set pin")
-	}
-	portable := filepath.Join(root, comfyPortableDirectory)
-	for _, updater := range []string{"update", "ComfyUI/custom_nodes/ComfyUI-Manager"} {
-		if _, err := os.Lstat(filepath.Join(portable, filepath.FromSlash(updater))); !errors.Is(err, fs.ErrNotExist) {
-			return unhealthy("the ComfyUI package still carries the upstream updater %s", updater)
-		}
-	}
-	entries, err := os.ReadDir(portable)
-	if err != nil {
-		return unhealthy("the ComfyUI package has no portable folder: %v", err)
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(strings.ToLower(entry.Name()), "update_comfyui") {
-			return unhealthy("the ComfyUI package still carries the upstream updater %s", entry.Name())
-		}
-	}
-	for _, entry := range []string{"python_embeded/python.exe", comfyLauncherName, "ComfyUI/main.py"} {
-		if err := regularFile(filepath.Join(portable, filepath.FromSlash(entry))); err != nil {
-			return unhealthy("the ComfyUI package lacks %s", entry)
-		}
-	}
-	return nil
 }
 
 func readPackageJSON(path string, target any) error {
@@ -200,6 +137,9 @@ func sameVersionFolder(a, b Artifact) bool {
 // checkHealth runs the package's health check on a staged update. A refused
 // version is retired; the earlier version stays active.
 func (r Runner) checkHealth(ctx context.Context, state State, componentID string, a Artifact, effect Effect) (Status, error) {
+	if isCheckedEngine(componentID) {
+		return r.status(ctx, state), checkedStepRefusal(a)
+	}
 	root, err := installPath(a)
 	if err != nil {
 		return r.status(ctx, state), err
@@ -216,16 +156,11 @@ func (r Runner) checkHealth(ctx context.Context, state State, componentID string
 	}
 	if check == nil {
 		check = packageHealth
-		if provider == theNoiseProviderID {
-			check = func(ctx context.Context, _ string, _ Artifact, root string) error {
-				return r.installTheNoiseFiles(ctx, a, root, effect.StagedPath)
-			}
-		}
 	}
 	err = check(ctx, componentID, a, root)
 	var refused *UnhealthyError
 	if errors.As(err, &refused) {
-		reason := "the new version failed its health check and is removed; " + keptVersion(effect) + ": " + refused.Reason
+		reason := "the new version failed its health check: " + refused.Reason
 		return r.rejectStagedUpdate(ctx, state, componentID, effect, reason)
 	}
 	if err != nil {
@@ -250,17 +185,16 @@ func (r Runner) rejectStagedUpdate(ctx context.Context, state State, componentID
 	if updateErr != nil {
 		return Status{}, updateErr
 	}
-	if status, retireErr := r.retire(ctx, state, componentID); retireErr != nil {
-		return status, fmt.Errorf("%s; %w", reason, retireErr)
-	}
-	state, _ = r.Journal.Load(ctx)
-	return r.status(ctx, state), errors.New(reason)
+	return r.status(ctx, state), &UnhealthyError{Reason: reason}
 }
 
 // activate makes the checked version the active one. It rechecks what the
 // install required and the staged receipt, since a restart may lie between
 // the health check and activation.
 func (r Runner) activate(ctx context.Context, state State, componentID string, a Artifact, effect Effect) (Status, error) {
+	if isCheckedEngine(componentID) {
+		return r.status(ctx, state), checkedStepRefusal(a)
+	}
 	if effect.Retained != nil {
 		if err := r.checkChange(componentID, a, *effect.Retained); err != nil {
 			return r.status(ctx, state), err
@@ -277,16 +211,12 @@ func (r Runner) activate(ctx context.Context, state State, componentID string, a
 		return r.status(ctx, state), err
 	}
 	if !installed {
-		reason := "the checked version changed before activation and is removed; " + keptVersion(effect)
+		reason := "the checked version changed before activation"
 		state, err = r.Journal.Update(ctx, state.Plan.ID, componentID, effect, Effect{Phase: Failed, Reason: reason})
 		if err != nil {
 			return Status{}, err
 		}
-		status, retireErr := r.retire(ctx, state, componentID)
-		if retireErr != nil {
-			return status, fmt.Errorf("%s; %w", reason, retireErr)
-		}
-		return status, errors.New(reason)
+		return r.status(ctx, state), &UnhealthyError{Reason: reason}
 	}
 	if packageUpdateProvider[componentID] == pyTorchProviderID {
 		_, component, _, _, err := pyTorchFolders(a)
@@ -296,13 +226,6 @@ func (r Runner) activate(ctx context.Context, state State, componentID string, a
 		ready, err := pyTorchComponentReady(effect, component)
 		if err != nil || !ready {
 			return r.status(ctx, state), errors.New("the original PyTorch component changed before activation; preserve it for inspection")
-		}
-		// The current archive must switch to the new component before Setup
-		// activates it and retires the preceding version.
-		if effect.Retained != nil {
-			if err := r.resealCurrentArchiveEngine(ctx, state, pyTorchSitePackages(component), a.Version); err != nil {
-				return r.status(ctx, state), err
-			}
 		}
 	}
 	// The provider's binding moves before Setup commits Installed. A first
@@ -324,7 +247,7 @@ func (r Runner) activate(ctx context.Context, state State, componentID string, a
 	}
 	reason := "installed after its health check"
 	if effect.Retained != nil {
-		reason = "updated; the earlier version is removed next"
+		reason = "updated after its health check"
 	}
 	state, err = r.Journal.Update(ctx, state.Plan.ID, componentID, effect, Effect{Phase: Installed, Reason: reason})
 	if err != nil {
@@ -333,79 +256,61 @@ func (r Runner) activate(ctx context.Context, state State, componentID string, a
 	return r.status(ctx, state), nil
 }
 
-func keptVersion(effect Effect) string {
-	if effect.Retained != nil {
-		return "the earlier version stays active"
-	}
-	return "nothing is installed; Retry installs the verified download again"
+// retire reports Setup's current state. Earlier files stay on disk.
+func (r Runner) retire(ctx context.Context, state State) (Status, error) {
+	return r.status(ctx, state), nil
 }
 
-// retire removes the package files of the first version awaiting removal.
-func (r Runner) retire(ctx context.Context, state State, componentID string) (Status, error) {
-	effect := state.Effects[componentID]
-	if len(effect.Retired) == 0 {
-		return r.status(ctx, state), nil
+// keptFileNotes is a private Setup display. A journal entry alone cannot
+// say that a folder still occupies disk space.
+func (r Runner) keptFileNotes(component Component, entries []Artifact, seen map[string]bool) []string {
+	var notes []string
+	if len(entries) == 0 {
+		return notes
 	}
-	// One held version, such as a ComfyUI version its registration still
-	// starts, must not keep the others from being removed.
-	var first error
-	for _, retired := range effect.Retired {
-		kept, root, err := r.removeRetired(ctx, state, componentID, retired)
-		if err != nil {
-			if first == nil {
-				first = err
-			}
+	name := component.Title
+	if title, ok := product.EngineTitle(packageUpdateProvider[component.ID]); ok {
+		name = title
+	}
+	catalog := r.Journal.catalog()
+	for _, retired := range entries {
+		if !catalog.knownInstallArtifact(component.ID, retired) {
 			continue
 		}
-		reason := ""
-		if kept > 0 {
-			reason = fmt.Sprintf("kept %d files at %s that were not part of the removed package", kept, root)
-		}
-		state, err = r.Journal.ForgetRetired(ctx, state.Plan.ID, componentID, effect, retired, reason)
+		root, err := installPath(retired)
 		if err != nil {
-			return Status{}, err
+			continue
 		}
-		return r.status(ctx, state), nil
+		for _, path := range []string{root, filepath.Join(filepath.Dir(root), "."+filepath.Base(root)+".removing")} {
+			key := foldName(path)
+			if seen[key] {
+				continue
+			}
+			hold, err := programfiles.HoldDirectory(path)
+			if err != nil {
+				continue
+			}
+			notes = append(notes, fmt.Sprintf("Old %s files were kept at %s. They still use disk space.", name, path))
+			seen[key] = true
+			//unchecked: a read-only display hold, with no writes to finish
+			hold.Release()
+		}
 	}
-	return r.status(ctx, state), first
+	return notes
 }
 
-func (r Runner) removeRetired(ctx context.Context, state State, componentID string, retired Artifact) (int, string, error) {
-	effect := state.Effects[componentID]
-	root, err := installPath(retired)
-	if err != nil {
-		return 0, "", err
+func (r Runner) droppedKeptFileNotes(dropped map[string][]Artifact, seen map[string]bool) []string {
+	var notes []string
+	if len(dropped) == 0 {
+		return notes
 	}
-	if active, err := activeArtifact(state, componentID); err == nil && sameArtifact(&active, &retired) {
-		return 0, root, errors.New("the version awaiting removal is the active one; it was preserved")
-	}
-	component, _ := planComponent(state.Plan, componentID)
-	neverActive := effect.Phase == Failed && component.Artifact != nil && sameArtifact(&retired, component.Artifact)
-	if retire := packageLifecycleFor(componentID).retire; retire != nil {
-		// A candidate that never became active in the journal may have
-		// been selected by the provider. Pass the recorded active pin
-		// so the provider can reselect it before removing the candidate.
-		var reselect *Artifact
-		if active, err := activeArtifact(state, componentID); neverActive && err == nil {
-			reselect = &active
-		}
-		if err := retire(ctx, r, retired, reselect); err != nil {
-			return 0, root, err
+	catalog := r.Journal.catalog()
+	for _, id := range slices.Sorted(maps.Keys(dropped)) {
+		if component, ok := catalog.component(id); ok {
+			notes = append(notes, r.keptFileNotes(component, dropped[id], seen)...)
 		}
 	}
-	switch {
-	case r.RetireGuard != nil:
-		if err := r.RetireGuard(ctx, componentID, root); err != nil {
-			return 0, root, err
-		}
-	case retiresAfterRegistration(componentID) && !neverActive:
-		return 0, root, errors.New("register the updated ComfyUI before its earlier version is removed")
-	}
-	kept, err := removePackageTree(retired, root)
-	if err != nil {
-		return 0, root, fmt.Errorf("the earlier version at %s stays: %w", root, err)
-	}
-	return kept, root, nil
+	return notes
 }
 
 // removePackageTree deletes the files of one installed version that still
@@ -417,30 +322,11 @@ func removePackageTree(a Artifact, root string) (int, error) {
 	return removePackageTreeContext(context.Background(), a, root)
 }
 
-// renameAsideWaits are the pauses between rename attempts. Antivirus and
-// indexers open a new folder's files for a moment; a program running from
-// the version holds them for longer than these 1.55 seconds.
-var renameAsideWaits = []time.Duration{50 * time.Millisecond, 100 * time.Millisecond, 200 * time.Millisecond,
-	400 * time.Millisecond, 800 * time.Millisecond}
-
-// renameAside moves a version's folder to its removal sibling, trying again
-// with backoff while something holds a file in it.
+// renameAside moves a version's folder to its removal sibling. Antivirus
+// and indexers open a new folder's files for a moment; the move is tried
+// again while something holds a file in it, within ctx's deadline.
 func renameAside(ctx context.Context, root, aside string) error {
-	err := os.Rename(root, aside)
-	for _, wait := range renameAsideWaits {
-		if err == nil || errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return err
-		case <-timer.C:
-		}
-		err = os.Rename(root, aside)
-	}
-	return err
+	return recordfile.RetryHeld(ctx, root, func() error { return os.Rename(root, aside) })
 }
 
 func removePackageTreeContext(ctx context.Context, a Artifact, root string) (int, error) {
@@ -571,9 +457,6 @@ func matchingReceiptContext(ctx context.Context, a Artifact, root string) (archi
 		if !safeMemberPath(file.Path) || foldName(file.Path) == foldName(archiveMarker) {
 			return archiveReceipt{}, errors.New("the folder's install receipt is unsafe; nothing was removed")
 		}
-	}
-	if a.NativeResources != nil {
-		return nativeRemovalReceipt(ctx, a, root, receipt)
 	}
 	return receipt, nil
 }

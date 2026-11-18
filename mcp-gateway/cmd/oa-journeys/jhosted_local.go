@@ -55,7 +55,7 @@ func serveHostedLocalChat(endpoint, runtimeProgram, model string) error {
 		return err
 	}
 	defer provider.Close()
-	leaf, err := service.ListenDesignatedLeaf(endpoint, provider, inference.ExecutionLocal, runtimeProgram)
+	leaf, err := service.ListenDesignatedLeaf(provider, inference.ExecutionLocal, runtimeProgram)
 	if err != nil {
 		return err
 	}

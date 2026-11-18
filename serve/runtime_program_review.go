@@ -8,40 +8,66 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"reflect"
-	"sort"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	legacy "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
-	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstraction-identity/listen"
+	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
-// One service-owned occurrence captures the complete unresolved snapshot. The
+// One service-owned occurrence captures a group of unresolved programs. The
 // native person answer acts only on these revisions, Specs and held image hashes.
 // RuntimeBound questions lose this in-memory authority when the service exits.
 type shippedProgramReview struct {
-	effectMu                  sync.Mutex
-	mu                        sync.Mutex
-	d                         *applicationDirectory
-	k                         *selfRegisteredQuestions
-	latest                    []shippedImageReviewCandidate
-	occurrence, question      string
-	members                   []programReviewMember
-	ctx                       context.Context
-	report                    func(error)
-	admissionErr              error
-	failedKey, failedRevision string
-	admit                     func(map[string]string) (asks.Record, string, error)
+	effectMu                    sync.Mutex
+	mu                          sync.Mutex
+	d                           *applicationDirectory
+	k                           *selfRegisteredQuestions
+	latest                      []shippedImageReviewCandidate
+	occurrence, question        string
+	members                     []programReviewMember
+	ctx                         context.Context
+	cancel                      context.CancelFunc
+	stopOnce                    sync.Once
+	stopErr                     error
+	report                      func(error)
+	failedKey, failedRevision   string
+	admit                       func(string, string, map[string]string) (asks.Record, string, error)
+	observe                     func(string, string) (asks.Record, string, error)
+	withdraw                    func(string) (bool, error)
+	requestScope, requestKey    string
+	requestSlots                map[string]string
+	uncertain, stale, following bool
+	dismissed                   map[string]programReviewMember
+	expired                     map[string]string
+	recheck                     atomic.Pointer[watch.Recheck]
+	queued                      atomic.Uint64
+	validated                   uint64
+	retry                       bool
+	lockProviderMask            func(context.Context, []string) (func(), bool)
+	lockProviderIntent          func(context.Context) (programReviewIntent, func(), error)
+	// The answered runner survives releasing effectMu for provider publication.
+	// Other question work waits or requests a check when the runner ends.
+	keeping        chan struct{}
+	checkAfterKeep bool
+	// effectMu protects the exact receipts and retry timer. The wake worker
+	// reads and notifies independently of the worker that owns questions.
+	keepWakes       map[ownRegistrationKeep]groupedKeepWake
+	keepWakeRecheck *watch.Recheck
+	keepWakeRetry   *time.Timer
 }
 
 type programReviewMember struct {
 	record     registration.Registration
 	fact       asks.ProgramReviewTarget
 	declaredBy string
+	reading    programReviewReading
+	digest     string
 }
 
 func programReviewSpecDigest(spec registration.RegistrationSpec) string {
@@ -82,37 +108,6 @@ func (d *applicationDirectory) programReviewRecord(ctx context.Context, key stri
 	return
 }
 
-func captureProgramReviewImage(ctx context.Context, program string) (*heldApplicationManifest, string, error) {
-	held, err := openHeldApplicationImage(ctx, fileid.Self, program)
-	if err != nil {
-		return nil, "", err
-	}
-	if applicationV3HeldKey(held) == "" || identity.NormalizeSubjectProgram(applicationV3HeldProgram(held)) != program {
-		held.Close()
-		return nil, "", errors.New("program review: image identity unavailable")
-	}
-	if _, err := registryHeldImageToolsRelative(ctx, held); err != nil {
-		held.Close()
-		return nil, "", err
-	}
-	digest, err := registryHeldImageSHA256(ctx, held)
-	if err != nil {
-		held.Close()
-		return nil, "", err
-	}
-	// Existing native signature observation supplies no authority on failure.
-	// A contained, held mismatch may still offer Repair while Keep stays absent.
-	key, code, proof, verifyErr := observeRegistryLegacyImage(program)
-	if verifyErr == nil && key == applicationV3HeldKey(held) {
-		held.Code, held.Proof = code, proof
-	}
-	if err := held.Recheck(ctx); err != nil {
-		held.Close()
-		return nil, "", err
-	}
-	return held, digest, nil
-}
-
 func (g *shippedProgramReview) snapshot(ctx context.Context, candidates []shippedImageReviewCandidate) {
 	g.effectMu.Lock()
 	defer g.effectMu.Unlock()
@@ -120,7 +115,7 @@ func (g *shippedProgramReview) snapshot(ctx context.Context, candidates []shippe
 	defer g.mu.Unlock()
 	g.latest = append([]shippedImageReviewCandidate{}, candidates...)
 	if g.k != nil {
-		if err := g.askLocked(ctx); err != nil {
+		if err := g.askLocked(ctx, "", false); err != nil {
 			g.report(err)
 		}
 	}
@@ -135,138 +130,21 @@ func (g *shippedProgramReview) attach(k *selfRegisteredQuestions) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.k = k
-	k.programReview = g
+	if k.programReview != g {
+		k.programReview = g
+	}
 	g.d = k.d
-	g.ctx = k.ctx
-	if err := g.askLocked(k.ctx); err != nil {
+	g.ctx, g.cancel = context.WithCancel(k.ctx)
+	reviewCtx := g.ctx
+	g.d.reviewProgramReplacement = func(key, previous, revision string, grouped bool) (bool, error) {
+		return g.reviewProgramReplacement(reviewCtx, key, previous, revision, grouped)
+	}
+	g.recheck.Store(watch.NewRecheck(g.ctx, 0, g.recheckQuestion))
+	g.d.requestGroupedProgramReview = g.requestRecheck
+	g.keepWakeRecheck = watch.NewRecheck(g.ctx, 0, g.retryGroupedKeepWakes)
+	if err := g.askLocked(g.ctx, "", false); err != nil {
 		g.report(err)
 	}
-}
-
-func (g *shippedProgramReview) askLocked(ctx context.Context) error {
-	candidates := append([]shippedImageReviewCandidate{}, g.latest...)
-	// Fresh pending custody remains a grouped review across restart even when
-	// the newly captured FileKey already matches the current image.
-	pending, err := g.d.pendingProgramReviewCandidates(ctx)
-	if err != nil {
-		return err
-	}
-	seen := map[string]bool{}
-	for _, candidate := range candidates {
-		seen[candidate.Key] = true
-	}
-	for _, candidate := range pending {
-		if !seen[candidate.Key] {
-			candidates = append(candidates, candidate)
-			seen[candidate.Key] = true
-		}
-	}
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].Key < candidates[j].Key })
-	if len(candidates) == 0 {
-		return g.retireLocked()
-	}
-	members := []programReviewMember{}
-	facts := asks.ProgramReviewFacts{}
-	for _, candidate := range candidates {
-		if candidate.Cause == "shipped:outside" {
-			continue
-		}
-		record, removing, declaredBy, ok := g.d.programReviewRecord(ctx, candidate.Key)
-		if !ok || removing || record.State == registration.StateDisabled || record.Revision != candidate.Revision || !programNeedsGroupReview(record, candidate.Cause) {
-			continue
-		}
-		fact := asks.ProgramReviewTarget{Program: record.Spec.Program, Revision: record.Revision, Cause: candidate.Cause, Spec: programReviewSpecDigest(record.Spec)}
-		held, digest, captureErr := captureProgramReviewImage(ctx, record.Spec.Program)
-		if captureErr != nil {
-			continue
-		}
-		fact.Image = digest
-		fact.FileKey = applicationV3HeldKey(held)
-		if record.State != registration.StateDisabled && record.IdentityEvidence == registration.IdentityEvidenceProgram && len(record.Spec.Providers) > 0 && len(record.Spec.Applications) == 0 && len(record.Spec.Remotes) == 0 {
-			fact.Supported = registrationProgramCodeAccepted(held.Code, held.Proof)
-		}
-		held.Close()
-		facts.Targets = append(facts.Targets, fact)
-		members = append(members, programReviewMember{record, fact, declaredBy})
-	}
-	if len(members) == 0 {
-		return g.retireLocked()
-	}
-	if len(members) > 16 {
-		err := errors.Join(errors.New("program review: unresolved snapshot exceeds native question bound"), g.retireLocked())
-		g.members = members
-		g.admissionErr = err
-		return err
-	}
-	slots, err := asks.ProgramReviewSlots(facts)
-	if err != nil {
-		return errors.Join(err, g.retireLocked())
-	}
-	if slots["occurrence"] == g.occurrence && !g.questionGoneLocked() {
-		return g.admissionErr
-	}
-	if err := g.retireLocked(); err != nil {
-		return err
-	}
-	g.members = members
-	g.occurrence = slots["occurrence"]
-	for _, member := range members {
-		_, _, mark, ok := g.d.programSelfEntry(member.record.Key)
-		if !ok || mark.Question == "" {
-			continue
-		}
-		question := mark.Question
-		_, err := g.k.a.book.WithdrawProgramReviewPredecessor(question, selfRegisteredSlot(member.fact.Program), func() error {
-			if !g.d.programReviewPredecessorCurrent(ctx, member.record.Key, member.fact.Revision, member.fact.Program, question) {
-				return errors.New("program review: prior question changed")
-			}
-			return nil
-		})
-		if err != nil {
-			g.admissionErr = err
-			return err
-		}
-	}
-	request, err := selfRegisteredRequestKey()
-	if err != nil {
-		g.admissionErr = err
-		return err
-	}
-	var record asks.Record
-	var outcome string
-	if g.admit != nil {
-		record, outcome, err = g.admit(slots)
-	} else {
-		record, outcome, err = g.k.a.book.AskApplicationFrom(selfRegistrationScope(g.k.a.scope, slots["occurrence"]), g.k.a.display, request, asks.ProgramReviewKey, slots, listen.Seen{Why: "service-owned review of the complete unresolved shipped-program snapshot"}, asks.Publisher{})
-	}
-	if err != nil || outcome != "pending" {
-		if err == nil {
-			err = errors.New("program review: native question unavailable")
-		}
-		g.admissionErr = err
-		return err
-	}
-	g.occurrence = slots["occurrence"]
-	g.question = record.ID
-	g.failedKey, g.failedRevision = "", ""
-	g.members = members
-	if err := g.d.markProgramReview(ctx, members); err != nil {
-		g.report(err)
-	}
-	go g.follow(record.ID, slots["occurrence"])
-	return nil
-}
-
-// questionGoneLocked reports that the review question asked for the current
-// occurrence expired (asks DefaultPendingLifetime) or the Book no longer
-// holds it. The same review is then asked anew; a pending or answered
-// question stands.
-func (g *shippedProgramReview) questionGoneLocked() bool {
-	if g.question == "" || g.k == nil {
-		return false
-	}
-	_, found, err := g.k.a.book.ApplicationRecord(g.question)
-	return err == nil && !found
 }
 
 // need raises the program review of registration key at a need for one of
@@ -298,113 +176,85 @@ func (g *shippedProgramReview) need(key string) {
 	if !known {
 		g.latest = append(g.latest, shippedImageReviewCandidate{key, record.Revision, "identity:unavailable"})
 	}
-	if err := g.askLocked(g.ctx); err != nil {
+	if err := g.askLocked(g.ctx, key, false); err != nil {
 		g.report(err)
 	}
 }
 
-func (g *shippedProgramReview) retireLocked() error {
-	if g.question != "" {
-		if _, err := g.k.a.book.WithdrawProgramReview(g.question); err != nil {
-			return err
-		}
+func (g *shippedProgramReview) followReviewRecord(record asks.Record) {
+	if !g.following {
+		g.following = true
+		go g.follow(record, g.occurrence)
 	}
-	g.occurrence = ""
-	g.question = ""
-	g.members = nil
-	g.admissionErr = nil
-	return nil
 }
 
-func (g *shippedProgramReview) follow(id, occurrence string) {
+func (g *shippedProgramReview) follow(watched asks.Record, occurrence string) {
+	id := watched.ID
+	var expiry <-chan time.Time
+	if watched.Pending() {
+		timer := time.NewTimer(time.Until(g.k.a.book.PendingUntil(watched)))
+		defer timer.Stop()
+		expiry = timer.C
+	}
 	select {
 	case <-g.ctx.Done():
 		return
 	case <-g.k.a.book.Decided(id):
-	}
-	record, found, err := g.k.a.book.ApplicationRecord(id)
-	if err != nil {
-		g.report(err)
-		return
-	}
-	if !found || record.Pending() || record.Key != asks.ProgramReviewKey || record.AskerProgram != "" || record.AnsweredBy != asks.AnsweredByOperator || record.About != occurrence || record.Option != "keep" {
-		return
+	case <-expiry:
 	}
 	g.effectMu.Lock()
 	defer g.effectMu.Unlock()
 	g.mu.Lock()
-	if g.question != id || g.occurrence != occurrence || record.Content == nil {
+	if g.ctx.Err() != nil || g.keeping != nil || g.stale || g.question != id || g.occurrence != occurrence {
 		g.mu.Unlock()
 		return
 	}
-	members := append([]programReviewMember{}, g.members...)
-	g.mu.Unlock()
-	facts, err := asks.ProgramReviewFactsFromSlots(record.Content.Slots)
-	if err != nil || len(facts.Targets) != len(members) {
+	g.following = false
+	record, found, err := g.k.a.book.ApplicationRecord(id)
+	if err != nil {
+		g.retryLocked()
+		g.mu.Unlock()
+		g.report(err)
 		return
 	}
-	for i := range facts.Targets {
-		if facts.Targets[i] != members[i].fact {
-			return
+	if !found || record.Pending() || record.AnsweredBy != asks.AnsweredByOperator || !g.reviewRecordMatches(record) {
+		g.mu.Unlock()
+		if !found {
+			g.requestRecheck()
 		}
+		return
 	}
-	if err := g.keepCaptured(g.ctx, id, members); err != nil {
+	g.rememberDisposition(record)
+	if record.Option != "keep" {
+		g.mu.Unlock()
+		g.requestRecheck()
+		return
+	}
+	members := append([]programReviewMember{}, g.members...)
+	if !g.reviewMembersCurrent(g.ctx, members) {
+		err = errors.Join(errors.New("program review: answered facts changed"), g.retireLocked())
+		g.retryLocked()
+		g.mu.Unlock()
+		g.report(err)
+		return
+	}
+	done := make(chan struct{})
+	g.keeping = done
+	g.mu.Unlock()
+	keepErr := g.keepCaptured(g.ctx, id, members)
+	g.mu.Lock()
+	err = errors.Join(keepErr, g.retireLocked())
+	g.keeping = nil
+	check := g.checkAfterKeep
+	g.checkAfterKeep = false
+	close(done)
+	g.mu.Unlock()
+	if keepErr == nil || check {
+		g.requestRecheck()
+	}
+	if err != nil && g.ctx.Err() == nil {
 		g.report(err)
 	}
-}
-
-// Preflight all supported members before the first conditional edit. Every
-// member retains its native image hold through staging and the existing Keep.
-func (g *shippedProgramReview) keepCaptured(ctx context.Context, question string, members []programReviewMember) error {
-	helds := make([]*heldApplicationManifest, len(members))
-	defer func() {
-		for _, held := range helds {
-			if held != nil {
-				held.Close()
-			}
-		}
-	}()
-	for i, member := range members {
-		current, removing, declaredBy, ok := g.d.programReviewRecord(ctx, member.record.Key)
-		if !ok || removing || current.Revision != member.fact.Revision || declaredBy != member.declaredBy || current.State == registration.StateDisabled || current.Verification != member.record.Verification || !programNeedsGroupReview(current, member.fact.Cause) || !reflect.DeepEqual(current.Spec, member.record.Spec) {
-			return errors.New("program review: revision or intent changed")
-		}
-		held, digest, err := captureProgramReviewImage(ctx, member.fact.Program)
-		if err != nil {
-			return err
-		}
-		helds[i] = held
-		if digest != member.fact.Image || applicationV3HeldKey(held) != member.fact.FileKey || member.fact.Supported && !registrationProgramCodeAccepted(held.Code, held.Proof) {
-			return errors.New("program review: current image changed")
-		}
-	}
-	for i, member := range members {
-		held := helds[i]
-		if held == nil || !member.fact.Supported {
-			continue
-		}
-		if held.Recheck(ctx) != nil {
-			return errors.New("program review: image custody changed")
-		}
-		candidate := member.record
-		candidate.State = registration.StatePendingApproval
-		candidate.Verification = registration.VerificationVerified
-		candidate.VerificationReason = ""
-		candidate.Verified = registrationTime(g.d.now())
-		if held.Proof == identity.ProofUnsigned {
-			candidate.Verification = registration.VerificationUnverified
-			candidate.VerificationReason = "identity:unsigned"
-		}
-		source := applicationV3Source{Program: member.fact.Program, FileKey: applicationV3HeldKey(held), Code: held.Code, Proof: held.Proof}
-		change := g.d.publishProgramRegistrationReview(ctx, member.fact.Revision, false, candidate, &source, member.declaredBy, true)
-		if change.Outcome != registration.OutcomeApplied {
-			return errors.New("program review: conditional replacement refused")
-		}
-		if !g.d.setProgramQuestion(ctx, member.record.Key, member.fact.Program, question, change.Revision) || !g.d.keepProgramOwned(ctx, member.record.Key, member.fact.Program, question) {
-			return errors.New("program review: current-image Keep refused")
-		}
-	}
-	return nil
 }
 
 func (g *shippedProgramReview) openQuestion(key, revision string) string {
@@ -413,13 +263,13 @@ func (g *shippedProgramReview) openQuestion(key, revision string) string {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.k == nil {
+	if g.k == nil || g.stale || g.validated != g.queued.Load() || g.question == "" {
 		return ""
 	}
 	for _, member := range g.members {
 		if member.record.Key == key && member.record.Revision == revision {
 			record, found, err := g.k.a.book.ApplicationRecord(g.question)
-			if err == nil && found && record.Pending() {
+			if err == nil && found && record.Pending() && g.reviewRecordMatches(record) {
 				return g.question
 			}
 		}
@@ -470,32 +320,59 @@ func programNeedsGroupReview(record registration.Registration, _ string) bool {
 // rather than issuing a parallel one-program prompt. The Replace supplies no
 // Keep: the new group still requires its own actual native person answer.
 func (g *shippedProgramReview) reviewRegistered(ctx context.Context, key, revision string) (bool, error) {
+	return g.reviewProgramReplacement(ctx, key, "", revision, false)
+}
+
+func (g *shippedProgramReview) reviewProgramReplacement(ctx context.Context, key, previous, revision string, grouped bool) (bool, error) {
 	if g == nil {
 		return false, nil
 	}
 	g.effectMu.Lock()
 	defer g.effectMu.Unlock()
+	if previous == "" && revision != "" && g.d.lockRead(ctx) {
+		grouped = g.d.groupedReplaceRevisions[key] == revision
+		g.d.mu.RUnlock()
+	}
 	g.mu.Lock()
-	known := false
+	known := grouped
 	for _, member := range g.members {
-		known = known || member.record.Key == key
+		if member.record.Key == key && (member.record.Revision == revision || member.record.Revision == previous) {
+			known = true
+		}
 	}
 	g.mu.Unlock()
 	if !known {
 		return false, nil
 	}
+	for g.keeping != nil {
+		done := g.keeping
+		g.effectMu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+		g.effectMu.Lock()
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+	}
 	record, removing, _, ok := g.d.programReviewRecord(ctx, key)
 	if !ok || removing || record.Revision != revision || record.State != registration.StatePendingApproval {
-		return false, nil
+		return true, errors.New("program review: replacement is no longer current")
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	finish := func() (bool, error) {
-		err := g.askLocked(ctx)
-		current := false
-		for _, member := range g.members {
-			current = current || member.record.Key == key && member.record.Revision == revision
+		matchesReplacement := func(member programReviewMember) bool {
+			return member.record.Key == key && member.record.Revision == revision
 		}
+		// A person completed a Replace for a member of this review. A
+		// concurrent pass may already have published its surviving siblings.
+		if g.requestKey != "" && !slices.ContainsFunc(g.members, matchesReplacement) {
+			g.stale = true
+		}
+		err := g.askLocked(ctx, key, true)
+		current := slices.ContainsFunc(g.members, matchesReplacement)
 		if err == nil && (!current || g.question == "") {
 			err = errors.New("program review: native question unavailable")
 		}
@@ -539,7 +416,8 @@ func (d *applicationDirectory) programReviewPredecessorCurrent(ctx context.Conte
 	if d == nil || !d.lock(ctx) {
 		return false
 	}
-	defer d.unlock()
+	// Book owns the enclosing callback. Its caller drains retirements after it returns.
+	defer d.releaseDirectoryLock()
 	if d.v3 == nil {
 		return false
 	}
@@ -564,12 +442,21 @@ func (d *applicationDirectory) pendingProgramReviewCandidates(ctx context.Contex
 	rows := []shippedImageReviewCandidate{}
 	err := d.withRegistrationReadLocked(ctx, func(map[string]legacy.ApplicationDescriptor) error {
 		for key, record := range d.v3.programs {
-			// Only a review the person already started carries across a
-			// restart; a registration nobody reviewed yet waits in the
-			// Panel and asks nothing at start.
 			approval := d.v3.programApprovals[key]
-			asked := approval.Question != "" || approval.Review == record.Revision
-			if record.State == registration.StatePendingApproval && record.IdentityEvidence == registration.IdentityEvidenceProgram && len(record.Spec.Providers) > 0 && !approval.Removing && asked {
+			if record.State == registration.StateDisabled || record.IdentityEvidence != registration.IdentityEvidenceProgram ||
+				len(record.Spec.Providers) == 0 || approval.Removing {
+				continue
+			}
+			if record.Verification == registration.VerificationChanged {
+				// The Registry recovers the review from its committed reading.
+				// Capture admits only the same held image within the tools tree.
+				rows = append(rows, shippedImageReviewCandidate{key, record.Revision, "identity:unavailable"})
+				continue
+			}
+			// A first Keep is still owned by self-registration unless a
+			// grouped review for this revision has already been issued.
+			asked := approval.Review != "" && (approval.Review == record.Revision || strings.HasPrefix(approval.Review, record.Revision+":"))
+			if record.State == registration.StatePendingApproval && asked {
 				rows = append(rows, shippedImageReviewCandidate{key, record.Revision, "approval:pending"})
 			}
 		}
@@ -580,28 +467,44 @@ func (d *applicationDirectory) pendingProgramReviewCandidates(ctx context.Contex
 
 // markProgramReview records, with each member's registration, the revision a
 // grouped review asked the person about, so pendingProgramReviewCandidates
-// raises that review again after a restart. The mark changes nothing the
-// registry projects, so it persists without the programs-changed callback.
-func (d *applicationDirectory) markProgramReview(ctx context.Context, members []programReviewMember) error {
-	if d == nil || len(members) == 0 || !d.lock(ctx) {
-		return nil
+// raises that review again after a restart. Persist the mark without the
+// programs-changed callback because it leaves the projection unchanged.
+func (d *applicationDirectory) markProgramReview(ctx context.Context, members []programReviewMember, question string, releaseProvider func()) error {
+	// This transaction can also repair the Registry. Settle its checked host
+	// view after releasing the Registry and provider fences, so the review
+	// mark does not leave the same serving binding unpublished.
+	ctx, finish := d.hostBindingOwner.Load().beginHostAuthorityEdit(ctx, "")
+	if finish == nil {
+		releaseProvider()
+		return errHostAdoptionActive
 	}
-	defer d.unlock()
+	defer finish()
+	// Settle only after the directory and the older off-list fence release.
+	defer d.settleAgentAdmissionChange(ctx)()
+	if !d.lock(ctx) {
+		releaseProvider()
+		return ctx.Err()
+	}
+	defer d.unlockWithProviderFence(releaseProvider)
 	if d.v3 == nil {
-		return nil
+		return errors.New("program review: registration owner unavailable")
 	}
-	return d.withRegistrationStorageLocked(ctx, func(map[string]legacy.ApplicationDescriptor) error {
+	err := d.withRegistrationStorageLocked(ctx, func(map[string]legacy.ApplicationDescriptor) error {
+		for _, member := range members {
+			if !member.reading.matches(d.v3, member.record.Key) {
+				return errors.New("program review: registration changed before recording the question")
+			}
+		}
 		changed := false
 		for _, member := range members {
 			key := member.record.Key
-			record, ok := d.v3.programRecord(key)
 			approval := d.v3.programApprovals[key]
-			if !ok || record.Revision != member.record.Revision || approval.Removing || approval.Review == record.Revision {
-				continue
+			mark := member.reviewMark(question)
+			if approval.Review != mark {
+				approval.Review = mark
+				d.v3.programApprovals[key] = approval
+				changed = true
 			}
-			approval.Review = record.Revision
-			d.v3.programApprovals[key] = approval
-			changed = true
 		}
 		if !changed {
 			return nil
@@ -611,4 +514,16 @@ func (d *applicationDirectory) markProgramReview(ctx context.Context, members []
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	for _, member := range members {
+		if member.fact.Supported {
+			if d.groupedReplaceRevisions == nil {
+				d.groupedReplaceRevisions = make(map[string]string)
+			}
+			d.groupedReplaceRevisions[member.record.Key] = member.record.Revision
+		}
+	}
+	return nil
 }

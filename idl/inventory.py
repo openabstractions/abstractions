@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 LANGUAGES = set('go cpp python rust javascript'.split())
+GENERATOR_BACKENDS = LANGUAGES | {'c', 'docs', 'jsonschema'}
 
 
 def public_definitions(root):
@@ -26,14 +27,21 @@ def public_definitions(root):
             for p in (root/f'openabstractions-flat/abstraction-{owner}').rglob('*.thrift')}
 
 
+PARTIAL_OUTPUTS = frozenset({'--abi-only', '--adopt-only', '--queued-only', '--resolve-only'})
+
+
 def targets(root):
     result = {}
     for line in (root/'scripts/generate.targets').read_text(encoding='utf-8-sig').splitlines():
         words = line.split('#',1)[0].split()
         if not words: continue
         definition, output, *options = words
-        langs = [x for x in options if x in LANGUAGES] or ([] if 'docs' in options else list(LANGUAGES))
-        result.setdefault(definition, []).append((output, langs, '--no-ipc' in options, 'docs' in options))
+        selected = [option for option in options if option in GENERATOR_BACKENDS]
+        langs = [backend for backend in selected if backend in LANGUAGES] if selected else list(LANGUAGES)
+        # A partial output (adoption, queued client, resolvers, ABI binding)
+        # writes no codec or service surface, so it states no IPC flag.
+        ipc = None if any(x in PARTIAL_OUTPUTS for x in options) else '--no-ipc' in options
+        result.setdefault(definition, []).append((output, langs, ipc, 'docs' in options))
     return result
 
 
@@ -147,7 +155,7 @@ def validate(root, inventory, complete=False):
             for language in definition['languages']:
                 matches=[r for r in rows_for if language in r[1]]
                 if not matches: raise ValueError(f'{name}: missing {language} generation target for {path}')
-                if any(r[2]!=no_ipc for r in matches):
+                if any(r[2] is not None and r[2]!=no_ipc for r in matches):
                     raise ValueError(f'{name}: incorrect IPC flag for {path}')
             private = definition.get('private', False)
             if not isinstance(private, bool):
@@ -293,9 +301,23 @@ def _methods(body):
         if pos < len(body) and body[pos] == '(': pos = _closing(body, pos, '(', ')') + 1
 
 
+def _without_abi(blank):
+    """blank with each DEF-C1 `abi` block, and its annotations, turned to spaces.
+
+    The block describes a C ABI and carries no wire declaration, so its C
+    enums, typedefs and layouts are not wire contracts (rulings 2026-11-24
+    appmodel-abi). Offsets stay aligned with the source text."""
+    for m in reversed(list(re.finditer(r'(?m)^\s*abi\s+\w+\s*\{', blank))):
+        end = _closing(blank, m.end() - 1, '{', '}') + 1
+        after = re.match(r'\s*\(', blank[end:])
+        if after: end = _closing(blank, end + after.end() - 1, '(', ')') + 1
+        blank = blank[:m.start()] + re.sub(r'[^\n]', ' ', blank[m.start():end]) + blank[end:]
+    return blank
+
+
 def contract_model(text):
     """Enums, structs, services and consts declared in one Thrift definition."""
-    blank = _blank(text)
+    blank = _without_abi(_blank(text))
     model = {'enums': {}, 'structs': {}, 'services': {}, 'consts': {}, 'includes': {}, 'typedefs': {},
              'service_annotations': {}, 'const_words': {}}
     for m in re.finditer(r'(?m)^\s*typedef\s+', blank):
@@ -475,6 +497,8 @@ def large_field_violations(path, model):
 
 
 STATUS_MAPPING = 'openabstractions-flat/abstraction-ipc/CONTRACT.md'
+IPC_E2_HTTP_OUTPUT = 'openabstractions-flat/abstraction-inference/adapters/go/gateway/ipc_e2_http_generated.go'
+IPC_E2_MCP_OUTPUT = 'mcp-gateway/gateway/ipc_e2_mcp_generated.go'
 
 
 def method_trait_violations(path, model):
@@ -572,8 +596,8 @@ def remote_violations(path, model, models):
     return found
 
 
-def status_words(root):
-    """The OA words and codes IPC-E2's one status mapping has a row for, or None without the page."""
+def status_rows(root):
+    """The four columns of IPC-E2's status mapping, or None without the page."""
     page = root/STATUS_MAPPING
     if not page.is_file():
         return None
@@ -582,14 +606,112 @@ def status_words(root):
     if start < 0:
         raise ValueError(f'{STATUS_MAPPING} declares no IPC-E2 status mapping')
     end = text.find('**[IPC-', start + 1)
-    words = set()
+    rows = []
     for line in text[start:end if end > 0 else len(text)].splitlines():
-        cells = line.split('|')
-        if len(cells) > 2 and not set(cells[1].strip()) <= set('-: '):
-            words.update(re.findall(r'`([a-z_]+)`', cells[1]))
-    if not words:
+        if not line.startswith('|'):
+            continue
+        columns = [cell.strip() for cell in line.split('|')[1:-1]]
+        if len(columns) != 4 or not line.endswith('|'):
+            raise ValueError(f'{STATUS_MAPPING} IPC-E2 row must have four columns: {line}')
+        if columns[0] != 'OA word or code' and not set(columns[0]) <= set('-: '):
+            rows.append(columns)
+    if not rows:
         raise ValueError(f'{STATUS_MAPPING} IPC-E2 table has no rows')
+    return rows
+
+
+def status_words(root):
+    """The OA words and codes with a status mapping, or None without the page."""
+    rows = status_rows(root)
+    return None if rows is None else {word for row in rows for word in re.findall(r'`([a-z_]+)`', row[0])}
+
+
+def ipc_e2_http_source(root):
+    """Generate the private HTTP lookup for explicitly named OA result words."""
+    statuses = {}
+    for words, _, http, _ in status_rows(root) or ():
+        if not re.fullmatch(r'`[a-z_]+`(?:, `[a-z_]+`)*(?: \([^`]+\))?', words):
+            continue
+        if not re.fullmatch(r'[45][0-9]{2}', http):
+            raise ValueError(f'{STATUS_MAPPING} IPC-E2 has an invalid HTTP refusal status: {http}')
+        for word in re.findall(r'`([a-z_]+)`', words):
+            if word in statuses:
+                raise ValueError(f'{STATUS_MAPPING} IPC-E2 has a duplicate HTTP status word: {word}')
+            statuses[word] = int(http)
+    if not statuses:
+        raise ValueError(f'{STATUS_MAPPING} IPC-E2 has no HTTP refusal statuses')
+    if 'internal' not in statuses:
+        raise ValueError(f'{STATUS_MAPPING} IPC-E2 has no internal HTTP status')
+    return (
+        '// Code generated by idl/inventory.py from abstraction-ipc/CONTRACT.md (IPC-E2). DO NOT EDIT.\n\n'
+        'package gateway\n\n'
+        f'const ipcE2InternalHTTPStatus = {statuses["internal"]}\n\n'
+        'func ipcE2HTTPStatus(word string) (int, bool) {\n'
+        '\tswitch word {\n'
+        + ''.join(f'\tcase "{word}":\n\t\treturn {status}, true\n' for word, status in sorted(statuses.items()))
+        + '\tdefault:\n\t\treturn 0, false\n\t}\n}\n'
+    )
+
+
+def mcp_decode_refusal_words(root):
+    """The decoder vocabulary declared by the schemas with an MCP projection."""
+    schemas = (root/'scripts/generate.targets').read_text(encoding='utf-8-sig').splitlines()
+    words = set()
+    for line in schemas:
+        parts = line.split('#', 1)[0].split()
+        if '--mcp' not in parts[2:]:
+            continue
+        source = _blank((root/parts[0]).read_text(encoding='utf-8-sig'))
+        block = re.search(r'(?m)^refusal[ \t]*\{([^}]*)\}', source)
+        if not block:
+            raise ValueError(f'{parts[0]} has no MCP decoder refusal declaration')
+        words.update(re.findall(r'(?m)^\s*\d+\s*:\s*([a-z][a-z0-9_]*)\s*\(', block[1]))
+    if not words:
+        raise ValueError('MCP schemas have no declared decoder refusal words')
     return words
+
+
+def ipc_e2_mcp_source(root):
+    """Generate the generic MCP read projection for outcomes and decoded errors."""
+    outcomes = set()
+    service_errors = {}
+    for oa, _, _, mcp in status_rows(root) or ():
+        tool_error = mcp == '`CallToolResult`, `isError: true`'
+        rpc_error = re.fullmatch(r'JSON-RPC error `(-\d+)`', mcp)
+        if not tool_error and not rpc_error:
+            continue
+        if oa == 'a decode refusal word' and rpc_error:
+            words = mcp_decode_refusal_words(root)
+        elif re.fullmatch(r'`[a-z_]+`(?:, `[a-z_]+`)*(?: \([^`]+\))?', oa):
+            words = re.findall(r'`([a-z_]+)`', oa)
+        else:
+            # Transport and caller-proof rows have their own native boundaries.
+            continue
+        for word in words:
+            if word in service_errors:
+                raise ValueError(f'{STATUS_MAPPING} IPC-E2 has a duplicate MCP service error: {word}')
+            service_errors[word] = int(rpc_error[1]) if rpc_error else 0
+        # Typed results keep the existing, explicitly named outcome projection.
+        if tool_error and re.fullmatch(r'`[a-z_]+`', oa):
+            outcomes.add(oa[1:-1])
+    if not outcomes:
+        raise ValueError(f'{STATUS_MAPPING} IPC-E2 has no MCP refusal outcomes')
+    if not service_errors.get('internal'):
+        raise ValueError(f'{STATUS_MAPPING} IPC-E2 has no MCP internal JSON-RPC error')
+    width = max(map(len, outcomes))
+    service_width = max(map(len, service_errors))
+    return (
+        '// Code generated by idl/inventory.py from abstraction-ipc/CONTRACT.md (IPC-E2). DO NOT EDIT.\n\n'
+        'package gateway\n\n'
+        'var apiRefusalOutcomes = map[string]bool{\n'
+        + ''.join(f'\t"{outcome}": {" " * (width - len(outcome))}true,\n' for outcome in sorted(outcomes))
+        + '}\n\n'
+        '// Zero keeps the native error as a CallToolResult.\n'
+        'var apiServiceErrorCodes = map[string]int64{\n'
+        + ''.join(f'\t"{word}": {" " * (service_width - len(word))}{code},\n'
+                  for word, code in sorted(service_errors.items()))
+        + '}\n'
+    )
 
 
 def status_mapping_violations(path, model, words):
@@ -744,11 +866,19 @@ def main():
     p.add_argument('--inventory',type=Path,default=Path(__file__).with_name('definitions.json'))
     p.add_argument('--require-complete',action='store_true',help='refuse any explicitly pending descriptor obligation')
     p.add_argument('--record-contract-rules',action='store_true',help=f'rewrite {CONTRACT_RULES_RECORDED} with the current contract rule violations, then validate')
+    p.add_argument('--emit-ipc-e2-http', action='store_true', help=f'generate {IPC_E2_HTTP_OUTPUT} from the IPC-E2 contract table')
+    p.add_argument('--emit-ipc-e2-mcp', action='store_true', help=f'generate {IPC_E2_MCP_OUTPUT} from the IPC-E2 contract table')
     a=p.parse_args()
+    root = a.root.resolve()
+    if a.emit_ipc_e2_http:
+        (root/IPC_E2_HTTP_OUTPUT).write_text(ipc_e2_http_source(root), encoding='utf-8', newline='\n')
+        return
+    if a.emit_ipc_e2_mcp:
+        (root/IPC_E2_MCP_OUTPUT).write_text(ipc_e2_mcp_source(root), encoding='utf-8', newline='\n')
+        return
     if a.record_contract_rules:
-        root=a.root.resolve()
         write_recorded(root/CONTRACT_RULES_RECORDED,contract_violations(root,json.loads(a.inventory.read_text(encoding='utf-8-sig'))))
-    try: result=validate(a.root.resolve(),json.loads(a.inventory.read_text(encoding='utf-8-sig')),a.require_complete)
+    try: result=validate(root,json.loads(a.inventory.read_text(encoding='utf-8-sig')),a.require_complete)
     except (ValueError,KeyError,OSError) as e:p.exit(1,f'definition inventory: {e}\n')
     print(json.dumps(result,indent=2))
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
+	"github.com/openabstractions/abstractions/mcp-gateway/cacheproducer"
 )
 
 func TestAgentTransitionRecoveryCaptureExactFields(t *testing.T) {
@@ -139,6 +140,24 @@ func TestOwnedConnectionTransitionBoundaries(t *testing.T) {
 }
 
 func TestAgentTransitionClaudeOwnedUserCommandAndMarker(t *testing.T) {
+	for _, scenario := range []struct {
+		name    string
+		legacy  bool
+		failAdd bool
+	}{
+		{name: "current"},
+		{name: "legacy", legacy: true},
+		{name: "restore-current", failAdd: true},
+		{name: "restore-legacy", legacy: true, failAdd: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			checkClaudeOwnedUserTransition(t, scenario.legacy, scenario.failAdd)
+		})
+	}
+}
+
+func checkClaudeOwnedUserTransition(t *testing.T, legacy, failAdd bool) {
+	t.Helper()
 	o, self, v := claudeSetupFixture(t)
 	o.project, o.userRoot, o.name = "", v.project, "OpenAbstractions"
 	v.scope = "user"
@@ -149,6 +168,28 @@ func TestAgentTransitionClaudeOwnedUserCommandAndMarker(t *testing.T) {
 	if err := applyClaudeSetup(context.Background(), o, old, v.run, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
+	markerPath := claudeMarkers(t, o.state)[0]
+	base, err := os.ReadFile(markerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker, err := decodeClaudeMarker(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy {
+		marker.Entry.Timeout = 0
+		base, err = json.Marshal(marker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(markerPath, base, 0600); err != nil {
+			t.Fatal(err)
+		}
+		document := v.document()
+		document["mcpServers"].(map[string]any)[o.name] = marker.Entry
+		v.save(document)
+	}
 	id, err := fileid.Resolve(context.Background(), fileid.Self, old, fileid.Options{Links: fileid.RefuseLinks})
 	if err != nil {
 		t.Fatal(err)
@@ -158,11 +199,43 @@ func TestAgentTransitionClaudeOwnedUserCommandAndMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	previous := agentPrevious{Application: "oa-claude-integration", Program: old, FileKey: id.Key(), Revision: "native-revision"}
-	if err := applyAgentTransition(context.Background(), agentTransitionOptions{product: "claude", state: o.state, cli: o.cli, scope: o.userRoot, previous: previous}, newImage, v.run, nil); err != nil {
-		t.Fatal(err)
+	newSeen := false
+	run := func(ctx context.Context, cli, project string, args []string) ([]byte, error) {
+		if len(args) == 6 && args[1] == "add-json" {
+			entry, err := decodeClaudeEntry([]byte(args[3]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if entry.Command == newImage {
+				newSeen = true
+				if entry.Timeout != cacheproducer.ClaudeMCPToolTimeoutMs {
+					t.Fatal("Darwin replacement omitted the owned timeout", entry)
+				}
+				if failAdd {
+					return nil, errors.New("fixture stopped replacement before mutation")
+				}
+			}
+		}
+		return v.run(ctx, cli, project, args)
+	}
+	err = applyAgentTransition(context.Background(), agentTransitionOptions{product: "claude", state: o.state, cli: o.cli, scope: o.userRoot, previous: previous}, newImage, run, nil)
+	if !newSeen || failAdd != (err != nil) || failAdd && !strings.Contains(err.Error(), "exact prior connection restored") {
+		t.Fatal("transition did not have the expected disposition", newSeen, err)
+	}
+	wantProgram, wantTimeout := newImage, cacheproducer.ClaudeMCPToolTimeoutMs
+	wantPrior := &previous
+	if failAdd {
+		wantProgram, wantTimeout, wantPrior = old, marker.Entry.Timeout, nil
+		if raw, err := os.ReadFile(markerPath); err != nil || !bytes.Equal(raw, base) {
+			t.Fatal("ownership changed during recovery", err)
+		}
+	}
+	readback := v.document()["mcpServers"].(map[string]any)[o.name].(map[string]any)
+	if wantTimeout == 0 && readback["timeout"] != nil || wantTimeout != 0 && readback["timeout"] != float64(wantTimeout) {
+		t.Fatal("saved timeout differs from the intended entry", readback)
 	}
 	page, err := readClaudeConnectionsFor(context.Background(), o.state, func() (string, error) { return o.userRoot, nil })
-	if err != nil || len(page.Connections) != 1 || page.Connections[0].Program != newImage || page.Connections[0].Registration != "saved" || !reflect.DeepEqual(page.Connections[0].Previous, &previous) {
+	if err != nil || len(page.Connections) != 1 || page.Connections[0].Program != wantProgram || page.Connections[0].Registration != "saved" || !reflect.DeepEqual(page.Connections[0].Previous, wantPrior) {
 		t.Fatal(page, err)
 	}
 	if raw, err := os.ReadFile(old); err != nil || string(raw) != "identity fixture; never executed" {

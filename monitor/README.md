@@ -7,9 +7,12 @@ the owning service through the same resolved clients an application uses.
 
 The installed Panel is a desktop window on Windows and macOS. The window
 answers its pages, data and actions inside the Panel process and opens no
-network listener (VISION 2026-10-07). The browser page on this computer's
-loopback address is the developer mode, `-native=false`; its per-run URL is a
-bearer credential, so keep it private.
+network listener (VISION 2026-10-07). The installed Linux Panel opens the
+default browser with `xdg-open`. Its one-time link expires after five minutes.
+The browser session verifies the local account for each request.
+
+Explicit `-native=false` starts the developer page on this computer's
+loopback address. Keep its per-run URL private.
 
 ## Running the Panel
 
@@ -30,10 +33,10 @@ approval words, a publisher or a local Go helper cannot select security consent.
 go -C monitor run . -native=false
 ```
 
-This developer mode listens on `127.0.0.1:8734`, prints a URL carrying this
-run's key, and opens it in the default browser. Pass `-open=false` to suppress
-the automatic open. The installed desktop window uses native mode and opens
-no listener.
+This developer mode listens on `127.0.0.1:8734` and prints a URL carrying
+this run's key. On Windows it opens it in the default browser unless you
+pass `-open=false`. The installed Windows and macOS desktop windows use
+native mode and open no listener.
 
 `-page` selects the initial page from `overview` (the default), `questions`,
 `credentials`, `setup`, `activity` or `agent:<registered application>`.
@@ -165,13 +168,15 @@ identity), then Locations, Downloads and Developer tools behind expanders.
 Locations names where each value lives in words (Default location or Custom
 location, and whether it is set for you, for this device or for this run); the
 path sits on the row's title. Log file and Logging service, and under
-Advanced › Job folders the Job folder and Network job folder, each have a
-chooser for the default or a custom location. A custom location must be
-nonempty and contain no control characters. Save and Cancel appear on a row
-once it changes; Save writes one sentence in that row. Saving a network job
-folder only updates configuration; it does not connect to the share. Downloads exposes
-Windows Background Transfer (BITS); the NAS download switch remains hidden
-while NAS use for models and setup is deferred. Every save sends the whole
+Advanced › Job folders the Job folder, each have a chooser for the default
+or a custom location. A custom location must be nonempty and contain no
+control characters. Save and Cancel appear on a row once it changes; Save
+writes one sentence in that row. Downloads exposes Windows Background
+Transfer (BITS). The Download archive row is the one network folder
+downloads use: it saves the config@2 setting `download.archive_folder`
+through the runtime's config service, refuses a device path or a drive's
+root, and, while no archive is set, offers with a Use button the share root
+of a network job folder set before 0.9.0. Every save sends the whole
 user settings document at its revision;
 a conflicting save rereads and says the settings changed elsewhere. Developer
 tools holds the runtime check and Explore.
@@ -482,7 +487,9 @@ read the URL can drive the Panel.
 
 - **The developer mode opens the browser automatically on Windows.** On other
   platforms, open the printed loopback URL locally.
-- **The window is Windows only.** Elsewhere `-native` refuses and says so.
+- **The `monitor` window runs on Windows.** On macOS the Panel window is the
+  native launcher in `monitor/macos`. On other platforms `-native` refuses and
+  says so.
 - **The window's styling comes from `panel.manifest`, embedded as a resource**
   rather than shipped beside the binary. A build missing
   `monitor/internal/panelres/rsrc_windows_*.syso` — a plain checkout is not one, since both are

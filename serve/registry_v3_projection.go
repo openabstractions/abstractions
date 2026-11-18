@@ -3,13 +3,14 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/openabstractions/abstraction-router/go"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	legacy "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	"github.com/openabstractions/abstraction-router/go"
 )
 
 // Rename allowance, P4, 2026-11-04: schema maxima are64 application
@@ -52,6 +53,7 @@ func registrationProviderFiles(record registration.Registration) []providerFile 
 	for i := range out {
 		out[i].Generation = record.Epoch
 		out[i].RegistrationKey = record.Key
+		out[i].registrationSource = record.Source
 		out[i].Source = record.Source.String()
 		if record.Source == registration.SourceSelfRegistration {
 			out[i].Source = declarationSourceOperator
@@ -70,8 +72,15 @@ func registrationProviderFiles(record registration.Registration) []providerFile 
 
 // registrationDisabledWhy names why a registration reads disabled when the
 // runtime, not the person, disabled it (facade FAC-R7); "" otherwise.
+const (
+	registrationDisabledReason  = "registration:disabled"
+	registrationPreparingReason = "registration:preparing"
+)
+
 func registrationDisabledWhy(record registration.Registration, pending bool) string {
 	switch {
+	case record.State == registration.StateDisabled:
+		return registrationDisabledReason
 	case record.Verification == registration.VerificationMissing:
 		return "program:missing"
 	case record.Verification == registration.VerificationChanged:
@@ -82,10 +91,14 @@ func registrationDisabledWhy(record registration.Registration, pending bool) str
 	return ""
 }
 
-// disabledReason is the why a disabled declaration lists. Installation and
-// product names, and a name the person turned off, read operator.
+// disabledReason is the why a disabled declaration lists. A changed image can
+// hold an enabled installation provider for review. An explicit Off wins.
 func (f providerFile) disabledReason() string {
-	if f.Source == declarationSourceOperator && f.disabledWhy != "" {
+	if f.listProgramChanged {
+		return programChangedReason
+	}
+	if f.disabledWhy == registrationDisabledReason || f.disabledWhy == registrationPreparingReason ||
+		f.disabledWhy == approvalPendingReason || f.disabledWhy == programUnverifiedReason || f.Source == declarationSourceOperator && f.disabledWhy != "" {
 		return f.disabledWhy
 	}
 	return "operator"
@@ -103,22 +116,51 @@ func registrationSourceWord(source registration.Source) string {
 }
 
 func (p *runtimeProviders) registrationBindingCurrentLocked(name, binding string) bool {
-	bindings, scoped := p.registrationBindingsLocked()
+	return p.registrationBindingCurrentLockedContext(context.Background(), name, binding)
+}
+
+func (p *runtimeProviders) registrationBindingCurrentLockedContext(ctx context.Context, name, binding string) bool {
+	bindings, scoped := p.registrationBindingsLockedContext(ctx)
 	return !scoped || bindings[name] == binding
 }
 
 func (p *runtimeProviders) registrationBindingsLocked() (map[string]string, bool) {
-	if p.registrationDirectory == nil || p.registrationDirectory() == nil {
+	return p.registrationBindingsLockedContext(context.Background())
+}
+
+func (p *runtimeProviders) registrationBindingsLockedContext(ctx context.Context) (map[string]string, bool) {
+	return p.registrationBindingsObservedLocked(ctx, nil)
+}
+
+func (p *runtimeProviders) registrationBindingsObservedLocked(ctx context.Context, evidence *providerReadEvidence) (map[string]string, bool) {
+	if ctx.Err() != nil {
+		return nil, true
+	}
+	if p.registrationDirectory == nil {
 		return nil, false
 	}
+	directory := p.registrationDirectory()
+	if directory == nil {
+		return nil, false
+	}
+	if evidence != nil {
+		evidence.inventoryRegistry = directory.inventoryRegistryGeneration()
+	}
 	bindings := map[string]string{}
-	files, _, err := p.readCached()
+	files, _, err := p.readCachedObservedContext(ctx, evidence)
 	if err != nil {
 		return bindings, true
 	}
 	for _, file := range servingView(files) {
 		if !file.Disabled {
-			bindings[file.Declaration.Name] = file.bindingID()
+			name, binding := file.Declaration.Name, file.bindingID()
+			bindings[name] = binding
+			if evidence != nil && slices.Contains(file.Declaration.Contracts, storageInventorySource) {
+				supervisor := p.supervisors[name]
+				if supervisor == nil || supervisor.file.bindingID() != binding || p.retiring[name] != nil {
+					evidence.markIncomplete()
+				}
+			}
 		}
 	}
 	return bindings, true
@@ -137,11 +179,11 @@ func (p *runtimeProviders) registrationAdmit(ctx context.Context, host *router.H
 		return p.registrationBindingCurrentLocked(host.Name, host.BindingID)
 	}
 	if !current() {
-		return p.registrationReviewRefusal(host.Name), false
+		return p.registrationReviewRefusal(ctx, host.Name), false
 	}
 	why, ok := p.nativeAdmit(ctx, host, model)
 	if ok && !current() {
-		return p.registrationReviewRefusal(host.Name), false
+		return p.registrationReviewRefusal(ctx, host.Name), false
 	}
 	return why, ok
 }
@@ -153,9 +195,12 @@ const approvalPendingReason = "approval:pending"
 // waitingReason answers the inference provider's Waiting: approval:pending
 // for a model for profile that only a declaration waiting for the person's
 // Keep names, the added part of a served one included; "" otherwise.
-func (p *runtimeProviders) waitingReason(_ context.Context, model, profile string) string {
+func (p *runtimeProviders) waitingReason(ctx context.Context, model, profile string) string {
 	if p == nil || model == "" {
 		return ""
+	}
+	if p.returnedImageReview.Load() != nil {
+		p.recheckProgramsContext(ctx)
 	}
 	files, _, err := p.readCached()
 	if err != nil {
@@ -196,7 +241,16 @@ func (p *runtimeProviders) waitingReason(_ context.Context, model, profile strin
 // changed and waits for the person's review in the OpenAbstractions question.
 const programChangedReason = "program:changed"
 
-func (p *runtimeProviders) registrationReviewRefusal(name string) string {
+func (p *runtimeProviders) registrationReviewRefusal(ctx context.Context, name string) string {
+	files, _, _, err := p.readWithDisabledObservedContext(ctx, true, nil, false)
+	if i := slicesIndexProvider(files, name); err == nil && i >= 0 && files[i].Disabled {
+		if files[i].disabledWhy == registrationDisabledReason {
+			return registrationDisabledReason
+		}
+		if files[i].offListHeld {
+			return "registration:off-list"
+		}
+	}
 	if p.programReviewProviderQuestion != nil {
 		if question := p.programReviewProviderQuestion(name); question != "" {
 			return "registration:changed; review open OpenAbstractions question " + question
@@ -205,7 +259,15 @@ func (p *runtimeProviders) registrationReviewRefusal(name string) string {
 	return "registration:changed"
 }
 
+var errProviderPublicationClosed = errors.New("providers: publication owner closed")
+
 func (p *runtimeProviders) refreshProgramRegistrations(ctx context.Context) {
+	if err := p.refreshProgramRegistrationsChecked(); err != nil && !errors.Is(err, errProviderPublicationClosed) {
+		p.report(err)
+	}
+}
+
+func (p *runtimeProviders) refreshProgramRegistrationsChecked() error {
 	// Publication removes eligibility immediately through the directory read.
 	// FAC-R8 ends the supervised child at retirement. Accepted operation
 	// records remain reachable through the runtime's mediation owner.
@@ -217,13 +279,12 @@ func (p *runtimeProviders) refreshProgramRegistrations(ctx context.Context) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		return
+		return errProviderPublicationClosed
 	}
 	files, _, err := p.readCached()
 	if err != nil {
 		p.mu.Unlock()
-		p.report(err)
-		return
+		return err
 	}
 	selected := map[string]providerFile{}
 	for _, f := range servingView(files) {
@@ -231,28 +292,30 @@ func (p *runtimeProviders) refreshProgramRegistrations(ctx context.Context) {
 			selected[f.Declaration.Name] = f
 		}
 	}
-	for name, old := range p.supervisors {
+	// Retiring a binding can put its successor back under the same name.
+	// Visit only the names present at the start of this projection.
+	for _, name := range slices.Sorted(maps.Keys(p.supervisors)) {
+		old := p.supervisors[name]
 		next, ok := selected[name]
 		if ok && old.file.bindingID() == next.bindingID() {
 			delete(selected, name)
 			continue
 		}
 		retired := p.beginRetirementLocked(name)
-		var replacement *providerSupervisor
 		if ok {
-			replacement = newProviderSupervisor(p, next)
-			p.supervisors[name] = replacement
+			p.supervisors[name] = newProviderSupervisor(p, next)
 		}
 		delete(selected, name)
-		pending = append(pending, retirement{name: name, old: retired, next: replacement})
+		if retired != nil {
+			pending = append(pending, retirement{name: name, old: retired})
+		}
 	}
 	for name, f := range selected {
-		if p.retiring[name] != nil {
-			continue
-		}
 		next := newProviderSupervisor(p, f)
 		p.supervisors[name] = next
-		pending = append(pending, retirement{name: name, next: next})
+		if p.retiring[name] == nil {
+			pending = append(pending, retirement{name: name, next: next})
+		}
 	}
 	p.mu.Unlock()
 	p.notify()
@@ -262,6 +325,7 @@ func (p *runtimeProviders) refreshProgramRegistrations(ctx context.Context) {
 	// A kept declaration's program may have gone or come back since its
 	// supervisor read it; each reconcile reads it again.
 	p.recheckPrograms()
+	return nil
 }
 
 // decodeProviderRegistration receives the generated spec channel used by

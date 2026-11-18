@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -178,7 +179,9 @@ func TestConnectionViewsRegisterNoStartRecipe(t *testing.T) {
 	p.claudeConnectionRoutes(mux, "k")
 	for _, path := range []string{"/connections/codex/state", "/connections/claude/state"} {
 		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequest("GET", path+"?k=k", nil))
+		r := httptest.NewRequest("GET", path, nil)
+		r.Header.Set("X-Panel-Key", "k")
+		mux.ServeHTTP(w, r)
 		if w.Code != http.StatusOK {
 			t.Fatal(path, w.Code)
 		}
@@ -282,5 +285,23 @@ func TestClaudeStartRecipeRepinsFromKeptOlderVersion(t *testing.T) {
 	repinned, err := startprofile.Parse(saved[0].Activation.Arguments)
 	if err != nil || repinned.CLIFileID != newestStored.String() {
 		t.Fatal("re-pin did not name the newest version", repinned, err)
+	}
+}
+
+// A registration that fails after its connection was saved reaches its
+// failure report with its cause.
+func TestStartRecipeLaterReportsItsFailure(t *testing.T) {
+	got := make(chan error, 1)
+	injected := errors.New("injected recipe save failure")
+	ensureStartRecipeLater(func(err error) { got <- err }, func(context.Context) error { return injected })
+	ctx, cancel := context.WithTimeout(context.Background(), agentStartRecipeBound)
+	defer cancel()
+	select {
+	case err := <-got:
+		if !errors.Is(err, injected) {
+			t.Fatalf("reported %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the failed registration was not reported")
 	}
 }

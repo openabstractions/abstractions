@@ -413,7 +413,7 @@ func TestPanelInferenceGoesThroughTheOperatorService(t *testing.T) {
 	})
 	h := newTestPanel(t).handler("test-key")
 
-	if r := panelRequest(t, h, "/inference?k=wrong", nil); r.Code != 403 {
+	if r := panelNavigate(t, h, "/inference?k=wrong"); r.Code != 403 {
 		t.Fatalf("page without the key: %d", r.Code)
 	}
 	list := decodePanel[iwire.HostList](t, 200, panelRequest(t, h, "/inference/hosts", nil).Body.Bytes())

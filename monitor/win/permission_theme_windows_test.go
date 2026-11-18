@@ -124,6 +124,13 @@ func TestPermissionConsentPairSafeLabelsAndDefault(t *testing.T) {
 			}
 		}
 	}
+	// The box folder question's Don't allow keeps its label and stays the
+	// safe Enter default (ruling 31(a) of 2026-11-24).
+	box := []QuestionChoice{{"Allow", "allow"}, {"Don't allow", "refuse"}}
+	if !permissionConsentPair(box) || permissionChoiceLabel(box[1], true) != "Don't allow" || permissionChoiceLabel(box[0], true) != "Allow" ||
+		permissionDefaultButton(QuestionPrompt{Choices: box, Default: "allow"}, false) != int32(firstQuestionButton+1) {
+		t.Fatal("the box folder question lost Don't allow or its safe default")
+	}
 	for _, choices := range [][]QuestionChoice{
 		{{"Allow", "allow"}}, {{"Allow", "allow"}, {"Never", "never"}, {"Refuse", "refuse"}},
 		{{"Allow", "allow"}, {"Application's choice", "other"}},

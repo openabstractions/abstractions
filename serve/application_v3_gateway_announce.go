@@ -53,6 +53,12 @@ func (g *applicationV3Gateway) announce(ctx context.Context, c applicationV3Call
 	if !c.valid(g.directory.owner) || !validApplicationPresence(presence) {
 		return appChange(legacy.ApplicationOutcomeForbidden, "caller")
 	}
+	// A shared interpreter is never an application's host (ID-I1, FAC-M18;
+	// rulings 2026-11-24 generated-only-3, 11). Registration refuses it with
+	// the same word; Announce says so before it names any application.
+	if code, _ := c.peer.Code.Get(); identity.ScriptHostProgram(c.subject.Program, code) {
+		return appChange(legacy.ApplicationOutcomeForbidden, "script_host")
+	}
 	k, err := g.load(ctx, c.peer, presence.Application)
 	if err != nil {
 		return appChange(legacy.ApplicationOutcomeUnavailable, "manifest")
@@ -104,7 +110,11 @@ func (g *applicationV3Gateway) announce(ctx context.Context, c applicationV3Call
 			return appChange(legacy.ApplicationOutcomeUnavailable, "process")
 		}
 	}
-	p, _ := c.peer.Process.Get()
+	p, proof := c.peer.Process.Get()
+	var announcer *identity.Process
+	if proof >= identity.ProofKernel && p.PID > 0 && !p.Recycled {
+		announcer = &p
+	}
 	canonical := legacy.EncodeApplicationPresence(&presence)
 	occurrence := fmt.Sprintf("%s/%d/%d/%d", desktop, p.PID, p.StartTime.UnixNano(), p.Generation)
 	if s != nil {
@@ -147,7 +157,7 @@ func (g *applicationV3Gateway) announce(ctx context.Context, c applicationV3Call
 		}
 		return result
 	}
-	result := g.directory.announceInSession(ctx, c.subject, desktop, presence)
+	result := g.directory.announceFromCaller(ctx, c.subject, desktop, nil, announcer, presence)
 	if s != nil && result.Outcome == legacy.ApplicationOutcomeApplied {
 		if err := s.bindAnnouncedInstance(ctx, c.peer, presence.Application, result.Instance, c.recheck, c.matcher); err != nil {
 			// The allocated lease remains an untrusted presence; a failed bind

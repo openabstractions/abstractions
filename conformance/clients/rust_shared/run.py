@@ -66,7 +66,7 @@ def main():
   run([sys.executable,CHECK,'--prefix',prefix,'--cargo-output',cargo_log])
   suffix='.exe' if windows else ''
   executable=base/('target/debug/consumer'+suffix);host=base/('host'+suffix)
-  run(['go','build','-o',host,HERE/'host.go'])
+  run(['go','build','-buildvcs=false','-o',host,HERE/'host.go'])
   home=base/'empty-home';home.mkdir()
   child_env=dict(env,HOME=str(home),USERPROFILE=str(home),ABSTRACTION_RUNTIME_ENDPOINT='')
   expected=subprocess.check_output([str(host),'bootstrap'],env=child_env,text=True,timeout=5).strip()

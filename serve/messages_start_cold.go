@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -31,6 +30,10 @@ func messageColdRevision(row messageChatBindingRecord) string {
 // chat by its recorded launch facts, a Codex chat, which records none, by its
 // thread ID alone. The registered recipe decides which form it accepts.
 func messageChatSelection(row messageChatBindingRecord) (*startprofile.ColdResume, error) {
+	// A boxed chat opens only inside its box, through its own launcher.
+	if row.Archived || row.LauncherBox != "" {
+		return nil, errMessageStartIneligible
+	}
 	if row.Launch == nil && row.CwdKey == "" {
 		c := &startprofile.ColdResume{Context: row.Context, Binding: string(msg.EncodeChatBinding(&msg.ChatBinding{ChatID: row.Chat})), Revision: messageColdRevision(row)}
 		if _, err := c.Thread(); err != nil {
@@ -56,19 +59,26 @@ func (s *messageStore) coldResumeForChat(ctx context.Context, account, program, 
 	}
 	for _, row := range rows {
 		if row.Context == canonical {
-			return messageChatSelection(row)
+			cold, err := messageChatSelection(row)
+			if err != nil {
+				return nil, errMessageStartIneligible
+			}
+			return cold, nil
 		}
 	}
-	return nil, errors.New("messages: retained launch unavailable")
+	return nil, errMessageStartIneligible
 }
 
 func (s *messageStore) checkColdResume(ctx context.Context, account, program string, expected *startprofile.ColdResume) error {
 	if expected == nil {
-		return errors.New("messages: cold selection unavailable")
+		return errMessageStartIneligible
 	}
 	current, err := s.coldResumeForChat(ctx, account, program, expected.Context)
-	if err != nil || *current != *expected {
-		return errors.New("messages: selected launch changed")
+	if err != nil {
+		return err
+	}
+	if *current != *expected {
+		return errMessageStartIneligible
 	}
 	return nil
 }
@@ -116,6 +126,12 @@ func (d *applicationDirectory) codexRunning(ctx context.Context) bool {
 // and a message waits there until the person opens it.
 func retainedChatInbox(application string, chat messageChatBindingRecord, profile applicationMessageStartRequest, profileErr error, running messageAppsRunning) msg.Inbox {
 	inbox := msg.Inbox{Program: "app:" + application, Context: chat.Context, ChatTitle: chat.Title, Status: "Retained conversation", LastSeenUnixMs: chat.LastSeenUnixMs, Revision: messageDigest(chat.Context + "\x00" + chat.Title), Reach: new(msg.InboxReachQueued)}
+	if chat.Archived {
+		inbox.Status = "Archived conversation"
+		inbox.Reach = nil
+		inbox.Revision = messageDigest(chat.Context + "\x00" + chat.Title + "\x00archived")
+		return inbox
+	}
 	if profileErr != nil || profile.Descriptor.Activation == nil {
 		return inbox
 	}

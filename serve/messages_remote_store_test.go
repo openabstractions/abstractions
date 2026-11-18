@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -73,16 +74,19 @@ func TestMessagesRemoteNamespacePartitionsOnlyReceipts(t *testing.T) {
 	if a.Outcome != msg.OutcomeSent || b.Outcome != msg.OutcomeSent || a.MessageID == b.MessageID || s.key(actor, "same") == s.key(copyActor, "same") || s.pairPath(actor, "receiver") != s.pairPath(copyActor, "receiver") {
 		t.Fatal(a, b)
 	}
-	for i := 0; i < 18; i++ {
-		key := string(rune('f' + i))
+	for i := 0; i < 49; i++ {
+		key := fmt.Sprintf("receiver-%d", i)
 		request := remoteStoreRequest(now, actor, key)
 		if out := s.accept(ctx, actor, "receiver", request, false, ""); out.Outcome != msg.OutcomeSent {
 			t.Fatal(i, out)
 		}
 	}
 	copyActor.Remote.Namespace = strings.Repeat("f", 64)
-	if out := s.accept(ctx, copyActor, "another-receiver-alias", remoteStoreRequest(now, copyActor, "over"), false, ""); out.Outcome != msg.OutcomeExhausted {
-		t.Fatal("namespace escaped peer/receiver quota", out)
+	if out := s.accept(ctx, copyActor, "another-receiver-alias", remoteStoreRequest(now, copyActor, "another receiver"), false, ""); out.Outcome != msg.OutcomeSent {
+		t.Fatal("productive paired send was throttled", out)
+	}
+	if out := s.accept(ctx, copyActor, "receiver", remoteStoreRequest(now, copyActor, "over"), false, ""); out.Outcome != msg.OutcomeExhausted {
+		t.Fatal("namespace escaped the full receiver inbox", out)
 	}
 	if replay, found := s.lookupReceipt(ctx, actor, first); !found || replay.MessageID != a.MessageID {
 		t.Fatal("limit hid replay", replay)

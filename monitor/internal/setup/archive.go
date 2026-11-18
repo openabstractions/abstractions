@@ -20,7 +20,6 @@ import (
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstraction-identity/go/privatedir"
 )
 
 const archiveChunk = 64 << 10
@@ -91,7 +90,7 @@ func InstallArchive(ctx context.Context, a Artifact, zipPath, destination string
 		// The pinned upstream archive uses ./ for its root. Normalize only
 		// this fixed package before the ordinary member checks.
 		reader.File = normalizedArchiveMembers(a, reader.File)
-		if err := theNoiseEnginePath(filepath.Join(destination, "e")); err != nil {
+		if err := shortBatchFolder(filepath.Join(destination, "e")); err != nil {
 			return err
 		}
 	}
@@ -133,15 +132,10 @@ func InstallArchive(ctx context.Context, a Artifact, zipPath, destination string
 	if same, err := identity.SameFile(filepath.Dir(stage), parent); err != nil || !same {
 		return errors.New("setup archive: staging directory escaped destination parent")
 	}
-	if a.NativeResources != nil {
-		if err := privatedir.Tighten(stage); err != nil {
-			return err
-		}
-	}
 	extractRoot := stage
 	if a.InstallIdentity == "tn" {
 		extractRoot = filepath.Join(stage, "e")
-		if err := theNoiseEnginePath(extractRoot); err != nil {
+		if err := shortBatchFolder(extractRoot); err != nil {
 			return err
 		}
 	}
@@ -351,11 +345,6 @@ func archiveInstalledContext(ctx context.Context, a Artifact, destination string
 			return false, nil
 		}
 	}
-	if a.NativeResources != nil {
-		if err := nativeInstalledInventory(ctx, a, destination, receipt.ArchivePath, expected); err != nil {
-			return false, err
-		}
-	}
 	if err := exactArchiveTree(destination, expected); errors.Is(err, errArchiveTreeMismatch) {
 		return false, nil
 	} else if err != nil {
@@ -422,14 +411,6 @@ func verifyInstalledPath(root, name string) error {
 func writeArchiveReceipt(stage string, a Artifact, source string, files []archiveFileRecord, dirs []string) error {
 	if len(files) == 0 {
 		return errors.New("setup archive: no installed files")
-	}
-	if a.NativeResources != nil {
-		if err := validateNativeMarkerBudget(a, files, dirs); err != nil {
-			return err
-		}
-		if a.NativeResources.MarkerBytes+nativeArchivePathBytes(source) > 16<<20 {
-			return errors.New("native install receipt exceeds writer bound")
-		}
 	}
 	marker, err := os.OpenFile(filepath.Join(stage, archiveMarker), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {

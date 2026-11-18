@@ -42,7 +42,7 @@ func TestAnExtensionInstallThenUninstallLeavesNoAppsEntry(t *testing.T) {
 	installedRecords = func() map[string]string { return record }
 
 	apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}}
-	p := &servicePanel{comfyApps: apps, appReadRules: &applicationReadFake{},
+	p := &servicePanel{setupApps: apps, appReadRules: &applicationReadFake{},
 		appRequests: applicationRequestsFor(t, nil), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
 	install, _, err := parseApplicationStart(manifest, "", "overview")
 	if err != nil {
@@ -103,7 +103,7 @@ func TestThePacksRequestUnderItsNativeHostsNameIsOneEntry(t *testing.T) {
 	if err := os.WriteFile(manifest, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p := &servicePanel{comfyApps: apps, appReadRules: &applicationReadFake{},
+	p := &servicePanel{setupApps: apps, appReadRules: &applicationReadFake{},
 		appRequests: applicationRequestsFor(t, nil), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
 	request, _, err := parseApplicationStart(manifest, "", "overview")
 	if err != nil {

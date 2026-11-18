@@ -95,6 +95,7 @@ func (s *messageStore) recordForPointer(ctx context.Context, ref messagePointer)
 			return nil, err
 		}
 		s.advance()
+		s.progressRecordChanged(ctx, ref.Key, ref.Token)
 		return s.readRecord(ctx, ref.Key)
 	}
 	delivery := state.Delivery
@@ -149,6 +150,7 @@ func (s *messageStore) recordForPointer(ctx context.Context, ref messagePointer)
 		return nil, err
 	}
 	s.advance()
+	s.progressRecordChanged(ctx, ref.Key, ref.Token)
 	if err := s.retainDeliveryEcho(ctx, ref.Key, ref.Token, delivery); err != nil {
 		return nil, err
 	}

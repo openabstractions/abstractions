@@ -25,7 +25,9 @@ func TestServiceFailureSentenceNamesTheCausePlainly(t *testing.T) {
 	}{
 		{fmt.Errorf("%w: %w", setup.ErrDownloadsUnavailable, ambiguous), sentenceRuntimeTwice},
 		{fmt.Errorf("%w: %w", setup.ErrDownloadsUnavailable, unreachable), sentenceRuntimeUnavailable},
-		{errors.New(fmt.Errorf("%w: %w", setup.ErrDownloadsUnavailable, unreachable).Error()), sentenceRuntimeUnavailable},
+		// A chain flattened to text carries no cause: the sentence is read
+		// from types only.
+		{errors.New(fmt.Errorf("%w: %w", setup.ErrDownloadsUnavailable, unreachable).Error()), ""},
 		{fmt.Errorf("%w: %w", setup.ErrDownloadsUnavailable, errors.New("tls handshake timeout")), sentenceDownloads},
 		{errors.New("the installer exited with 1603"), ""},
 		// CATALOG-UNPUBLISHED: a pinned asset its release has not published yet.

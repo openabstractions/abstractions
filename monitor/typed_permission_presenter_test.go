@@ -12,6 +12,7 @@ import (
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
+	"github.com/openabstractions/abstraction-asks/go/typedpermission"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	"github.com/openabstractions/abstraction-facade/go/probe"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -25,6 +26,17 @@ type fakePermissionOperator struct {
 	answers      []string
 	beforeAnswer func()
 	list         func() ([]askclient.RecordMetadata, error)
+	// changes, when set, is the operator@1 feed an answer commits to.
+	changes *fakeFeed
+}
+
+// observedBy makes questions the presenter's operator@1 feed and notes each
+// answer to this permission on it.
+func (o *fakePermissionOperator) observedBy(p *questionPresenter) *fakeOperator {
+	questions := &fakeOperator{}
+	o.changes = &questions.fakeFeed
+	p.operator = func(context.Context) (presenterOperator, error) { return questions, nil }
+	return questions
 }
 
 func (o *fakePermissionOperator) ListAllPermissionsContext(ctx context.Context) ([]askclient.RecordMetadata, error) {
@@ -41,7 +53,11 @@ func (o *fakePermissionOperator) ListAllPermissionsContext(ctx context.Context) 
 func (o *fakePermissionOperator) ReadPermissionDetailsContext(context.Context, string) (askclient.TypedPermissionDetails, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return askclient.ClonePermissionDetails(o.details), o.err
+	v, err := typedpermission.ClonePermissionDetails(o.details)
+	if o.err != nil {
+		return v, o.err
+	}
+	return v, err
 }
 
 func (o *fakePermissionOperator) ListPermissionsContext(_ context.Context, cursor string, _ int64) (askclient.OperatorPage, error) {
@@ -68,6 +84,9 @@ func (o *fakePermissionOperator) AnswerPermissionIfPendingContext(_ context.Cont
 	o.details.Question.Question.Record = &record
 	answerer := askclient.AnswererOperator
 	o.details.Question.Question.AnsweredBy = &answerer
+	if o.changes != nil {
+		o.changes.note(id, askclient.OccurrenceStateAnswered)
+	}
 	return askclient.OperatorDecision{Outcome: askclient.OperatorDecisionOutcomeAnswered, Record: &record}, nil
 }
 
@@ -295,16 +314,47 @@ func TestTypedApplicationAnswerHistoryAndByIDUndo(t *testing.T) {
 	}
 }
 
+// feedOnlyOperator offers operator@1's change feed and fails every read or
+// answer through the legacy operator.
+type feedOnlyOperator struct {
+	fakeFeed
+	t *testing.T
+}
+
+func (o *feedOnlyOperator) legacy() error {
+	o.t.Error("typed request used legacy operator")
+	return errors.New("legacy")
+}
+
+func (o *feedOnlyOperator) ReadQuestionAskerContext(context.Context, string) (askclient.QuestionAsker, error) {
+	return askclient.QuestionAsker{}, o.legacy()
+}
+
+func (o *feedOnlyOperator) ReadQuestionContentContext(context.Context, string) (askclient.QuestionContent, error) {
+	return askclient.QuestionContent{}, o.legacy()
+}
+
+func (o *feedOnlyOperator) ReadAttributedQuestionContext(context.Context, string) (askclient.AttributedQuestion, error) {
+	return askclient.AttributedQuestion{}, o.legacy()
+}
+
+func (o *feedOnlyOperator) ListAllQuestionsContext(context.Context) ([]askclient.RecordMetadata, error) {
+	return nil, o.legacy()
+}
+
+func (o *feedOnlyOperator) AnswerQuestionIfPendingContext(context.Context, string, string) (askclient.OperatorDecision, error) {
+	return askclient.OperatorDecision{}, o.legacy()
+}
+
 func TestTypedNativeAnswerUsesOnlyTypedRouteAndOccurrenceID(t *testing.T) {
 	for _, option := range []string{"allow", "refuse"} {
 		record, details := typedNativeFixture(t, true, true)
 		operator := &fakePermissionOperator{details: details}
 		rules := &fakePermissionRules{}
 		presenter := nativeTypedPresenter(unlockedSession(), &fakeSurface{option: option}, operator, rules)
-		presenter.operator = func(context.Context) (presenterOperator, error) {
-			t.Fatal("typed request used legacy operator")
-			return nil, errors.New("legacy")
-		}
+		// The open prompt follows operator@1's change feed; every other
+		// use of the legacy operator fails the test.
+		presenter.operator = func(context.Context) (presenterOperator, error) { return &feedOnlyOperator{t: t}, nil }
 		result := presenter.present(context.Background(), record)
 		if result.Outcome != presentAnswered || result.TypedAnswered == nil || result.TypedAnswered.Decision.Outcome != askclient.OperatorDecisionOutcomeAnswered || len(operator.answers) != 1 {
 			t.Fatalf("typed answer=%+v calls=%v", result, operator.answers)
@@ -412,7 +462,7 @@ func TestTypedNativeReportsBeforeBlockedLogging(t *testing.T) {
 		sink.mu.Unlock()
 		<-done
 	}()
-	deadline := time.NewTimer(time.Second)
+	deadline := time.NewTimer(testWait(t))
 	defer deadline.Stop()
 	ticks := time.NewTicker(time.Millisecond)
 	defer ticks.Stop()
@@ -440,7 +490,7 @@ func TestTypedNativeReportsBeforeBlockedLogging(t *testing.T) {
 		if notice.Title != "Couldn't save that permission" {
 			t.Fatal("blocked Logging changed the notice", notice)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("full diagnostic queue blocked the existing failure notice")
 	}
 }
@@ -536,17 +586,20 @@ func TestTypedNativeDismissesChangedDisplayAndDefersAcrossLock(t *testing.T) {
 		record, details := typedNativeFixture(t, true, true)
 		operator := &fakePermissionOperator{details: details}
 		session := unlockedSession()
+		var questions *fakeOperator
 		surface := &fakeSurface{option: "allow", dismissed: make(chan struct{}), block: mode == "display", during: func() {
 			if mode == "lock" {
 				session.revision.Add(1)
+				session.notify()
 				return
 			}
 			operator.mu.Lock()
-			defer operator.mu.Unlock()
 			operator.details.Display.Selections[0].AllEffect = "A changed collection effect."
+			operator.mu.Unlock()
+			questions.note(record.ID, askclient.OccurrenceStatePending)
 		}}
 		presenter := nativeTypedPresenter(session, surface, operator, &fakePermissionRules{})
-		presenter.watchEvery = time.Millisecond
+		questions = operator.observedBy(presenter)
 		result := presenter.present(context.Background(), record)
 		want := presentStale
 		if mode == "lock" {
@@ -577,30 +630,29 @@ func TestTypedNativeRechecksSessionAfterAnswerResolution(t *testing.T) {
 	}
 }
 
-// The client's ListAll owns the ASK-O2 paging cases (paging_test.go); the
-// presenter turns its refusal into its own and refuses a foreign record.
-func TestTypedPermissionListingRefusesStallAndForeignRecords(t *testing.T) {
-	record, _ := typedNativeFixture(t, true, false)
-	operator := &fakePermissionOperator{list: func() ([]askclient.RecordMetadata, error) {
-		return []askclient.RecordMetadata{record}, nil
-	}}
-	if listed, err := listPermissionQuestions(context.Background(), operator); err != nil || len(listed) != 1 {
-		t.Fatalf("listing=%v %v", listed, err)
+// The tray reads each permission observed pending through the permission
+// operator and announces only typed permission records; a read that fails is
+// an error, and the caller observes from the same cursor again.
+func TestTypedPermissionObservationReadsOnlyTypedRecords(t *testing.T) {
+	record, details := typedNativeFixture(t, true, false)
+	questions := &fakeOperator{}
+	permission := &fakePermissionOperator{details: details}
+	permissions := func(context.Context) (presenterPermissionOperator, error) { return permission, nil }
+	questions.noteKind(record.ID, askclient.OccurrenceKindPermission, askclient.OccurrenceStatePending)
+	observed, err := observeTray(t.Context(), questions, permissions, "0", 0, nil)
+	if err != nil || len(observed.fresh) != 1 || observed.fresh[0].ID != record.ID || observed.next != "1" {
+		t.Fatalf("observed=%+v %v", observed, err)
 	}
-	operator.list = func() ([]askclient.RecordMetadata, error) {
-		return nil, &askclient.PageRefusal{Outcome: "stalled"}
-	}
-	var refusal *presenterRefusal
-	if listed, err := listPermissionQuestions(context.Background(), operator); listed != nil || !errors.As(err, &refusal) || refusal.outcome != "stalled" {
-		t.Fatalf("repeated cursor announced=%v %v", listed, err)
+	permission.err = errors.New("permission operator unavailable")
+	if observed, err := observeTray(t.Context(), questions, permissions, "0", 0, nil); err == nil || observed.fresh != nil {
+		t.Fatalf("failed read announced=%+v %v", observed, err)
 	}
 	foreign := record
 	foreign.Key = "another-key"
-	operator.list = func() ([]askclient.RecordMetadata, error) {
-		return []askclient.RecordMetadata{foreign}, nil
-	}
-	if listed, err := listPermissionQuestions(context.Background(), operator); listed != nil || !errors.As(err, &refusal) || refusal.outcome != "foreign permission record" {
-		t.Fatalf("foreign record announced=%v %v", listed, err)
+	permission.err = nil
+	permission.details.Question.Question.Record = &foreign
+	if observed, err := observeTray(t.Context(), questions, permissions, "0", 0, nil); err != nil || len(observed.fresh) != 0 {
+		t.Fatalf("foreign record announced=%+v %v", observed, err)
 	}
 }
 
@@ -623,9 +675,10 @@ func TestTypedNativePollAnswersActualBookWhilePanelClosed(t *testing.T) {
 		t.Fatalf("typed native operator resolution: %v", err)
 	}
 	announcer := newTrayAnnouncer()
-	fresh, _, unavailable := pollTray(context.Background(), panelMachine(), announcer)
-	if unavailable || len(fresh) != 1 || fresh[0].ID != record.ID {
-		t.Fatalf("native closed-Panel discovery: %+v unavailable=%t", fresh, unavailable)
+	observed, _ := trayObserve(t, "", announcer)
+	fresh := observed.fresh
+	if len(fresh) != 1 || fresh[0].ID != record.ID {
+		t.Fatalf("native closed-Panel discovery: %+v", fresh)
 	}
 	bridge, frames := nativeBridgeFixture(t)
 	bridge.session(true)
@@ -654,7 +707,7 @@ func TestTypedNativePollAnswersActualBookWhilePanelClosed(t *testing.T) {
 	if err != nil || current.Question.Question.Record == nil || current.Question.Question.Record.Option != "refuse" {
 		t.Fatalf("native typed decision absent: %+v %v", current, err)
 	}
-	if fresh, _, unavailable = pollTray(context.Background(), panelMachine(), announcer); unavailable || len(fresh) != 0 {
-		t.Fatalf("typed decision announced twice: %+v unavailable=%t", fresh, unavailable)
+	if after, _ := trayObserve(t, observed.next, announcer); len(after.fresh) != 0 || !slices.Contains(after.settled, record.ID) {
+		t.Fatalf("typed decision announced twice: %+v", after)
 	}
 }

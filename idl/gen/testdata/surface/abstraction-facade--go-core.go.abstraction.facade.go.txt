@@ -243,6 +243,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode
 func (ServiceErrorCode) IsKnown() bool
 func (ServiceErrorCode) Known() bool
@@ -587,6 +588,8 @@ type FrameWriter interface
   WriteFrame(frame []byte) error
 type DispatchError string
 func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 func ServiceName(frame []byte) (string, error)
 func ServiceMethod(frame []byte) (service string, method string, err error)
 type FrameExchanger interface
@@ -606,6 +609,7 @@ type ServedService interface
   ServiceContract() string
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
 type Resolver interface
@@ -617,6 +621,8 @@ type ResolverClient struct
 func NewResolverClient(t ResolverTransport) *ResolverClient
 type ResolverDispatcher struct
   Handler Resolver
+  HandlerFor func(ctx context.Context) Resolver
+func (ResolverClient) WithContext(ctx context.Context) *ResolverClient
 func (ResolverDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ResolverClient) Resolve(request ResolveRequest) (result ResolveResult, err error)
 func (ResolverClient) ResolveOnMachine(request ResolveRequest, bindingName string) (result ResolveResult, err error)
@@ -626,6 +632,7 @@ func (ResolverDispatcher) ServiceContract() string
 func (ResolverDispatcher) DescribeServiceDefinitionHash() string
 func (ResolverDispatcher) WriteFrame(frame []byte) error
 func (ResolverDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ResolverDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type Caller interface
   Observe() (CallerObservation, error)
 type CallerTransport interface
@@ -634,6 +641,8 @@ type CallerClient struct
 func NewCallerClient(t CallerTransport) *CallerClient
 type CallerDispatcher struct
   Handler Caller
+  HandlerFor func(ctx context.Context) Caller
+func (CallerClient) WithContext(ctx context.Context) *CallerClient
 func (CallerDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (CallerClient) Observe() (result CallerObservation, err error)
 func (CallerDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -642,6 +651,7 @@ func (CallerDispatcher) ServiceContract() string
 func (CallerDispatcher) DescribeServiceDefinitionHash() string
 func (CallerDispatcher) WriteFrame(frame []byte) error
 func (CallerDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (CallerDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type Endpoint interface
   Describe() (Description, error)
 type EndpointTransport interface
@@ -650,6 +660,8 @@ type EndpointClient struct
 func NewEndpointClient(t EndpointTransport) *EndpointClient
 type EndpointDispatcher struct
   Handler Endpoint
+  HandlerFor func(ctx context.Context) Endpoint
+func (EndpointClient) WithContext(ctx context.Context) *EndpointClient
 func (EndpointDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (EndpointClient) Describe() (result Description, err error)
 func (EndpointDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -658,10 +670,12 @@ func (EndpointDispatcher) ServiceContract() string
 func (EndpointDispatcher) DescribeServiceDefinitionHash() string
 func (EndpointDispatcher) WriteFrame(frame []byte) error
 func (EndpointDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (EndpointDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type Registry interface
   Declarations() (DeclarationList, error)
   Declare(expectedRevision string, declaration Declaration) (DeclarationChange, error)
   Withdraw(expectedRevision, name string) (DeclarationChange, error)
+  TurnOnDeclaration(name, revision string) (DeclarationChange, error)
   Observe(cursor string, waitMs int64) (DeclarationObservation, error)
 type RegistryTransport interface
   FrameExchanger
@@ -669,10 +683,13 @@ type RegistryClient struct
 func NewRegistryClient(t RegistryTransport) *RegistryClient
 type RegistryDispatcher struct
   Handler Registry
+  HandlerFor func(ctx context.Context) Registry
+func (RegistryClient) WithContext(ctx context.Context) *RegistryClient
 func (RegistryDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (RegistryClient) Declarations() (result DeclarationList, err error)
 func (RegistryClient) Declare(expectedRevision string, declaration Declaration) (result DeclarationChange, err error)
 func (RegistryClient) Withdraw(expectedRevision, name string) (result DeclarationChange, err error)
+func (RegistryClient) TurnOnDeclaration(name, revision string) (result DeclarationChange, err error)
 func (RegistryClient) Observe(cursor string, waitMs int64) (result DeclarationObservation, err error)
 func (RegistryDispatcher) DescribeService() (contract string, ready bool, why string)
 func (RegistryDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
@@ -680,6 +697,7 @@ func (RegistryDispatcher) ServiceContract() string
 func (RegistryDispatcher) DescribeServiceDefinitionHash() string
 func (RegistryDispatcher) WriteFrame(frame []byte) error
 func (RegistryDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (RegistryDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type RegistryV2 interface
   Declarations() (DeclarationListV2, error)
   Declare(expectedRevision string, declaration DeclarationWithExtensions) (DeclarationChange, error)
@@ -696,6 +714,8 @@ type RegistryV2Client struct
 func NewRegistryV2Client(t RegistryV2Transport) *RegistryV2Client
 type RegistryV2Dispatcher struct
   Handler RegistryV2
+  HandlerFor func(ctx context.Context) RegistryV2
+func (RegistryV2Client) WithContext(ctx context.Context) *RegistryV2Client
 func (RegistryV2Dispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (RegistryV2Client) Declarations() (result DeclarationListV2, err error)
 func (RegistryV2Client) Declare(expectedRevision string, declaration DeclarationWithExtensions) (result DeclarationChange, err error)
@@ -712,6 +732,12 @@ func (RegistryV2Dispatcher) ServiceContract() string
 func (RegistryV2Dispatcher) DescribeServiceDefinitionHash() string
 func (RegistryV2Dispatcher) WriteFrame(frame []byte) error
 func (RegistryV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (RegistryV2Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+type ApplicationsSessionTransport interface
+  ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+  ExchangeFrameParkedContext(ctx context.Context, frame []byte, timed func(int64) ([]byte, error), parked func(*int64) ([]byte, error)) ([]byte, bool, error)
+func NewApplicationsSessionClient(ctx context.Context, t ApplicationsSessionTransport) *ApplicationsClient
+func ParkedServiceMethod(frame []byte) (service, method string, parked bool, err error)
 type Applications interface
   Register(descriptor ApplicationDescriptor) (ApplicationChange, error)
   AskConfirmation(application string) (ApplicationChange, error)
@@ -727,12 +753,15 @@ type ApplicationsClient struct
 func NewApplicationsClient(t ApplicationsTransport) *ApplicationsClient
 type ApplicationsDispatcher struct
   Handler Applications
+  HandlerFor func(ctx context.Context) Applications
+func (ApplicationsClient) WithContext(ctx context.Context) *ApplicationsClient
 func (ApplicationsDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ApplicationsClient) Register(descriptor ApplicationDescriptor) (result ApplicationChange, err error)
 func (ApplicationsClient) AskConfirmation(application string) (result ApplicationChange, err error)
 func (ApplicationsClient) Remove(application string) (result ApplicationChange, err error)
 func (ApplicationsClient) Announce(presence ApplicationPresence) (result ApplicationChange, err error)
 func (ApplicationsClient) Withdraw(application, instance string) (result ApplicationChange, err error)
+func (ApplicationsClient) ObserveWithPrevious(previous ApplicationPage) (ApplicationPage, error)
 func (ApplicationsClient) Observe(cursor string, waitMs int64) (result ApplicationPage, err error)
 func (ApplicationsClient) Activate(application string) (result ApplicationActivationResult, err error)
 func (ApplicationsClient) ListStarts(cursor string, limit int64) (result ApplicationStartPage, err error)
@@ -742,6 +771,9 @@ func (ApplicationsDispatcher) ServiceContract() string
 func (ApplicationsDispatcher) DescribeServiceDefinitionHash() string
 func (ApplicationsDispatcher) WriteFrame(frame []byte) error
 func (ApplicationsDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ApplicationsDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+func (ApplicationsDispatcher) PreflightParkedFrame(frame []byte) error
+func (ApplicationsDispatcher) ExchangeParkedFrame(frame []byte, admit func(*int64) (context.Context, context.CancelFunc, error)) ([]byte, error)
 func DecodeResolveRequestAt(in []byte, depth, limit int) (*ResolveRequest, int, error)
 func EncodeResolveRequestAt(v *ResolveRequest, depth int) []byte
 func EncodeResolveRequest(v *ResolveRequest) []byte

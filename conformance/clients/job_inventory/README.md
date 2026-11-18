@@ -1,15 +1,15 @@
 # Installed C++ job inventory
 
 `run.py --help` describes the fixture. Build and install the facade CMake project
-with `ABSTRACTION_FACADE_BUILD_AGGREGATE=OFF` and
-`ABSTRACTION_FACADE_BUILD_JOBS=ON`, then run:
+(the aggregate client is the default), then run:
 
 ```sh
 python conformance/clients/job_inventory/run.py --run --prefix "$PREFIX"
 ```
 
-The external CMake consumer links only `abstraction::facade_jobs`. Its generated
-acceptance client submits five operations and its read-only inventory binding
+The external CMake consumer links `abstraction::facade_client` and resolves
+through the generated `resolve_job_acceptance` and `resolve_job_inventory`. Its
+generated acceptance client submits five operations and its read-only inventory binding
 traverses the actual Go runtime's caller-scoped inventory. It checks each
 snapshot's caller label (present or absent, never derived), continuation
 replay, stale cursor gap, explicit cancellation and deadline, intact subsequent

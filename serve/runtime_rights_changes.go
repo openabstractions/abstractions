@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"os"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"slices"
 	"strings"
 	"sync"
@@ -19,12 +19,13 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsservice "github.com/openabstractions/abstraction-rights/go/authorization"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 // Rights changes through operator programs (rights RIGHTS-O17, asks ASK-O17;
@@ -66,6 +67,8 @@ type rightsChanges struct {
 	// lifetime is changeRequestLifetime; tests shorten it.
 	lifetime time.Duration
 	now      func() time.Time
+	// observeStart is the native admission checkpoint for the fixture.
+	observeStart func(string, time.Duration)
 
 	mu       sync.Mutex
 	requests []*changeRequest
@@ -91,6 +94,24 @@ type changeRequest struct {
 	// apply makes a change the rights policy alone cannot, a declaration,
 	// on Allow; nil applies change through the policy.
 	apply func(context.Context) (rwire.ChangeRequestOutcome, string)
+	// asked is the question the person answers; nil is rights.change.
+	asked *changeQuestion
+}
+
+// changeQuestion is a question other than rights.change that a request asks:
+// its key, the slots its sentence reads besides code and until, and the
+// option that applies the change.
+type changeQuestion struct {
+	key   string
+	slots map[string]string
+	yes   string
+}
+
+// engineInstallQuestion asks the person to install entry's engine package
+// before it is declared (engine.install, ruling 46.4).
+func engineInstallQuestion(entry engineCatalogEntry) *changeQuestion {
+	return &changeQuestion{key: asks.EngineInstallKey, yes: "install",
+		slots: map[string]string{"engine": slotWords(entry.Name), "publisher": slotWords(entry.Publisher)}}
 }
 
 func (c *changeRequest) state() rwire.ChangeRequestState {
@@ -129,7 +150,8 @@ func (c *rightsChanges) wait() {
 }
 
 // direct reports a peer whose edits are the person's own: the Panel window.
-// operatorDirect is a test seam that is nil in the shipped runtime.
+// operatorDirect is nil in the shipped runtime except on engine check's own
+// runtime (ownProgramPeer); tests set it.
 func (c *rightsChanges) direct(ctx context.Context, peer *identity.Peer) bool {
 	if peer == nil {
 		return false
@@ -137,7 +159,7 @@ func (c *rightsChanges) direct(ctx context.Context, peer *identity.Peer) bool {
 	if c.r.operatorDirect != nil && c.r.operatorDirect(peer) {
 		return true
 	}
-	return c.r.isPanelPeer(ctx, peer)
+	return !c.r.engineCheck && c.r.isPanelPeer(ctx, peer)
 }
 
 // answering reports a peer whose answers are the person's own: the Panel
@@ -145,7 +167,7 @@ func (c *rightsChanges) direct(ctx context.Context, peer *identity.Peer) bool {
 // counts only real input (ASK-O14). The presenter answers and completes the
 // answered effect; it makes no other edit.
 func (c *rightsChanges) answering(ctx context.Context, peer *identity.Peer) bool {
-	return c.direct(ctx, peer) || peer != nil && c.r.isPresenterPeer(ctx, peer)
+	return c.direct(ctx, peer) || peer != nil && !c.r.engineCheck && c.r.isPresenterPeer(ctx, peer)
 }
 
 // AdmitCompletion is rightsservice.OperatorChanges.AdmitCompletion: whoever
@@ -162,7 +184,14 @@ func (c *rightsChanges) AdmitCompletion(ctx context.Context, peer *identity.Peer
 // RIGHTS-R27), read from the connection-bound token and never claimed by the
 // caller. No group, privilege or OA role counts.
 func (c *rightsChanges) exempt(ctx context.Context, peer *identity.Peer, by rwire.Subject) bool {
-	if c.asks == nil || peer == nil || by.Account != c.r.owner {
+	if c.asks == nil || peer == nil || by.Account != c.r.owner || c.r.engineCheck {
+		return false
+	}
+	// A script host is never exempt: its edit or answer would let every
+	// script it runs allow itself what the person alone allows, its own
+	// model use among it (ruling 40 addendum: never allowed silently; asks
+	// ASK-R7). Its edits are requests the person confirms.
+	if scriptHostCaller(by, peer) {
 		return false
 	}
 	_, defaults, err := c.r.policy.DefaultsSnapshot(ctx)
@@ -210,7 +239,7 @@ func (c *rightsChanges) authorizeAnswer(ctx context.Context, peer *identity.Peer
 }
 
 func rightsSubjectOf(peer *identity.Peer) (rwire.Subject, error) {
-	subject, err := rightsclient.SubjectFromPeer(peer)
+	subject, err := enforce.SubjectFromPeer(peer)
 	if err != nil {
 		return rwire.Subject{}, err
 	}
@@ -241,6 +270,9 @@ func (c *rightsChanges) Request(ctx context.Context, peer *identity.Peer, by rwi
 	if c.exempt(ctx, peer, by) {
 		return c.applyNow(ctx, by, change, routeExempt)
 	}
+	if c.r.engineCheck {
+		return rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: rwire.ChangeRequestOutcomeForbidden}}
+	}
 	if outcome := c.prevalidate(ctx, change); outcome != rwire.ChangeRequestOutcomePending {
 		return rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: outcome}}
 	}
@@ -266,6 +298,9 @@ func (c *rightsChanges) Observe(ctx context.Context, by rwire.Subject, id string
 	c.mu.Unlock()
 	if req == nil {
 		return rwire.ChangeRequestState{Outcome: rwire.ChangeRequestOutcomeUnknown}
+	}
+	if c.observeStart != nil {
+		c.observeStart(id, wait)
 	}
 	return c.waitFor(ctx, req, wait)
 }
@@ -376,6 +411,16 @@ func changeKey(by rwire.Subject, change rwire.PolicyChange) string {
 // admitWith holds a new request and asks the person, or joins the same pending
 // request from the same program.
 func (c *rightsChanges) admitWith(by rwire.Subject, change rwire.PolicyChange, apply func(context.Context) (rwire.ChangeRequestOutcome, string)) (*changeRequest, rwire.ChangeRequestOutcome) {
+	return c.admitAsking(by, change, apply, nil)
+}
+
+// admitAsking is admitWith asking asked in place of rights.change.
+func (c *rightsChanges) admitAsking(by rwire.Subject, change rwire.PolicyChange, apply func(context.Context) (rwire.ChangeRequestOutcome, string), asked *changeQuestion) (*changeRequest, rwire.ChangeRequestOutcome) {
+	// Engine check's runtime asks the person nothing: a change from any
+	// program but its launcher is forbidden (architect ruling 48a.1).
+	if c.r.engineCheck {
+		return nil, rwire.ChangeRequestOutcomeForbidden
+	}
 	key := changeKey(by, change)
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -400,8 +445,14 @@ func (c *rightsChanges) admitWith(by rwire.Subject, change rwire.PolicyChange, a
 	now := c.now()
 	expires := now.Add(c.lifetime)
 	code := newChangeCode()
-	slots := c.questionSlots(by, change, code, expires)
-	record, outcome, err := c.asks.book.AskApplicationAs(c.asks.scope, c.r.self().Program, "rights-change:"+code, asks.RightsChangeKey, slots,
+	slots, questionKey := c.questionSlots(by, change, code, expires), asks.RightsChangeKey
+	if asked != nil {
+		questionKey, slots = asked.key, map[string]string{"code": code, "until": expires.UTC().Format(time.RFC3339)}
+		for name, value := range asked.slots {
+			slots[name] = value
+		}
+	}
+	record, outcome, err := c.asks.book.AskApplicationAs(c.asks.scope, c.r.self().Program, "rights-change:"+code, questionKey, slots,
 		listen.Seen{Why: "runtime-owned rights change request"}, asks.Publisher{})
 	if err != nil || outcome != "pending" {
 		if err != nil && c.asks.report != nil {
@@ -410,7 +461,7 @@ func (c *rightsChanges) admitWith(by rwire.Subject, change rwire.PolicyChange, a
 		return nil, rwire.ChangeRequestOutcomeUnavailable
 	}
 	req := &changeRequest{id: record.ID, by: by, change: change, question: record.ID, expires: expires, key: key,
-		outcome: rwire.ChangeRequestOutcomePending, done: make(chan struct{}), apply: apply}
+		outcome: rwire.ChangeRequestOutcomePending, done: make(chan struct{}), apply: apply, asked: asked}
 	c.requests = append(c.requests, req)
 	c.workers.Add(1)
 	go func() {
@@ -495,8 +546,12 @@ func (c *rightsChanges) answer(req *changeRequest) (allowed, answered bool) {
 	if record.Answered.After(req.expires) {
 		return false, false
 	}
-	exact := record.Key == asks.RightsChangeKey && record.AskerProgram == c.r.self().Program && record.AnsweredBy == asks.AnsweredByOperator
-	return exact && record.Option == "allow" && record.Yes, true
+	key, yes := asks.RightsChangeKey, "allow"
+	if req.asked != nil {
+		key, yes = req.asked.key, req.asked.yes
+	}
+	exact := record.Key == key && record.AskerProgram == c.r.self().Program && record.AnsweredBy == asks.AnsweredByOperator
+	return exact && record.Option == yes && record.Yes, true
 }
 
 func (c *rightsChanges) finish(req *changeRequest, outcome rwire.ChangeRequestOutcome, revision string) {
@@ -529,9 +584,9 @@ func (c *rightsChanges) applyNow(ctx context.Context, by rwire.Subject, change r
 			return rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: rwire.ChangeRequestOutcomeInvalid}}
 		}
 	}
-	result, undo := c.apply(ctx, by, change)
+	result, undo, hostUndoUnavailable := c.apply(ctx, by, change)
 	if result.State.Outcome == rwire.ChangeRequestOutcomeApplied && route != routeDirect {
-		c.recordActivity(by, change, undo, route == routeExempt)
+		c.recordActivity(by, change, undo, route == routeExempt, hostUndoUnavailable)
 	}
 	if route == routeAllowed {
 		return result
@@ -548,17 +603,19 @@ func (c *rightsChanges) applyNow(ctx context.Context, by rwire.Subject, change r
 
 // apply makes the change and returns its inverse. An empty expected revision
 // applies at the current one, read again after a conflict.
-func (c *rightsChanges) apply(ctx context.Context, by rwire.Subject, change rwire.PolicyChange) (rightsservice.ChangeResult, []rwire.PolicyChange) {
+func (c *rightsChanges) apply(ctx context.Context, by rwire.Subject, change rwire.PolicyChange) (rightsservice.ChangeResult, []rwire.PolicyChange, bool) {
 	authorize := func() error { return ctx.Err() }
 	var result rightsservice.ChangeResult
 	var undo []rwire.PolicyChange
+	var hostUndoUnavailable bool
 	for attempt := 0; attempt < changeApplyAttempts; attempt++ {
+		undo, hostUndoUnavailable = nil, false
 		expected := change.ExpectedRevision
 		var err error
 		switch change.Kind {
 		case rwire.ChangeKindSetRule, rwire.ChangeKindRevokeRule:
 			rule := change.Rule
-			before := c.r.policy.ReadRule(rule.Subject, rule.Action, rule.Resource)
+			before, restorable := c.r.policy.ReadRuleForRestore(ctx, rule.Subject, rule.Action, rule.Resource)
 			if expected == "" {
 				expected = before.Revision
 			}
@@ -574,7 +631,12 @@ func (c *rightsChanges) apply(ctx context.Context, by rwire.Subject, change rwir
 			policyEdit, err = c.r.policy.ChangeRuleContext(ctx, expected, rule.Subject, rule.Action, rule.Resource, edit, authorize)
 			result.Edit = &policyEdit
 			result.State.Outcome, result.State.Revision = policyOutcome(policyEdit.Outcome), policyEdit.Revision
-			undo = ruleUndo(change, before, c.now())
+			if before.Revision == expected && expected != "" {
+				hostUndoUnavailable = before.Outcome == rwire.RuleReadOutcomeFound && !restorable
+				if !hostUndoUnavailable {
+					undo = ruleUndo(change, before, c.now())
+				}
+			}
 		case rwire.ChangeKindSetDefault:
 			var revision string
 			var defaults []rwire.AccountDefault
@@ -605,7 +667,9 @@ func (c *rightsChanges) apply(ctx context.Context, by rwire.Subject, change rwir
 				expected = snapshot.Revision
 			}
 			register := change.Kind == rwire.ChangeKindRegisterAction
-			undo = c.actionUndo(change, snapshot, register)
+			if snapshot.Revision == expected {
+				undo, hostUndoUnavailable = c.actionUndo(ctx, change, snapshot, register)
+			}
 			var actionEdit rwire.ActionEdit
 			actionEdit, err = c.r.policy.EditAction(expected, change.Action, register, by, authorize)
 			result.Action = &actionEdit
@@ -616,7 +680,7 @@ func (c *rightsChanges) apply(ctx context.Context, by rwire.Subject, change rwir
 			if errors.Is(err, rights.ErrUnresolvedShortName) {
 				result.State.Outcome = rwire.ChangeRequestOutcomeInvalid
 			}
-			return result, nil
+			return result, nil, false
 		}
 		if result.State.Outcome != rwire.ChangeRequestOutcomeConflict || change.ExpectedRevision != "" {
 			break
@@ -625,7 +689,7 @@ func (c *rightsChanges) apply(ctx context.Context, by rwire.Subject, change rwir
 	if result.State.Outcome != rwire.ChangeRequestOutcomeApplied && result.State.Outcome != rwire.ChangeRequestOutcomeConflict {
 		result.State.Revision = ""
 	}
-	return result, undo
+	return result, undo, hostUndoUnavailable
 }
 
 func policyOutcome(outcome rwire.PolicyEditOutcome) rwire.ChangeRequestOutcome {
@@ -701,16 +765,16 @@ func retireTooLarge(snapshot rights.PolicySnapshot, action string) bool {
 
 // actionUndo retires an action the change registers anew, or registers a
 // retired action again with up to maxChangeUndoRules of its rules.
-func (c *rightsChanges) actionUndo(change rwire.PolicyChange, snapshot rights.PolicySnapshot, register bool) []rwire.PolicyChange {
+func (c *rightsChanges) actionUndo(ctx context.Context, change rwire.PolicyChange, snapshot rights.PolicySnapshot, register bool) ([]rwire.PolicyChange, bool) {
 	listed := slices.Contains(snapshot.Catalog, change.Action)
 	if register {
 		if listed {
-			return nil
+			return nil, false
 		}
-		return []rwire.PolicyChange{{Kind: rwire.ChangeKindRetireAction, Action: change.Action}}
+		return []rwire.PolicyChange{{Kind: rwire.ChangeKindRetireAction, Action: change.Action}}, false
 	}
 	if !listed {
-		return nil
+		return nil, false
 	}
 	undo := []rwire.PolicyChange{{Kind: rwire.ChangeKindRegisterAction, Action: change.Action}}
 	now := c.now()
@@ -718,18 +782,30 @@ func (c *rightsChanges) actionUndo(change rwire.PolicyChange, snapshot rights.Po
 		if rule.Action != change.Action || len(undo) > maxChangeUndoRules {
 			continue
 		}
-		if restore, ok := restoreRule(c.r.policy.ReadRule(rule.Subject, rule.Action, rule.Resource).Record, now); ok {
+		read, restorable := c.r.policy.ReadRuleForRestore(ctx, rule.Subject, rule.Action, rule.Resource)
+		if read.Revision != snapshot.Revision {
+			return nil, false
+		}
+		if read.Outcome == rwire.RuleReadOutcomeFound && !restorable {
+			return nil, true
+		}
+		if restore, ok := restoreRule(read.Record, now); ok {
 			undo = append(undo, restore)
 		}
 	}
-	return undo
+	return undo, false
 }
 
-// requesterWords names the requesting operator program. Every operator
-// program but the Panel window and its presenter, which edit directly, is an
-// image of the runtime itself: the command line. Any other program reads by
-// its file name.
+// requesterWords names the requesting operator program. The admitted
+// Presenter image reads "OpenAbstractions": its start duty's declarations
+// reach the change gate, and the person runs no command line during an
+// upgrade (RULING-2026-12-06-presenter-declarer item 4). Every other operator
+// program but the Panel window, which edits directly, is an image of the
+// runtime itself: the command line. Any other program reads by its file name.
 func (c *rightsChanges) requesterWords(program string) string {
+	if c.r.matchesPresenter(context.Background(), fileid.Self, program, fileid.RefuseLinks) {
+		return "OpenAbstractions"
+	}
 	if c.r.isOperator(program) {
 		return "the command line"
 	}
@@ -846,7 +922,7 @@ func (c *rightsChanges) questionSlots(by rwire.Subject, change rwire.PolicyChang
 
 // recordActivity writes the Activity line of an applied change (monitor
 // activity_rights_changes.go): who asked, what changed and its Undo.
-func (c *rightsChanges) recordActivity(by rwire.Subject, change rwire.PolicyChange, undo []rwire.PolicyChange, exempt bool) {
+func (c *rightsChanges) recordActivity(by rwire.Subject, change rwire.PolicyChange, undo []rwire.PolicyChange, exempt, hostUndoUnavailable bool) {
 	c.r.elevated.mu.Lock()
 	sink := c.r.elevated.logs
 	c.r.elevated.mu.Unlock()
@@ -858,6 +934,9 @@ func (c *rightsChanges) recordActivity(by rwire.Subject, change rwire.PolicyChan
 	if exempt {
 		attrs["exempt"] = "true"
 	}
+	if hostUndoUnavailable {
+		attrs["change"] += ". Undo is unavailable for a permission tied to its host."
+	}
 	if len(undo) > 0 {
 		if data, err := json.Marshal(changeUndo{Changes: undo, After: afterState(change)}); err == nil {
 			attrs["undo"] = string(data)
@@ -867,8 +946,8 @@ func (c *rightsChanges) recordActivity(by rwire.Subject, change rwire.PolicyChan
 	if exempt {
 		msg += " running as administrator"
 	}
-	if err := sink.Write(logging.Record{Schema: logging.SchemaVersion, Time: logging.At(c.now()), Level: logging.LevelInfo, Msg: msg, Attrs: attrs}); err != nil {
-		writeHostLogLine(os.Stderr, "runtime: rights change log: "+err.Error())
+	if err := sink.Write(logstore.Record{Schema: logstore.SchemaVersion, Time: logstore.At(c.now()), Level: logstore.LevelInfo, Msg: msg, Attrs: attrs}); err != nil {
+		runtimeDiagnostic(logstore.LevelWarn, "runtime: rights change log: "+err.Error())
 	}
 }
 
@@ -896,4 +975,18 @@ func afterState(change rwire.PolicyChange) *changeAfter {
 	rule := change.Rule
 	return &changeAfter{Subject: rule.Subject, Action: rule.Action, Resource: rule.Resource,
 		Present: change.Kind == rwire.ChangeKindSetRule, Permit: change.Kind == rwire.ChangeKindSetRule && rule.Permit}
+}
+
+// scriptHostCaller reports whether by, the subject peer binds, names a script
+// host on identity's reviewed list: by its program alone (defaultExcluded),
+// or with the code evidence the binding read from the peer.
+func scriptHostCaller(by rwire.Subject, peer *identity.Peer) bool {
+	if defaultExcluded(by) {
+		return true
+	}
+	var code identity.Code
+	if peer != nil {
+		code, _ = peer.Code.Get()
+	}
+	return identity.ScriptHostProgram(by.Program, code)
 }

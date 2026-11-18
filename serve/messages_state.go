@@ -286,8 +286,10 @@ func (s *messageStore) transitionState(ctx context.Context, key string, r *messa
 	if err = s.at("state_event_reserved"); err != nil {
 		return err
 	}
+	committed := false
 	err = s.publishStateEvent(ctx, r, request, ref, func() error {
-		return cas.ChangeLimitContext(ctx, s.statePath(key, r.Token), messageStateLimit, func(raw []byte) ([]byte, error) {
+		written := false
+		err := cas.ChangeLimitContext(ctx, s.statePath(key, r.Token), messageStateLimit, func(raw []byte) ([]byte, error) {
 			actual, err := s.readRecord(ctx, key)
 			if err != nil || actual == nil || actual.Token != r.Token || actual.ExpiresUnixMs <= s.now().UnixMilli() {
 				return nil, errors.New("messages: state acceptance unavailable or expired")
@@ -326,11 +328,17 @@ func (s *messageStore) transitionState(ctx context.Context, key string, r *messa
 			if err = s.at("before_state_record"); err != nil {
 				return nil, err
 			}
+			written = true
 			return json.Marshal(updated)
 		})
+		committed = err == nil && written
+		return err
 	})
 	if err == nil {
 		s.advance()
+	}
+	if committed {
+		s.progressRecordChanged(ctx, key, r.Token)
 	}
 	return err
 }

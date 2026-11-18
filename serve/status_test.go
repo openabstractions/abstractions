@@ -91,7 +91,7 @@ func TestRuntimeStatusUsesLiveResolver(t *testing.T) {
 	call, finish := context.WithTimeout(ctx, 5*time.Second)
 	defer finish()
 	machine := client.New(options.endpoint)
-	jobs, err := machine.ResolveJobs(call, client.Requirements{})
+	jobs, err := machine.ResolveJobAcceptance(call, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +352,7 @@ func statusTransportProvesProgram(t *testing.T) bool {
 	}()
 	// One-way submission may report EOF after proof refusal. The server's typed
 	// result, rather than that client transport result, determines this branch.
-	_ = (listen.FrameClient{Endpoint: options.endpoint, Timeout: 5 * time.Second}).WriteFrameContext(ctx, []byte("proof probe"))
+	_ = (listen.FrameClient{Endpoint: options.endpoint, Timeout: 5 * time.Second, Server: fixtureServer(options.endpoint)}).WriteFrameContext(ctx, []byte("proof probe"))
 	select {
 	case err := <-done:
 		if err == nil {

@@ -2,6 +2,13 @@
 // served /setup/integrations reply and the entries the registration and
 // enrollment writers register. Apps shows each connected integration once,
 // and Catalog lists each integration once.
+// `node --test monitor/*_page_test.js` runs every page test without
+// arguments; there this file reports itself skipped, because the served reply
+// it reads comes from the Go test's handler.
+if (process.argv.length < 3) {
+  require('node:test').test('integration names on Apps and Catalog', {skip: 'run by TestIntegrationWriterNamesShowEachAppOnce (monitor), which serves the reply this test reads'});
+  return;
+}
 const fs = require('fs'), assert = require('assert'), vm = require('./panel_record_test_helper.js').vm;
 const h = require('./testdata/setup_page_test_helper.js');
 
@@ -36,24 +43,23 @@ const registered = fixture.registered.map(r => ({name: r.name, role: 'applicatio
   await context.appsArrived;
   const shown = [...el('apps-integrations').children, ...el('apps').children].map(r => r.label.textContent);
   const connected = integrations.filter(g => g.connected).map(g => g.title);
-  assert.deepStrictEqual(connected.sort(), ['Claude', 'Codex', 'ComfyUI', 'OpenCode'], 'the fixture connects every integration');
+  assert.deepStrictEqual(connected.sort(), ['Claude Code', 'Codex', 'OpenCode'], 'the fixture connects every integration');
   for (const title of connected) assert.strictEqual(shown.filter(t => t === title).length, 1, title + ' shows once on Apps: ' + shown.join(', '));
   assert.deepStrictEqual(shown.filter(t => !connected.includes(t)), ['Notes'], 'other registered apps stay');
   context.appsRun.abort();
 
   // Catalog.
-  const over = h.ownerOverview({picture_application: h.comfy({state: 'connected', open: true}), desktop_integration: {app: 'opencode', coding: true, installed: true, action: 'repair'}, integrations});
+  const over = h.ownerOverview({desktop_integration: {app: 'opencode', coding: true, installed: true, action: 'repair'}, integrations});
   const p = await h.page(path => {
     if (path === '/setup/catalog') return h.catalog;
     if (path === '/setup/overview') return over;
     if (path === '/setup/state') return h.ownerState();
-    if (path === '/setup/other-copies') return {copies: []};
     if (path === '/setup/modelhost/coding') return {status: {plan: over.coding_model, assets: []}};
     if (path === '/setup/modelhost/chat') return {available: true, feature: {installed: true}, engine: {staged: true}, pin: {}};
     if (path === '/setup/install') return {current_catalog: true, approved: false, install: {}};
     if (path === '/setup/plan') return h.planFor({selected: []}, ['pytorch-engine', 'thenoise-engine']);
   });
   const titles = p.get('setup-app-rows').children.map(r => r.children[0].children[1].children[0].textContent);
-  assert.deepStrictEqual(titles, ['ComfyUI', 'OpenCode', 'Claude', 'Codex'], 'Catalog lists each integration once');
+  assert.deepStrictEqual(titles, ['OpenCode', 'Claude Code', 'Codex'], 'Catalog lists each integration once');
   console.log('PASS: the writers\' registered names show each integration once on Apps and Catalog');
 })().catch(error => { console.error(error); process.exitCode = 1; });

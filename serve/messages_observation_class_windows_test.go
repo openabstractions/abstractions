@@ -35,6 +35,9 @@ func TestMessagesHeadersFinalCaptureUncertaintyRecoversButRevocationRefuses(t *t
 		}
 		return read(ctx, program, binding)
 	}
+	// Each read starts without retained admissions, so the reads of the
+	// baseline and the uncertain request line up.
+	f.run.d.agentAdmissionChanged()
 	baseline := reader.headersWait("same-context", "", 0)
 	if baseline.Outcome != msg.OutcomePage || calls.Load() < 2 {
 		t.Fatal(baseline, calls.Load())
@@ -43,6 +46,7 @@ func TestMessagesHeadersFinalCaptureUncertaintyRecoversButRevocationRefuses(t *t
 	// snapshot and Gate recheck have both succeeded.
 	failAt.Store(calls.Load())
 	calls.Store(0)
+	f.run.d.agentAdmissionChanged()
 	uncertain := reader.headersWait("same-context", "", 0)
 	if uncertain.Outcome != msg.OutcomeUnavailable {
 		t.Fatal("final capture uncertainty became an authority refusal", uncertain, calls.Load(), failAt.Load())

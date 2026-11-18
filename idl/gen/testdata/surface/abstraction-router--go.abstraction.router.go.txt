@@ -83,6 +83,23 @@ func (ModalityOutcome) UnmarshalJSON(data []byte) error
 func ModalityOutcomeValues() []ModalityOutcome
 func (ModalityOutcome) IsKnown() bool
 func (ModalityOutcome) Known() bool
+type HostsObservationOutcome uint32
+const HostsObservationOutcomeChanged
+const HostsObservationOutcomeUnchanged
+const HostsObservationOutcomeGap
+const HostsObservationOutcomeForbidden
+const HostsObservationOutcomeUnavailable
+const HostsObservationOutcomeInvalid
+func (HostsObservationOutcome) String() string
+func (HostsObservationOutcome) WireName() (string, bool)
+func ParseHostsObservationOutcome(word string) (HostsObservationOutcome, bool)
+func (HostsObservationOutcome) MarshalText() ([]byte, error)
+func (HostsObservationOutcome) UnmarshalText(text []byte) error
+func (HostsObservationOutcome) MarshalJSON() ([]byte, error)
+func (HostsObservationOutcome) UnmarshalJSON(data []byte) error
+func HostsObservationOutcomeValues() []HostsObservationOutcome
+func (HostsObservationOutcome) IsKnown() bool
+func (HostsObservationOutcome) Known() bool
 type ServiceErrorCode string
 const ServiceErrorCodeHandlerError
 const ServiceErrorCodeInvalidResult
@@ -205,6 +222,10 @@ type ReasoningSupport struct
   Efforts []ReasoningEffort
   Budget bool
   DefaultEffort *ReasoningEffort
+type Voice struct
+  ID string
+  Name string
+  Languages []string
 type ModelCapabilities struct
   Input []string
   Output []string
@@ -212,6 +233,10 @@ type ModelCapabilities struct
   StructuredOutput *bool
   Reasoning *ReasoningSupport
   Extensions []string
+  Voices []Voice
+  ToolsStrict *bool
+  ToolsRequired *bool
+  ToolsParallel *bool
 type Alias struct
   Host string
   Name string
@@ -223,6 +248,7 @@ type Alias struct
   ContextLength int64
   EffectiveContextLength int64
   Capabilities *ModelCapabilities
+  OutputLength int64
 type Component struct
   Store string
   Role string
@@ -232,6 +258,8 @@ type Engine struct
   Name string
   Version string
   Source string
+  Binding string
+  BindingReason string
 type ModelEngine struct
   Host string
   Model string
@@ -259,9 +287,18 @@ type Family struct
   Components []Component
   Title string
   Objects []ModelObject
+  Offered []ModelEngine
 type ModelsSnapshot struct
   Observation Observation
   Models []Family
+type ResidentModel struct
+  Model string
+  Cards []string
+  Bytes int64
+  LastUsed string
+  UnloadAt string
+  LoadedBy string
+  LoadReason string
 type HostState struct
   Host string
   Base string
@@ -278,6 +315,7 @@ type HostState struct
   Domain string
   AvailabilityCause *AvailabilityCause
   Engines []Engine
+  Residents []ResidentModel
 type Ask struct
   At string
   Caller string
@@ -320,6 +358,7 @@ type Offer struct
   Input int64
   Unknown []string
   Title string
+  Output int64
 type OfferSnapshot struct
   Observation Observation
   Offers []Offer
@@ -334,6 +373,9 @@ type ModalityPage struct
   Modalities []string
   Next string
   Complete bool
+type HostsObservation struct
+  Outcome HostsObservationOutcome
+  Next string
 type EndpointRefusalDetail struct
   Source EndpointRefusalSource
   Decision EndpointRefusalDecision
@@ -379,6 +421,8 @@ type FrameWriter interface
   WriteFrame(frame []byte) error
 type DispatchError string
 func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 type FrameExchanger interface
   ExchangeFrame(frame []byte) ([]byte, error)
 type ServiceError struct
@@ -396,6 +440,7 @@ type ServedService interface
   ServiceContract() string
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
 type Router interface
@@ -405,12 +450,15 @@ type Router interface
   Pick(request PickRequest) (PickResult, error)
   Offer(request OfferRequest) (OfferSnapshot, error)
   ObserveOffer(request OfferRequest, cursor string, waitMs int64) (OfferObservation, error)
+  ObserveHosts(after string, waitMs int64) (HostsObservation, error)
 type RouterTransport interface
   FrameExchanger
 type RouterClient struct
 func NewRouterClient(t RouterTransport) *RouterClient
 type RouterDispatcher struct
   Handler Router
+  HandlerFor func(ctx context.Context) Router
+func (RouterClient) WithContext(ctx context.Context) *RouterClient
 func (RouterDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (RouterClient) Modalities(cursor string, limit int64) (result ModalityPage, err error)
 func (RouterClient) Models(fresh bool) (result ModelsSnapshot, err error)
@@ -418,9 +466,12 @@ func (RouterClient) Hosts(fresh bool) (result HostsSnapshot, err error)
 func (RouterClient) Pick(request PickRequest) (result PickResult, err error)
 func (RouterClient) Offer(request OfferRequest) (result OfferSnapshot, err error)
 func (RouterClient) ObserveOffer(request OfferRequest, cursor string, waitMs int64) (result OfferObservation, err error)
+func (RouterClient) ObserveHosts(after string, waitMs int64) (result HostsObservation, err error)
+func (RouterClient) ObserveHostsPages(after string, waitMs int64) func(func(HostsObservation, error) bool)
 func (RouterDispatcher) DescribeService() (contract string, ready bool, why string)
 func (RouterDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (RouterDispatcher) ServiceContract() string
 func (RouterDispatcher) DescribeServiceDefinitionHash() string
 func (RouterDispatcher) WriteFrame(frame []byte) error
 func (RouterDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (RouterDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)

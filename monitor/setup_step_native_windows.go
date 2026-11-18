@@ -75,7 +75,7 @@ func runSetupStepNative(requester *setup.StepRequester, finish bool, update ...b
 	session.present = func(ctx context.Context, id string, facts map[string]string) (bool, error) {
 		return handSetupQuestion(ctx, defaultPresenterOperator, account, id, facts, showSetupThroughPresenter)
 	}
-	open, err = runSetupStep(session.ask, requester, finish, update...)
+	open, err = runSetupStep(session, requester, finish, update...)
 	if err == nil {
 		err = session.completed(context.Background())
 	}

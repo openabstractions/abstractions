@@ -1,7 +1,8 @@
 package main
 
 // cardPage is the Panel's Device page (research/panel-redesign/SPEC.md §4,
-// S6): the graphics card, who keeps the device awake, and storage. For each
+// S6): the graphics card and who keeps the device awake. Storage has its own
+// page (storage_page.go). For each
 // resource the table reports, one held sentence and one row per holder,
 // verified and claimed amounts kept apart and never summed; the raw reading
 // sits behind Technical details. Each graphics driver reset of the last week
@@ -9,15 +10,14 @@ package main
 // list is one row per app that holds the wake lease or has a rule on it,
 // with a switch that allows or stops it (device_wake.go). The sections read
 // on arrival and again every few seconds while the page is visible, so the
-// page has no Refresh button. Storage is one row per class with its keep
-// rule (storage_page.go). Reads use /card/* with the panel key.
-var cardPage = oaPageHead("card", "Device", "This device's graphics card, sleep and storage.") +
+// page has no Refresh button. Reads use /card/* with the panel key.
+var cardPage = oaPageHead("card", "Device", "This device's graphics card and sleep.") +
 	runtimeGroup(oaGroup("holders", "Who uses the graphics card", "",
 		`<p id="device-answer" role="status" aria-live="polite">Reading the graphics card…</p><div id="gpu-faults"></div><p id="gpu-faults-status" class="oa-status" role="status" aria-live="polite">Checking the log for graphics driver resets…</p><div id="resources"></div><p id="table-status" class="oa-status" role="status" aria-live="polite"></p><div data-ready-owner="page" hidden></div>`)) +
 	runtimeGroup(oaGroup("awake-section", "Keeping this device awake", "Apps keep this device awake while they work.",
 		oaStatus("awake-status"),
 		`<p class="oa-empty" id="awake-empty" hidden>No app is keeping this device awake.</p><div id="awake"></div>`)) +
-	runtimeGroup(storageSection) + `
+	`
 <script>
 const key=new URLSearchParams(location.search).get('k');
 const el=id=>document.getElementById(id);function show(id,x){el(id).textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
@@ -123,73 +123,13 @@ const wakeRulesText={forbidden:'This Panel may not read permissions, so only app
 async function wake(){try{const v=await call('/card/wake');if(v.outcome!=='page'){oaPlaceRows(el('awake'),[]);wakeRows.clear();el('awake-empty').hidden=true;oaShowError('awake-status',v.outcome+(v.reason?': '+v.reason:''));return}oaSetStatus('awake-status','ok',v.rules==='read'?'':wakeRulesText[v.rules]||wakeRulesText.unavailable);el('awake-empty').hidden=v.apps.length>0;const rows=wakeFold(v.apps).map(wakeRow);oaPlaceRows(el('awake'),rows);for(const [id,row] of [...wakeRows])if(!rows.includes(row))wakeRows.delete(id)}catch(e){oaShowError('awake-status',e.message)}}
 // Both sections update live while the page is visible: the first read asks
 // the instrument fresh, later ones stand on its last sample.
-function storageItems(id,items,empty){
- const rows=(items||[]).map(item=>{
-  const row=document.createElement('div'),text=document.createElement('div'),name=document.createElement('span'),caption=document.createElement('span'),size=document.createElement('span');
-  row.className='oa-row';text.className='oa-row-text';name.className='oa-row-label';caption.className='oa-row-caption';size.className='oa-row-control';
-  name.textContent=item.name+(item.locations?' · '+item.locations+' copies':'');
-  const places=item.places?.join(', ')||item.store||'';
-  const holders=item.listed_by?.length?'Listed by '+item.listed_by.join(', '):'';
-  caption.textContent=[places,holders].filter(Boolean).join(' · ');
-  size.textContent=oaBytes(item.bytes)+(item.locations?' each':'');
-  text.append(name);if(caption.textContent)text.append(caption);row.append(text,size);return row;
- });
- if(!rows.length){const row=document.createElement('p');row.textContent=empty;rows.push(row)}
- el(id).replaceChildren(...rows)
-}
-let storageRemovalTarget='',storageRemovalPending=false;
-const storageRemovalCursors=[''];
-let storagePaging=false;
-function storageRemovalPage(items,next){
- const previous=el('storage-committed-prev'),forward=el('storage-committed-next');
- const canPage=()=>!storageRemovalTarget&&!storageRemovalPending&&!storagePaging;
- const showPage=async()=>{storagePaging=true;try{await storage()}finally{storagePaging=false}};
- previous.hidden=storageRemovalCursors.length===1;
- previous.onclick=()=>{if(canPage()&&storageRemovalCursors.length>1){storageRemovalCursors.pop();return showPage()}};
- forward.hidden=!next;
- forward.onclick=()=>{if(canPage()&&next){storageRemovalCursors.push(next);return showPage()}};
- storageRemovalRows(items);
-}
-function storageRemovalRows(items){
- const section=el('storage-committed');
- if(!section)return;
- const list=el('storage-committed-rows');
- section.hidden=!(items||[]).length&&storageRemovalCursors.length===1;
- if(storageRemovalTarget||storageRemovalPending)return;
- list.replaceChildren(...(items||[]).map(item=>{
-  const row=document.createElement('div'),label=document.createElement('span'),control=document.createElement('button');
-  row.className='oa-row';label.textContent=item.name+' - '+oaBytes(item.bytes);row.append(label);
-  if(item.needs_administrator){const status=document.createElement('span');status.textContent='Needs administrator';row.append(status)}
-  if(item.ready&&!item.needs_administrator){control.type='button';control.textContent='Remove';control.addEventListener('click',()=>{
-   if(storageRemovalTarget||storageRemovalPending)return;
-   storageRemovalTarget=item.target;
-   const confirm=document.createElement('button'),cancel=document.createElement('button');
-   label.textContent='Remove '+oaBytes(item.bytes)+"? It can't be undone.";
-   confirm.type=cancel.type='button';confirm.textContent='Remove';cancel.textContent='Cancel';
-   cancel.addEventListener('click',()=>{if(storageRemovalPending)return;storageRemovalTarget='';storageRemovalRows(items)});
-   confirm.addEventListener('click',async()=>{
-    if(storageRemovalPending||storageRemovalTarget!==item.target)return;
-    storageRemovalPending=true;confirm.disabled=cancel.disabled=true;
-    try{
-     const removal=await call('/card/storage/remove',{target:item.target});
-     const status={removed:'Removed '+item.name+' ('+oaBytes(item.bytes)+')',held:'Used by '+(removal.holders||[]).join(', '),busy:'Open in a running program',unavailable:'Still checking. Try again in a minute.',not_found:'The item is gone.',forbidden:'Removal was refused.',unsupported:'This item cannot be removed here.'};
-     show('storage-removal-status',status[removal.outcome]||'Removal was refused.');
-    }catch(e){show('storage-removal-status',e.message)}finally{storageRemovalTarget='';storageRemovalPending=false;await storage()}
-   });
-   row.replaceChildren(label,confirm,cancel);
-  });row.append(control)}
-  return row;
- }));
-}
-async function storage(){const cursor=storageRemovalCursors.at(-1);try{const v=await call('/card/storage'+(cursor?'?committed='+encodeURIComponent(cursor):''));for(const row of v.classes||[])show('storage-size-'+row.class,oaBytes(row.bytes));storageItems('storage-large',v.large,'No large items reported.');storageItems('storage-matches',v.matches,'No verified matches reported.');if(cursor===storageRemovalCursors.at(-1))storageRemovalPage(v.committed,v.committed_next);el('storage-items').hidden=false;const disk=v.disk;el('storage-free').hidden=!disk;show('storage-free',disk?oaBytes(disk.free_bytes)+' free on '+disk.volume:'');oaSetStatus('storage-status','ok',v.unclassified?oaBytes(v.unclassified)+" isn't sorted into a type yet.":'')}catch(e){el('storage-items').hidden=true;el('storage-free').hidden=true;for(const name of ['data','tmp','cache'])show('storage-size-'+name,'Size unavailable');oaShowError('storage-status',e.message)}}
-async function storageLogs(){try{const v=await call('/card/storage/logs');if(v.outcome!=='available'||!v.usage)throw Error('Log size and limits are unavailable.');const u=v.usage;show('storage-size-logs',oaBytes(u.retained_bytes));show('storage-keep-logs',(u.max_use!==undefined?'Up to '+oaBytes(u.max_use):'No size limit')+(u.max_retention_ms!==undefined?'; kept up to '+(u.max_retention_ms/86400000).toLocaleString(undefined,{maximumSignificantDigits:4})+' days.':'; no age limit.')+(u.oldest?' Oldest log: '+oaLocalTime(u.oldest)+'.':' No logs.'))}catch(e){show('storage-size-logs','Size unavailable');show('storage-keep-logs','Kept within the configured size and age limits.')}}
 const liveEveryMs=5000;let liveTimer=null,cardBusy=false;
 // livePass skips a tick while the previous pass is still reading.
-function livePass(){if(cardBusy)return;cardBusy=true;Promise.all([table(false),faults(),wake(),storage(),storageLogs()]).finally(()=>{cardBusy=false})}
+function livePass(){if(cardBusy)return;cardBusy=true;Promise.all([table(false),faults(),wake()]).finally(()=>{cardBusy=false})}
 function liveStop(){if(liveTimer){clearInterval(liveTimer);liveTimer=null}}
 function liveStart(){if(liveTimer)return;liveTimer=setInterval(()=>{if(document.visibilityState!=='visible'){liveStop();return}livePass()},liveEveryMs)}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!liveTimer){livePass();liveStart()}});
-var cardReady=Promise.all([wake(),table(true),faults(),storage(),storageLogs()]).then(liveStart);
+var cardReady=Promise.all([wake(),table(true),faults()]).then(liveStart);
 // The page is ready for screenshots once its first reads finish, whether
 // they succeeded or failed (oaReady, panel_shell.go).
 cardReady.catch(()=>{}).finally(()=>oaReady());

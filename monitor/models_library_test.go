@@ -57,14 +57,16 @@ func useLibrary(t *testing.T, catalog rclient.ModelsSnapshot, catalogErr error, 
 	}
 	stepResolveInventory = func(context.Context) (stepInventory, error) { return inventory, nil }
 	libraryInventoryWait = 200 * time.Millisecond
-	readHosted, readPrograms := libraryReadHosted, libraryReadPrograms
+	readHosted, readPrograms, readResidents := libraryReadHosted, libraryReadPrograms, libraryReadResidents
+	libraryReadResidents = func(context.Context) ([]rclient.HostState, error) { return nil, errors.New("no router hosts in this test") }
 	libraryReadHosted = func(context.Context, *servicePanel) (map[string]string, error) {
 		return nil, errors.New("no model host in this test")
 	}
 	libraryReadPrograms = func(context.Context) map[string][]string { return nil }
+	useOfferDoor(t, &offerDoorFake{})
 	t.Cleanup(func() {
 		libraryReadCatalog, libraryReadCard, stepResolveInventory, libraryInventoryWait = readCatalog, readCard, resolve, wait
-		libraryReadHosted, libraryReadPrograms = readHosted, readPrograms
+		libraryReadHosted, libraryReadPrograms, libraryReadResidents = readHosted, readPrograms, readResidents
 	})
 }
 
@@ -272,6 +274,30 @@ func TestModelsLibraryShowsTheModelHostsResidentWithItsLease(t *testing.T) {
 	}
 }
 
+// Ruling BB section 5: a loaded model's row says what loaded it, as its
+// host reports it: OA, or the engine with the one-line reason.
+func TestModelsLibrarySaysWhatLoadedEachRunningModel(t *testing.T) {
+	catalog := rclient.ModelsSnapshot{Models: []rclient.Family{
+		{Family: "qwen3.6-35b-a3b", Title: "Qwen3.6 35B", Names: []rclient.Alias{{Host: "modelhost", Name: "qwen3.6-35b-a3b", Servable: true, Resident: true, Profiles: []string{"chat"}, HeldIn: []string{"oa-chat-1"}}}},
+		{Family: "qwen3-0.6b", Names: []rclient.Alias{{Host: "modelhost", Name: "qwen3-0.6b", Servable: true, Resident: true, Profiles: []string{"chat"}, HeldIn: []string{"huggingface"}}}},
+	}}
+	useLibrary(t, catalog, nil, &libraryInventory{page: content.InventoryPage{Outcome: content.InventoryOutcomePage, Complete: true}})
+	libraryReadResidents = func(context.Context) ([]rclient.HostState, error) {
+		return []rclient.HostState{{Host: "modelhost", Resident: []string{"qwen3.6-35b-a3b", "qwen3-0.6b"}, Residents: []rclient.ResidentModel{
+			{Model: "qwen3.6-35b-a3b", LoadedBy: "oa"},
+			{Model: "qwen3-0.6b", LoadedBy: "engine", LoadReason: "this engine build reads model files"}}}}, nil
+	}
+	view := readLibrary(t)
+	got := map[string][2]string{}
+	for _, r := range view.Running {
+		got[r.Key] = [2]string{r.LoadedBy, r.LoadReason}
+	}
+	want := map[string][2]string{"qwen3.6-35b-a3b": {"oa", ""}, "qwen3-0.6b": {"engine", "this engine build reads model files"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("running rows say %v, want %v", got, want)
+	}
+}
+
 // Empty: both owners answered and nothing is on this computer.
 func TestModelsLibraryEmptyIsAnAnswer(t *testing.T) {
 	useLibrary(t, rclient.ModelsSnapshot{}, nil, &libraryInventory{page: content.InventoryPage{Outcome: content.InventoryOutcomePage, Complete: true}})
@@ -322,8 +348,23 @@ func TestModelsRemoveFromOARecordsTheStepsModelFirst(t *testing.T) {
 	p := newTestPanel(t)
 	p.codingController = &setup.ModelController{Plan: &plan}
 	p.stepModelFolder = func(context.Context) (string, []modelHostChatModel, error) {
-		return "oa-chat-1", []modelHostChatModel{{ID: "object-coder", Store: "oa-chat-1", Digest: digest}, {ID: "object-other", Store: "oa-chat-1", Digest: "sha256:" + strings.Repeat("b", 64)}}, nil
+		return "oa-chat-1", []modelHostChatModel{
+			{ID: "object-coder", Store: "oa-chat-1", Digest: digest, Size: plan.Assets[0].Download.Bytes},
+			{ID: "object-other", Store: "oa-chat-1", Digest: "sha256:" + strings.Repeat("b", 64)},
+		}, nil
 	}
+	current := modelPage(digest, plan.Assets[0].Download.Bytes)
+	current.Manifests[0].Manifest.Store = "lm-studio"
+	current.Manifests[0].Manifest.ID = "object-adopted"
+	stores := content.InventoryPage{Outcome: content.InventoryOutcomePage, Stores: []content.Store{
+		{Name: "lm-studio", Locator: t.TempDir()},
+	}}
+	resolve, trust := stepResolveInventory, stepTrustFile
+	stepResolveInventory = func(context.Context) (stepInventory, error) {
+		return &inventoryFake{found: current, listed: stores}, nil
+	}
+	stepTrustFile = func(string) error { return nil }
+	t.Cleanup(func() { stepResolveInventory, stepTrustFile = resolve, trust })
 	var commands [][]string
 	p.modelHostOA = func(_ context.Context, args ...string) ([]byte, error) {
 		commands = append(commands, args)

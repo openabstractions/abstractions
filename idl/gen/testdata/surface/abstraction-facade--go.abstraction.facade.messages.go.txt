@@ -52,6 +52,7 @@ const UndeliveredReasonReceiverRemoved
 const UndeliveredReasonPeerRemoved
 const UndeliveredReasonLost
 const UndeliveredReasonUnconfirmed
+const UndeliveredReasonReceiverGone
 func UndeliveredReasonValues() []UndeliveredReason
 func (UndeliveredReason) IsKnown() bool
 func (UndeliveredReason) Known() bool
@@ -121,6 +122,23 @@ func (InboxReach) UnmarshalJSON(data []byte) error
 func InboxReachValues() []InboxReach
 func (InboxReach) IsKnown() bool
 func (InboxReach) Known() bool
+type FullToolsOutcome uint32
+const FullToolsOutcomeAllowed
+const FullToolsOutcomePending
+const FullToolsOutcomeNotAllowed
+const FullToolsOutcomeForbidden
+const FullToolsOutcomeInvalid
+const FullToolsOutcomeUnavailable
+func (FullToolsOutcome) String() string
+func (FullToolsOutcome) WireName() (string, bool)
+func ParseFullToolsOutcome(word string) (FullToolsOutcome, bool)
+func (FullToolsOutcome) MarshalText() ([]byte, error)
+func (FullToolsOutcome) UnmarshalText(text []byte) error
+func (FullToolsOutcome) MarshalJSON() ([]byte, error)
+func (FullToolsOutcome) UnmarshalJSON(data []byte) error
+func FullToolsOutcomeValues() []FullToolsOutcome
+func (FullToolsOutcome) IsKnown() bool
+func (FullToolsOutcome) Known() bool
 type ChatOrigin string
 const ChatOriginDesktop
 const ChatOriginCli
@@ -142,6 +160,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode
 func (ServiceErrorCode) IsKnown() bool
 func (ServiceErrorCode) Known() bool
@@ -281,6 +300,7 @@ type SendResult struct
   Refusal *oaImported0
   Context string
   ChatTitle string
+  LoopReplies int64
 type PrepareRequest struct
   Receiver string
   Body string
@@ -302,6 +322,14 @@ type StopResult struct
 type TurnWakeResult struct
   Outcome Outcome
   Reason string
+type FullToolsRequest struct
+  Sender string
+  SenderContext string
+  Ask bool
+type FullToolsResult struct
+  Outcome FullToolsOutcome
+  UntilUnixMs int64
+  Question string
 type ChatLaunch struct
   Session string
   Origin ChatOrigin
@@ -340,6 +368,28 @@ type AgentApplication struct
 type ProgramChats struct
   Program string
   Chats int32
+type LoopStop struct
+  Conversation string
+  ID string
+  StoppedAtUnixMs int64
+type LoopPair struct
+  ID string
+  FirstApplication string
+  SecondApplication string
+  Replies *int32
+  Stops []LoopStop
+type LoopPage struct
+  Outcome Outcome
+  Revision string
+  Replies int32
+  Pairs []LoopPair
+  Cursor string
+type LoopRepliesEdit struct
+  Revision string
+  Pair string
+  Replies *int32
+type LoopEditResult struct
+  Outcome Outcome
 type InboxPage struct
   Outcome Outcome
   Cursor string
@@ -431,6 +481,8 @@ type FrameWriter interface
   WriteFrame(frame []byte) error
 type DispatchError string
 func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 type FrameExchanger interface
   ExchangeFrame(frame []byte) ([]byte, error)
 type ServiceError struct
@@ -448,11 +500,15 @@ type ServedService interface
   ServiceContract() string
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
 type Messages interface
   ObserveDelivery(reference MessageRef, pairingEpoch string) (ObserveDeliveryResult, error)
   InboxesForPerson(cursor string) (InboxPage, error)
+  LoopsForPerson() (LoopPage, error)
+  SetLoopRepliesForPerson(edit LoopRepliesEdit) (LoopEditResult, error)
+  ContinueLoopForPerson(conversation, stop string) (LoopEditResult, error)
   InboxOpenChat(instance, sourceContext, status string, binding ChatBinding) (ChatInboxChange, error)
   SendChat(instance, sourceContext string, request ChatSendRequest) (SendResult, error)
   Prepare(instance, sourceContext string, request PrepareRequest) (PrepareResult, error)
@@ -463,33 +519,56 @@ type Messages interface
   Wait(instance, context string, view View, after, revision string, waitMs int64) (Page, error)
   ReadForPerson(messageID string) (Page, error)
   StopForPerson(messageID string) (StopResult, error)
+  RequestFullTools(instance, sourceContext string, request FullToolsRequest) (FullToolsResult, error)
   TurnWake(instance, sourceContext, wake string) (TurnWakeResult, error)
+  PersonTurn(instance, sourceContext string) (TurnWakeResult, error)
 type MessagesTransport interface
   FrameExchanger
 type MessagesClient struct
 func NewMessagesClient(t MessagesTransport) *MessagesClient
 type MessagesDispatcher struct
   Handler Messages
+  HandlerFor func(ctx context.Context) Messages
+func (MessagesClient) WithDescription(description EndpointDescription) *MessagesClient
+func (MessagesClient) WithContext(ctx context.Context) *MessagesClient
 func (MessagesDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (MessagesClient) ObserveDelivery(reference MessageRef, pairingEpoch string) (result ObserveDeliveryResult, err error)
 func (MessagesClient) InboxesForPerson(cursor string) (result InboxPage, err error)
+func (MessagesClient) LoopsForPerson() (result LoopPage, err error)
+func (MessagesClient) LoopsForPersonWithCursor(cursor *string) (result LoopPage, err error)
+func (MessagesClient) SetLoopRepliesForPerson(edit LoopRepliesEdit) (result LoopEditResult, err error)
+func (MessagesClient) ContinueLoopForPerson(conversation, stop string) (result LoopEditResult, err error)
 func (MessagesClient) InboxOpenChat(instance, sourceContext, status string, binding ChatBinding) (result ChatInboxChange, err error)
+func (MessagesClient) InboxOpenChatWithPredecessor(instance, sourceContext, status string, binding ChatBinding, predecessor *string) (result ChatInboxChange, err error)
 func (MessagesClient) SendChat(instance, sourceContext string, request ChatSendRequest) (result SendResult, err error)
 func (MessagesClient) Prepare(instance, sourceContext string, request PrepareRequest) (result PrepareResult, err error)
 func (MessagesClient) Reply(instance, sourceContext, messageID, body string) (result SendResult, err error)
 func (MessagesClient) InboxOpen(instance, context, status string) (result InboxChange, err error)
 func (MessagesClient) InboxesList(query InboxQuery) (result InboxPage, err error)
 func (MessagesClient) Send(instance, sourceContext string, request SendRequest) (result SendResult, err error)
+type MessagesSessionTransport interface
+  ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+  ExchangeFrameParkedContext(ctx context.Context, frame []byte, timed func(int64) ([]byte, error), parked func(*int64) ([]byte, error)) ([]byte, bool, error)
+func NewMessagesSessionClient(ctx context.Context, t MessagesSessionTransport) *MessagesClient
+func (MessagesClient) WaitHeaders(contextName string, previous Page) (Page, error)
+func (MessagesClient) WaitHeadersWithFallback(contextName string, previous Page, fallbackMs int64) (Page, bool, error)
+func (MessagesClient) WaitBody(instance, contextName string, previous Page) (Page, error)
 func (MessagesClient) Wait(instance, context string, view View, after, revision string, waitMs int64) (result Page, err error)
 func (MessagesClient) ReadForPerson(messageID string) (result Page, err error)
 func (MessagesClient) StopForPerson(messageID string) (result StopResult, err error)
+func (MessagesClient) RequestFullTools(instance, sourceContext string, request FullToolsRequest) (result FullToolsResult, err error)
 func (MessagesClient) TurnWake(instance, sourceContext, wake string) (result TurnWakeResult, err error)
+func (MessagesClient) PersonTurn(instance, sourceContext string) (result TurnWakeResult, err error)
 func (MessagesDispatcher) DescribeService() (contract string, ready bool, why string)
 func (MessagesDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (MessagesDispatcher) ServiceContract() string
 func (MessagesDispatcher) DescribeServiceDefinitionHash() string
 func (MessagesDispatcher) WriteFrame(frame []byte) error
 func (MessagesDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (MessagesDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+func (MessagesDispatcher) PreflightParkedFrame(frame []byte) error
+func (MessagesDispatcher) ExchangeParkedFrame(frame []byte, admit func(*int64) (context.Context, context.CancelFunc, error)) ([]byte, error)
+func NewIdempotencyKey() (string, error)
 func DecodeObserveDeliveryResultAt(in []byte, depth, limit int) (*ObserveDeliveryResult, int, error)
 func EncodeObserveDeliveryResultAt(v *ObserveDeliveryResult, depth int) []byte
 func EncodeObserveDeliveryResult(v *ObserveDeliveryResult) []byte
@@ -538,6 +617,14 @@ func DecodeTurnWakeResultAt(in []byte, depth, limit int) (*TurnWakeResult, int, 
 func EncodeTurnWakeResultAt(v *TurnWakeResult, depth int) []byte
 func EncodeTurnWakeResult(v *TurnWakeResult) []byte
 func DecodeTurnWakeResult(in []byte) (*TurnWakeResult, error)
+func DecodeFullToolsRequestAt(in []byte, depth, limit int) (*FullToolsRequest, int, error)
+func EncodeFullToolsRequestAt(v *FullToolsRequest, depth int) []byte
+func EncodeFullToolsRequest(v *FullToolsRequest) []byte
+func DecodeFullToolsRequest(in []byte) (*FullToolsRequest, error)
+func DecodeFullToolsResultAt(in []byte, depth, limit int) (*FullToolsResult, int, error)
+func EncodeFullToolsResultAt(v *FullToolsResult, depth int) []byte
+func EncodeFullToolsResult(v *FullToolsResult) []byte
+func DecodeFullToolsResult(in []byte) (*FullToolsResult, error)
 func DecodeChatLaunchAt(in []byte, depth, limit int) (*ChatLaunch, int, error)
 func EncodeChatLaunchAt(v *ChatLaunch, depth int) []byte
 func EncodeChatLaunch(v *ChatLaunch) []byte
@@ -566,6 +653,26 @@ func DecodeProgramChatsAt(in []byte, depth, limit int) (*ProgramChats, int, erro
 func EncodeProgramChatsAt(v *ProgramChats, depth int) []byte
 func EncodeProgramChats(v *ProgramChats) []byte
 func DecodeProgramChats(in []byte) (*ProgramChats, error)
+func DecodeLoopStopAt(in []byte, depth, limit int) (*LoopStop, int, error)
+func EncodeLoopStopAt(v *LoopStop, depth int) []byte
+func EncodeLoopStop(v *LoopStop) []byte
+func DecodeLoopStop(in []byte) (*LoopStop, error)
+func DecodeLoopPairAt(in []byte, depth, limit int) (*LoopPair, int, error)
+func EncodeLoopPairAt(v *LoopPair, depth int) []byte
+func EncodeLoopPair(v *LoopPair) []byte
+func DecodeLoopPair(in []byte) (*LoopPair, error)
+func DecodeLoopPageAt(in []byte, depth, limit int) (*LoopPage, int, error)
+func EncodeLoopPageAt(v *LoopPage, depth int) []byte
+func EncodeLoopPage(v *LoopPage) []byte
+func DecodeLoopPage(in []byte) (*LoopPage, error)
+func DecodeLoopRepliesEditAt(in []byte, depth, limit int) (*LoopRepliesEdit, int, error)
+func EncodeLoopRepliesEditAt(v *LoopRepliesEdit, depth int) []byte
+func EncodeLoopRepliesEdit(v *LoopRepliesEdit) []byte
+func DecodeLoopRepliesEdit(in []byte) (*LoopRepliesEdit, error)
+func DecodeLoopEditResultAt(in []byte, depth, limit int) (*LoopEditResult, int, error)
+func EncodeLoopEditResultAt(v *LoopEditResult, depth int) []byte
+func EncodeLoopEditResult(v *LoopEditResult) []byte
+func DecodeLoopEditResult(in []byte) (*LoopEditResult, error)
 func DecodeInboxPageAt(in []byte, depth, limit int) (*InboxPage, int, error)
 func EncodeInboxPageAt(v *InboxPage, depth int) []byte
 func EncodeInboxPage(v *InboxPage) []byte

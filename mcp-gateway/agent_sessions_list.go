@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 	"unicode"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
@@ -47,19 +46,17 @@ var errReceiverSessionsListed = errors.New("receiver sessions listed")
 func listAgentSessions(ctx context.Context, p startprofile.Profile, selected agentStartCLI, environment []string) ([]receiverSession, error) {
 	switch p.Name {
 	case "claude-v1":
-		var auth agentStartOutput
-		auth.max = 64 << 10
-		call, cancel := context.WithTimeout(ctx, 5*time.Second)
-		auth.cancel = cancel
-		err := runOwnedAgentStart(call, selected.Program(), p.Folder, []string{"auth", "status"}, environment, &auth, p.MemoryBytes)
-		cancel()
-		var status struct {
-			ConfigDirectory string `json:"configDirectory"`
+		configuration, err := claudeListingConfig(ctx, func(ctx context.Context, out io.Writer) error {
+			return runOwnedAgentStart(ctx, selected.Program(), p.Folder, []string{"auth", "status"}, environment, out, p.MemoryBytes)
+		})
+		if err != nil {
+			return nil, err
 		}
-		if err != nil || json.Unmarshal(auth.data, &status) != nil || !filepath.IsAbs(status.ConfigDirectory) {
-			return nil, sessionRefusal("native_configuration_unavailable")
+		held, err := agentHeldSessions(ctx, p.StateDir)
+		if err != nil {
+			return nil, err
 		}
-		found, err := claudeSessionFiles(status.ConfigDirectory, agentHeldSessions(p.StateDir))
+		found, err := claudeSessionFiles(configuration, held)
 		if err != nil {
 			return nil, err
 		}
@@ -72,9 +69,8 @@ func listAgentSessions(ctx context.Context, p startprofile.Profile, selected age
 		if err := codexSubscriptionSignIn(ctx, p, selected, environment); err != nil {
 			return nil, err
 		}
-		listing, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		threads, err := codexAttachThreads(listing, func(ctx context.Context, input *os.File, out io.Writer) error {
+		// The caller's deadline bounds the listing.
+		threads, err := codexAttachThreads(ctx, func(ctx context.Context, input *os.File, out io.Writer) error {
 			return runOwnedAgentStartInput(ctx, selected.Program(), p.Folder, []string{"app-server"}, environment, input, out, io.Discard, p.MemoryBytes, nil)
 		})
 		if err != nil {
@@ -87,6 +83,21 @@ func listAgentSessions(ctx context.Context, p startprofile.Profile, selected age
 		return sessions, nil
 	}
 	return nil, errors.New("supported_budget_profile_unavailable")
+}
+
+// claudeListingConfig reads the configuration from the held CLI. Output
+// overflow can cancel the probe within the listing caller's deadline.
+func claudeListingConfig(ctx context.Context, run func(context.Context, io.Writer) error) (string, error) {
+	call, cancel := context.WithCancel(ctx)
+	defer cancel()
+	auth := agentStartOutput{max: 64 << 10, cancel: cancel}
+	var status struct {
+		ConfigDirectory string `json:"configDirectory"`
+	}
+	if err := run(call, &auth); err != nil || json.Unmarshal(auth.data, &status) != nil || !filepath.IsAbs(status.ConfigDirectory) {
+		return "", sessionRefusal("native_configuration_unavailable")
+	}
+	return status.ConfigDirectory, nil
 }
 
 // claudeReceiverSession states a discovered Claude session's launch facts as

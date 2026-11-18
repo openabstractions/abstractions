@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -43,9 +41,10 @@ func TestModelsReplyThroughTheEndpointDropsOneBadEngine(t *testing.T) {
 	routes := router.New(good, bad)
 	routes.SetHeld(heldObjects(largeHeldInventory(1, 4)))
 	routes.Survey()
-	endpoint := listen.Endpoint(fmt.Sprintf("models-reply-fit-%d-%d", os.Getpid(), endpointSeq.Add(1)))
+	endpoint := fixtureEndpoint("router-v1", fmt.Sprintf("models-reply-fit-%d-%d", os.Getpid(), endpointSeq.Add(1)))
 	h, err := routerservice.Listen(endpoint, routes)
-	if runtime.GOOS == "darwin" && errors.Is(err, identity.ErrNotProven) {
+	if afUnixOnDarwin(endpoint) {
+		assertPIDRefusal(t, err)
 		return
 	}
 	if err != nil {
@@ -59,7 +58,7 @@ func TestModelsReplyThroughTheEndpointDropsOneBadEngine(t *testing.T) {
 	go func() { done <- h.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
 
-	client := routerclient.New(endpoint)
+	client := routerclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	models, err := client.Models(true)
 	if err != nil {
 		t.Fatalf("Models with one bad engine source: %v", err)

@@ -6,16 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
-	"runtime"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	casapi "github.com/openabstractions/abstraction-cas/go/api"
+	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
 )
 
 // immutableHelperTransitions says whether this platform offers the immutable
-// helper transition: Darwin keeps the prior helper image beside the new one,
-// and no other platform has the command. It chooses no path rule.
-func immutableHelperTransitions() bool { return runtime.GOOS == "darwin" }
+// helper transition: macOS and Linux keep the prior helper image beside the
+// new one, and Windows has no such command. It chooses no path rule.
+func immutableHelperTransitions() bool { return nativecli.VersionedAgentImages() }
 
 // Previous is recovery data, never native authority. The Panel's Applications
 // owner revalidates the exact capture before retiring an old enrollment.

@@ -37,6 +37,10 @@ struct ProofFailure
   Proof have
   Proof need
   std::string why
+struct Container
+  std::string kind
+  std::string id
+  std::string box
 inline std::string encode(const ProofRequirement& v)
 inline ProofRequirement decode(std::string_view data)
 T from_json(std::string_view data)
@@ -44,3 +48,5 @@ inline std::string to_json(const ProofRequirement& v)
 inline ProofRequirement from_json<ProofRequirement>(std::string_view data)
 inline std::string to_json(const ProofFailure& v)
 inline ProofFailure from_json<ProofFailure>(std::string_view data)
+inline std::string to_json(const Container& v)
+inline Container from_json<Container>(std::string_view data)

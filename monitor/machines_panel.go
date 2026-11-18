@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"time"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	mwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/machines"
@@ -24,14 +23,7 @@ type machineEdit struct {
 }
 
 func (p *servicePanel) machinesRoutes(mux *http.ServeMux, key string) {
-	mux.HandleFunc("/machines", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Query().Get("k") != key {
-			http.Error(w, "panel key required", 403)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, panelPage(r, key, "machines", "Paired PCs", machinesPage))
-	})
+	mux.HandleFunc("/machines", panelHTMLPage(key, "machines", "Paired PCs", machinesPage))
 	mux.HandleFunc("/machines/control", guard(key, p.machinesControl))
 }
 func (p *servicePanel) machinesControl(w http.ResponseWriter, r *http.Request) {
@@ -52,25 +44,26 @@ func (p *servicePanel) machinesControl(w http.ResponseWriter, r *http.Request) {
 		panelJSON(w, pairingChoices(ctx))
 		return
 	}
-	control, err := panelMachine().ResolveMachineControl(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	resolved, err := panelMachine().ResolveMachines(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		panelError(w, err)
 		return
 	}
+	control := resolved.WithContext(ctx)
 	var result any
 	switch edit.Action {
 	case "list":
-		result, err = control.List(ctx, edit.Cursor, 64)
+		result, err = control.List(edit.Cursor, 64)
 	case "offer":
-		result, err = control.StartOffer(ctx, edit.Request, edit.Address, edit.Preparation)
+		result, err = control.StartOffer(edit.Request, edit.Address, edit.Preparation)
 	case "enter":
-		result, err = control.Enter(ctx, edit.Request, edit.Code, edit.Preparation)
+		result, err = control.Enter(edit.Request, edit.Code, edit.Preparation)
 	case "observe":
-		result, err = control.Observe(ctx, edit.Operation, edit.Cursor, 0*time.Second)
+		result, err = control.Observe(edit.Operation, edit.Cursor, 0)
 	case "cancel":
-		result, err = control.Cancel(ctx, edit.Operation)
+		result, err = control.Cancel(edit.Operation)
 	case "remove":
-		result, err = control.Remove(ctx, edit.Revision, edit.Peer)
+		result, err = control.Remove(edit.Revision, edit.Peer)
 	case "details":
 		if !machinePeerKey(edit.Peer) {
 			http.Error(w, "invalid computer", 400)
@@ -79,7 +72,7 @@ func (p *servicePanel) machinesControl(w http.ResponseWriter, r *http.Request) {
 		var current *mwire.MachineRecord
 		cursor, revision := "", ""
 		for range 4 {
-			page, e := control.List(ctx, cursor, 64)
+			page, e := control.List(cursor, 64)
 			if e != nil || page.Outcome != mwire.MachineListOutcomePage || revision != "" && revision != page.Revision {
 				break
 			}
@@ -187,7 +180,7 @@ async function refreshSafe(){try{await refresh()}catch(e){el('pair-machines').re
 async function removeComputer(peer,revision){try{const reply=await call({action:'remove',peer,revision});await refreshSafe();el('pair-list-status').textContent=reply.Outcome==='removed'?'Computer removed.':reply.Outcome==='cleanup_pending'?'Trust disabled. Permission cleanup is still pending.':'Removal was not completed. Refresh and review the connection.'}catch(e){el('pair-list-status').textContent='Removal reply unavailable. Refresh to check the saved connection.'}}
 function permissionTarget(rule){if(rule.Selector){const scope=rule.Selector.Scope;return scope==='all'?'All resources of this permission':scope==='one'?'One resource: '+(rule.Selector.Name||rule.Selector.Target):'Target details unavailable'}const resource=rule.Resource||'',separator=resource.indexOf(':'),kind=separator<0?'':resource.slice(0,separator),name=separator<0?resource:resource.slice(separator+1);return kind==='host'?'Model server '+name:resource==='*'?'Exact resource “*”':oaResourceLabel(resource)}
 function clearPermissions(){if(detailRun)detailRun.current=false;el('pair-details').textContent='';el('pair-permissions').replaceChildren();el('pair-permission-status').textContent='Saved permissions are unavailable. Try again later.'}
-async function loadDetails(pc,run){const details=await call({action:'details',peer:pc.PeerKey},run.signal);if(detailRun!==run||run.signal.aborted)return;el('pair-details').textContent=JSON.stringify(details,null,2);const current=details.Permissions||{};run.current=current.Outcome==='page'&&current.Complete;el('pair-permissions').replaceChildren();for(const rule of current.Rules||[]){const phrase=(current.ActionPlain||{})[rule.Action],name=phrase?phrase.charAt(0).toUpperCase()+phrase.slice(1):'Saved permission',state=rule.Expired?'Expired':rule.Permit?'Allowed':'Blocked';const at=rule.Expires?new Date(rule.Expires):null;const lifetime=at?(Number.isFinite(at.getTime())?(rule.Expired?'Expired ':'Until ')+at.toLocaleString():'Expiry unavailable'):'Until removed';const item=node('li');item.append(node('div',name+': '+state),node('div',permissionTarget(rule)+' · '+lifetime));el('pair-permissions').append(item)}el('pair-permission-status').textContent=current.Outcome==='page'&&current.Complete?(current.Rules.length?'Saved access is shown below.':'No permissions saved specifically for this computer.'):current.Outcome==='partial'||current.Outcome==='page'?'Some saved permissions could not be read. The list may be incomplete.':'Saved permissions are unavailable. Try again later.';ready()}
+async function loadDetails(pc,run){const details=await call({action:'details',peer:pc.PeerKey},run.signal);if(detailRun!==run||run.signal.aborted)return;el('pair-details').textContent=JSON.stringify(details,null,2);const current=details.Permissions||{};run.current=current.Outcome==='page'&&current.Complete;el('pair-permissions').replaceChildren();for(const rule of current.Rules||[]){const phrase=(current.ActionPlain||{})[rule.Action],name=phrase?phrase.charAt(0).toUpperCase()+phrase.slice(1):'Saved permission',state=rule.Expired?'Expired':rule.Permit?'Allowed':'Blocked';const at=rule.Expires?new Date(rule.Expires):null;const lifetime=at?(Number.isFinite(at.getTime())?(rule.Expired?'Expired ':'Until ')+at.toLocaleString():'Expiry unavailable'):'';const item=node('li');item.append(node('div',name+': '+state),node('div',[permissionTarget(rule),lifetime].filter(Boolean).join(' · ')));el('pair-permissions').append(item)}el('pair-permission-status').textContent=current.Outcome==='page'&&current.Complete?(current.Rules.length?'Saved access is shown below.':'No permissions saved specifically for this computer.'):current.Outcome==='partial'||current.Outcome==='page'?'Some saved permissions could not be read. The list may be incomplete.':'Saved permissions are unavailable. Try again later.';ready()}
 function rightsRetryPause(signal){return new Promise(resolve=>{if(signal.aborted){resolve();return}const done=()=>{clearTimeout(timer);signal.removeEventListener('abort',done);resolve()},timer=setTimeout(done,2000);signal.addEventListener('abort',done,{once:true})})}
 async function followDetails(pc,run){let after='';while(detailRun===run&&!run.signal.aborted){try{const query=new URLSearchParams({after});const response=await fetch('/rights/observe?'+query,{signal:run.signal,headers:{'X-Panel-Key':key}});if(!response.ok)throw Error('Observation unavailable');const notice=await response.json();if(detailRun!==run||run.signal.aborted)return;if(notice.Outcome==='changed'||notice.Outcome==='unchanged'){after=notice.Cursor;if(notice.Outcome==='changed'||!run.current){clearPermissions();await loadDetails(pc,run)}}else{clearPermissions();await rightsRetryPause(run.signal)}}catch(e){if(detailRun!==run||run.signal.aborted)return;clearPermissions();await rightsRetryPause(run.signal)}}}
 async function openDetails(pc){stopDetails();visible('pair-detail-view');el('pair-details-title').textContent=label(pc);el('pair-remote-access').textContent='To manage this computer’s access to '+label(pc)+', open permissions on '+label(pc)+'.';el('pair-permissions').replaceChildren();el('pair-permission-status').textContent='Reading saved permissions…';const run=new AbortController();detailRun=run;try{await loadDetails(pc,run)}catch(e){if(detailRun===run&&!run.signal.aborted)clearPermissions()}if(detailRun===run&&!run.signal.aborted)followDetails(pc,run)}

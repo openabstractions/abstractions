@@ -28,7 +28,8 @@ func TestMessagesPrepareProgramOnlyOutcomes(t *testing.T) {
 	p.prepareResult = wire.PrepareResult{Outcome: wire.OutcomeConflict, Reason: "ambiguous_receiver", Choices: choices}
 	out, err = b.MessagesPrepare(t.Context(), gateway.MessagesPrepareInput{Receiver: "Claude", Body: "body"})
 	if err != nil || out.Outcome != "ambiguous_receiver" || len(out.Choices) != 2 ||
-		!strings.HasPrefix(out.Guidance, "Several Claude chats can receive. Choose the one this message belongs to, using the person's words and these hints, and resend with its context.") ||
+		!strings.HasPrefix(out.Guidance, "Several Claude chats can receive: ") ||
+		!strings.Contains(out.Guidance, "then call oa_messages_send with the same receiver and body plus that choice's context.") ||
 		!strings.Contains(out.Guidance, `"Pictures" (last_exchanged)`) || !strings.Contains(out.Guidance, `"Reports". Nothing was sent.`) || !strings.Contains(out.Guidance, "Nothing was sent.") || strings.Contains(out.Guidance, "internal-one") ||
 		!reflect.DeepEqual(out.Choices[0].Hints, []string{"last_exchanged"}) || out.Choices[1].Hints != nil {
 		t.Fatal("ambiguous program-only send", out, err)

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -44,20 +45,27 @@ func decodeSetupConfirm(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// The app path and publisher come from the same compiled catalog as the
-// Windows application registration. The installer verifies its own host
-// and process boundary before changing any files.
-var verifyCatalogDesktopHost = func(app setup.AppID) error {
-	official, ok := setup.OfficialProgramOf(app)
+// verifyCatalogDesktopHost checks the official program the app declares:
+// its file carries the declared P-06 publisher key. The installer verifies
+// its own host and process boundary before changing any files.
+var verifyCatalogDesktopHost = func(official setup.OfficialProgram) error {
 	local, err := layout.LocalAppData()
-	if !ok || err != nil {
+	if err != nil {
 		return errors.New("The Catalog could not verify the official desktop installation.")
 	}
 	program := filepath.Join(local, filepath.FromSlash(official.LocalAppData))
-	if signer, verified := officialSigner(program); !verified || signer != official.Signer {
+	if _, _, publisher, err := identity.VerifyFilePublisher(program, nil); err != nil || publisher == "" || publisher != official.Signer {
 		return errors.New("The installed desktop app's publisher could not be verified.")
 	}
 	return nil
+}
+
+// verifyDeclaredDesktopHost verifies pin's declared official program.
+func verifyDeclaredDesktopHost(pin setup.DesktopIntegration) error {
+	if pin.Host == nil {
+		return fmt.Errorf("%s declares no official program.", pin.Title)
+	}
+	return verifyCatalogDesktopHost(*pin.Host)
 }
 
 var readCatalogDesktopPackage = setup.DesktopIntegration.Action
@@ -67,19 +75,21 @@ var readCatalogDesktopPackage = setup.DesktopIntegration.Action
 var readOfficialInstall = setup.ReadOfficialInstall
 var applyCatalogDesktopPackage = setup.DesktopIntegration.Apply
 
+// readDesktopIntegration reads the desktop integration of app, whose official
+// program catalog holds as the app declares it (setupDeclaredCatalog).
 func readDesktopIntegration(catalog setup.Catalog, app setup.AppID) setupDesktopIntegrationFacts {
 	var title string
-	facts := setupDesktopIntegrationFacts{App: app, Installed: desktopProgramPresent(app)}
+	official, declared := catalog.OfficialProgram(app)
+	facts := setupDesktopIntegrationFacts{App: app, Installed: declared && desktopProgramPresent(official), Coding: declared}
 	for _, choice := range catalog.Choices {
 		if choice.ID == app {
 			title = choice.Name()
-			facts.Coding = choice.Use == setup.UseCode
 			break
 		}
 	}
 	if !facts.Installed {
-		if official, ok := setup.OfficialProgramOf(app); ok {
-			if reason, detail, blocked := setup.OfficialInstallBlocked(title, official.LocalAppData, readOfficialInstall(app)); blocked {
+		if declared {
+			if reason, detail, blocked := setup.OfficialInstallBlocked(title, official.LocalAppData, readOfficialInstall(official)); blocked {
 				log.Printf("setup: %s installer blocked by Windows: %s", title, detail)
 				facts.Reason, facts.Detail, facts.Blocked = reason, detail, true
 				return facts
@@ -92,11 +102,11 @@ func readDesktopIntegration(catalog setup.Catalog, app setup.AppID) setupDesktop
 		facts.Reason = fmt.Sprintf("This build's %s integration package is unavailable.", title)
 		return facts
 	}
-	if err := verifyCatalogDesktopHost(app); err != nil {
+	if err := verifyCatalogDesktopHost(official); err != nil {
 		facts.Reason = err.Error()
 		return facts
 	}
-	// A release the integration does not support leaves OpenCode as it is.
+	// A release the integration does not support leaves the app as it is.
 	if sentence := unsupportedDesktopRelease(catalog, app); sentence != "" {
 		facts.Reason = sentence
 		return facts
@@ -120,7 +130,9 @@ func (p *servicePanel) setupApplyDesktopIntegration(w http.ResponseWriter, r *ht
 			panelError(w, err)
 			return
 		}
-		pin := journal.Catalog().DesktopIntegration
+		ctx, cancel := panelCall(r)
+		defer cancel()
+		pin := setupDeclaredCatalog(ctx, journal.Catalog()).DesktopIntegration
 		view := desktopReconnectView{}
 		if pin != nil {
 			view.Title = desktopReconnectTitle(pin.Title)
@@ -145,7 +157,9 @@ func (p *servicePanel) setupApplyDesktopIntegration(w http.ResponseWriter, r *ht
 		panelError(w, err)
 		return
 	}
-	catalog := journal.Catalog()
+	read, cancelRead := panelCall(r)
+	catalog := setupDeclaredCatalog(read, journal.Catalog())
+	cancelRead()
 	if catalog.DesktopIntegration == nil {
 		http.Error(w, "This build's desktop integration package is unavailable.", http.StatusConflict)
 		return
@@ -166,7 +180,7 @@ func (p *servicePanel) setupApplyDesktopIntegration(w http.ResponseWriter, r *ht
 	}
 	var transfer setup.Transfer = setup.PublicTransfer{Machine: panelMachine(), LocalOnly: true}
 	if p.setupTransfer != nil {
-		transfer = *p.setupTransfer
+		transfer = p.setupTransfer
 	}
 	// Windows Installer owns the transaction once started. Keep its action
 	// visible and serialized until the native call returns.
@@ -192,12 +206,12 @@ func (p *servicePanel) setupApplyDesktopIntegration(w http.ResponseWriter, r *ht
 				if errors.As(failure, &installerFailure) {
 					outcome.Failure = installerFailure.Reason
 				} else {
-					outcome.Failure, outcome.Detail = stepFailureReason(failure), failure.Error()
+					outcome.Failure, outcome.Detail, outcome.Cause = stepFailureReason(failure), failure.Error(), serviceFailureCause(failure)
 				}
 			}
 			p.recordSetupOutcome(desktopIntegrationStep, outcome)
 		}()
-		if failure = verifyCatalogDesktopHost(asset.App); failure == nil {
+		if failure = verifyDeclaredDesktopHost(asset); failure == nil {
 			failure = applyCatalogDesktopPackage(asset, ctx, step.Kind, transfer)
 		}
 	}()
@@ -214,18 +228,17 @@ type desktopReconnectView struct {
 func desktopReconnectTitle(title string) string { return "Reconnect " + title + " to OpenAbstractions" }
 
 func desktopReconnectAvailable(pin setup.DesktopIntegration) bool {
-	if !desktopProgramPresent(pin.App) {
+	if pin.Host == nil || !desktopProgramPresent(*pin.Host) {
 		return false
 	}
 	action, err := readCatalogDesktopPackage(pin)
-	return err == nil && action == "install" && verifyCatalogDesktopHost(pin.App) == nil
+	return err == nil && action == "install" && verifyDeclaredDesktopHost(pin) == nil
 }
 
 // desktopGetSentence says what the Catalog row's two buttons do for a
 // desktop app OpenAbstractions connects and does not install: Get opens
 // the publisher's download page, and Connect links the installed app
-// (agent-ux 2026-11-22: "This build can integrate an existing OpenCode
-// Desktop installation" said neither).
+// (agent-ux 2026-11-22: the earlier sentence said neither).
 func desktopGetSentence(app setup.AppID, title string) string {
 	if download, ok := integrationDownloads[setup.AgentParty(app)]; ok {
 		if parsed, err := url.Parse(download); err == nil && parsed.Host != "" {

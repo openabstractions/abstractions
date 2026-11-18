@@ -12,7 +12,6 @@ const routes = (state, over, plan, catalog = h.catalog) => (path, body) => {
   if (path === '/setup/catalog') return catalog;
   if (path === '/setup/state') return typeof state === 'function' ? state() : state;
   if (path === '/setup/overview') return over;
-  if (path === '/setup/other-copies') return {copies: []};
   if (path.startsWith('/setup/feature')) return {installed: true, available: true};
   if (path === '/setup/modelhost/coding') return {status: {plan: over.coding_model, assets: []}};
   if (path === '/setup/modelhost/chat') return {available: true, feature: {installed: true}, engine: {staged: true}, pin: {}};
@@ -22,16 +21,13 @@ const routes = (state, over, plan, catalog = h.catalog) => (path, body) => {
 };
 
 (async () => {
-  // The owner's computer: every row says what it is. ComfyUI is no package
-  // (owner, 2026-11-11): its row has no tick and offers Get ComfyUI. With no
-  // picture app installed, no picture model arrives ticked.
+  // The owner's computer: every row says what it is, and no picture model
+  // arrives ticked.
   {
     const p = await h.page(routes(h.ownerState(), h.ownerOverview()));
-    assert.deepStrictEqual(p.rowIDs('setup-app-rows'), ['setup-row-comfyui', 'setup-row-opencode'], 'Lemonade, not in this release, has no row');
+    assert.deepStrictEqual(p.rowIDs('setup-app-rows'), ['setup-row-opencode'], 'Lemonade, not in this release, has no row');
     assert.deepStrictEqual(p.rowIDs('setup-engine-rows'), ['setup-row-modelhost', 'setup-row-pytorch', 'setup-row-thenoise'], 'engines, no app and no runtime');
     const line = id => p.parts(id).line;
-    assert.strictEqual(p.parts('comfyui').box, null, 'ComfyUI has no tick');
-    assert.strictEqual(line('comfyui'), 'Not installed');
     assert.strictEqual(line('opencode'), 'Installed · uses Qwen3.6 35B · remove in Windows Settings');
     assert.strictEqual(line('coding'), 'Installed · needed by OpenCode · 22.9 GB');
     // One tick rule: an installed row something needs, or that another page
@@ -61,7 +57,7 @@ const routes = (state, over, plan, catalog = h.catalog) => (path, body) => {
     assert.strictEqual(p.parts('modelhost').caption, 'Chat and embeddings');
     assert.strictEqual(p.parts('thenoise').caption, 'Pictures on the processor');
     assert.strictEqual(line('thenoise'), 'Installed · not used by any app · 4.82 GB');
-    assert.strictEqual(p.parts('modelhost').line, 'Included with OpenAbstractions · Ready');
+    assert.strictEqual(p.parts('modelhost').line, 'Ready');
     assert.strictEqual(p.parts('modelhost').box, null, 'the model host has no tick');
     assert.strictEqual(p.get('setup-engine-choice').textContent, 'Chosen for this computer: Diffusers for pictures, llama.cpp for chat.');
     // No person-facing text names the runtime or a retired name.
@@ -81,35 +77,29 @@ const routes = (state, over, plan, catalog = h.catalog) => (path, body) => {
     await p.tick('model:klein-full');
     assert.strictEqual(p.summary().sentence, 'Adds FLUX.2 Klein 4B compact and FLUX.2 Klein 4B full precision.');
     assert.strictEqual(p.summary().facts, '24.4 GB download · needs 28.4 GB · 400 GB free on C:', 'one total: 8.27 + 16.1 GB');
-    await p.tick('model:z-image');
-    assert.deepStrictEqual(p.posts('/setup/plan').at(-1).body.picture_model_plan_ids, ['klein-compact', 'klein-full', 'z-image']);
+    assert.deepStrictEqual(p.posts('/setup/plan').at(-1).body.picture_model_plan_ids, ['klein-compact', 'klein-full']);
     // Raw values sit in Technical details; publishers are names.
     const detail = h.facts(p.parts('thenoise').body);
     assert(detail.includes('Publisher: Lemonade SDK'), detail.join('\n'));
     assert(detail.includes('Licence: Apache-2.0 and bundled dependency licences Read it'), 'one spelling, as the Licence label: ' + detail.join('\n'));
     assert(detail.includes('Size on disk: 4.82 GB'), detail.join('\n'));
-    // ComfyUI's details name its maker and offer a portable folder.
-    const comfy = h.facts(p.parts('comfyui').body);
-    for (const fact of ['Publisher: Comfy Org', 'Licence: GPL-3.0 Read it', 'Source: View the source code', 'Portable ComfyUI: Choose folder…']) assert(comfy.includes(fact), fact + ' missing: ' + comfy.join(' | '));
     // Diffusers shows its own facts, not those of the runtime it runs on.
     const diffusers = h.facts(p.parts('pytorch').body);
     for (const fact of ['Publisher: Hugging Face', 'Licence: Apache-2.0 Read it', 'Source: View the source code', 'Size on disk: 1.67 GB']) assert(diffusers.includes(fact), fact + ' missing: ' + diffusers.join(' | '));
     assert(!diffusers.some(f => /^Version|PSF|2\.11/.test(f)), 'runtime facts on Diffusers: ' + diffusers.join(' | '));
   }
 
-  // ComfyUI on this computer with no picture model: the compact Klein
+  // A registered app declares a picture model need (its kept manifest's
+  // image ModelNeed) and no picture model is ready: the compact Klein
   // arrives ticked and the summary names it with its download before
-  // Install. The full-precision Klein is its own labelled row with its size
-  // and stays clear until the person ticks it.
-  for (const state of ['connected', 'connect', 'finish']) {
-    const p = await h.page(routes(h.ownerState(), h.ownerOverview({picture_application: h.comfy({state, open: true, connectable: true})})));
+  // Install. The full-precision Klein stays clear until the person ticks it.
+  {
+    const p = await h.page(routes(h.ownerState(), h.ownerOverview({picture_needed_by: ['Picture Fixture']})));
     const row = p.parts('model:klein-full');
-    assert.strictEqual(p.parts('model:klein-compact').box.checked, true, state + ': the recommended model arrives ticked');
-    assert.strictEqual(row.box.checked, false, state + ': the full-precision model arrives clear');
-    assert.strictEqual(row.title, 'FLUX.2 Klein 4B full precision');
-    assert.strictEqual(row.caption, 'Full precision, larger');
+    assert.strictEqual(p.parts('model:klein-compact').box.checked, true, 'the recommended model arrives ticked');
+    assert.strictEqual(row.box.checked, false, 'the full-precision model arrives clear');
     assert.strictEqual(row.line, '16.1 GB download');
-    assert.deepStrictEqual(p.summary(), {sentence: 'Adds FLUX.2 Klein 4B compact, the picture model ComfyUI lacks.', facts: '8.27 GB download · needs 10.3 GB · 400 GB free on C:', button: 'Install', disabled: false});
+    assert.deepStrictEqual(p.summary(), {sentence: 'Adds FLUX.2 Klein 4B compact, the picture model Picture Fixture needs.', facts: '8.27 GB download · needs 10.3 GB · 400 GB free on C:', button: 'Install', disabled: false});
     assert.deepStrictEqual(p.posts('/setup/plan').at(-1).body.picture_model_plan_ids, ['klein-compact']);
   }
 
@@ -119,22 +109,15 @@ const routes = (state, over, plan, catalog = h.catalog) => (path, body) => {
   // still states the shortfall in the summary.
   {
     const disk = {volume: 'C:', free_bytes: 2.3 * GB};
-    const p = await h.page(routes(h.ownerState(), h.ownerOverview({disk, picture_application: h.comfy({state: 'connect', open: true, connectable: true}), desktop_integration: {app: 'opencode', coding: true, installed: true}, coding_model: {...h.ownerOverview().coding_model, installed: false, used_by: []}}),
+    const p = await h.page(routes(h.ownerState(), h.ownerOverview({disk, picture_needed_by: ['Picture Fixture'], desktop_integration: {app: 'opencode', coding: true, installed: true}, coding_model: {...h.ownerOverview().coding_model, installed: false, used_by: []}}),
       body => h.planFor(body, ['pytorch-engine', 'thenoise-engine'], {disk})));
     assert.strictEqual(p.parts('model:klein-compact').box.checked, false, 'a model that does not fit arrives clear');
     assert.strictEqual(p.parts('coding').box.checked, false, 'a coding model that does not fit arrives clear');
     assert.deepStrictEqual(p.summary(), {sentence: 'Tick to install. Clear a tick to remove.', facts: '', button: 'Install', disabled: true}, 'the page arrives neutral');
     assert.strictEqual(p.parts('model:klein-compact').line, '8.27 GB download · Not enough space · needs 10.3 GB, 2.3 GB free on C:');
     assert(p.parts('coding').line.includes('Not enough space'), p.parts('coding').line);
-    assert(!/Not enough space/.test(p.parts('comfyui').line || ''), 'the space note is on model rows only');
     await p.tick('model:klein-compact');
     assert(p.summary().sentence.startsWith('Not enough space on C:.'), p.summary().sentence);
-  }
-  // With room, the recommended model still arrives ticked.
-  {
-    const p = await h.page(routes(h.ownerState(), h.ownerOverview({disk: {volume: 'C:', free_bytes: 400 * GB}, picture_application: h.comfy({state: 'connect', open: true, connectable: true})})));
-    assert.strictEqual(p.parts('model:klein-compact').box.checked, true);
-    assert.strictEqual(p.parts('model:klein-compact').line, '8.27 GB download');
   }
 
   // A saved plan naming an item this release does not carry (Lemonade) is
@@ -186,16 +169,34 @@ const routes = (state, over, plan, catalog = h.catalog) => (path, body) => {
     const p = await h.page(routes(h.ownerState(), h.ownerOverview(), body => h.planFor(body, ['pytorch-engine', 'thenoise-engine'], {disk: {volume: 'C:', free_bytes: 20 * GB}})));
     await p.tick('model:klein-compact');
     assert.strictEqual(p.summary().sentence, 'Adds FLUX.2 Klein 4B compact.', 'the compact model fits in 20 GB');
-    await p.tick('model:z-image');
-    assert.deepStrictEqual(p.summary(), {sentence: 'Not enough space on C:. Clear Z-Image-Turbo or free 13 GB.', facts: '29 GB download · needs 33 GB · 20 GB free on C:', button: 'Install', disabled: true});
+    await p.tick('model:klein-full');
+    assert.deepStrictEqual(p.summary(), {sentence: 'Not enough space on C:. Clear FLUX.2 Klein 4B compact or free 8.37 GB.', facts: '24.4 GB download · needs 28.4 GB · 20 GB free on C:', button: 'Install', disabled: true});
     assert.strictEqual(p.notices.filter(n => n.kind === 'blocked' && n.sentence.startsWith('Not enough space')).length, 1, 'the reason is logged once');
+  }
+
+  // Both engines stay listed with no Remove; their files stay (owner,
+  // 2026-12-05).
+  {
+    const overview = h.ownerOverview();
+    const engines = [['pytorch', 'Diffusers'], ['thenoise', 'TheNoise']];
+    for (const [id] of engines) delete overview.engines.find(engine => engine.id === id).can_remove;
+    const p = await h.page(routes(h.ownerState(), overview));
+    for (const [id, title] of engines) {
+      const row = p.parts(id);
+      assert.strictEqual(row.title, title);
+      assert.strictEqual(row.box.checked, true);
+      assert.strictEqual(row.box.disabled, true);
+      assert.strictEqual(row.caption, overview.engines.find(engine => engine.id === id).caption);
+    }
+    assert.strictEqual(p.context.setupPackageChanges().removals.length, 0);
+    assert.strictEqual(p.posts('/setup/engine/remove').length, 0);
   }
 
   // Clearing an installed engine nothing uses removes it with the one
   // button, with no plan and no installer step.
   {
     let state = h.ownerState();
-    const p = await h.page(routes(() => state, h.ownerOverview({picture_models: [{...h.compact(), prepared: true}, h.full(), h.zimage()]}), body => h.planFor(body, ['pytorch-engine', 'thenoise-engine'])));
+    const p = await h.page(routes(() => state, h.ownerOverview({picture_models: [{...h.compact(), prepared: true}, h.full()]}), body => h.planFor(body, ['pytorch-engine', 'thenoise-engine'])));
     assert.deepStrictEqual(p.summary(), {sentence: 'Tick to install. Clear a tick to remove.', facts: '', button: 'Install', disabled: true}, 'nothing to change');
     assert.strictEqual(p.parts('model:klein-compact').line, 'Installed · remove it in Models · 8.27 GB');
     assert.strictEqual(p.parts('model:klein-compact').box.disabled, true, 'Models removes models');
@@ -212,12 +213,10 @@ const routes = (state, over, plan, catalog = h.catalog) => (path, body) => {
     void handle;
   }
 
-  // A fresh computer: nothing ticked; ComfyUI offers Get ComfyUI, and each
-  // engine ticks on its own.
+  // A fresh computer: nothing ticked, and each engine ticks on its own.
   {
     const p = await h.page(routes(h.freshState(), h.overview(), body => h.planFor(body, [])));
     assert.deepStrictEqual(p.summary(), {sentence: 'Tick to install. Clear a tick to remove.', facts: '', button: 'Install', disabled: true});
-    assert.strictEqual(p.parts('comfyui').line, 'Not installed');
     assert.strictEqual(p.parts('opencode').line, 'Get opens opencode.ai, where you download and install OpenCode yourself. Then Connect links it to OpenAbstractions.');
     // Every engine this computer is offered can be ticked on its own (the
     // R17 engine chooser could not select PyTorch at all).
@@ -241,17 +240,44 @@ const routes = (state, over, plan, catalog = h.catalog) => (path, body) => {
     assert(!h.facts(p.parts('opencode').body).some(text => text.includes('OpenAbstractions installer')));
   }
 
-  // Engines are the catalogue's and the core's: Lemonade, installed by the
-  // core, shows its real state without a tick; on a computer without AMD
-  // graphics Diffusers has no row.
+  // An engine whose own installer is missing (installer/engines, ruling
+  // 2026-11-28 engine installers) names that installer, and Get engine opens
+  // its release page. Once the program is in place the row shows its state.
+  {
+    const page = 'https://github.com/openabstractions/abstraction-provider-lemonade/releases/latest';
+    const missing = {available: false, installed: false, reason: 'Install Lemonade Image for OpenAbstractions from its own installer.', download: page};
+    const opened = [];
+    const p = await h.page(routes(h.ownerState(), h.ownerOverview({engines: h.engines({ready: false}).map(e => e.id === 'lemonade' ? {...e, adapter: missing} : e)})),
+      {open: (url, target) => opened.push([url, target])});
+    assert.strictEqual(p.parts('lemonade').line, 'Install Lemonade Image for OpenAbstractions from its own installer.');
+    const get = p.row('lemonade').children[0].children.find(c => c.tagName === 'BUTTON' && c.id === 'setup-get-engine-lemonade');
+    assert.deepStrictEqual([get.textContent, get.hidden, get.disabled], ['Get engine', false, false]);
+    await get.onclick({preventDefault() {}});
+    assert.deepStrictEqual(opened, [[page, '_blank']]);
+    assert.strictEqual(p.requests.filter(r => r.body).length, 0, 'Get engine posts nothing');
+    const withoutPage = await h.page(routes(h.ownerState(), h.ownerOverview({engines: h.engines({ready: false}).map(e => e.id === 'lemonade'
+      ? {...e, adapter: {...missing, download: undefined}} : e)})), {open: (url, target) => opened.push([url, target])});
+    assert.strictEqual(withoutPage.parts('lemonade').line, missing.reason);
+    const hidden = withoutPage.row('lemonade').children[0].children.find(c => c.id === 'setup-get-engine-lemonade');
+    assert(!hidden || hidden.hidden, 'an installer name alone does not provide Get engine');
+    if (hidden) await hidden.onclick({preventDefault() {}});
+    assert.deepStrictEqual(opened, [[page, '_blank']], 'a withheld link opens nothing');
+    const installed = await h.page(routes(h.ownerState(), h.ownerOverview({engines: h.engines({ready: false}).map(e => e.id === 'lemonade' ? {...e, adapter: {available: true, installed: true}} : e)})));
+    assert.strictEqual(installed.parts('lemonade').line, 'Installed · No picture model yet');
+    assert(!installed.row('lemonade').children[0].children.some(c => c.id === 'setup-get-engine-lemonade'), 'no Get engine once installed');
+  }
+
+  // Engines are the catalogue's and the core's: Lemonade, installed by its
+  // own installer, shows its real state without a tick; on a computer without
+  // AMD graphics Diffusers has no row.
   {
     const p = await h.page(routes(h.ownerState(), h.ownerOverview({engines: h.engines({ready: false})})));
     assert.deepStrictEqual(p.rowIDs('setup-engine-rows'), ['setup-row-modelhost', 'setup-row-lemonade', 'setup-row-pytorch', 'setup-row-thenoise']);
-    assert.deepStrictEqual([p.parts('lemonade').title, p.parts('lemonade').caption, p.parts('lemonade').line], ['Lemonade', 'Pictures, speech and transcription', 'Included with OpenAbstractions · No picture model yet']);
+    assert.deepStrictEqual([p.parts('lemonade').title, p.parts('lemonade').caption, p.parts('lemonade').line], ['Lemonade', 'Pictures, speech and transcription', 'Installed · No picture model yet']);
     assert.strictEqual(p.parts('lemonade').box, null);
     const other = await h.page(routes(h.freshState(), h.overview({offered: ['thenoise'], picture_engine: '', picture_models: [], engines: h.engines({ready: true}).filter(e => e.id !== 'pytorch')}), body => h.planFor(body, [])));
     assert.deepStrictEqual(other.rowIDs('setup-engine-rows'), ['setup-row-modelhost', 'setup-row-lemonade', 'setup-row-thenoise'], 'three engines without AMD graphics');
-    assert.strictEqual(other.parts('lemonade').line, 'Included with OpenAbstractions · Model in place');
+    assert.strictEqual(other.parts('lemonade').line, 'Installed · Model in place');
     assert.strictEqual(other.get('setup-engine-choice').textContent, 'Chosen for this computer: llama.cpp for chat.');
   }
 
@@ -277,7 +303,7 @@ const routes = (state, over, plan, catalog = h.catalog) => (path, body) => {
     let fail = true;
     const p = await h.page(routes(() => fail ? new Error('Failed to fetch') : h.ownerState(), h.ownerOverview()));
     assert.deepStrictEqual(p.summary(), {sentence: 'Setup could not read what is installed.', facts: '', button: 'Try again', disabled: false});
-    assert(p.row('comfyui') && p.row('model:klein-compact'), 'the rows stay on the page');
+    assert(p.row('opencode') && p.row('model:klein-compact'), 'the rows stay on the page');
     assert.strictEqual(p.parts('pytorch').box.disabled, true, 'no tick changes before Setup knows what is installed');
     assert(!JSON.stringify(p.summary()).includes('Failed to fetch'), 'no raw error on the page');
     fail = false;

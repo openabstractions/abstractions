@@ -15,14 +15,15 @@ import (
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
+	inference "github.com/openabstractions/abstraction-inference/go"
+	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
 // movedInstall lays out a per-machine tools folder and a per-user one, both
-// holding copies of this test's executable as OA's runtime and two tools,
-// and makes them this test's OA install folders, with every file in the
-// per-user folder signed by the runtime's signer. It returns both folders
-// and the shipped-image record of the per-user tools.
+// holding disposable copies of the test executable. The install-location
+// check treats the per-user tools as OA's. The identity verifier still reads
+// those files. It returns both folders and the shipped-image record.
 func movedInstall(t *testing.T) (machine, user, record string) {
 	t.Helper()
 	self, err := os.Executable()
@@ -33,6 +34,7 @@ func movedInstall(t *testing.T) (machine, user, record string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	data = append(data, t.Name()...)
 	machine = filepath.Join(t.TempDir(), "Program Files", "OpenAbstractions", "tools")
 	user = filepath.Join(t.TempDir(), "Programs", "OpenAbstractions", "tools")
 	digest := sha256.Sum256(data)
@@ -69,19 +71,30 @@ func removeInstall(t *testing.T, tools string) {
 // The owner's 2026-11-22 move from Program Files to the per-user folder, with
 // the three records the owner's PC held:
 //   - modelhost, a registration with the person's Keep and no declaration
-//     file, re-keys to the per-user tool and keeps that Keep;
+//     file, re-keys to the per-user tool and retains the original Keep;
 //   - pytorch-image, a declaration Setup wrote with OA tool paths in its
 //     arguments, is rewritten on disk and re-keyed;
 //   - local-stores, an installation declaration on inventory.exe, joins the
 //     per-user inventory.exe registration Setup already made for
 //     oa-setup-picture, which stays served as it was, with no name conflict.
 //
-// After the per-machine folder is removed and the runtime starts from the
-// per-user folder, every one serves at the per-user tools and each repair
-// writes one log line.
+// Both cases repair the paths and log each repair. A matching native signer
+// verdict lets the relocated programs serve. Unsigned replacements remain
+// held for review under D11. The previously admitted per-user inventory keeps
+// serving in either case.
 func TestInstallMoveRepairsDeclarationsAndRegistrations(t *testing.T) {
+	testInstallMoveRepairsDeclarationsAndRegistrations(t, nil)
+}
+
+func testInstallMoveRepairsDeclarationsAndRegistrations(t *testing.T, trust func(*testing.T, string)) {
+	t.Helper()
 	machine, user, record := movedInstall(t)
+	signed := trust != nil
+	if signed {
+		trust(t, record)
+	}
 	p, d, _ := registry3LegacyFixture(t)
+	t.Cleanup(func() { p.Close() })
 	var logged []string
 	p.report = func(err error) { logged = append(logged, err.Error()) }
 	p.installation = filepath.Join(machine, installationDeclarationsDir)
@@ -92,7 +105,7 @@ func TestInstallMoveRepairsDeclarationsAndRegistrations(t *testing.T) {
 	pytorch.DeclaredBy = filepath.Join(machine, "openabstractions.exe")
 	registry3WriteLegacy(t, p.dir, pytorch)
 	registry3WriteLegacy(t, p.dir, registry3LegacyFile("oa-setup-picture", filepath.Join(user, "inventory.exe")))
-	shipped := registry3LegacyFile("local-stores", "inventory.exe")
+	shipped := registry3InventoryFile("local-stores", "inventory.exe")
 	for _, dir := range []string{machine, user} {
 		registry3WriteLegacyRaw(t, filepath.Join(dir, installationDeclarationsDir), shipped)
 	}
@@ -102,18 +115,38 @@ func TestInstallMoveRepairsDeclarationsAndRegistrations(t *testing.T) {
 	if rows := registry3Programs(t, d); len(rows) != 4 {
 		t.Fatalf("per-machine adoption: %v", rows)
 	}
+	// This per-user registration already serves before the move. Record its
+	// exact held bytes for the unsigned fixture, as an earlier admission would.
+	inventoryProgram := filepath.Join(user, "inventory.exe")
+	inventoryKey := identity.NormalizeSubjectProgram(inventoryProgram)
+	registry3KeptLegacyFixtureImage(t, d, inventoryProgram)
+	inventoryBefore, _, err := d.programImage(t.Context(), inventoryKey)
+	if err != nil || inventoryBefore == nil || !signed && inventoryBefore.ImageSHA256 == "" {
+		t.Fatal("existing inventory image was not admitted", inventoryBefore, err)
+	}
 	// modelhost now lives only as a registration, kept by the person.
 	if err := os.Remove(filepath.Join(p.dir, "modelhost.json")); err != nil {
 		t.Fatal(err)
 	}
-	oldModelhost := identity.NormalizeSubjectProgram(filepath.Join(machine, "provider.exe"))
+	oldModelhostProgram := filepath.Join(machine, "provider.exe")
+	oldModelhost := identity.NormalizeSubjectProgram(oldModelhostProgram)
+	registry3KeptLegacyFixtureImage(t, d, oldModelhostProgram)
+	modelhostBefore, _, err := d.programImage(t.Context(), oldModelhost)
+	if err != nil || modelhostBefore == nil || !signed && modelhostBefore.ImageSHA256 == "" {
+		t.Fatal("original modelhost image was not admitted", modelhostBefore, err)
+	}
 	if out := d.editProgramRegistration(t.Context(), func(s *applicationV3Registrations, _ map[string]applicationV3Registration) (registration.Change, error) {
 		s.programApprovals[oldModelhost] = registrationProgramApproval{KeptGeneration: s.programs[oldModelhost].Epoch, ServedBy: filepath.Join(machine, "openabstractions.exe")}
 		return registration.Change{Outcome: registration.OutcomeApplied}, nil
 	}); out.Outcome != registration.OutcomeApplied {
 		t.Fatal(out)
 	}
-	before := servedDeclarations(t, p)
+	before := installMoveDeclarations(t, p)
+	for name, f := range before {
+		if f.Disabled || programImageMissing(f.Declaration.Program) {
+			t.Fatalf("%s did not serve before the move: %s", name, f.disabledWhy)
+		}
+	}
 
 	removeInstall(t, machine)
 	p.installation = filepath.Join(user, installationDeclarationsDir)
@@ -146,24 +179,47 @@ func TestInstallMoveRepairsDeclarationsAndRegistrations(t *testing.T) {
 		if !strings.HasPrefix(row.Spec.Program, user) || row.Key != identity.NormalizeSubjectProgram(row.Spec.Program) {
 			t.Fatalf("registration not moved: %s %s", row.Key, row.Spec.Program)
 		}
-		if row.Verification != registration.VerificationVerified && row.Verification != registration.VerificationUnverified {
-			t.Fatalf("moved image not proven: %s %v %s", row.Spec.Program, row.Verification, row.VerificationReason)
+		want, reason := registration.VerificationVerified, ""
+		if !signed {
+			want, reason = registration.VerificationChanged, "identity:changed"
+			if row.Key == inventoryKey {
+				want, reason = registration.VerificationUnverified, "identity:unverified"
+			}
+		}
+		if row.Verification != want || row.VerificationReason != reason {
+			t.Fatalf("unexpected image proof: %s %v %s", row.Spec.Program, row.Verification, row.VerificationReason)
 		}
 		if row.State != registration.StateEnabled {
 			t.Fatalf("moved registration not enabled: %s %v", row.Spec.Program, row.State)
 		}
 	}
+	inventoryAfter, _, err := d.programImage(t.Context(), inventoryKey)
+	if err != nil || inventoryAfter == nil || *inventoryAfter != *inventoryBefore {
+		t.Fatal("joined declaration changed the existing inventory image", inventoryBefore, inventoryAfter, err)
+	}
 	modelhost := identity.NormalizeSubjectProgram(filepath.Join(user, "provider.exe"))
+	modelhostAfter, _, err := d.programImage(t.Context(), modelhost)
+	if err != nil || modelhostAfter == nil || (modelhostAfter.FileKey != modelhostBefore.FileKey) != signed {
+		t.Fatal("relocated modelhost image did not follow its proof", modelhostBefore, modelhostAfter, err)
+	}
+	if !signed && modelhostAfter.ImageSHA256 != modelhostBefore.ImageSHA256 {
+		t.Fatal("unsigned replacement changed the existing image pin", modelhostBefore, modelhostAfter)
+	}
 	if approval := d.v3.programApprovals[modelhost]; approval.KeptGeneration == "" || approval.KeptGeneration != d.v3.programs[modelhost].Epoch || approval.ServedBy != runtimeProgram {
-		t.Fatalf("the person's Keep did not move with modelhost: %+v epoch %s", approval, d.v3.programs[modelhost].Epoch)
+		t.Fatalf("the relocated modelhost lost its original Keep: %+v epoch %s", approval, d.v3.programs[modelhost].Epoch)
 	}
 	if _, stayed := d.v3.programApprovals[oldModelhost]; stayed {
 		t.Fatal("the removed folder's approval stayed")
 	}
-	after := servedDeclarations(t, p)
+	after := installMoveDeclarations(t, p)
 	for name, program := range map[string]string{"modelhost": "provider.exe", "pytorch-image": "picture.exe", "local-stores": "inventory.exe", "oa-setup-picture": "inventory.exe"} {
-		if after[name].Declaration.Program != filepath.Join(user, program) {
-			t.Fatalf("%s serves %q", name, after[name].Declaration.Program)
+		f := after[name]
+		if f.Declaration.Program != filepath.Join(user, program) || programImageMissing(f.Declaration.Program) {
+			t.Fatalf("%s reads %q", name, f.Declaration.Program)
+		}
+		held := !signed && program != "inventory.exe"
+		if f.Disabled != held || held && f.disabledWhy != programChangedReason {
+			t.Fatalf("%s after move: disabled %v, reason %s", name, f.Disabled, f.disabledWhy)
 		}
 	}
 	if !reflect.DeepEqual(before["oa-setup-picture"].Declaration, after["oa-setup-picture"].Declaration) {
@@ -193,9 +249,7 @@ func TestInstallMoveRepairsDeclarationsAndRegistrations(t *testing.T) {
 	}
 }
 
-// servedDeclarations is each declaration the runtime serves by name; every
-// one must be enabled with its program present.
-func servedDeclarations(t *testing.T, p *runtimeProviders) map[string]providerFile {
+func installMoveDeclarations(t *testing.T, p *runtimeProviders) map[string]providerFile {
 	t.Helper()
 	files, _, err := p.readCached()
 	if err != nil {
@@ -203,9 +257,6 @@ func servedDeclarations(t *testing.T, p *runtimeProviders) map[string]providerFi
 	}
 	served := map[string]providerFile{}
 	for _, f := range servingView(files) {
-		if f.Disabled || programImageMissing(f.Declaration.Program) {
-			t.Fatalf("%s does not serve: disabled %v (%s), program %s", f.Declaration.Name, f.Disabled, f.disabledWhy, f.Declaration.Program)
-		}
 		served[f.Declaration.Name] = f
 	}
 	return served
@@ -297,6 +348,47 @@ func TestInstallMoveCarriesRightsRules(t *testing.T) {
 		if strings.Contains(line, "carried") {
 			t.Fatalf("repeat carried again: %q", logged)
 		}
+	}
+}
+
+func TestInstallMoveKeepsBoundHostPermitAtItsOriginalSubject(t *testing.T) {
+	ctx := t.Context()
+	machine, user, _ := movedInstall(t)
+	r := testRights(t, t.TempDir())
+	t.Cleanup(r.close)
+	const action = inference.ActionComplete
+	if err := r.install([]string{action}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.policy.CurrentHostBinding = func(string) (string, bool) { return "fixture-binding", true }
+	if err := r.policy.AdoptHostBindings(ctx, map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	old := rwire.Subject{Account: r.owner, Program: filepath.Join(machine, "inventory.exe")}
+	moved := rwire.Subject{Account: r.owner, Program: filepath.Join(user, "inventory.exe")}
+	bound, explicit := inference.ResourceHost("binding"), inference.ResourceHost("explicit")
+	rule := rwire.PolicyRule{Subject: old, Action: action, Resource: bound, Permit: true}
+	if err := r.ensureAutomaticPermissions(ctx, []rwire.PolicyRule{rule}, rights.RuleEdit{By: r.self(), Why: providerAddWhy}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.policy.Set(old, action, explicit, true); err != nil {
+		t.Fatal(err)
+	}
+	removeInstall(t, machine)
+	move, ok := (&runtimeProviders{installation: filepath.Join(user, installationDeclarationsDir)}).installMove()
+	if !ok {
+		t.Fatal("no repair rule")
+	}
+	var reports []string
+	r.repairMovedInstall(move, func(err error) { reports = append(reports, err.Error()) })
+	if read, restorable := r.policy.ReadRuleForRestore(ctx, old, action, bound); read.Outcome != rwire.RuleReadOutcomeFound || restorable {
+		t.Fatalf("the old host binding was lost: %+v, restorable %t", read, restorable)
+	}
+	if read := r.policy.ReadRule(moved, action, bound); read.Outcome != rwire.RuleReadOutcomeUnknown {
+		t.Fatalf("the bound permit reached the moved subject: %+v", read)
+	}
+	if read, restorable := r.policy.ReadRuleForRestore(ctx, moved, action, explicit); read.Outcome != rwire.RuleReadOutcomeFound || !restorable {
+		t.Fatalf("the person rule did not move: %+v, restorable %t, reports %q", read, restorable, reports)
 	}
 }
 

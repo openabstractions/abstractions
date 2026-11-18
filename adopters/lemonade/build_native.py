@@ -5,6 +5,7 @@ input lineage and supplies signature policy through the existing signing owner.
 """
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -15,6 +16,7 @@ import tarfile
 import tempfile
 import types
 import xml.etree.ElementTree as ET
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 OWN_PE = ('lemond.exe', 'lemonade.exe', 'LemonadeServer.exe')
@@ -26,6 +28,10 @@ UI_IDS = ('WixUiCa_X64', 'WixUI_Bmp_Up', 'WixUI_Bmp_Banner', 'WixUI_Ico_Exclam',
           'WixUI_Ico_Info', 'WixUI_Bmp_New', 'WixUI_Bmp_Dialog')
 HOST_TOOLS = ('cmake', 'python', 'node', 'npm', 'wix', 'msbuild', 'git')
 PACKAGE_TOOLS = ('git', 'python', 'wix')
+PROVIDER_TOOLS = ('git', 'python', 'cmake', 'msbuild')
+PROVIDER_PROFILE = 'ordinary-provider'
+PROVIDER_MANIFEST = 'provider-inputs.json'
+PROVIDER_PATCH = 'libwebsockets-win-loopback-sender.patch'
 FIND_FLAGS = {'CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH': 'FALSE',
               'CMAKE_FIND_USE_CMAKE_SYSTEM_PATH': 'FALSE',
               'CMAKE_FIND_USE_PACKAGE_REGISTRY': 'FALSE',
@@ -43,11 +49,11 @@ def read_json(path):
     return json.loads(Path(path).read_text(encoding='utf-8'), object_pairs_hook=pairs)
 
 
-def source_module(path):
+def source_module(path, *, data=None):
     """Load a selected source owner without writing bytecode into its checkout."""
     module = types.ModuleType('lemonade_selected_' + path.stem)
     module.__file__ = str(path)
-    exec(compile(path.read_bytes(), str(path), 'exec'), module.__dict__)
+    exec(compile(path.read_bytes() if data is None else data, str(path), 'exec'), module.__dict__)
     return module
 
 
@@ -81,15 +87,23 @@ def source_roles(sources_root, package, extension):
             (('Binary', 'WixUiCa_X64', rows['WixUiCa_X64']),), ())
 
 
-def local_source_inputs(manifest=None):
+def local_source_inputs(manifest=None, *, profile='branded'):
     """Finite acquisition names from the existing source manifest, with no acquisition effects."""
-    manifest = manifest or read_json(HERE / 'native-inputs.json')
-    return [('upstream', manifest['upstream']['url'], manifest['upstream']['commit']),
-            *((row['name'], row['url'], row['commit']) for row in manifest['native_dependencies'])]
+    manifest = manifest or read_json(HERE / (
+        PROVIDER_MANIFEST if profile == PROVIDER_PROFILE else 'native-inputs.json'))
+    upstream = dict(manifest['upstream'], name='upstream')
+    rows = (upstream, *manifest['native_dependencies'])
+    if profile == PROVIDER_PROFILE:
+        return [(row['name'], row['url'], row['commit'],
+                 {name: row[name] for name in ('tag_ref', 'tag_object') if name in row}) for row in rows]
+    return [(row['name'], row['url'], row['commit']) for row in rows]
 
 
 def offline_git_environment(owner, hooks, environment=None):
-    result = owner.clean_git_environment(environment)
+    return offline_git_settings(hooks, owner.clean_git_environment(environment))
+
+
+def offline_git_settings(hooks, result):
     result = {key: value for key, value in result.items()
               if not key.upper().startswith('GIT_CONFIG')
               and key.upper() not in ('GIT_EXEC_PATH', 'GIT_TEMPLATE_DIR')}
@@ -102,13 +116,15 @@ def offline_git_environment(owner, hooks, environment=None):
     return result
 
 
-def selected_git_environment(sources_root, hooks, environment=None):
+def check_empty_hooks(hooks):
     hooks = Path(hooks)
     for path in (hooks, *hooks.parents):
         if path.is_symlink() or getattr(path.lstat(), 'st_file_attributes', 0) & 0x400:
             raise ValueError('linked Git hooks directory')
     if not hooks.is_dir() or any(hooks.iterdir()):
         raise ValueError('owned empty Git hooks directory required')
+def selected_git_environment(sources_root, hooks, environment=None):
+    check_empty_hooks(hooks)
     owner = source_module(regular(Path(sources_root) / 'redist/scripts/git_env.py',
                                   [Path(sources_root) / 'redist']))
     return offline_git_environment(owner, hooks, environment)
@@ -127,15 +143,15 @@ def local_checkout(git, cache, destination, commit, tree, *, env=None):
     clean_git(destination, commit=commit, tree=tree, git_tool=git, env=env)
 
 
-def lws_transform(source):
-    """Extract the single existing configure owner, including Windows pipe containment."""
+def lws_transform(source, *, branded=True):
+    """Extract the selected source's existing dependency configure edits."""
     text = (source / 'CMakeLists.txt').read_text(encoding='utf-8')
     begin = '    # Patch the CMakeLists.txt files to remove -Werror'
     end = '    # Now add the subdirectory'
     if text.count(begin) != 1 or text.count(end) != 1:
         raise ValueError('ambiguous native LWS configure owner')
     body = text.split(begin, 1)[1].split(end, 1)[0]
-    if 'windows-pipe.c' not in body or 'LWS_CMAKE_MAIN' not in body:
+    if ('windows-pipe.c' in body) != branded or 'LWS_CMAKE_MAIN' not in body:
         raise ValueError('incomplete native LWS configure owner')
     return (begin + body).encode('utf-8')
 
@@ -152,21 +168,139 @@ def cmake_literal(value):
     return '[' + delimiter + '[' + value + ']' + delimiter + ']'
 
 
+def toolchain_contents(selection):
+    instance = str(selection['installation_path']).replace(chr(92), '/') + ',version=' + selection['installation_version']
+    return ('set(CMAKE_GENERATOR_INSTANCE ' + cmake_literal(instance) + ' CACHE STRING "" FORCE)\n'
+            'set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded" CACHE STRING "" FORCE)\n')
+
+
+def provider_profile(args):
+    return getattr(args, 'profile', 'branded') == PROVIDER_PROFILE
+
+
+def dependency_root(deps, row):
+    return Path(deps) / row.get('destination', row['name']).removeprefix('DEPS_DIR/')
+
+
+def verify_cache_tag(git, cache, ref, tag_object, commit, *, env):
+    if not re.fullmatch(r'refs/tags/[A-Za-z0-9][A-Za-z0-9._-]*', ref):
+        raise ValueError('ordinary dependency tag ref differs')
+    result = subprocess.check_output([str(git), '-C', str(cache.resolve(strict=True)), 'rev-parse',
+                                      ref, ref + '^{commit}'], env=env, text=True).splitlines()
+    if result != [tag_object, commit]:
+        raise ValueError('local dependency tag differs: ' + ref)
+
+
+def materialize_dependencies(git, cache, deps, manifest, *, env, verify_tags):
+    deps.mkdir()
+    for row in manifest['native_dependencies']:
+        destination = dependency_root(deps, row)
+        if verify_tags and 'tag_ref' in row:
+            verify_cache_tag(git, cache / row['name'], row['tag_ref'], row['tag_object'], row['commit'], env=env)
+        local_checkout(git, cache / row['name'], destination, row['commit'], row['tree'], env=env)
+        for link in row.get('root_gitlinks', []):
+            recorded = subprocess.check_output([str(git), '-C', str(destination),
+                'rev-parse', row['commit'] + ':' + link['path']], text=True, env=env).strip()
+            if recorded != link['sha']:
+                raise ValueError('dependency gitlink differs')
+
+
+def provider_git_environment(env):
+    # The reviewed source byte pins use the exact Git blobs.
+    return dict(env, GIT_CONFIG_COUNT='4', GIT_CONFIG_KEY_2='core.autocrlf', GIT_CONFIG_VALUE_2='false',
+                GIT_CONFIG_KEY_3='core.fsmonitor', GIT_CONFIG_VALUE_3='false', GIT_NO_REPLACE_OBJECTS='1')
+
+
+def selected_provider_git_environment(sources, hooks, git, pins, runtime_environment):
+    check_empty_hooks(hooks)
+    commit = pins.get('openabstractions/redist') if isinstance(pins, dict) else None
+    if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
+        raise ValueError('ordinary provider requires an exact selected redist source')
+    windows_keys = ('SystemRoot', 'WINDIR', 'SystemDrive', 'TEMP', 'TMP')
+    finite = {name: runtime_environment[name] for name in windows_keys if name in runtime_environment}
+    bootstrap = provider_git_environment(offline_git_settings(hooks, finite))
+    owner = selected_provider_redist_module(sources / 'redist', 'scripts/git_env.py', git, commit, env=bootstrap)
+    return provider_git_environment(offline_git_environment(owner, hooks, runtime_environment))
+
+
+def selected_provider_redist_module(redist, name, git, commit, *, env):
+    source = regular(redist / relative(name), [redist])
+    command = [str(git), '-C', str(redist)]
+    head = subprocess.check_output([*command, 'rev-parse', '--verify', 'HEAD'],
+                                   text=True, env=env).strip()
+    if head != commit:
+        raise ValueError('ordinary provider redist source commit differs')
+    expected = subprocess.check_output([*command, 'cat-file', 'blob', commit + ':' + name], env=env)
+    if source.read_bytes() != expected:
+        raise ValueError('ordinary provider redist source differs from selected blob: ' + name)
+    clean_git(redist, commit=commit, git_tool=git, env=env)
+    return source_module(source, data=expected)
+
+
+def provider_lws_files(manifest, configured):
+    sender = manifest['lws_sender_transform']
+    files = {path: images['postimage' if configured else 'preimage']
+             for path, images in sender['ordinary_existing_configure']['expected_dependency_file_changes'].items()}
+    files[sender['path']] = sender['postimage']
+    return files
+
+
+def verify_provider_lws(git, root, manifest, *, configured, env):
+    files = provider_lws_files(manifest, configured)
+    cmake_files = manifest['lws_sender_transform']['ordinary_existing_configure']['expected_dependency_file_changes']
+    for path, image in files.items():
+        expected_pin = {field: image[field] for field in ('sha256', 'bytes')}
+        check_pin(expected_pin)
+        data = regular(root / relative(path), [root]).read_bytes()
+        if configured and path in cmake_files:
+            windows = cmake_files[path]['windows_postimage']
+            windows_pin = {field: windows[field] for field in ('sha256', 'bytes')}
+            check_pin(windows_pin)
+            if byte_pin(data) != windows_pin:
+                raise ValueError('ordinary libwebsockets Windows source differs: ' + path)
+            # Windows CMake FILE(WRITE) emits CRLF for these two measured rewrites.
+            data = data.replace(b'\r\n', b'\n')
+        if byte_pin(data) != expected_pin:
+            raise ValueError('ordinary libwebsockets source differs: ' + path)
+    expected = {manifest['lws_sender_transform']['path']}
+    if configured:
+        expected.update(path for path, images in cmake_files.items()
+                        if images['preimage'] != images['windows_postimage'])
+    command = [str(git), '-C', str(root)]
+    tracked = subprocess.check_output([*command, 'diff', '--name-only', '-z', 'HEAD', '--'], env=env)
+    untracked = subprocess.check_output([*command, 'ls-files', '--others', '-z'], env=env)
+    if {path.decode('utf-8') for path in tracked.split(b'\0') if path} != expected or untracked:
+        raise ValueError('ordinary libwebsockets changed paths differ')
+
+
+def apply_provider_lws(git, root, patch, manifest, *, env):
+    transform = manifest['lws_sender_transform']
+    if pin(patch) != {field: transform[field] for field in ('sha256', 'bytes')}:
+        raise ValueError('ordinary libwebsockets patch differs')
+    for path, image in {**provider_lws_files(manifest, False), transform['path']: transform['preimage']}.items():
+        if pin(regular(root / relative(path), [root])) != {field: image[field] for field in ('sha256', 'bytes')}:
+            raise ValueError('ordinary libwebsockets preimage differs: ' + path)
+    run([git, '-C', root, 'apply', '--unidiff-zero', patch], env=env)
+    verify_provider_lws(git, root, manifest, configured=False, env=env)
+
+
 def materialize(args):
     """Reconstruct selected local source and measure inputs; acquisition belongs to caller."""
     # Validate every caller tool before the first Git dispatch or selected-source call.
-    names = ('git', 'python', 'node', 'npm', 'wix')
+    ordinary = provider_profile(args)
+    names = ('git', 'python') if ordinary else ('git', 'python', 'node', 'npm', 'wix')
     if any(not Path(getattr(args, name)).is_absolute() for name in names):
         raise ValueError('explicit absolute host tool required')
     tools = {name: regular(Path(getattr(args, name)), [Path(getattr(args, name)).parent]) for name in names}
     initial_pins = {name: pin(path) for name, path in tools.items()}
     # Refuse missing or foreign caller inputs before reconstructing source trees.
-    environment(tools.values(), args.inputs_root / 'npm-cache')
-    if not args.npm_cache.is_dir() or not inventory(args.npm_cache):
-        raise ValueError('missing pinned offline npm cache')
-    ui_rows(args.sources_root, args.wix_ui_package, args.wix_ui_extension)
+    initial_environment = environment(tools.values(), args.inputs_root / 'npm-cache')
+    if not ordinary:
+        if not args.npm_cache.is_dir() or not inventory(args.npm_cache):
+            raise ValueError('missing pinned offline npm cache')
+        ui_rows(args.sources_root, args.wix_ui_package, args.wix_ui_extension)
     pins = read_json(args.pins)
-    for name in (*SDK_REPOS, 'abstractions', 'redist'):
+    for name in (('abstractions', 'redist') if ordinary else (*SDK_REPOS, 'abstractions', 'redist')):
         commit = pins.get('openabstractions/' + name)
         if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
             raise ValueError('missing selected current source: ' + name)
@@ -175,17 +309,27 @@ def materialize(args):
     upstream.mkdir()
     hooks = upstream / 'empty-git-hooks'
     hooks.mkdir()
-    git_env = selected_git_environment(args.sources_root, hooks)
+    if ordinary:
+        git_env = selected_provider_git_environment(args.sources_root, hooks, tools['git'], pins, initial_environment)
+    else:
+        git_env = selected_git_environment(args.sources_root, hooks)
     for repo, commit in pins.items():
         if not re.fullmatch(r'openabstractions/[A-Za-z0-9._-]+', repo):
             raise ValueError('invalid selected source repository')
         clean_git(args.sources_root / repo.split('/')[1], commit=commit, git_tool=tools['git'], env=git_env)
     selected_recipe = args.sources_root / 'abstractions/adopters/lemonade'
-    manifest = read_json(selected_recipe / 'native-inputs.json')
-    patch = regular(selected_recipe / manifest['oa_delta']['file'], [selected_recipe])
-    if pin(patch)['sha256'] != manifest['oa_delta']['sha256']:
+    manifest_path = selected_recipe / (PROVIDER_MANIFEST if ordinary else 'native-inputs.json')
+    manifest = read_json(regular(manifest_path, [selected_recipe]) if ordinary else manifest_path)
+    patch = regular(selected_recipe / (PROVIDER_PATCH if ordinary else manifest['oa_delta']['file']), [selected_recipe])
+    patch_pin = manifest['lws_sender_transform' if ordinary else 'oa_delta']['sha256']
+    if pin(patch)['sha256'] != patch_pin:
         raise ValueError('native source patch differs')
-    selector = source_module(args.sources_root / 'redist/sdk_smokes/prepare.py')
+    redist = args.sources_root / 'redist'
+    if ordinary:
+        selector = selected_provider_redist_module(redist, 'sdk_smokes/prepare.py', tools['git'],
+                                                   pins['openabstractions/redist'], env=git_env)
+    else:
+        selector = source_module(redist / 'sdk_smokes/prepare.py')
     selection = selector.msvc_toolchain()
     tools.update(cmake=Path(selection['cmake']), msbuild=Path(selection['msbuild']))
     for path in tools.values():
@@ -196,52 +340,59 @@ def materialize(args):
     if any(tool_pins[name] != initial_pins[name] for name in names):
         raise ValueError('selected host tools changed before materialization')
     source = upstream / 'lemonade'
-    local_checkout(tools['git'], args.git_cache_root / 'upstream', source,
-                   manifest['upstream']['commit'], manifest['upstream']['tree'], env=git_env)
-    subprocess.run([str(tools['git']), '-C', str(source), 'apply', '--index', str(patch)], check=True, env=git_env)
-    actual_tree = subprocess.check_output([str(tools['git']), '-C', str(source), 'write-tree'], text=True, env=git_env).strip()
-    if actual_tree != manifest['oa_delta']['expected_tree']:
-        raise ValueError('reconstructed native tree differs')
-    # Local checkpoint gives the existing source_archive owner a clean HEAD. Tree is authority.
-    subprocess.run([str(tools['git']), '-C', str(source),
-        '-c', 'user.name=OA source reconstruction', '-c', 'user.email=source@openabstractions.org',
-        '-c', 'commit.gpgsign=false', 'commit', '-m', 'Reconstruct selected OA native tree'], check=True, env=git_env)
-    clean_git(source, tree=actual_tree, git_tool=tools['git'], env=git_env)
+    git = tools['git']
+    upstream_pin = manifest['upstream']
+    source_cache = args.git_cache_root / 'upstream'
+    if ordinary:
+        verify_cache_tag(git, source_cache, upstream_pin['tag_ref'], upstream_pin['tag_object'],
+                         upstream_pin['commit'], env=git_env)
+    local_checkout(git, source_cache, source, upstream_pin['commit'], upstream_pin['tree'], env=git_env)
+    if ordinary:
+        if pin(source / 'CMakeLists.txt') != {key: upstream_pin['cmake'][key] for key in ('sha256', 'bytes')}:
+            raise ValueError('ordinary source CMake object differs')
+        shutil.copyfile(manifest_path, args.inputs_root / PROVIDER_MANIFEST)
+        shutil.copyfile(patch, args.inputs_root / PROVIDER_PATCH)
+    else:
+        subprocess.run([str(git), '-C', str(source), 'apply', '--index', str(patch)], check=True, env=git_env)
+        actual_tree = subprocess.check_output([str(git), '-C', str(source), 'write-tree'],
+                                              text=True, env=git_env).strip()
+        if actual_tree != manifest['oa_delta']['expected_tree']:
+            raise ValueError('reconstructed native tree differs')
+        # Local checkpoint gives the existing source_archive owner a clean HEAD. Tree is authority.
+        subprocess.run([str(git), '-C', str(source),
+            '-c', 'user.name=OA source reconstruction', '-c', 'user.email=source@openabstractions.org',
+            '-c', 'commit.gpgsign=false', 'commit', '-m', 'Reconstruct selected OA native tree'], check=True, env=git_env)
+        clean_git(source, tree=actual_tree, git_tool=git, env=git_env)
     deps = upstream / 'deps'
-    deps.mkdir()
-    for row in manifest['native_dependencies']:
-        destination = deps / ('mbedtls/framework' if row['name'] == 'mbedtls-framework' else row['name'])
-        local_checkout(tools['git'], args.git_cache_root / row['name'], destination, row['commit'], row['tree'], env=git_env)
-        for link in row.get('root_gitlinks', []):
-            recorded = subprocess.check_output([str(tools['git']), '-C', str(destination),
-                'rev-parse', row['commit'] + ':' + link['path']], text=True, env=git_env).strip()
-            if recorded != link['sha']:
-                raise ValueError('dependency gitlink differs')
+    materialize_dependencies(git, args.git_cache_root, deps, manifest, env=git_env, verify_tags=ordinary)
     transform = args.inputs_root / 'libwebsockets-transform.cmake'
-    transform.write_bytes(lws_transform(source))
+    transform.write_bytes(lws_transform(source, branded=False) if ordinary else lws_transform(source))
     with tempfile.TemporaryDirectory(prefix='lemonade-lws-', dir=upstream) as temporary:
         disposable = Path(temporary) / 'source'
         row = next(row for row in manifest['native_dependencies'] if row['name'] == 'libwebsockets')
-        local_checkout(tools['git'], args.git_cache_root / row['name'], disposable, row['commit'], row['tree'], env=git_env)
-        subprocess.run([str(tools['cmake']), '-Dlibwebsockets_SOURCE_DIR=' + str(disposable),
-            '-DWIN32=TRUE', '-DLEMONADE_OA_BRANDED_BUILD=TRUE', '-P', str(transform)], check=True)
-        (args.inputs_root / 'libwebsockets-configure.patch').write_bytes(lws_diff(tools['git'], disposable, env=git_env))
-    # Inventory first rejects links; only the explicitly supplied offline cache is copied.
-    inventory(args.npm_cache)
-    shutil.copytree(args.npm_cache, args.inputs_root / 'npm-cache')
-    for name, path in (('wix-ui.nupkg', args.wix_ui_package), ('WixToolset.UI.wixext.dll', args.wix_ui_extension)):
-        shutil.copyfile(regular(path, [path.parent]), args.inputs_root / name)
-    ui_rows(args.sources_root, args.inputs_root / 'wix-ui.nupkg', args.inputs_root / 'WixToolset.UI.wixext.dll')
+        local_checkout(git, args.git_cache_root / row['name'], disposable, row['commit'], row['tree'], env=git_env)
+        command = [tools['cmake'], '-Dlibwebsockets_SOURCE_DIR=' + str(disposable), '-DWIN32=TRUE']
+        if ordinary:
+            apply_provider_lws(git, disposable, patch, manifest, env=git_env)
+        else:
+            command.append('-DLEMONADE_OA_BRANDED_BUILD=TRUE')
+        run([*command, '-P', transform], env=git_env)
+        if ordinary:
+            verify_provider_lws(git, disposable, manifest, configured=True, env=git_env)
+        (args.inputs_root / 'libwebsockets-configure.patch').write_bytes(lws_diff(git, disposable, env=git_env))
+    if not ordinary:
+        inventory(args.npm_cache)
+        shutil.copytree(args.npm_cache, args.inputs_root / 'npm-cache')
+        for name, path in (('wix-ui.nupkg', args.wix_ui_package), ('WixToolset.UI.wixext.dll', args.wix_ui_extension)):
+            shutil.copyfile(regular(path, [path.parent]), args.inputs_root / name)
+        ui_rows(args.sources_root, args.inputs_root / 'wix-ui.nupkg', args.inputs_root / 'WixToolset.UI.wixext.dll')
     write_json(args.inputs_root / 'host-tools.json', {'schema': 1, 'tools': {name: pin(path) for name, path in tools.items()}})
     write_json(args.inputs_root / 'selected-toolchain.json', {
         'installation_path': str(selection['installation_path']),
         'installation_version': selection['installation_version'],
         'generator': selection['generator'],
         'tools': {name: dict(pin(path), path=str(path)) for name, path in tools.items()}})
-    (args.inputs_root / 'toolchain.cmake').write_text(
-        'set(CMAKE_GENERATOR_INSTANCE ' + cmake_literal(str(selection['installation_path']).replace('\\', '/')
-            + ',version=' + selection['installation_version']) + ' CACHE STRING "" FORCE)\n'
-        'set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded" CACHE STRING "" FORCE)\n', encoding='utf-8')
+    (args.inputs_root / 'toolchain.cmake').write_text(toolchain_contents(selection), encoding='utf-8')
     if {name: pin(path) for name, path in tools.items()} != tool_pins:
         raise ValueError('selected host tools changed during materialization')
     for repo, commit in pins.items():
@@ -277,7 +428,10 @@ def regular(path, roots):
 
 
 def pin(path):
-    data = Path(path).read_bytes()
+    return byte_pin(Path(path).read_bytes())
+
+
+def byte_pin(data):
     return {'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}
 
 
@@ -299,7 +453,7 @@ def check_pin(value):
         raise ValueError('invalid input byte pin')
 
 
-def received_inputs(receipt, inputs_root, sources_root, *, git_tool='git', env=None):
+def received_inputs(receipt, inputs_root, sources_root, *, git_tool='git', env=None, ordinary=False):
     if env is None:
         env = selected_git_environment(sources_root, Path(inputs_root) / 'upstream/empty-git-hooks')
     document = read_json(receipt)
@@ -310,7 +464,7 @@ def received_inputs(receipt, inputs_root, sources_root, *, git_tool='git', env=N
         if not re.fullmatch(r'openabstractions/[A-Za-z0-9._-]+', repo) or not COMMIT.fullmatch(commit):
             raise ValueError('invalid selected source')
         clean_git(Path(sources_root) / repo.split('/')[1], commit=commit, git_tool=git_tool, env=env)
-    for name in SDK_REPOS:
+    for name in (() if ordinary else SDK_REPOS):
         if 'openabstractions/' + name not in document['sources']:
             raise ValueError('selected SDK source missing: ' + name)
     if 'openabstractions/abstractions' not in document['sources']:
@@ -349,18 +503,18 @@ def selected_tool(path, received, inputs_root):
     return str(path)
 
 
-def host_tools(args, received):
+def host_tools(args, received, *, names=HOST_TOOLS):
     # The workflow selects installed tools. This measured file binds names to
     # bytes without requiring copies of installed runtime/compiler trees.
     selected_tool(args.host_tools, received, args.inputs_root)
     document = read_json(args.host_tools)
     if (set(document) != {'schema', 'tools'} or document['schema'] != 1
-            or set(document['tools']) != set(HOST_TOOLS)):
+            or set(document['tools']) != set(names)):
         raise ValueError('invalid finite host tool bindings')
     for expected in document['tools'].values():
         check_pin(expected)
     paths, facts = {}, {}
-    for name in HOST_TOOLS:
+    for name in names:
         path = Path(getattr(args, name))
         if not path.is_absolute():
             raise ValueError('host tool path must be explicit and absolute')
@@ -488,7 +642,140 @@ def source_export(source, out, version, python, env):
     return out / 'source' / ('lemonade-' + version), archive
 
 
+def provider_archive(archive, version):
+    root = 'lemonade-embeddable-' + version + '-windows-x64'
+    names = {'lemond.exe', 'lemonade.exe', 'LICENSE', 'resources/server_models.json',
+             'resources/backend_versions.json', 'resources/vllm_model_config.json',
+             'resources/defaults.json', 'resources/bench_scenarios.json', 'resources/toolDefinitions.json'}
+    snapshot = archive.read_bytes()
+    with zipfile.ZipFile(io.BytesIO(snapshot)) as package:
+        members = package.infolist()
+        paths = {root + '/' + name for name in names}
+        directories = {root + '/', root + '/resources/'}
+        seen = set()
+        for member in members:
+            if member.filename in seen or member.filename not in paths | directories:
+                raise ValueError('ordinary provider archive contains an unexpected member')
+            mode = (member.external_attr >> 16) & 0o170000
+            if (member.is_dir() and mode not in (0, 0o040000)
+                    or not member.is_dir() and (mode not in (0, 0o100000) or member.file_size == 0)):
+                raise ValueError('ordinary provider archive contains a linked or nonregular member')
+            seen.add(member.filename)
+        if seen - directories != paths:
+            raise ValueError('ordinary provider archive member roster differs')
+        result = {}
+        for name in sorted(names):
+            data = package.read(root + '/' + name)
+            result[name] = {'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}
+    return {'name': archive.name, 'sha256': hashlib.sha256(snapshot).hexdigest(),
+            'bytes': len(snapshot)}, result
+
+
+def prepare_provider(args):
+    input_root = args.inputs_root.resolve()
+    sources = args.sources_root.resolve()
+    selected_recipe = sources / 'abstractions/adopters/lemonade'
+    document = read_json(args.input_receipt)
+    tools, tool_facts = host_tools(args, document, names=PROVIDER_TOOLS)
+    git = tools['git']
+    out = args.out.resolve()
+    hooks = input_root / 'upstream/empty-git-hooks'
+    build_environment = environment(tools.values(), out / 'unused-npm-cache')
+    git_env = selected_provider_git_environment(sources, hooks, git, document.get('sources'), build_environment)
+    received = received_inputs(args.input_receipt, input_root, sources, git_tool=git, env=git_env, ordinary=True)
+    own_sources = producer_sources()
+    for name in own_sources:
+        if pin(regular(selected_recipe / name, [selected_recipe])) != own_sources[name]:
+            raise ValueError('ordinary running producer differs from selected source')
+    for name in (PROVIDER_MANIFEST, PROVIDER_PATCH):
+        selected = regular(selected_recipe / name, [selected_recipe])
+        if pin(selected) != pin(Path(selected_tool(input_root / name, received, input_root))):
+            raise ValueError('ordinary input differs from selected recipe: ' + name)
+        own_sources[name] = pin(selected)
+    manifest = read_json(input_root / PROVIDER_MANIFEST)
+    upstream = manifest['upstream']
+    source_root = args.source_root.resolve()
+    deps = args.deps_root.resolve()
+    if source_root != input_root / 'upstream/lemonade' or deps != input_root / 'upstream/deps':
+        raise ValueError('ordinary provider sources must use materialized input roots')
+    clean_git(source_root, commit=upstream['commit'], tree=upstream['tree'], git_tool=git, env=git_env)
+    selected_toolchain = read_json(selected_tool(input_root / 'selected-toolchain.json', received, input_root))
+    if selected_toolchain['generator'] != args.generator or selected_toolchain['tools'] != tool_facts:
+        raise ValueError('ordinary provider selected toolchain differs')
+    toolchain = selected_tool(args.toolchain, received, input_root)
+    if (Path(toolchain) != input_root / 'toolchain.cmake'
+            or Path(toolchain).read_text(encoding='utf-8') != toolchain_contents(selected_toolchain)):
+        raise ValueError('ordinary provider toolchain definition differs')
+    configure_script = Path(selected_tool(input_root / 'libwebsockets-transform.cmake', received, input_root))
+    configure_expected = manifest['lws_sender_transform']['ordinary_existing_configure']
+    if (pin(configure_script) != {key: configure_expected[key] for key in ('sha256', 'bytes')}
+            or configure_script.read_bytes() != lws_transform(source_root, branded=False)):
+        raise ValueError('ordinary libwebsockets configure owner differs')
+    expected_diff = Path(selected_tool(input_root / 'libwebsockets-configure.patch', received, input_root)).read_bytes()
+    version = upstream['stable_tag'].removeprefix('v')
+    out.mkdir(parents=True, exist_ok=False)
+    env = dict(git_env, PYTHONDONTWRITEBYTECODE='1')
+    source, source_archive = source_export(source_root, out, version, tools['python'], env)
+    if (regular(source / '.version', [source]).read_text(encoding='utf-8').strip() != version
+            or pin(regular(source / 'CMakeLists.txt', [source]))
+                != {key: upstream['cmake'][key] for key in ('sha256', 'bytes')}):
+        raise ValueError('ordinary source export differs')
+    build = out / 'build'
+    lws = out / 'libwebsockets'
+    definitions = {
+        'BUILD_WEB_APP': 'OFF', 'BUILD_TAURI_APP': 'OFF', 'BUILD_TESTING': 'OFF',
+        'CMAKE_TOOLCHAIN_FILE': toolchain, 'CMAKE_MAKE_PROGRAM': tools['msbuild'],
+        'CMAKE_MSVC_RUNTIME_LIBRARY': 'MultiThreaded', 'Python3_EXECUTABLE': tools['python'],
+        'FETCHCONTENT_FULLY_DISCONNECTED': 'ON', 'FETCHCONTENT_UPDATES_DISCONNECTED': 'ON',
+        **FIND_FLAGS,
+        'CMAKE_DISABLE_FIND_PACKAGE_PkgConfig': 'TRUE',
+        'CMAKE_DISABLE_FIND_PACKAGE_nlohmann_json': 'TRUE',
+        'CMAKE_DISABLE_FIND_PACKAGE_httplib': 'TRUE',
+        # A defined empty CMake cache entry disables these direct find_path/find_library searches.
+        'CLI11_INCLUDE_DIRS:PATH': '', 'HTTPLIB_CONFIG_VERSION_FILE:FILEPATH': '',
+        'HTTPLIB_INCLUDE_DIRS_TEMP:PATH': '', 'MBEDTLS_INCLUDE_DIR:PATH': '',
+        'MBEDTLS_LIBRARY:FILEPATH': '', 'MBEDX509_LIBRARY:FILEPATH': '', 'MBEDCRYPTO_LIBRARY:FILEPATH': '',
+    }
+    for row in manifest['native_dependencies']:
+        dep = dependency_root(deps, row)
+        clean_git(dep, commit=row['commit'], tree=row['tree'], git_tool=git, env=git_env)
+        if row['name'] == 'libwebsockets':
+            local_checkout(git, dep, lws, row['commit'], row['tree'], env=git_env)
+            apply_provider_lws(git, lws, input_root / PROVIDER_PATCH, manifest, env=git_env)
+            dep = lws
+        if 'destination' not in row:
+            definitions['FETCHCONTENT_SOURCE_DIR_' + row['name'].upper()] = str(dep)
+    run([tools['cmake'], '-S', source, '-B', build, '-G', args.generator, '-A', 'x64',
+         *['-D' + key + '=' + value for key, value in definitions.items()]], env=env)
+    verify_provider_lws(git, lws, manifest, configured=True, env=git_env)
+    if lws_diff(git, lws, env=git_env) != expected_diff:
+        raise ValueError('unreviewed ordinary libwebsockets configure transform')
+    cmake_build(tools['cmake'], build, env, 'embeddable')
+    verify_provider_lws(git, lws, manifest, configured=True, env=git_env)
+    for row in manifest['native_dependencies']:
+        clean_git(dependency_root(deps, row), commit=row['commit'], tree=row['tree'], git_tool=git, env=git_env)
+    clean_git(source_root, commit=upstream['commit'], tree=upstream['tree'], git_tool=git, env=git_env)
+    if (received_inputs(args.input_receipt, input_root, sources, git_tool=git, env=git_env, ordinary=True) != received
+            or host_tools(args, received, names=PROVIDER_TOOLS)[1] != tool_facts
+            or any(pin(regular(selected_recipe / name, [selected_recipe])) != expected
+                   for name, expected in own_sources.items())):
+        raise ValueError('ordinary producer inputs changed during preparation')
+    archive = regular(build / ('lemonade-embeddable-' + version + '-windows-x64.zip'), [build])
+    archive_facts, members = provider_archive(archive, version)
+    receipt = {'schema': 1, 'profile': PROVIDER_PROFILE, 'platform': 'windows/amd64',
+               'upstream_version': version, 'source': upstream,
+               'producer_sources': own_sources, 'tools': tool_facts,
+               'upstream_source_archive': dict(pin(source_archive), name=source_archive.name),
+               'input_receipt': pin(args.input_receipt),
+               'archive': archive_facts, 'members': members}
+    write_json(out / 'provider-native-receipt.json', receipt)
+    return receipt
+
+
 def prepare(args):
+    if provider_profile(args):
+        return prepare_provider(args)
+
     own_sources = producer_sources()
     manifest = read_json(HERE / 'native-inputs.json')
     tools, tool_facts = host_tools(args, read_json(args.input_receipt))
@@ -865,32 +1152,51 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='phase')
     material = sub.add_parser('materialize', help='offline reconstruction from caller-selected local inputs')
-    for option in ('pins', 'sources-root', 'git-cache-root', 'inputs-root', 'npm-cache',
-                   'wix-ui-package', 'wix-ui-extension', 'git', 'python', 'node', 'npm', 'wix'):
+    material.add_argument('--profile', choices=('branded', PROVIDER_PROFILE), default='branded')
+    for option in ('pins', 'sources-root', 'git-cache-root', 'inputs-root', 'git', 'python'):
         material.add_argument('--' + option, type=Path, required=True)
-    for phase in ('prepare-native', 'package'):
-        command = sub.add_parser(phase)
-        for option in ('input-receipt', 'inputs-root', 'sources-root', 'out', 'host-tools', 'wix-ui-package', 'wix-ui-extension',
-                       *(HOST_TOOLS if phase == 'prepare-native' else PACKAGE_TOOLS)):
-            command.add_argument('--' + option, type=Path, required=True)
-        command.add_argument('--version', required=True)
-        if phase == 'prepare-native':
-            for option in ('source-root', 'deps-root', 'toolchain', 'npm-cache'):
-                command.add_argument('--' + option, type=Path, required=True)
-            command.add_argument('--generator', default='Visual Studio 18 2026')
-        else:
-            for option in ('native-root', 'signatures'):
-                command.add_argument('--' + option, type=Path, required=True)
-            command.add_argument('--wix-packages-owner', type=Path)
+    for option in ('npm-cache', 'wix-ui-package', 'wix-ui-extension', 'node', 'npm', 'wix'):
+        material.add_argument('--' + option, type=Path)
+    prepare_native = sub.add_parser('prepare-native')
+    prepare_native.add_argument('--profile', choices=('branded', PROVIDER_PROFILE), default='branded')
+    for option in ('input-receipt', 'inputs-root', 'sources-root', 'out', 'host-tools', 'source-root',
+                   'deps-root', 'toolchain', *PROVIDER_TOOLS):
+        prepare_native.add_argument('--' + option, type=Path, required=True)
+    for option in ('wix-ui-package', 'wix-ui-extension', 'npm-cache', 'node', 'npm', 'wix'):
+        prepare_native.add_argument('--' + option, type=Path)
+    prepare_native.add_argument('--generator', default='Visual Studio 18 2026')
+    prepare_native.add_argument('--version')
+    package_native = sub.add_parser('package')
+    for option in ('input-receipt', 'inputs-root', 'sources-root', 'out', 'host-tools', 'wix-ui-package',
+                   'wix-ui-extension', *PACKAGE_TOOLS, 'native-root', 'signatures'):
+        package_native.add_argument('--' + option, type=Path, required=True)
+    package_native.add_argument('--version', required=True)
+    package_native.add_argument('--wix-packages-owner', type=Path)
     args = parser.parse_args(argv)
+    if args.phase in ('materialize', 'prepare-native'):
+        names = ('npm_cache', 'wix_ui_package', 'wix_ui_extension', 'node', 'npm', 'wix')
+        if args.phase == 'prepare-native':
+            names += ('version',)
+        if provider_profile(args):
+            foreign = [name for name in names if getattr(args, name) is not None]
+            if foreign:
+                parser.error('ordinary provider profile does not use ' + ', '.join(foreign))
+        else:
+            missing = ['--' + name.replace('_', '-') for name in names if getattr(args, name) is None]
+            if missing:
+                parser.error('the following arguments are required: ' + ', '.join(missing))
     if not args.phase:
         parser.print_help()
         return 0
     if args.phase == 'materialize':
         print(json.dumps(materialize(args), sort_keys=True))
         return 0
-    if not re.fullmatch(r'0\.8\.(0|[1-9][0-9]*)', args.version):
-        raise ValueError('native recipe requires the selected 0.8 Plan version')
+    if provider_profile(args):
+        prepare(args)
+        return 0
+    # The release version comes from the build that invokes the recipe.
+    if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', args.version):
+        raise ValueError('native recipe requires the release version as X.Y.Z')
     (prepare if args.phase == 'prepare-native' else package)(args)
     return 0
 

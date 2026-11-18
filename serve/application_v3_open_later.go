@@ -5,15 +5,17 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	"strings"
 	"sync"
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
-	client "github.com/openabstractions/abstraction-facade/go/client"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	identity "github.com/openabstractions/abstraction-identity"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -32,6 +34,13 @@ import (
 // applicationV3OpenQuestionLife is how long an open question stays pending
 // in the Book: the messages default of 24 hours. Tests shorten it.
 var applicationV3OpenQuestionLife = 24 * time.Hour
+
+const openLaterEnrollmentRetry = time.Second
+
+var (
+	errOpenLaterEnrollmentChanged     = errors.New("open later: requester enrollment changed")
+	errOpenLaterEnrollmentUnavailable = errors.New("open later: requester enrollment unavailable")
+)
 
 // keepOpenQuestions gives the Book's open questions their 24-hour lifetime.
 // The once-occurrence key also carries the person-only command questions;
@@ -71,12 +80,14 @@ type applicationV3OpenOutcome struct {
 // applicationV3OpenLater holds the parked opens, the occurrences already
 // used and each open handle's state.
 type applicationV3OpenLater struct {
-	mu      sync.Mutex
-	pending map[string]*applicationV3PendingOpen
-	used    map[string]time.Time
-	handles map[string]*applicationV3HandleRecord
-	stop    chan struct{}
-	stopped bool
+	mu        sync.Mutex
+	pending   map[string]*applicationV3PendingOpen
+	used      map[string]time.Time
+	handles   map[string]*applicationV3HandleRecord
+	lifetime  context.Context
+	cancel    context.CancelFunc
+	followers sync.WaitGroup
+	stopped   bool
 }
 
 // applicationV3HandleRecord is one open handle's state, readable by the
@@ -140,7 +151,11 @@ func (l *applicationV3OpenLater) finish(handle string, result applications.Activ
 	if runes := []rune(reason); len(runes) > 512 {
 		reason = string(runes[:512])
 	}
-	l.settle(handle, appmodel.OpenHandleStateRefused, "", reason)
+	instance := ""
+	if result.Outcome == applications.ActivationOutcomeNotReady && strings.HasPrefix(result.Reason, "activation:refused: starting:") {
+		instance = result.Instance
+	}
+	l.settle(handle, appmodel.OpenHandleStateRefused, instance, reason)
 }
 
 // state is the handle's state for the caller it was given to.
@@ -154,31 +169,43 @@ func (l *applicationV3OpenLater) state(handle string, subject rights.Subject) (a
 	return appmodel.OpenHandle{Handle: handle, Application: r.application, State: r.state, Instance: r.instance, Reason: r.reason}, true
 }
 
-func (l *applicationV3OpenLater) stopChannel() chan struct{} {
-	if l.stop == nil {
-		l.stop = make(chan struct{})
-	}
-	return l.stop
-}
-
-// close ends every follower; a parked open performs nothing afterwards.
+// close seals admission and joins every follower, including its final report.
 func (l *applicationV3OpenLater) close() {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	if !l.stopped {
-		close(l.stopChannel())
-		l.stopped = true
+	l.stopped = true
+	if l.cancel != nil {
+		l.cancel()
 	}
+	l.mu.Unlock()
+	l.followers.Wait()
+}
+
+func (l *applicationV3OpenLater) accepting() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.stopped {
+		return context.Canceled
+	}
+	return nil
 }
 
 // claim marks the occurrence question used and reports whether this caller
 // is the first. An empty question is no open occurrence and always claims.
 func (l *applicationV3OpenLater) claim(question string) bool {
+	claimed, _ := l.claimBefore(question, time.Time{})
+	return claimed
+}
+
+// claimBefore checks a deferred open's deadline under the occurrence lock.
+func (l *applicationV3OpenLater) claimBefore(question string, deadline time.Time) (claimed, expired bool) {
 	if question == "" {
-		return true
+		return true, false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.stopped {
+		return false, false
+	}
 	now := time.Now()
 	for id, at := range l.used {
 		if now.Sub(at) > applicationV3OpenQuestionLife+time.Hour {
@@ -186,13 +213,19 @@ func (l *applicationV3OpenLater) claim(question string) bool {
 		}
 	}
 	if _, done := l.used[question]; done {
-		return false
+		return false, false
+	}
+	if !deadline.IsZero() {
+		now = time.Now()
+		if !now.Before(deadline) {
+			return false, true
+		}
 	}
 	if l.used == nil {
 		l.used = map[string]time.Time{}
 	}
 	l.used[question] = now
-	return true
+	return true, false
 }
 
 func (l *applicationV3OpenLater) handleOf(question string) string {
@@ -249,7 +282,7 @@ func (g *applicationV3Gateway) parkOpen(p *applicationV3PendingOpen, question st
 		return waiting
 	}
 	withdraw := func() applications.ActivationResult {
-		if err := g.asks.book.Forget(question); err != nil && g.report != nil {
+		if _, _, err := g.asks.book.RetirePendingApplicationAuthorized(question, g.later.accepting); err != nil && !errors.Is(err, context.Canceled) && g.report != nil {
 			g.report(err)
 		}
 		return waiting
@@ -261,7 +294,7 @@ func (g *applicationV3Gateway) parkOpen(p *applicationV3PendingOpen, question st
 	g.later.mu.Lock()
 	if g.later.stopped {
 		g.later.mu.Unlock()
-		return withdraw()
+		return waiting
 	}
 	if existing := g.later.pending[question]; existing != nil {
 		g.later.mu.Unlock()
@@ -274,9 +307,13 @@ func (g *applicationV3Gateway) parkOpen(p *applicationV3PendingOpen, question st
 	}
 	g.later.pending[question] = p
 	g.later.recordLocked(p.handle, p)
-	stop := g.later.stopChannel()
+	if g.later.lifetime == nil {
+		g.later.lifetime, g.later.cancel = context.WithCancel(context.Background())
+	}
+	lifetime := g.later.lifetime
+	g.later.followers.Add(1)
 	g.later.mu.Unlock()
-	go g.followOpen(p, stop)
+	go g.followOpen(lifetime, p)
 	parked.question, parked.handle = question, p.handle
 	return waiting
 }
@@ -295,37 +332,40 @@ func (g *applicationV3Gateway) openTaken(question string, parked *applicationV3P
 // nothing performed when the question expires, is withdrawn or refused, when
 // the requester's enrollment ends, or when the runtime stops. An Allow
 // performs the open once.
-func (g *applicationV3Gateway) followOpen(p *applicationV3PendingOpen, stop <-chan struct{}) {
+func (g *applicationV3Gateway) followOpen(lifetime context.Context, p *applicationV3PendingOpen) {
+	defer g.later.followers.Done()
 	defer g.later.drop(p.question)
 	deadline := p.asked.Add(applicationV3OpenQuestionLife)
-	expiry := time.NewTimer(time.Until(deadline))
-	defer expiry.Stop()
-	withdraw := func(reason string) {
-		if err := g.asks.book.Forget(p.question); err != nil && g.report != nil {
-			g.report(err)
+	eligibility, endEligibility := context.WithDeadline(lifetime, deadline)
+	defer endEligibility()
+	var retry *time.Timer
+	defer func() {
+		if retry != nil {
+			retry.Stop()
 		}
-		g.later.settle(p.handle, appmodel.OpenHandleStateExpired, "", reason)
-	}
-	for {
-		decided := g.asks.book.Decided(p.question)
-		changed := g.directoryChanged()
+	}()
+	for lifetime.Err() == nil {
+		var decided, changed <-chan struct{}
+		var retryAt <-chan time.Time
+		if retry == nil {
+			decided = g.asks.book.Decided(p.question)
+			changed = g.directoryChanged(eligibility)
+		} else {
+			retryAt = retry.C
+		}
 		select {
-		case <-stop:
-			return
-		case <-expiry.C:
-			withdraw("expired")
-			return
+		case <-eligibility.Done():
 		case <-changed:
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			err := g.openRequesterCurrent(ctx, p)
-			cancel()
-			if err != nil {
-				// The requester's enrollment ended: the question goes with it.
-				withdraw("enrollment")
-				return
-			}
-			continue
 		case <-decided:
+		case <-retryAt:
+			retry = nil
+		}
+		if lifetime.Err() != nil {
+			return
+		}
+		if eligibility.Err() != nil {
+			g.retirePendingOpen(p, "expired", lifetime.Err)
+			return
 		}
 		record, found, err := g.asks.book.ApplicationRecord(p.question)
 		if err != nil {
@@ -338,36 +378,79 @@ func (g *applicationV3Gateway) followOpen(p *applicationV3PendingOpen, stop <-ch
 			g.later.settle(p.handle, appmodel.OpenHandleStateExpired, "", "withdrawn")
 			return
 		}
-		if record.Pending() {
+		if !record.Pending() {
+			if !record.Answered.Before(deadline) {
+				g.later.settle(p.handle, appmodel.OpenHandleStateExpired, "", "expired")
+				return
+			}
+			if !record.Yes || record.Option != "once" || record.AnsweredBy != asks.AnsweredByOperator ||
+				record.Key != asks.ApplicationCommandOnceKey || record.AskerProgram != p.subject.Program || record.Text != p.text {
+				g.later.settle(p.handle, appmodel.OpenHandleStateRefused, "", "consent")
+				return
+			}
+		}
+		generation := g.directory.agentAdmissionGeneration()
+		ctx, cancel := context.WithTimeout(eligibility, 30*time.Second)
+		err = g.openRequesterCurrent(ctx, p)
+		cancel()
+		if errors.Is(err, errOpenLaterEnrollmentChanged) {
+			err = g.retirePendingOpen(p, "enrollment", func() error {
+				if err := eligibility.Err(); err != nil {
+					return err
+				}
+				if g.directory.agentAdmissionGeneration() != generation {
+					return errOpenLaterEnrollmentUnavailable
+				}
+				return nil
+			})
+			if err == nil {
+				return
+			}
+		}
+		if err != nil || g.directory.agentAdmissionGeneration() != generation {
+			// The answer signal stays ready after an Allow. Wait before the
+			// next read and leave the occurrence available to that read.
+			retry = time.NewTimer(openLaterEnrollmentRetry)
 			continue
 		}
-		if !time.Now().Before(deadline) || !record.Answered.Before(deadline) {
+		if record.Pending() || eligibility.Err() != nil {
+			continue
+		}
+		claimed, expired := g.later.claimBefore(p.question, deadline)
+		if expired {
 			g.later.settle(p.handle, appmodel.OpenHandleStateExpired, "", "expired")
 			return
 		}
-		if !record.Yes || record.Option != "once" || record.AnsweredBy != asks.AnsweredByOperator ||
-			record.Key != asks.ApplicationCommandOnceKey || record.AskerProgram != p.subject.Program || record.Text != p.text {
-			g.later.settle(p.handle, appmodel.OpenHandleStateRefused, "", "consent")
-			return
-		}
-		if !g.later.claim(p.question) {
+		if !claimed {
 			// A call still waiting on the question used the Allow; its
 			// answer settles the handle.
 			return
 		}
-		result := g.performOpenLater(p)
+		result := g.performOpenLater(lifetime, p)
 		g.later.finish(p.handle, result)
 		g.deliverOpenLater(p, result)
 		return
 	}
 }
 
+func (g *applicationV3Gateway) retirePendingOpen(p *applicationV3PendingOpen, reason string, current func() error) error {
+	_, _, err := g.asks.book.RetirePendingApplicationAuthorized(p.question, current)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, errOpenLaterEnrollmentUnavailable) && g.report != nil {
+			g.report(err)
+		}
+		return err
+	}
+	g.later.settle(p.handle, appmodel.OpenHandleStateExpired, "", reason)
+	return nil
+}
+
 // directoryChanged is the directory's current change signal, or nil.
-func (g *applicationV3Gateway) directoryChanged() <-chan struct{} {
-	if g.directory == nil {
+func (g *applicationV3Gateway) directoryChanged(lifetime context.Context) <-chan struct{} {
+	if g.directory == nil || lifetime.Err() != nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(lifetime, 5*time.Second)
 	defer cancel()
 	if !g.directory.lock(ctx) {
 		return nil
@@ -379,11 +462,26 @@ func (g *applicationV3Gateway) directoryChanged() <-chan struct{} {
 // openRequesterCurrent checks that the requester is still the enrolled agent
 // the open was captured for: the same enrollment revision, program and image.
 func (g *applicationV3Gateway) openRequesterCurrent(ctx context.Context, p *applicationV3PendingOpen) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var image applicationAgentImage
 	current := g.directory.currentAgentEnrollmentImage(ctx, p.agent.Enrollment.Application, &image)
-	if current.Enrollment == nil || *current.Enrollment != p.agent.Enrollment || current.Enrollment.State != applications.AgentEnrollmentStateEnrolled ||
-		image.Key != p.agent.Image.Key || image.Program != p.agent.Image.Program {
-		return errors.New("open later: requester enrollment changed")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	enrollment := current.Enrollment
+	if current.Outcome != applications.OutcomePage || enrollment == nil || enrollment.Application != p.agent.Enrollment.Application || enrollment.Revision == "" || enrollment.Program == "" {
+		return errOpenLaterEnrollmentUnavailable
+	}
+	if enrollment.Revision != p.agent.Enrollment.Revision || enrollment.Program != p.agent.Enrollment.Program {
+		return errOpenLaterEnrollmentChanged
+	}
+	if enrollment.State != applications.AgentEnrollmentStateEnrolled {
+		return errOpenLaterEnrollmentUnavailable
+	}
+	if image.Key != p.agent.Image.Key || image.Program != p.agent.Image.Program {
+		return errOpenLaterEnrollmentChanged
 	}
 	return nil
 }
@@ -434,12 +532,12 @@ func (g *applicationV3Gateway) openLaterTarget(ctx context.Context, p *applicati
 // performOpenLater performs p's open as the requester after every check runs
 // again. An instance already running answers ready with no verb delivery, as
 // an agent's open of a running instance does.
-func (g *applicationV3Gateway) performOpenLater(p *applicationV3PendingOpen) applications.ActivationResult {
+func (g *applicationV3Gateway) performOpenLater(lifetime context.Context, p *applicationV3PendingOpen) applications.ActivationResult {
 	refuse := applicationV3Activation
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(lifetime, time.Minute)
 	defer cancel()
-	if err := g.openRequesterCurrent(ctx, p); err != nil {
-		return refuse(applications.ActivationOutcomeForbidden, "rights")
+	if ctx.Err() != nil {
+		return refuse(applications.ActivationOutcomeUnavailable, "caller")
 	}
 	if err := g.openLaterRights(ctx, p); err != nil {
 		return refuse(applications.ActivationOutcomeForbidden, "blocked")
@@ -450,7 +548,11 @@ func (g *applicationV3Gateway) performOpenLater(p *applicationV3PendingOpen) app
 	}
 	defer k.close()
 	guard := func(ctx context.Context) error {
-		return errors.Join(g.openRequesterCurrent(ctx, p), g.openLaterRights(ctx, p), k.recheck(ctx))
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := errors.Join(g.openRequesterCurrent(ctx, p), g.openLaterRights(ctx, p), k.recheck(ctx))
+		return errors.Join(err, ctx.Err())
 	}
 	budget, end := context.WithTimeout(ctx, time.Duration(k.manifest.Host.ReadinessDeadlineMs)*time.Millisecond)
 	defer end()
@@ -499,12 +601,12 @@ func (g *applicationV3Gateway) performOpenLater(p *applicationV3PendingOpen) app
 		return refuse(applications.ActivationOutcomeNotReady, "initialize")
 	}
 	call := appmodel.GatewayCall{Application: p.application, Tool: p.request.Verb, Arguments: appmodel.Raw(p.request.Payload), Instance: s.bindingValue().instance}
-	text, err := s.call(budget, &call, func(raw []byte) error { _, err := client.ParseHostActivationResult(raw); return err },
+	text, err := s.call(budget, &call, func(raw []byte) error { _, err := appservice.ParseHostActivationResult(raw); return err },
 		func(ctx context.Context, _ ownedApplicationBinding, _ *appmodel.GatewayCall) error { return guard(ctx) })
 	if err != nil {
 		return refuse(applications.ActivationOutcomeUnknown, "activation")
 	}
-	result, err := client.ParseHostActivationResult(text)
+	result, err := appservice.ParseHostActivationResult(text)
 	if err != nil {
 		return refuse(applications.ActivationOutcomeUnknown, "activation")
 	}
@@ -512,7 +614,11 @@ func (g *applicationV3Gateway) performOpenLater(p *applicationV3PendingOpen) app
 	case applications.HostActivationOutcomeApplied:
 		return applications.ActivationResult{Outcome: applications.ActivationOutcomeReady, Instance: call.Instance, Started: started}
 	case applications.HostActivationOutcomeRefused:
-		return refuse(applications.ActivationOutcomeNotReady, applicationV3HostDetail("activation:refused", result.Reason))
+		pending := refuse(applications.ActivationOutcomeNotReady, applicationV3HostDetail("activation:refused", result.Reason))
+		if strings.HasPrefix(result.Reason, "starting:") {
+			pending.Instance = call.Instance
+		}
+		return pending
 	case applications.HostActivationOutcomeUnavailable:
 		return refuse(applications.ActivationOutcomeUnavailable, applicationV3HostDetail("activation:unavailable", result.Reason))
 	}
@@ -541,8 +647,8 @@ func (g *applicationV3Gateway) deliverOpenLater(p *applicationV3PendingOpen, res
 }
 
 // openLaterRecord is the Activity row of one deferred open.
-func openLaterRecord(at time.Time, o applicationV3OpenOutcome) logging.Record {
-	return logging.Record{Schema: logging.SchemaVersion, Time: logging.At(at), Level: logging.LevelInfo, Msg: "Opened an app after the person's Allow",
+func openLaterRecord(at time.Time, o applicationV3OpenOutcome) logstore.Record {
+	return logstore.Record{Schema: logstore.SchemaVersion, Time: logstore.At(at), Level: logstore.LevelInfo, Msg: "Opened an app after the person's Allow",
 		Attrs: map[string]string{"oa_event": openLaterEvent, "program": o.Requester, "application": o.Application, "title": o.Title,
 			"outcome": o.Result.Outcome.String(), "reason": o.Result.Reason, "question": o.Question, "handle": o.Handle}}
 }

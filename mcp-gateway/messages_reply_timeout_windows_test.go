@@ -23,8 +23,10 @@ var replyTimeoutPipes atomic.Int64
 // Owner's PC, 2026-11-12 (R36): the runtime took longer than the native
 // call's budget to answer Prepare and InboxesList, and the tools answered an
 // opaque reply_lost. Over a real pipe whose server reads the request and
-// never answers, the tools name the timeout, Prepare says nothing was sent
-// and why, and the server log gets one line naming the cause.
+// never answers, the tools name the timeout at the caller's deadline (the
+// tool's bounded budget; IPC-D1 gives the client no limit of its own),
+// Prepare says nothing was sent and why, and the server log gets one line
+// naming the cause.
 func TestMessagesUnansweredNativeCallNamesTimeout(t *testing.T) {
 	endpoint := fmt.Sprintf(`\\.\pipe\oa-reply-timeout-%d-%d`, os.Getpid(), replyTimeoutPipes.Add(1))
 	listener, err := listen.Listen(endpoint)
@@ -52,11 +54,16 @@ func TestMessagesUnansweredNativeCallNamesTimeout(t *testing.T) {
 	b := &messagesBackend{application: "oa-claude-integration", instance: "instance", contextName: "native-source", status: new(messagesInboxStatus), native: func(ctx context.Context) (nativeMessages, error) {
 		return wire.NewMessagesClient(listen.FrameClient{Endpoint: endpoint}.WithDefaults(500*time.Millisecond, 1<<20).WithContext(ctx)), nil
 	}}
-	prepared, err := b.MessagesPrepare(context.Background(), gateway.MessagesPrepareInput{Receiver: "OpenCode", Body: "hi", Kind: "note"})
-	if err != nil || prepared.Outcome != "unknown" || prepared.Reason != messageReplyTimeout || !strings.Contains(prepared.Guidance, "did not answer within 35 seconds") || !strings.Contains(prepared.Guidance, "Nothing was sent") {
+	call := func() context.Context {
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		t.Cleanup(cancel)
+		return ctx
+	}
+	prepared, err := b.MessagesPrepare(call(), gateway.MessagesPrepareInput{Receiver: "OpenCode", Body: "hi", Kind: "note"})
+	if err != nil || prepared.Outcome != "unknown" || prepared.Reason != messageReplyTimeout || !strings.Contains(prepared.Guidance, "did not answer within this call's time") || !strings.Contains(prepared.Guidance, "Nothing was sent") {
 		t.Fatal("prepare", prepared, err)
 	}
-	listed, err := b.MessagesInboxesList(context.Background(), gateway.MessagesListInput{})
+	listed, err := b.MessagesInboxesList(call(), gateway.MessagesListInput{})
 	if err != nil || listed.Outcome != wire.OutcomeUnknown || listed.Reason != messageReplyTimeout {
 		t.Fatal("listing", listed, err)
 	}

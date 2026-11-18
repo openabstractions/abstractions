@@ -749,6 +749,7 @@ func rsDecoder(b *strings.Builder, s *Definition) {
 		}
 		fmt.Fprintf(b, "    %s = decode_%s(&mut r)?;\n    r.skip_ws();\n", bind, rsFn(s.Document))
 		b.WriteString("    if r.pos < r.buf.len() {\n        return r.refuse(\"trailing_bytes\");\n    }\n")
+		b.WriteString(membersOneCheck(s, "rust"))
 		if s.Vocab != nil {
 			b.WriteString("    derive(&r, &mut v)?;\n")
 		}
@@ -1388,7 +1389,7 @@ func genRustBody(s *Definition) string {
 		return b.String()
 	}
 	if !s.NoIPC {
-		s = serviceTypes(s)
+		s = serviceTypes(s, usesIntrinsicEndpoint(s, "rust"))
 	}
 	s = enumCarriers(s)
 	var b strings.Builder
@@ -1478,6 +1479,7 @@ func genRustBody(s *Definition) string {
 	rsJSONAPI(&b, s)
 	rsProtocol(&b, s)
 	rsServices(&b, s)
+	rsIdempotencyKey(&b, s)
 	configCatalogueRust(&b, s)
 	return b.String()
 }

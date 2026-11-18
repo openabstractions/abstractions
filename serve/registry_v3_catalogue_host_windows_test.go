@@ -169,6 +169,47 @@ func TestCatalogueHostPrivateRegistration(t *testing.T) {
 	}
 }
 
+func TestDeclaredCatalogueVendorRequiresTheHeldPublisherKey(t *testing.T) {
+	program, code, key := signedRuntimeImageFixture(t)
+	held, source, err := holdDeclaredVendor(t.Context(), program, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if source.Code != code || !source.signed() || source.Code.Catalog || source.FileKey != applicationV3HeldKey(held) {
+		t.Fatalf("vendor proof did not bind the held image: %+v", source)
+	}
+	if f, err := os.OpenFile(program, os.O_WRONLY, 0); err == nil {
+		f.Close()
+		t.Fatal("declared vendor hold allowed a writer")
+	}
+	wrong := "authenticode-dn-sha256:" + strings.Repeat("0", 64)
+	if wrong == key {
+		wrong = "authenticode-dn-sha256:" + strings.Repeat("1", 64)
+	}
+	for _, invalid := range []string{"", code.Subject, wrong} {
+		if got, _, err := holdDeclaredVendor(t.Context(), program, invalid); err == nil || got != nil {
+			got.Close()
+			t.Fatalf("an incorrect publisher pin admitted the vendor: %q, %v", invalid, err)
+		}
+	}
+	blank := filepath.Join(t.TempDir(), "unsigned-vendor.exe")
+	copyTestImage(t, blank)
+	if got, _, err := holdDeclaredVendor(t.Context(), blank, key); err == nil || got != nil {
+		got.Close()
+		t.Fatalf("unsigned vendor supplied the proof: %v", err)
+	}
+	record := catalogueHostRecord{Reference: strings.Repeat("a", 48), Source: catalogueHostSource, Image: source, PublisherKey: key}
+	if !validCatalogueHosts(map[string]catalogueHostRecord{catalogueHostParty: record}) {
+		t.Fatal("a keyed host record still required the old compiled display subject")
+	}
+	legacy := record
+	legacy.PublisherKey = ""
+	if !sameCatalogueHost(legacy, record) || sameCatalogueHost(record, legacy) {
+		t.Fatal("reproof changed the host identity or allowed a proof downgrade")
+	}
+}
+
 func TestCatalogueHostKeepRequestRefusesConnectorOutsideSetup(t *testing.T) {
 	run := newSelfRegisteredRun(t)
 	agent1478Attach(t, run)

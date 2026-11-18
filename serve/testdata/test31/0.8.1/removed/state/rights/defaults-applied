@@ -1,0 +1,15 @@
+{
+  "profile": "rights-defaults@1",
+  "applied": [
+    {
+      "program": "C:\\Users\\Public\\Documents\\oa-test31-build\\go-build1172096794\\b001\\Abstraction Panel.exe",
+      "action": "abstraction.facade/provider.manage",
+      "resource": "account"
+    },
+    {
+      "program": "C:\\Users\\Public\\Documents\\oa-test31-build\\go-build1172096794\\b001\\serve.test.exe",
+      "action": "abstraction.facade/provider.manage",
+      "resource": "account"
+    }
+  ]
+}

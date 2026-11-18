@@ -68,6 +68,7 @@ func (s *messageStore) finishRemoteReply(ctx context.Context, key string, questi
 	if result.Reference == nil || result.Reference.OwnerPeerKey != request.PeerKey || result.Reference.MessageID != result.MessageID {
 		return errors.New("messages: remote canonical reply reference unavailable")
 	}
+	committed := false
 	err := cas.ChangeLimitContext(ctx, s.statePath(key, question.Token), messageStateLimit, func(raw []byte) ([]byte, error) {
 		current, e := s.readRecord(ctx, key)
 		if e != nil || current == nil || current.Token != question.Token {
@@ -89,6 +90,7 @@ func (s *messageStore) finishRemoteReply(ctx context.Context, key string, questi
 		ref := *result.Reference
 		state.RemoteReply.Reference = &ref
 		state.RemoteReply.ContextID = result.ContextID
+		committed = true
 		if result.Refused {
 			state.RemoteReply.Failed = true
 		} else {
@@ -103,5 +105,10 @@ func (s *messageStore) finishRemoteReply(ctx context.Context, key string, questi
 	if result.Refused {
 		op = "fail"
 	}
-	return s.transitionState(ctx, key, question, op)
+	err = s.transitionState(ctx, key, question, op)
+	if err != nil && committed {
+		// The durable remote terminal intent survives a failed local projection.
+		s.progressRecordChanged(ctx, key, question.Token)
+	}
+	return err
 }

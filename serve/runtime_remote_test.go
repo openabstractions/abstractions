@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -31,7 +32,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/remote"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	resourcewire "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	rightsapi "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -123,7 +124,7 @@ func TestRemoteRuntimeOffAndInvalidConfigurationNeverListen(t *testing.T) {
 	if _, err := fixturePrepareRemote(context.Background(), fixtureRemoteOptions(config), nil, services); err == nil {
 		t.Fatal("nil rights accepted")
 	}
-	if err := os.Remove(rights.path); err != nil {
+	if err := removeAroundScanners(t, rights.path); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := fixturePrepareRemote(context.Background(), fixtureRemoteOptions(config), rights, services); err == nil {
@@ -469,7 +470,7 @@ func TestRemoteRuntimeListenerOwnsShutdownAndLivePins(t *testing.T) {
 		if !errors.Is(err, errRemoteExposure) {
 			t.Fatalf("category invalidation: %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-testWait(t):
 		t.Fatal("remote listener did not stop on category change")
 	}
 }
@@ -740,9 +741,25 @@ func TestRemoteAcceptedOperationsKeepTheirOwnStandingAuthority(t *testing.T) {
 	}
 }
 
+type inferenceCredentialMemory struct {
+	privateReleaseMemory
+	gets      int
+	afterRead func()
+}
+
+func (m *inferenceCredentialMemory) Get(key string) ([]byte, error) {
+	m.gets++
+	value, err := m.privateReleaseMemory.Get(key)
+	if m.afterRead != nil {
+		m.afterRead()
+	}
+	return value, err
+}
+
 func TestRemoteCredentialApplyPreservesTypedUseAndMinimum(t *testing.T) {
 	r := testRights(t, t.TempDir())
-	holder, err := credentialsapi.Open(credentialsapi.Config{Backend: &privateReleaseMemory{values: map[string][]byte{}}, Namespace: "pmc1-owned-fixture"})
+	backend := &inferenceCredentialMemory{privateReleaseMemory: privateReleaseMemory{values: map[string][]byte{}}}
+	holder, err := credentialsapi.Open(credentialsapi.Config{Backend: backend, Namespace: "pmc1-owned-fixture"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -763,7 +780,11 @@ func TestRemoteCredentialApplyPreservesTypedUseAndMinimum(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "owned-remote"
-	stored := holder.Store(cwire.Subject{Account: local.Account, Program: local.Program}, "", cwire.Registration{Name: name, Kind: "bearer", Scope: cwire.Scope{Targets: []string{"api.fixture.invalid"}, Consumers: []string{"abstraction.inference/chat@1"}}, Secret: []byte("P_MC1A_OWNED_FAKE_VALUE")})
+	const targetHost = "api.fixture.invalid"
+	stored := holder.Store(cwire.Subject{Account: local.Account, Program: local.Program}, "", cwire.Registration{
+		Name: name, Kind: "bearer", Secret: []byte("P_MC1A_OWNED_FAKE_VALUE"),
+		Scope: cwire.Scope{Targets: []string{targetHost}, Consumers: []string{inference.Contract, inference.EmbedContract, inference.ImageContract, router.CredentialConsumer}},
+	})
 	if stored.Outcome != cwire.StoreOutcomeStored {
 		t.Fatalf("fixture store: %s", stored.Outcome)
 	}
@@ -789,8 +810,8 @@ func TestRemoteCredentialApplyPreservesTypedUseAndMinimum(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	use := cwire.Use{Subject: cwire.Subject{Account: local.Account, Program: local.Program}, Consumer: "abstraction.inference/chat@1", Name: name, Target: "api.fixture.invalid"}
-	if applied := holder.Apply(context.Background(), use, c.decide); applied.Outcome != cwire.ApplyOutcomeApplied || len(applied.Headers) == 0 {
+	use := cwire.Use{Subject: cwire.Subject{Account: local.Account, Program: local.Program}, Consumer: inference.Contract, Name: name, Target: targetHost}
+	if applied := c.applyInferenceCredential(t.Context(), use, false); applied.Outcome != cwire.ApplyOutcomeApplied || len(applied.Headers) == 0 {
 		t.Fatalf("local apply changed: %s", applied.Outcome)
 	}
 	var askCount atomic.Int32
@@ -798,15 +819,74 @@ func TestRemoteCredentialApplyPreservesTypedUseAndMinimum(t *testing.T) {
 		askCount.Add(1)
 		return "unexpected"
 	}
+	assertDeniedUse := func(t *testing.T, before string, used cwire.Use) {
+		t.Helper()
+		page := holder.Audit(r.owner, before, 256)
+		if len(page.Entries) != 1 {
+			t.Fatalf("refusal added %d audit entries", len(page.Entries))
+		}
+		entry := page.Entries[0]
+		if entry.Event != "refused" || entry.Outcome != rwire.DecisionOutcomeDenied.String() || entry.Subject == nil || *entry.Subject != used.Subject ||
+			entry.Name != used.Name || entry.Consumer != used.Consumer || entry.Target != used.Target {
+			t.Fatal("refusal audit lost exact use or final Rights outcome")
+		}
+	}
+	t.Run("quiet survey after read", func(t *testing.T) {
+		surveyUse := use
+		surveyUse.Consumer = router.CredentialConsumer
+		ctx := asServing(t.Context())
+		if got := c.applyInferenceCredential(ctx, surveyUse, true); got.Outcome != cwire.ApplyOutcomeApplied || len(got.Headers) == 0 {
+			t.Fatalf("runtime survey apply: %s", got.Outcome)
+		}
+		before := holder.Audit(r.owner, "", 256).Next
+		gets := backend.gets
+		backend.afterRead = func() {
+			if err := r.policy.Set(local, credentialsapi.ActionApply, credentialsapi.ResourceFor(name), false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := c.applyInferenceCredential(ctx, surveyUse, true)
+		backend.afterRead = nil
+		if got.Outcome != cwire.ApplyOutcomeNotPermitted || len(got.Headers) != 0 || backend.gets != gets+1 {
+			t.Fatalf("runtime survey ignored a Block during the secret read: %s", got.Outcome)
+		}
+		assertDeniedUse(t, before, surveyUse)
+		if err := r.policy.Set(local, credentialsapi.ActionApply, credentialsapi.ResourceFor(name), true); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		gets = backend.gets
+		backend.afterRead = cancel
+		got = c.applyInferenceCredential(ctx, surveyUse, true)
+		backend.afterRead = nil
+		if got.Outcome != cwire.ApplyOutcomeUnavailable || len(got.Headers) != 0 || backend.gets != gets+1 {
+			t.Fatalf("cancelled survey returned a usable result: %s", got.Outcome)
+		}
+		gets = backend.gets
+		if got := c.applyInferenceCredential(ctx, surveyUse, true); got.Outcome != cwire.ApplyOutcomeUnavailable || len(got.Headers) != 0 || backend.gets != gets {
+			t.Fatalf("survey with ended context reached the secret read: %s", got.Outcome)
+		}
+	})
 	minimum := r.policy.DecideForAtLeastRevisionContext(context.Background(), remoteSubject, remoteServeAction, "account", "").ObservedRevision
 	if minimum == "" {
 		t.Fatal("owned current minimum missing")
 	}
-	call := incomingRemoteCall{peer: peer, admit: config.Admit, account: r.owner, program: remoteSubject.Program, minimum: minimum}
+	admissions := 0
+	admit := func(peer remote.Peer) error {
+		admissions++
+		return config.Admit(peer)
+	}
+	call := incomingRemoteCall{peer: peer, admit: admit, account: r.owner, program: remoteSubject.Program, minimum: minimum}
 	use.Subject = cwire.Subject{Account: remoteSubject.Account, Program: remoteSubject.Program}
 	ctx := context.WithValue(context.Background(), incomingRemoteKey{}, call)
-	if applied := holder.Apply(ctx, use, c.decide); applied.Outcome != cwire.ApplyOutcomeApplied || len(applied.Headers) == 0 {
-		t.Fatalf("current typed minimum refused: %s", applied.Outcome)
+	for _, consumer := range []string{inference.Contract, inference.EmbedContract} {
+		pairedUse := use
+		pairedUse.Consumer = consumer
+		before := admissions
+		if applied := c.applyInferenceCredential(ctx, pairedUse, false); applied.Outcome != cwire.ApplyOutcomeApplied || len(applied.Headers) == 0 || admissions != before+1 {
+			t.Fatalf("paired %s lost its current minimum or checked pairing again inside Apply: %s", consumer, applied.Outcome)
+		}
 	}
 	if refusal, err := c.standingInference(ctx, inference.Subject{Account: remoteSubject.Account, Program: remoteSubject.Program}, "owned", name); err != nil || refusal != "" {
 		t.Fatalf("current typed standing: %s %v", refusal, err)
@@ -819,12 +899,29 @@ func TestRemoteCredentialApplyPreservesTypedUseAndMinimum(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	blocked, err := r.policy.SetSelectorRuleContext(context.Background(), revision, rwire.SelectorRule{Subject: remoteSubject, Selection: selection, Permit: false}, rightsapi.RuleEdit{By: local, Why: "owned typed block"}, func() error { return nil })
-	if err != nil || blocked.Outcome != rwire.PolicyEditOutcomeApplied {
-		t.Fatalf("typed block: %s %v", blocked.Outcome, err)
+	before := holder.Audit(r.owner, "", 256).Next
+	gets, admissionsBefore := backend.gets, admissions
+	backend.afterRead = func() {
+		blocked, err := r.policy.SetSelectorRuleContext(context.Background(), revision, rwire.SelectorRule{Subject: remoteSubject, Selection: selection, Permit: false}, rightsapi.RuleEdit{By: local, Why: "owned typed block"}, func() error { return nil })
+		if err != nil || blocked.Outcome != rwire.PolicyEditOutcomeApplied {
+			t.Fatalf("typed block: %s %v", blocked.Outcome, err)
+		}
 	}
-	if applied := holder.Apply(ctx, use, c.decide); applied.Outcome != cwire.ApplyOutcomeNotPermitted || len(applied.Headers) != 0 {
+	blockedUse := c.applyInferenceCredential(ctx, use, false)
+	backend.afterRead = nil
+	if blockedUse.Outcome != cwire.ApplyOutcomeNotPermitted || len(blockedUse.Headers) != 0 || backend.gets != gets+1 || admissions != admissionsBefore+1 {
+		t.Fatalf("paired final guard missed a typed Block or called pairing again: %s", blockedUse.Outcome)
+	}
+	assertDeniedUse(t, before, use)
+	gets = backend.gets
+	if applied := c.applyInferenceCredential(ctx, use, false); applied.Outcome != cwire.ApplyOutcomeNotPermitted || len(applied.Headers) != 0 || backend.gets != gets {
 		t.Fatalf("typed Block lost to legacy Permit: %s", applied.Outcome)
+	}
+	surveyUse := use
+	surveyUse.Subject = cwire.Subject{Account: local.Account, Program: local.Program}
+	surveyUse.Consumer = router.CredentialConsumer
+	if applied := c.applyInferenceCredential(asServing(t.Context()), surveyUse, true); applied.Outcome != cwire.ApplyOutcomeApplied || len(applied.Headers) == 0 {
+		t.Fatalf("paired subject's Block suppressed the runtime survey: %s", applied.Outcome)
 	}
 	later := r.policy.DecideForAtLeastRevisionContext(context.Background(), remoteSubject, remoteServeAction, "account", "").ObservedRevision
 	if later == minimum {
@@ -835,13 +932,20 @@ func TestRemoteCredentialApplyPreservesTypedUseAndMinimum(t *testing.T) {
 	}
 	stale := call
 	stale.minimum = later
-	if applied := holder.Apply(context.WithValue(context.Background(), incomingRemoteKey{}, stale), use, c.decide); applied.Outcome != cwire.ApplyOutcomeUnavailable || len(applied.Headers) != 0 {
+	gets = backend.gets
+	if applied := c.applyInferenceCredential(context.WithValue(context.Background(), incomingRemoteKey{}, stale), use, false); applied.Outcome != cwire.ApplyOutcomeUnavailable || len(applied.Headers) != 0 || backend.gets != gets {
 		t.Fatal("restored older state released value")
 	}
-	if applied := holder.Apply(ctx, use, c.decide); applied.Outcome != cwire.ApplyOutcomeApplied {
+	if applied := c.applyInferenceCredential(ctx, use, false); applied.Outcome != cwire.ApplyOutcomeApplied {
 		t.Fatalf("restored current minimum: %s", applied.Outcome)
 	}
-	for _, variant := range []string{"missing", "mismatched", "pin", "incomparable", "malformed"} {
+	unsupported := use
+	unsupported.Consumer = inference.ImageContract
+	gets, admissionsBefore = backend.gets, admissions
+	if applied := c.applyInferenceCredential(ctx, unsupported, false); applied.Outcome != cwire.ApplyOutcomeUnavailable || len(applied.Headers) != 0 || backend.gets != gets || admissions != admissionsBefore {
+		t.Fatal("paired consumer without a later standing check read the key or called pairing")
+	}
+	for _, variant := range []string{"missing", "mismatched account", "mismatched program", "pin", "incomparable", "malformed"} {
 		candidate := call
 		ctx := context.Background()
 		switch variant {
@@ -854,7 +958,10 @@ func TestRemoteCredentialApplyPreservesTypedUseAndMinimum(t *testing.T) {
 		case "malformed":
 			candidate.minimum = "not-a-revision"
 			ctx = context.WithValue(ctx, incomingRemoteKey{}, candidate)
-		case "mismatched":
+		case "mismatched account":
+			candidate.account += "-different"
+			ctx = context.WithValue(ctx, incomingRemoteKey{}, candidate)
+		case "mismatched program":
 			candidate.program = "remote:foreign"
 			ctx = context.WithValue(ctx, incomingRemoteKey{}, candidate)
 		case "pin":
@@ -864,8 +971,9 @@ func TestRemoteCredentialApplyPreservesTypedUseAndMinimum(t *testing.T) {
 		default:
 			ctx = context.WithValue(ctx, incomingRemoteKey{}, candidate)
 		}
-		applied := holder.Apply(ctx, use, c.decide)
-		if applied.Outcome == cwire.ApplyOutcomeApplied || len(applied.Headers) != 0 {
+		gets := backend.gets
+		applied := c.applyInferenceCredential(ctx, use, false)
+		if applied.Outcome == cwire.ApplyOutcomeApplied || len(applied.Headers) != 0 || backend.gets != gets {
 			t.Fatalf("remote %s released applicable value", variant)
 		}
 	}
@@ -879,11 +987,11 @@ func TestRemoteCredentialApplyPreservesTypedUseAndMinimum(t *testing.T) {
 	}
 }
 
-type remoteTestSink func(logging.Record) error
+type remoteTestSink func(logstore.Record) error
 
-func (f remoteTestSink) Write(r logging.Record) error { return f(r) }
+func (f remoteTestSink) Write(r logstore.Record) error { return f(r) }
 func fixturePrepareRemote(ctx context.Context, options runtimeFlags, rights *runtimeRights, services *runtimeInference) (*runtimeRemote, error) {
-	return prepareRuntimeRemote(ctx, options, rights, services, remoteTestSink(func(logging.Record) error { return nil }), nil)
+	return prepareRuntimeRemote(ctx, options, rights, services, remoteTestSink(func(logstore.Record) error { return nil }), nil)
 }
 
 func TestRemoteRuntimeAuditMandatoryAndAttributed(t *testing.T) {
@@ -899,8 +1007,8 @@ func TestRemoteRuntimeAuditMandatoryAndAttributed(t *testing.T) {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
-	var records []logging.Record
-	sink := remoteTestSink(func(r logging.Record) error { mu.Lock(); defer mu.Unlock(); records = append(records, r); return nil })
+	var records []logstore.Record
+	sink := remoteTestSink(func(r logstore.Record) error { mu.Lock(); defer mu.Unlock(); records = append(records, r); return nil })
 	prepared, err := prepareRuntimeRemote(context.Background(), fixtureRemoteOptions(config), rights, services, sink, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -959,7 +1067,7 @@ func TestRemoteRuntimeAuditMandatoryAndAttributed(t *testing.T) {
 	}
 	mu.Unlock()
 	lastObservation("malformed-frame", "return-error")
-	failed, err := prepareRuntimeRemote(context.Background(), fixtureRemoteOptions(config), rights, services, remoteTestSink(func(logging.Record) error { return errors.New("sensitive sink detail") }), nil)
+	failed, err := prepareRuntimeRemote(context.Background(), fixtureRemoteOptions(config), rights, services, remoteTestSink(func(logstore.Record) error { return errors.New("sensitive sink detail") }), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -977,7 +1085,7 @@ func TestRemoteHostPrebindExposureRefusalKeepsLocal(t *testing.T) {
 			selected.Address = address
 			reports := 0
 			bound := 0
-			prepared, err := prepareRuntimeRemoteHost(context.Background(), fixtureRemoteOptions(&selected), rights, services, remoteTestSink(func(logging.Record) error { return nil }), func(err error) {
+			prepared, err := prepareRuntimeRemoteHost(context.Background(), fixtureRemoteOptions(&selected), rights, services, remoteTestSink(func(logstore.Record) error { return nil }), func(err error) {
 				if !errors.Is(err, errRemoteExposure) {
 					t.Fatal(err)
 				}
@@ -1035,7 +1143,7 @@ func TestRemoteSubjectGetsNoWake(t *testing.T) {
 func TestRemoteAuditOneWriterDeadlineAndNoLateDispatch(t *testing.T) {
 	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var writes, dispatch atomic.Int32
-	a := &remoteAudit{slot: make(chan struct{}, 1), sink: remoteTestSink(func(logging.Record) error { writes.Add(1); close(entered); <-release; close(finished); return nil })}
+	a := &remoteAudit{slot: make(chan struct{}, 1), sink: remoteTestSink(func(logstore.Record) error { writes.Add(1); close(entered); <-release; close(finished); return nil })}
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	go func() {
@@ -1052,8 +1160,15 @@ func TestRemoteAuditOneWriterDeadlineAndNoLateDispatch(t *testing.T) {
 	if err := <-result; !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if err := a.write(context.Background(), logging.Record{}); err == nil {
-		t.Fatal("busy writer accepted")
+	if err := a.write(context.Background(), logstore.Record{}); !errors.Is(err, errAuditBusy) {
+		t.Fatalf("busy writer accepted: %v", err)
+	}
+	// A queued writer waits for the slot as long as its caller allows.
+	queued := &remoteAudit{slot: a.slot, sink: a.sink, queue: true}
+	ended, end := context.WithDeadline(context.Background(), time.Now())
+	defer end()
+	if err := queued.write(ended, logstore.Record{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("queued writer past its deadline: %v", err)
 	}
 	if writes.Load() != 1 || dispatch.Load() != 0 {
 		t.Fatal("unbounded writer or late dispatch")
@@ -1061,7 +1176,7 @@ func TestRemoteAuditOneWriterDeadlineAndNoLateDispatch(t *testing.T) {
 	close(release)
 	<-finished
 	// The sole writer's slot release follows its actual Write return.
-	deadline := time.After(time.Second)
+	deadline := testWait(t)
 	for len(a.slot) != 0 {
 		select {
 		case <-deadline:
@@ -1092,12 +1207,12 @@ func TestRemoteAuditRetainedAcrossReceivingReplacement(t *testing.T) {
 		for i := int32(0); i < writes.Load(); i++ {
 			select {
 			case <-finished:
-			case <-time.After(time.Second):
+			case <-testWait(t):
 				t.Error("owned audit writer not joined")
 			}
 		}
 	})
-	sink := remoteTestSink(func(logging.Record) error {
+	sink := remoteTestSink(func(logstore.Record) error {
 		if writes.Add(1) == 1 {
 			close(entered)
 		}
@@ -1134,7 +1249,7 @@ func TestRemoteAuditRetainedAcrossReceivingReplacement(t *testing.T) {
 		t.Fatal("replacement created another blocked sink writer")
 	}
 	releaseOnce.Do(func() { close(release) })
-	deadline := time.After(time.Second)
+	deadline := testWait(t)
 	for len(config.audit.slot) != 0 {
 		select {
 		case <-deadline:
@@ -1146,8 +1261,8 @@ func TestRemoteAuditRetainedAcrossReceivingReplacement(t *testing.T) {
 }
 
 func TestRemoteAuditDecodedClaimBeforeService(t *testing.T) {
-	var records []logging.Record
-	a := &remoteAudit{slot: make(chan struct{}, 1), sink: remoteTestSink(func(r logging.Record) error { records = append(records, r); return nil })}
+	var records []logstore.Record
+	a := &remoteAudit{slot: make(chan struct{}, 1), sink: remoteTestSink(func(r logstore.Record) error { records = append(records, r); return nil })}
 	attempt := &remoteAuditAttempt{audit: a, ctx: context.Background(), attrs: map[string]string{"claim": "absent"}}
 	called := false
 	wrapper := &remoteAuditedChat{Chat: remoteClaimChat{start: func(r iwire.Request) (iwire.Admission, error) {
@@ -1173,7 +1288,7 @@ func TestRemoteAuditDecodedClaimBeforeService(t *testing.T) {
 	if strings.Contains(fmt.Sprint(records), "private-handler-detail") {
 		t.Fatal("raw handler error logged")
 	}
-	attempt = &remoteAuditAttempt{audit: &remoteAudit{slot: make(chan struct{}, 1), sink: remoteTestSink(func(logging.Record) error { return errors.New("fail") })}, ctx: context.Background(), attrs: map[string]string{}}
+	attempt = &remoteAuditAttempt{audit: &remoteAudit{slot: make(chan struct{}, 1), sink: remoteTestSink(func(logstore.Record) error { return errors.New("fail") })}, ctx: context.Background(), attrs: map[string]string{}}
 	wrapper.attempt = attempt
 	called = false
 	if _, err := wrapper.Start(iwire.Request{}); err == nil || called {
@@ -1183,9 +1298,12 @@ func TestRemoteAuditDecodedClaimBeforeService(t *testing.T) {
 
 func TestRemoteAuditDeadline(t *testing.T) {
 	release, finished := make(chan struct{}), make(chan struct{})
-	a := &remoteAudit{slot: make(chan struct{}, 1), sink: remoteTestSink(func(logging.Record) error { defer close(finished); <-release; return nil })}
-	err := a.write(context.Background(), logging.Record{})
-	if err == nil || !strings.Contains(err.Error(), "deadline") {
+	a := &remoteAudit{slot: make(chan struct{}, 1), sink: remoteTestSink(func(logstore.Record) error { defer close(finished); <-release; return nil })}
+	// The write ends at its caller's deadline; no fixed bound of its own.
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(20*time.Millisecond))
+	defer cancel()
+	err := a.write(ctx, logstore.Record{})
+	if !errors.Is(err, context.DeadlineExceeded) || auditFailureCause(err) != "deadline" {
 		close(release)
 		<-finished
 		t.Fatalf("deadline: %v", err)
@@ -1195,7 +1313,7 @@ func TestRemoteAuditDeadline(t *testing.T) {
 	}
 	close(release)
 	<-finished
-	deadline := time.After(time.Second)
+	deadline := testWait(t)
 	for len(a.slot) != 0 {
 		select {
 		case <-deadline:

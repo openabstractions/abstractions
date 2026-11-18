@@ -1,0 +1,10 @@
+pub use abstraction_rights_api as wire
+pub const RIGHTS_AUTHORIZATION_CONTRACT: &str
+pub const RIGHTS_OPERATOR_CONTRACT: &str
+pub const RIGHTS_AUTHORIZATION_V2_CONTRACT: &str
+pub const RIGHTS_OPERATOR_V2_CONTRACT: &str
+pub trait RightsMachine<C: abstraction_facade_service::Connector>
+  fn resolve_rights_authorization(
+  fn resolve_rights_operator(
+  fn resolve_rights_authorization_v2(
+  fn resolve_rights_operator_v2(

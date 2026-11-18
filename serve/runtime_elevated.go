@@ -2,13 +2,13 @@ package main
 
 import (
 	"context"
-	"os"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	identity "github.com/openabstractions/abstraction-identity"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
@@ -31,13 +31,13 @@ const (
 // receiver or sink records nothing.
 type elevatedAdmissions struct {
 	mu   sync.Mutex
-	logs logging.Sink
+	logs logstore.Sink
 	seen map[string]bool
 	now  func() time.Time
 }
 
 // useLogs sets the runtime's own attributed log the admissions are written to.
-func (r *runtimeRights) useLogs(sink logging.Sink) {
+func (r *runtimeRights) useLogs(sink logstore.Sink) {
 	if r == nil {
 		return
 	}
@@ -67,14 +67,14 @@ func (e *elevatedAdmissions) record(subject rwire.Subject, action, resource stri
 	if sink == nil {
 		return
 	}
-	at := logging.At(now())
+	at := logstore.At(now())
 	if first {
-		if err := sink.Write(logging.Record{Schema: logging.SchemaVersion, Time: at, Level: logging.LevelInfo, Msg: "Ran as administrator; OpenAbstractions didn't ask",
+		if err := sink.Write(logstore.Record{Schema: logstore.SchemaVersion, Time: at, Level: logstore.LevelInfo, Msg: "Ran as administrator; OpenAbstractions didn't ask",
 			Attrs: map[string]string{"oa_event": elevatedSessionEvent, "program": subject.Program}}); err != nil && report != nil {
 			report(err)
 		}
 	}
-	if err := sink.Write(logging.Record{Schema: logging.SchemaVersion, Time: at, Level: logging.LevelInfo, Msg: "Admitted an administrator's request without asking",
+	if err := sink.Write(logstore.Record{Schema: logstore.SchemaVersion, Time: at, Level: logstore.LevelInfo, Msg: "Admitted an administrator's request without asking",
 		Attrs: map[string]string{"oa_event": elevatedAdmitEvent, "program": subject.Program, "action": action, "resource": resource}}); err != nil && report != nil {
 		report(err)
 	}
@@ -132,5 +132,5 @@ func (r *runtimeRights) admitted(note *elevatedNote, permitted bool, subject rwi
 }
 
 func (r *runtimeRights) reportElevated(err error) {
-	writeHostLogLine(os.Stderr, "runtime: elevated caller log: "+err.Error())
+	runtimeDiagnostic(logstore.LevelWarn, "runtime: elevated caller log: "+err.Error())
 }

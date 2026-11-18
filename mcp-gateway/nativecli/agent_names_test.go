@@ -2,7 +2,7 @@ package nativecli
 
 import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	client "github.com/openabstractions/abstraction-facade/go/client"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,7 +15,7 @@ func TestVersionedAgentApplicationNamesRemainBoundedRouting(t *testing.T) {
 		if name != base+"-"+strings.Repeat("a", 32) || len(name) > 64 || agentApplicationBase(name, "darwin") != base {
 			t.Fatal(name)
 		}
-		if err := client.ValidApplicationDescriptor(wire.ApplicationDescriptor{Name: name, Program: filepath.Join(t.TempDir(), leaf), Title: "Kept integration"}); err != nil {
+		if err := appservice.ValidApplicationDescriptor(wire.ApplicationDescriptor{Name: name, Program: filepath.Join(t.TempDir(), leaf), Title: "Kept integration"}); err != nil {
 			t.Fatal(err)
 		}
 		if agentApplicationName(leaf, "windows") != "" || agentApplicationBase(name, "windows") != "" {

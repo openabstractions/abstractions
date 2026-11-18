@@ -20,6 +20,30 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(personfolders.Main(m)) }
 
+func TestInstalledMessagingRefusesAnyAllowanceOrPartialSelection(t *testing.T) {
+	for _, test := range []struct{ selection, pending string }{
+		{"J-MSG-TRIO,J-MSG-WAKE,J-MSG-LOAD", "WARM-WAKE-TOOL-SCOPE"},
+		{"J-MSG-TRIO,J-MSG-LOAD", ""},
+		{"J-MSG-TRIO,J-MSG-WAKE,J-MSG-LOAD,J-MSG-LOAD", ""},
+	} {
+		_, err := selectInstalledMessaging(context.Background(), t.TempDir(), test.selection, test.pending)
+		if err == nil || !strings.Contains(err.Error(), "zero allowances") {
+			t.Fatalf("selection %q pending %q: %v", test.selection, test.pending, err)
+		}
+	}
+}
+
+func TestInstalledMessagingAttemptRequiresTheExactHostFormat(t *testing.T) {
+	for _, invalid := range []string{"", strings.Repeat("a", 31), strings.Repeat("A", 32), strings.Repeat("g", 32)} {
+		if validInstalledMessagingAttempt(invalid) {
+			t.Fatalf("accepted invalid attempt %q", invalid)
+		}
+	}
+	if !validInstalledMessagingAttempt("0123456789abcdef0123456789abcdef") {
+		t.Fatal("valid host attempt was refused")
+	}
+}
+
 // A check awaiting a fix branch fails its journey once the checkout has the
 // branch, and reads as an expected failure while it lacks it.
 func TestAwaitingCheckFailsOnlyOnceItsBranchIsMerged(t *testing.T) {

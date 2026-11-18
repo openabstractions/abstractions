@@ -54,11 +54,11 @@ func TestNativeResourcesMatchCanonicalSources(t *testing.T) {
 	if err != nil || len(want) != 0 {
 		t.Fatalf("native SDK resource closure: %v, missing %v", err, want)
 	}
-	rc, err := resourceScript("0.8.1")
+	current, err := os.ReadFile(filepath.Join(monitorDir, "panel.rc"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := os.ReadFile(filepath.Join(monitorDir, "panel.rc"))
+	rc, err := resourceScript(panelResourceTestVersion(t, current))
 	if err != nil || !bytes.Equal(current, rc) {
 		t.Fatalf("native resource script freshness: %v", err)
 	}

@@ -14,11 +14,13 @@ import (
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 // These tests register real unsigned PE files through the production
@@ -32,6 +34,15 @@ type unsignedRun struct {
 	*selfRegisteredRun
 	program string
 	subject rwire.Subject
+	// name is the registered name; empty is comfyui.
+	name string
+}
+
+func (run *unsignedRun) application() string {
+	if run.name == "" {
+		return "comfyui"
+	}
+	return run.name
 }
 
 func newUnsignedRun(t *testing.T, title string) *unsignedRun {
@@ -68,8 +79,8 @@ func imagePin(t *testing.T, program string) (string, int64) {
 func (run *unsignedRun) entry() (applicationV3Registration, applicationV3ManifestFile, bool) {
 	run.d.mu.Lock()
 	defer run.d.mu.Unlock()
-	e, ok := run.d.v3.entries["comfyui"]
-	return e, run.d.v3.files["comfyui"], ok
+	e, ok := run.d.v3.entries[run.application()]
+	return e, run.d.v3.files[run.application()], ok
 }
 
 func (run *unsignedRun) register(t *testing.T) applicationV3Registration {
@@ -91,12 +102,16 @@ func (run *unsignedRun) register(t *testing.T) applicationV3Registration {
 
 func (run *unsignedRun) keep(t *testing.T) applicationV3Registration {
 	t.Helper()
-	q := selfRegisteredQuestion(t, run.f, run.d, "comfyui")
+	q := selfRegisteredQuestion(t, run.f, run.d, run.application())
 	if q.PublisherTrusted {
 		t.Fatal("an unsigned registration recorded a trusted publisher")
 	}
 	answer(t, run.f, q.ID, "keep")
 	waitDirectory(t, run.d, func() bool { e, _, _ := run.entry(); return e.State == "enabled" })
+	// The Keep holds the program's image, shared for reading only, until its
+	// commit returns; the entry reads enabled inside that commit. A test that
+	// rewrites the image waits for the answer's application to finish.
+	waitUnfollowed(t, run.k, q.ID)
 	e, _, _ := run.entry()
 	return e
 }
@@ -164,10 +179,126 @@ func TestUnsignedProgramRegistersPendingAndKeepAdmitsIt(t *testing.T) {
 	}
 }
 
+func TestApplicationObserveOwnKeepsExactReceiptWithoutReadGrant(t *testing.T) {
+	run := newUnsignedRun(t, "ComfyUI")
+	change := run.d.registerApplicationV3(run.ctx, run.subject, fileid.Self, run.program, "")
+	if change.Outcome != wire.ApplicationOutcomeApplied || change.Reason != "" || change.Revision == "" {
+		t.Fatalf("register: %+v", change)
+	}
+	gateway := &applicationV3Gateway{directory: run.d, epoch: "fixture-epoch"}
+	caller := applicationV3Caller{subject: run.subject, peer: &identity.Peer{}, recheck: func() error { return nil }}
+	ordinary := gateway.observe(run.ctx, caller, applications.Query{Application: "comfyui", Limit: 2})
+	if len(ordinary.Registrations) != 0 {
+		t.Fatalf("the app read the operator directory: %+v", ordinary)
+	}
+	key := identity.ProgramKey(run.program)
+	read := func(state applications.OwnRegistrationState, revision string) applications.OwnRegistration {
+		t.Helper()
+		held, err := openOwnRegistrationImage(run.ctx, fileid.Self, run.program)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
+		rows, err := run.d.ownRegistrationRows(run.ctx, held)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("read own registration: %+v %v", rows, err)
+		}
+		row := rows[0]
+		if row.State != state || row.Revision != revision || row.Name != "comfyui" {
+			t.Fatalf("own registration: %+v, want state %v revision %s", row, state, revision)
+		}
+		return row
+	}
+	if pending := read(applications.OwnRegistrationStatePending, change.Revision); pending.Keep != nil {
+		t.Fatalf("pending registration carried a Keep: %+v", pending)
+	}
+	question := selfRegisteredQuestion(t, run.f, run.d, "comfyui")
+	current := run.keep(t)
+	kept := read(applications.OwnRegistrationStateKept, current.Revision)
+	if kept.Keep == nil || kept.Keep.RequestedRevision != change.Revision ||
+		kept.Keep.CommittedRevision != kept.Revision || kept.Keep.Question != question.ID || kept.Revision == change.Revision {
+		t.Fatalf("committed Keep receipt: %+v %+v", kept, kept.Keep)
+	}
+	enable := false
+	disabled := run.d.changeProgramFacet(run.ctx, kept.Revision, registration.FacetReference{Kind: registration.FacetKindApplication, Name: "comfyui"}, &enable)
+	if disabled.Outcome != registration.OutcomeApplied {
+		t.Fatalf("disable: %+v", disabled)
+	}
+	if row := read(applications.OwnRegistrationStateDisabled, disabled.Revision); row.Keep != nil {
+		t.Fatalf("disabled revision carried a Keep: %+v", row)
+	}
+	writeUnsignedImage(t, run.program, "ComfyUI", true)
+	if identity.ProgramKey(run.program) != key {
+		t.Fatal("the in-place rewrite unexpectedly changed its file key")
+	}
+	held, err := openOwnRegistrationImage(run.ctx, fileid.Self, run.program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	foreign, err := run.d.ownRegistrationRows(run.ctx, held)
+	if err != nil || len(foreign) != 0 {
+		t.Fatalf("a replacement image obtained the receipt: %+v %v", foreign, err)
+	}
+}
+
+func TestApplicationObserveOwnUsesBoundNativeCaller(t *testing.T) {
+	peer, recheck := applicationV3NativePeer(t)
+	subject, err := enforce.SubjectFromPeer(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	d, err := openApplications(t.TempDir(), subject.Account,
+		func(context.Context, rwire.Subject, string, string) (bool, error) { return false, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.attachApplicationV3(ctx, registration1459Decoder); err != nil {
+		t.Fatal(err)
+	}
+	program := identity.NormalizeSubjectProgram(subject.Program)
+	v, f := registration1459File(t, "comfyui", program, "ComfyUI")
+	f.Source.FileKey = identity.ProgramKey(program)
+	f.Source.Code = identity.Code{}
+	f.Source.Proof = identity.ProofUnsigned
+	f.Image, f.ImageSize = imagePin(t, program)
+	change := d.publishApplicationV3(ctx, v, f, "self", "")
+	if change.Outcome != wire.ApplicationOutcomeApplied || !d.setQuestionForRevision(ctx, "comfyui", program, "own-question", change.Revision) {
+		t.Fatalf("fixture entry: %+v", change)
+	}
+	foreign, foreignFile := registration1459File(t, "unrelated", registration1459Program("unrelated.exe"), "Unrelated")
+	if out := d.publishApplicationV3(ctx, foreign, foreignFile, "operator", ""); out.Outcome != wire.ApplicationOutcomeApplied {
+		t.Fatal(out)
+	}
+	gateway := &applicationV3Gateway{directory: d, epoch: d.epoch}
+	caller := applicationV3Caller{subject: rwire.Subject{Account: subject.Account, Program: program}, peer: peer, recheck: recheck}
+	first := gateway.observeOwn(ctx, caller, "", 0)
+	if first.Outcome != applications.OutcomePage || first.Cursor == "" || len(first.Registrations) != 1 ||
+		first.Registrations[0].Name != "comfyui" || first.Registrations[0].State != applications.OwnRegistrationStatePending {
+		t.Fatalf("caller-scoped pending snapshot: %+v", first)
+	}
+	if !d.keepOwned(ctx, "comfyui", program, "own-question") {
+		t.Fatal("fixture Keep was not committed")
+	}
+	if stale := gateway.observeOwn(ctx, caller, first.Cursor, 0); stale.Outcome != applications.OutcomeStale || len(stale.Registrations) != 0 {
+		t.Fatalf("old cursor: %+v", stale)
+	}
+	page := gateway.observeOwn(ctx, caller, "", 0)
+	if page.Outcome != applications.OutcomePage || len(page.Registrations) != 1 || page.Registrations[0].State != applications.OwnRegistrationStateKept ||
+		page.Registrations[0].Keep == nil || page.Registrations[0].Keep.RequestedRevision != change.Revision {
+		t.Fatalf("caller-scoped kept snapshot: %+v", page)
+	}
+	caller.subject.Program = foreign.Program
+	if denied := gateway.observeOwn(ctx, caller, "", 0); denied.Outcome != applications.OutcomeForbidden || len(denied.Registrations) != 0 {
+		t.Fatalf("foreign caller path: %+v", denied)
+	}
+}
+
 func TestUnsignedProgramRemoveDeletesIt(t *testing.T) {
 	run := newUnsignedRun(t, "ComfyUI")
 	run.register(t)
-	q := selfRegisteredQuestion(t, run.f, run.d, "comfyui")
+	q := selfRegisteredQuestion(t, run.f, run.d, run.application())
 	answer(t, run.f, q.ID, "remove")
 	waitDirectory(t, run.d, func() bool { _, _, ok := run.entry(); return !ok })
 	read := run.f.a.rights.policy.ReadRule(run.subject, ActionApplicationRegisterSelf, "account")
@@ -188,8 +319,8 @@ func TestUnsignedProgramChangedImageAsksForReview(t *testing.T) {
 	_, keptFile, _ := run.entry()
 	title, body, details, err := asks.ProgramReviewPresentation(review.Content.Slots)
 	changed, _ := imagePin(t, run.program)
-	if err != nil || title != "Use the changed ComfyUI?" || review.Text != body ||
-		body != "Use it only if you updated it yourself." || details != "Program: "+keptFile.Source.Program+"\nCurrent file SHA-256: "+changed {
+	if err != nil || title != "Use the changed program for ComfyUI?" || review.Text != body ||
+		body != "Allow OpenAbstractions to use this file if you updated the program yourself." || details != "Program: "+keptFile.Source.Program+"\nCurrent file SHA-256: "+changed {
 		t.Fatalf("review words: %q %q %q %v", title, body, details, err)
 	}
 	if len(review.Options) != 2 || review.Options[0] != "keep" || review.Options[1] != "not_now" {

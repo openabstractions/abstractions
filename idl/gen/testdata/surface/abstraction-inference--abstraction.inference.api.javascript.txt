@@ -56,6 +56,8 @@ enum ChatProgressPhase
   Queued
   Loading
   Warming
+  Activating
+  Authorizing
 enum ChatReasoningEffort
   None
   Low
@@ -196,8 +198,19 @@ class OperatorClient
   requests(cursor, maxEntries)
   gateway()
   setGateway(expectedRevision, open, address)
+  ollama()
+  observeOperator(after, waitMs)
+  observeOperatorPages(after, waitMs)
+  setOllama(expectedRevision, standardPort, extensionOrigins)
   programBudgets(credential)
   setProgramBudget(request)
+enum OperatorObservationOutcome
+  Changed
+  Unchanged
+  Gap
+  Forbidden
+  Unavailable
+  Invalid
 object OperatorService {wireName, Client}
 enum PageOutcome
   Page
@@ -293,8 +306,10 @@ enum ServiceErrorCode
   UnknownService
   UnknownMethod
   WrongMode
+  Internal
 class SpeechClient
   start(request)
+  startByPolicy(selectionPolicy, request)
   observe(operation, cursor, maxDeltas, maxBytes, waitMs)
   cancel(operation)
 enum SpeechFormat
@@ -333,6 +348,7 @@ enum TranscriptUnitKind
   Word
 class TranscriptionClient
   start(request)
+  startByPolicy(selectionPolicy, request)
   observe(operation, cursor, maxDeltas, maxBytes, waitMs)
   cancel(operation)
 object TranscriptionService {wireName, Client}
@@ -409,6 +425,9 @@ function decodeLiveRequest(data)
 function decodeLiveTranscript(data)
 function decodeLocalKey(data)
 function decodeMessage(data)
+function decodeOllamaChange(data)
+function decodeOllamaState(data)
+function decodeOperatorObservation(data)
 function decodeOptions(data)
 function decodePart(data)
 function decodePreloadReply(data)
@@ -499,6 +518,9 @@ function encodeLiveRequest(v)
 function encodeLiveTranscript(v)
 function encodeLocalKey(v)
 function encodeMessage(v)
+function encodeOllamaChange(v)
+function encodeOllamaState(v)
+function encodeOperatorObservation(v)
 function encodeOptions(v)
 function encodePart(v)
 function encodePreloadReply(v)
@@ -537,6 +559,19 @@ const features
 function fromJson(kind, data)
 const hostDeclarers
 const hostProfiles
+string inferenceChatContract
+string inferenceChatV2Contract
+string inferenceChatV3Contract
+string inferenceEmbedContract
+string inferenceImageContract
+string inferenceImageV2Contract
+string inferenceLiveContract
+string inferenceOperatorContract
+string inferencePreloadContract
+string inferenceSelectionOperatorV2Contract
+string inferenceSpeechContract
+string inferenceTranscriptionContract
+string inferenceVideoContract
 const localHostKinds
 const localKeyKinds
 function newAdmission()
@@ -678,6 +713,7 @@ function newChatProgress()
   done
   total
   unit
+  waiting
 function newChatReasoning()
   effort
   budget
@@ -808,6 +844,7 @@ function newHostState()
   up
   why
   spend
+function newIdempotencyKey()
 function newImageProgress()
   percent
   message
@@ -895,6 +932,21 @@ function newLocalKey()
 function newMessage()
   role
   parts
+function newOllamaChange()
+  outcome
+  revision
+  reason
+function newOllamaState()
+  outcome
+  revision
+  standardPort
+  portFree
+  listening
+  extensionOrigins
+  why
+function newOperatorObservation()
+  outcome
+  next
 function newOptions()
   maxOutput
   temperature
@@ -1096,5 +1148,18 @@ function newVideoRequest()
   requiredExtensions
   extensions
   requestId
+function resolveInferenceChat(machine, options)
+function resolveInferenceChatV2(machine, options)
+function resolveInferenceChatV3(machine, options)
+function resolveInferenceEmbed(machine, options)
+function resolveInferenceImage(machine, options)
+function resolveInferenceImageV2(machine, options)
+function resolveInferenceLive(machine, options)
+function resolveInferenceOperator(machine, options)
+function resolveInferencePreload(machine, options)
+function resolveInferenceSelectionOperatorV2(machine, options)
+function resolveInferenceSpeech(machine, options)
+function resolveInferenceTranscription(machine, options)
+function resolveInferenceVideo(machine, options)
 const resourceActions
 function toJson(kind, value)

@@ -61,7 +61,7 @@ var postPresenterNotice = func(ctx context.Context, n presenterNotice) error {
 	if !asks.ValidNotificationRequest(q) {
 		return errors.New("the notice is invalid")
 	}
-	notifications, err := panelMachine().ResolveAsksNotifications(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	notifications, err := panelMachine().ResolveAsksNotification(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return err
 	}

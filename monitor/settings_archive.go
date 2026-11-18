@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/openabstractions/abstraction-download/go/archive"
@@ -34,13 +36,17 @@ type settingsArchiveReply struct {
 	// Unanswered is whether the last look in this Panel run found the
 	// folder silent.
 	Unanswered bool `json:"unanswered,omitempty"`
+	// Offer is the share root of the network job folder the person set
+	// before 0.9.0, offered with a Use button while no archive is set.
+	Offer string `json:"offer,omitempty"`
 }
 
-func settingsArchiveState(probe bool) settingsArchiveReply {
-	folder := setup.ArchiveFolder()
-	state := setup.ArchiveStatus()
+func settingsArchiveState(ctx context.Context, probe bool) settingsArchiveReply {
+	folder := setup.ArchiveFolder(ctx)
+	state := setup.ArchiveStatus(ctx)
 	reply := settingsArchiveReply{Folder: folder, Keep: state.Keep}
 	if folder == "" {
+		reply.Offer = archiveOffer(panelArchiveFolder.retiredJobFolder(ctx))
 		return reply
 	}
 	reply.Network = archive.IsNetwork(folder)
@@ -64,7 +70,7 @@ func settingsArchiveState(probe bool) settingsArchiveReply {
 func (p *servicePanel) settingsArchive(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		panelJSON(w, settingsArchiveState(r.URL.Query().Get("probe") == "1"))
+		panelJSON(w, settingsArchiveState(r.Context(), r.URL.Query().Get("probe") == "1"))
 	case http.MethodPost:
 		var request struct {
 			Folder *string `json:"folder"`
@@ -78,12 +84,27 @@ func (p *servicePanel) settingsArchive(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := panelCall(r)
 		defer cancel()
 		if request.Folder != nil {
-			before := setup.ArchiveFolder()
-			if err := setup.SetArchiveFolder(ctx, *request.Folder); err != nil {
+			before := setup.ArchiveFolder(ctx)
+			folder := strings.TrimSpace(*request.Folder)
+			if folder != "" {
+				checked, err := archive.CheckFolder(folder)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				folder = checked
+			}
+			// The setting is the folder; the archive's state file follows it.
+			if err := panelArchiveConfig.write(ctx, folder); err != nil {
+				panelError(w, err)
+				return
+			}
+			panelArchiveFolder.saved(folder)
+			if err := setup.SetArchiveFolder(ctx, folder); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			if after := setup.ArchiveFolder(); after != "" && after != before {
+			if after := setup.ArchiveFolder(ctx); after != "" && after != before {
 				setup.ArchiveLook()
 			}
 		}
@@ -96,7 +117,7 @@ func (p *servicePanel) settingsArchive(w http.ResponseWriter, r *http.Request) {
 		if request.Look {
 			setup.ArchiveLook()
 		}
-		panelJSON(w, settingsArchiveState(false))
+		panelJSON(w, settingsArchiveState(ctx, false))
 	default:
 		http.Error(w, "GET or POST required", http.StatusMethodNotAllowed)
 	}

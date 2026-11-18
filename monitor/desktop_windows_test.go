@@ -5,10 +5,13 @@ package main
 import (
 	"errors"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/openabstractions/abstractions/monitor/internal/setup"
 	"github.com/openabstractions/abstractions/monitor/win"
 )
 
@@ -30,7 +33,7 @@ func TestNativeSettingsInstanceExcludesInstallerDialogs(t *testing.T) {
 				}
 				return true
 			}
-			run, err := newPanelRun(test.page)
+			run, err := newPanelRun(t.Context(), test.page)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -150,7 +153,7 @@ func TestDeveloperPanelClosedStdoutKeepsWriteFailure(t *testing.T) {
 
 // The HTTP mode is the explicit developer mode and still listens on loopback.
 func TestBrowserPanelStillListensOnLoopback(t *testing.T) {
-	p, server, listener, url, err := bindPanelPage("127.0.0.1:0", "overview")
+	p, server, listener, url, err := bindPanelPage(t.Context(), "127.0.0.1:0", "overview")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,5 +186,89 @@ func TestStandalonePersonalReviewOpensThePanelPage(t *testing.T) {
 	}
 	if !strings.Contains(opened, "/permission-review") {
 		t.Fatalf("the review opened %q, want the Panel's permission review page", opened)
+	}
+}
+
+// The native resource host serves a replace document for the /start alias.
+// Only the exact keyed page reached from that redirect can announce a paint.
+func TestNativeScreenshotReadinessUsesTheRealLandingRedirect(t *testing.T) {
+	available, open := resourceWindowAvailable, resourceWindowOpen
+	t.Cleanup(func() { resourceWindowAvailable, resourceWindowOpen = available, open })
+	t.Setenv("OA_PANEL_SCREENSHOT_READY", "1")
+	resourceWindowAvailable = func() bool { return true }
+	for _, terminal := range []string{"/", "/setup"} {
+		t.Run(terminal, func(t *testing.T) {
+			run, err := newPanelRun(t.Context(), "overview")
+			if err != nil {
+				t.Fatal(err)
+			}
+			journal := emptyJournal(t)
+			if terminal == "/setup" {
+				plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.OpenCode})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := journal.SavePlan(t.Context(), plan); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run.panel.setupJournal = &journal
+			resourceWindowOpen = func(_ string, _, _, _, _ int, start string, resources *win.Resources, _ func(string), _ func() string) bool {
+				get := func(address string) win.ResourceResponse {
+					return resources.Serve(t.Context(), win.ResourceRequest{Method: http.MethodGet, URL: address})
+				}
+				startURL, err := url.Parse(start)
+				if err != nil {
+					t.Fatal(err)
+				}
+				target := *startURL
+				target.Path = terminal
+				other := target
+				if terminal == "/" {
+					other.Path = "/setup"
+				} else {
+					other.Path = "/"
+				}
+				ready := func(document, key string) int {
+					headers := make(http.Header)
+					headers.Set("X-Panel-Key", key)
+					headers.Set("Origin", panelResourceOriginWindows)
+					return resources.Serve(t.Context(), win.ResourceRequest{Method: http.MethodPost,
+						URL: panelResourceOriginWindows + panelScreenshotReadyPath, Header: headers, Body: []byte(document)}).Status
+				}
+				hasMarker := func(page win.ResourceResponse) bool {
+					return strings.Contains(string(page.Body), panelScreenshotReadyPath)
+				}
+				if hasMarker(get(target.String())) || ready(target.String(), run.key) != http.StatusForbidden {
+					t.Error("landing captured before the authentic /start navigation")
+				}
+				redirect := get(start)
+				if redirect.Status != http.StatusOK || !strings.Contains(string(redirect.Body), "location.replace(") || hasMarker(redirect) {
+					t.Errorf("/start should emit only its native redirect: %d", redirect.Status)
+				}
+				if hasMarker(get(other.String())) {
+					t.Error("the unselected landing page received the capture marker")
+				}
+				foreign := target
+				foreign.RawQuery = "k=wrong"
+				if hasMarker(get(foreign.String())) || ready(target.String(), run.key) != http.StatusForbidden {
+					t.Error("an unkeyed or unserved document completed capture")
+				}
+				page := get(target.String())
+				if page.Status != http.StatusOK || !hasMarker(page) {
+					t.Errorf("the chosen landing page got no capture marker: %d", page.Status)
+				}
+				if ready(target.String(), "wrong") != http.StatusForbidden || ready(other.String(), run.key) != http.StatusForbidden {
+					t.Error("a report from a different key or document was accepted")
+				}
+				if ready(target.String(), run.key) != http.StatusNoContent {
+					t.Error("the exact landing document's paint signal was refused")
+				}
+				return true
+			}
+			if err := runResourceWindow(run, true); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

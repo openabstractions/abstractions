@@ -8,6 +8,7 @@ import (
 	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/fixture"
 )
 
 const (
@@ -68,11 +69,25 @@ func newRestoreConnection(ctx context.Context) (*codexReceivingConnection, chan 
 	return r, started
 }
 
-func waitAsked(t *testing.T, asked chan struct{}) {
+// lockFreed proves no helper in or outside this process holds the thread's
+// restore lock. A leaked lock fails the test at the caller's deadline.
+func lockFreed(t *testing.T, ctx context.Context, state, thread, leaked string) {
+	t.Helper()
+	if _, held := codexHeldThreads.Load(thread); held {
+		t.Fatal(leaked)
+	}
+	release, err := cas.LockContext(ctx, filepath.Join(state, "codex-receiving", thread), false)
+	if err != nil {
+		t.Fatal(leaked, err)
+	}
+	release()
+}
+
+func waitAsked(t *testing.T, ctx context.Context, asked chan struct{}) {
 	t.Helper()
 	select {
 	case <-asked:
-	case <-time.After(5 * time.Second):
+	case <-ctx.Done():
 		t.Fatal("restore never checked the loaded threads")
 	}
 }
@@ -80,7 +95,7 @@ func waitAsked(t *testing.T, asked chan struct{}) {
 // The owner's restart: Codex Desktop resumes one thread and starts the helper
 // for it; no turn runs. The helper binds that thread without any tool call.
 func TestRestoreCodexThreadBindsTheParentsOnlyLoadedThread(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := fixture.TestContext(t)
 	defer cancel()
 	state := t.TempDir()
 	asked := withParentThreads(t, []string{restoreThreadA})
@@ -90,15 +105,19 @@ func TestRestoreCodexThreadBindsTheParentsOnlyLoadedThread(t *testing.T) {
 	done := make(chan struct{})
 	restoring, stopRestoring := context.WithCancel(ctx)
 	go func() { restoreCodexThread(restoring, r, t.TempDir(), state, clock.after); close(done) }()
-	clock <- time.Now()
-	waitAsked(t, asked)
-	select {
-	case got := <-started:
-		if got != restoreThreadA {
-			t.Fatalf("restored %q", got)
+	// A lock try that outlasts its bound on a loaded host leaves the thread
+	// for the next check, so the clock ticks until the thread is bound.
+	for got := ""; got == ""; {
+		select {
+		case clock <- time.Now():
+		case <-asked:
+		case got = <-started:
+			if got != restoreThreadA {
+				t.Fatalf("restored %q", got)
+			}
+		case <-ctx.Done():
+			t.Fatal("loaded thread was not bound without a turn")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("loaded thread was not bound without a turn")
 	}
 	// The restored binding holds the thread: a second helper of the same
 	// app-server must not take it over.
@@ -106,7 +125,7 @@ func TestRestoreCodexThreadBindsTheParentsOnlyLoadedThread(t *testing.T) {
 		t.Fatal("a second helper could restore the same thread")
 	}
 	// The thread's own later tool call carries the same thread and keeps it.
-	r.observe(map[string]any{"threadId": restoreThreadA})
+	r.observe(t.Context(), map[string]any{"threadId": restoreThreadA})
 	r.mu.Lock()
 	ended := r.closed
 	r.mu.Unlock()
@@ -115,17 +134,13 @@ func TestRestoreCodexThreadBindsTheParentsOnlyLoadedThread(t *testing.T) {
 	}
 	stopRestoring()
 	<-done
-	release, ok := codexRestoreLock(ctx, state, restoreThreadA)
-	if !ok {
-		t.Fatal("restore kept its lock after the connection ended")
-	}
-	release()
+	lockFreed(t, ctx, state, restoreThreadA, "restore kept its lock after the connection ended")
 }
 
 // Several loaded threads, or none, name no thread for this helper; it waits
 // for host metadata, which then binds as before and ends restoring.
 func TestRestoreCodexThreadWaitsWhenTheLoadedThreadIsAmbiguous(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := fixture.TestContext(t)
 	defer cancel()
 	asked := withParentThreads(t, []string{restoreThreadA, restoreThreadB}, nil)
 	r, started := newRestoreConnection(ctx)
@@ -135,21 +150,21 @@ func TestRestoreCodexThreadWaitsWhenTheLoadedThreadIsAmbiguous(t *testing.T) {
 	go func() { restoreCodexThread(ctx, r, t.TempDir(), t.TempDir(), clock.after); close(done) }()
 	for range 2 {
 		clock <- time.Now()
-		waitAsked(t, asked)
+		waitAsked(t, ctx, asked)
 	}
 	select {
 	case got := <-started:
 		t.Fatalf("ambiguous loaded threads bound %q", got)
 	default:
 	}
-	r.observe(map[string]any{"threadId": restoreThreadB})
+	r.observe(t.Context(), map[string]any{"threadId": restoreThreadB})
 	if got := <-started; got != restoreThreadB {
 		t.Fatalf("host metadata bound %q", got)
 	}
 	clock <- time.Now()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-ctx.Done():
 		t.Fatal("restoring continued after host metadata bound the connection")
 	}
 }
@@ -157,11 +172,11 @@ func TestRestoreCodexThreadWaitsWhenTheLoadedThreadIsAmbiguous(t *testing.T) {
 // Host metadata always wins: a restore never replaces a binding, and a helper
 // whose thread another helper already receives for does not restore it.
 func TestRestoreCodexThreadNeverReplacesABinding(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := fixture.TestContext(t)
 	defer cancel()
 	r, started := newRestoreConnection(ctx)
 	defer r.stop("test_end")
-	r.observe(map[string]any{"threadId": restoreThreadB})
+	r.observe(t.Context(), map[string]any{"threadId": restoreThreadB})
 	<-started
 	if r.restore(restoreThreadA) || r.restore(restoreThreadB) {
 		t.Fatal("restore replaced a host metadata binding")
@@ -182,9 +197,9 @@ func TestRestoreCodexThreadNeverReplacesABinding(t *testing.T) {
 	clock := make(restoreClock)
 	go restoreCodexThread(ctx, other, t.TempDir(), state, clock.after)
 	clock <- time.Now()
-	waitAsked(t, asked)
+	waitAsked(t, ctx, asked)
 	clock <- time.Now()
-	waitAsked(t, asked)
+	waitAsked(t, ctx, asked)
 	select {
 	case got := <-otherStarted:
 		t.Fatalf("second helper restored %q while another held it", got)
@@ -215,7 +230,7 @@ not json ` + restoreThreadA + `
 
 // A rename in Codex reaches the bound chat's presence title.
 func TestFollowCodexThreadTitleCarriesARename(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := fixture.TestContext(t)
 	defer cancel()
 	home := t.TempDir()
 	write := func(name string) {
@@ -297,7 +312,7 @@ func TestCodexParentEligibleOnlyJustBeforeTheHelper(t *testing.T) {
 // A helper bound by host metadata takes its thread's lock once the helper
 // that held it lets go, and keeps it until its binding ends.
 func TestHoldCodexThreadWaitsForTheLockAndKeepsIt(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := fixture.TestContext(t)
 	defer cancel()
 	state := t.TempDir()
 	other := otherHelperLock(t, ctx, state, restoreThreadA)
@@ -308,30 +323,24 @@ func TestHoldCodexThreadWaitsForTheLockAndKeepsIt(t *testing.T) {
 	// The bound helper waits on its retry clock while the other one holds.
 	clock <- time.Now()
 	other()
-	// The helper may already have retried after the release; then it holds
-	// the lock and no longer reads its retry clock.
-	select {
-	case clock <- time.Now():
-	case <-time.After(time.Second):
-	}
-	deadline := time.Now().Add(5 * time.Second)
+	// The helper retries on each tick until it holds the lock; a try that
+	// outlasts its bound on a loaded host waits for the next tick. Once it
+	// holds the lock it no longer reads its retry clock.
 	for {
 		if _, held := codexHeldThreads.Load(restoreThreadA); held {
 			break
 		}
-		if time.Now().After(deadline) {
+		select {
+		case clock <- time.Now():
+		case <-time.After(10 * time.Millisecond):
+		case <-ctx.Done():
 			t.Fatal("bound helper never took its thread's lock")
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	if otherHelperCanLock(ctx, state, restoreThreadA) {
 		t.Fatal("a restoring helper took the bound helper's thread")
 	}
 	unbind()
 	<-done
-	release, ok := codexRestoreLock(ctx, state, restoreThreadA)
-	if !ok {
-		t.Fatal("lock outlived the binding")
-	}
-	release()
+	lockFreed(t, ctx, state, restoreThreadA, "lock outlived the binding")
 }

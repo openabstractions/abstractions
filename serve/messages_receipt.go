@@ -48,7 +48,8 @@ func (r *messagesReceiver) projectSendReceipt(result msg.SendResult) msg.SendRes
 		}
 		return result
 	}
-	state, _, err := r.host.reconcileMessageState(r.ctx, key, original)
+	state, permitted, err := r.host.reconcileMessageState(r.ctx, key, original)
+	currentPermit := permitted && err == nil
 	if err != nil {
 		// A quiet canonical state read still reports the service's confirmed hold
 		// while its external eligibility/permission source is unavailable.
@@ -69,7 +70,15 @@ func (r *messagesReceiver) projectSendReceipt(result msg.SendResult) msg.SendRes
 	if original.Actor.Remote != nil {
 		result.Refused = state.Refused
 	}
-	result.ReceiverWatching = r.host.messageIsWatching(r.ctx, original.Actor.Account, original.Receiver, request.Context)
+	launcherTarget := requestToLauncherChat(request)
+	canObserve := !launcherTarget || currentPermit && !state.Held && !state.Refused
+	if launcherTarget && canObserve && original.Actor.Remote == nil &&
+		(original.Actor.Application == messageRosterHelper || samePrograms(original.Actor.Program, original.Receiver)) {
+		canObserve = r.host.messageSameAppInProject(r.ctx, original.Actor, original.Receiver, request.Context)
+	}
+	// An old receipt exposes its own acceptance. Current boxed destination
+	// details require the caller's affirmative current routing permission.
+	result.ReceiverWatching = canObserve && r.host.messageIsWatching(r.ctx, original.Actor.Account, original.Receiver, request.Context)
 	// A receiver whose wake is stuck behind an unconfirmed pointer holds its
 	// watch but wakes no chat. On 2026-11-22 Codex saw no message after 2941
 	// while every send reported receiver_watching=true.
@@ -85,12 +94,19 @@ func (r *messagesReceiver) projectSendReceipt(result msg.SendResult) msg.SendRes
 		} else if codex && result.Reason == "" {
 			result.Reason = messageCodexClosedReason
 		}
+		if result.Reason == "" && launcherTarget && canObserve && r.host.directory != nil {
+			if open, err := r.host.directory.messageContextOpen(r.ctx, messageRosterHelper, request.Context); err == nil && !open {
+				if row, err := store.launcherDeliveryTarget(r.ctx, original.Actor.Account, original.Receiver, request.Context); err == nil && row.Box != "" {
+					result.Reason, result.ChatTitle = "opencode_closed", row.Title
+				}
+			}
+		}
 	}
 	// A local sent result names the chat it reached (architect ruling
 	// 2026-11-12, (a)); a retry reads the same original request.
 	if original.Actor.Remote == nil && original.Forward == nil && request.Withdraw == "" {
 		result.Context = request.Context
-		if !state.Held && !state.Refused {
+		if result.ChatTitle == "" && canObserve && !state.Held && !state.Refused {
 			result.ChatTitle = r.messageChatTitle(request.To, request.Context)
 		}
 	}

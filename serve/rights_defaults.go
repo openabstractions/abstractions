@@ -27,8 +27,8 @@ Example:
   openabstractions rights defaults --off download
 
 Every command accepts --endpoint, --runtime-program, --timeout and --json.
-Exit codes: 0 done, 1 runtime not resolved or transport failure, 2 usage,
-3 typed refusal (forbidden, conflict, invalid), 4 unavailable.
+Exit codes: 0 done, 1 not now (runtime not resolved,
+transport failure or unavailable), 2 misuse, 3 refused (forbidden, conflict, invalid).
 `
 
 // defaultJSON is one default as rights defaults prints it.

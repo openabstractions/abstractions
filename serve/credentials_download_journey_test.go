@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -33,7 +34,7 @@ func TestPrivateReleaseExampleThroughNativeRuntime(t *testing.T) {
 	if !statusTransportProvesProgram(t) {
 		t.Skip("native transport cannot prove this example's Program")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := runtimeTestContext(t, context.Background())
 	defer cancel()
 	options, _ := isolatedRuntime(t)
 	if runtime.GOOS == "linux" {
@@ -74,7 +75,7 @@ func TestPrivateReleaseExampleThroughNativeRuntime(t *testing.T) {
 		}
 		return out
 	}
-	operator(first+"\n", "add", "private-release", "--target", "127.0.0.1", "--for", "abstraction.download/http-execution@1", "--from-stdin", "--endpoint", options.endpoint, "--timeout", "30s")
+	operator(first+"\n", "add", "private-release", "--target", "127.0.0.1", "--for", "abstraction.download/http-execution@1", "--from-stdin", "--endpoint", options.endpoint, "--runtime-program", runtimeExpectation(t).Program, "--timeout", "30s")
 	// Check the native store before building a peer that cannot use it on a
 	// machine-scope runtime. The user-scope journey still builds the real app.
 	module, err := filepath.Abs("../examples/rights-playground")
@@ -85,7 +86,7 @@ func TestPrivateReleaseExampleThroughNativeRuntime(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		app += ".exe"
 	}
-	build := exec.CommandContext(ctx, "go", "-C", module, "build", "-o", app, "./cmd/private-release-download")
+	build := exec.CommandContext(ctx, "go", "-C", module, "build", "-buildvcs=false", "-o", app, "./cmd/private-release-download")
 	// Use current AppModel sources in the private workspace and the example's
 	// declared module dependencies in the standalone charter checkout.
 	workspace := filepath.Clean(filepath.Join(module, "..", "..", "go.work"))
@@ -103,7 +104,7 @@ func TestPrivateReleaseExampleThroughNativeRuntime(t *testing.T) {
 	// The example explicitly requests credentials@2. Grant its typed named Use
 	// through the actual native operator; the legacy --use-by grant is separate.
 	machine := client.NewVerified(options.endpoint, runtimeExpectation(t))
-	policy, err := machine.ResolveRightsSelectorOperator(ctx, local)
+	policy, err := machine.ResolveRightsOperatorV2(ctx, local)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +237,7 @@ func TestPrivateReleaseExampleThroughNativeRuntime(t *testing.T) {
 		}
 	}
 	perform("first", "/asset", true)
-	operator(second+"\n", "rotate", "private-release", "--from-stdin", "--endpoint", options.endpoint)
+	operator(second+"\n", "rotate", "private-release", "--from-stdin", "--endpoint", options.endpoint, "--runtime-program", runtimeExpectation(t).Program)
 	mu.Lock()
 	expected = second
 	mu.Unlock()
@@ -262,7 +263,10 @@ func TestPrivateReleaseExampleThroughNativeRuntime(t *testing.T) {
 	}
 	stop() // flush and close runtime-owned records before inspecting them.
 	checkSecret(transcript.Bytes())
-	for _, root := range []string{options.stateDir, options.out} {
+	for _, root := range []string{options.stateDir, options.out, options.out + ".history"} {
+		if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) && root != options.stateDir {
+			continue
+		}
 		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -281,7 +285,7 @@ func TestPrivateReleaseExampleThroughNativeRuntime(t *testing.T) {
 				}
 				return nil
 			}
-			data, err := os.ReadFile(path)
+			data, err := readLogFile(path)
 			if err != nil {
 				return err
 			}

@@ -13,12 +13,9 @@ import (
 // trayDisplayName names the program in its own dialog titles.
 const trayDisplayName = "OpenAbstractions Panel"
 
-// trayPollInterval and trayPollBudget bound how often and how long the tray
-// checks the question book for new pending questions.
-const (
-	trayPollInterval = 3 * time.Second
-	trayPollBudget   = 2 * time.Second
-)
+// trayCallBudget bounds one presenter call to the runtime that waits for
+// nothing: a claim, a read or a release.
+const trayCallBudget = 2 * time.Second
 
 // trayAnnouncer remembers, for the life of the tray process, which questions
 // it has already announced. An id it has announced once is never announced
@@ -37,8 +34,7 @@ func newTrayAnnouncer() *trayAnnouncer {
 // announced again after the person returns to the interactive desktop.
 func (a *trayAnnouncer) forget(id string) { delete(a.seen, id) }
 
-// update takes one ListQuestions reading, pending and answered records alike,
-// and returns the pending records not yet announced, marking them announced.
+// update takes pending and answered records alike and returns the pending records not yet announced, marking them announced.
 // "Empty option means pending" (asks.thrift RecordMetadata).
 func (a *trayAnnouncer) update(records []askclient.RecordMetadata) []askclient.RecordMetadata {
 	var fresh []askclient.RecordMetadata
@@ -52,33 +48,98 @@ func (a *trayAnnouncer) update(records []askclient.RecordMetadata) []askclient.R
 	return fresh
 }
 
-// resolveTrayOperator resolves the asks operator a tray poll lists through;
+// resolveTrayOperator resolves the asks operator the tray observes through;
 // tests replace it with an operator over a fake frame server.
 var resolveTrayOperator = func(ctx context.Context, machine *facade.Machine) (*askclient.Operator, error) {
 	return machine.ResolveAsksOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 }
 
-// pollTray runs one poll: resolve the asks operator through machine, list
-// the current book within trayPollBudget, and report the pending questions
-// newly seen. unavailable reports whether the runtime could not be reached
-// this poll — not an error to the caller, since a runtime briefly
-// unreachable is ordinary, not exceptional. The operator is the one the poll
-// resolved, for reads about the fresh questions.
-func pollTray(ctx context.Context, machine *facade.Machine, announcer *trayAnnouncer) (fresh []askclient.RecordMetadata, operator *askclient.Operator, unavailable bool) {
-	ctx, cancel := context.WithTimeout(ctx, trayPollBudget)
-	defer cancel()
-	operator, err := resolveTrayOperator(ctx, machine)
+// trayOperator is the part of operator@1 the tray observes and reads through.
+type trayOperator interface {
+	questionObserver
+	ReadAttributedQuestionContext(context.Context, string) (askclient.AttributedQuestion, error)
+}
+
+// trayChanges is one observation of the asks Book (ASK-O18) as the tray
+// reads it.
+type trayChanges struct {
+	// fresh are the automatic native questions newly pending, in Asked
+	// order, each read through the operator read its kind names.
+	fresh []askclient.RecordMetadata
+	// settled are the ids whose change left them no longer pending.
+	settled []string
+	// quiet is a wait that ended with no change.
+	quiet bool
+	// next is the cursor of the next observation; empty after a gap.
+	next string
+}
+
+// observeTray waits at most waitMS for question and permission changes after
+// cursor and reads each newly pending one. An empty cursor reads every
+// pending occurrence. A nil announcer reports every pending automatic
+// question; otherwise each is reported once. Any refusal or failed read is an
+// error and the caller observes from the same cursor again.
+func observeTray(ctx context.Context, operator trayOperator, permissions func(context.Context) (presenterPermissionOperator, error),
+	cursor string, waitMS int64, announcer *trayAnnouncer) (trayChanges, error) {
+	changes, err := operator.ObserveContext(ctx, cursor, waitMS)
 	if err != nil {
-		return nil, nil, true
+		return trayChanges{}, err
 	}
-	// The one ASK-O2 reader: any list refusal, such as unavailable,
-	// forbidden, stalled or a gap twice, is unavailable, never an empty book.
-	records, err := listPresenterQuestions(ctx, operator)
-	if err != nil {
-		return nil, nil, true
+	switch changes.Outcome {
+	case askclient.OperatorPageOutcomePage:
+	case askclient.OperatorPageOutcomeGap:
+		return trayChanges{}, nil
+	default:
+		return trayChanges{}, errObserveRefused{changes.Outcome}
 	}
-	typed, typedUnavailable := pollPermissionRecords(ctx, machine)
-	return announcer.update(orderTrayQuestions(records, typed)), operator, typedUnavailable
+	result := trayChanges{quiet: len(changes.Changes) == 0, next: changes.Next}
+	// Each read has its own budget: a present of many pending occurrences
+	// reads them all, and one budget shared by every read would refuse the
+	// whole observation once enough are pending.
+	var questions, typed []askclient.RecordMetadata
+	var permission presenterPermissionOperator
+	for _, change := range changes.Changes {
+		if change.State != askclient.OccurrenceStatePending {
+			result.settled = append(result.settled, change.ID)
+			continue
+		}
+		read, cancel := context.WithTimeout(ctx, trayCallBudget)
+		switch change.Kind {
+		case askclient.OccurrenceKindQuestion:
+			current, err := operator.ReadAttributedQuestionContext(read, change.ID)
+			cancel()
+			if err != nil {
+				return trayChanges{}, err
+			}
+			if q := current.Question; q.Outcome == askclient.OperatorQuestionOutcomeFound && q.Record != nil && q.Record.ID == change.ID {
+				questions = append(questions, *q.Record)
+			}
+		case askclient.OccurrenceKindPermission:
+			if permission == nil {
+				if permission, err = permissions(read); err != nil {
+					cancel()
+					return trayChanges{}, err
+				}
+			}
+			details, err := permission.ReadPermissionDetailsContext(read, change.ID)
+			cancel()
+			if err != nil {
+				return trayChanges{}, err
+			}
+			if q := details.Question.Question; q.Outcome == askclient.OperatorQuestionOutcomeFound && q.Record != nil &&
+				q.Record.ID == change.ID && q.Record.Key == asksTypedPermissionKey {
+				typed = append(typed, *q.Record)
+			}
+		default:
+			cancel()
+		}
+	}
+	pending := orderTrayQuestions(questions, typed)
+	if announcer == nil {
+		announcer = newTrayAnnouncer()
+	}
+	result.fresh = announcer.update(pending)
+	return result, nil
 }
 
 // orderTrayQuestions merges the two operator routes by the Book's Asked time.

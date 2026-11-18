@@ -69,8 +69,9 @@ func newTestExclusion(t *testing.T) *testExclusion {
 			}
 			return nil
 		},
-		alive: func(holder processIdentity, _ time.Time) bool { return x.alive[holder.PID] },
-		now:   func() time.Time { return time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC) },
+		alive:     func(holder processIdentity, _ time.Time) bool { return x.alive[holder.PID] },
+		proveLive: func(holder processIdentity) bool { return x.alive[holder.PID] },
+		now:       func() time.Time { return time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC) },
 	}
 	return x
 }
@@ -147,8 +148,8 @@ func TestActivationHonoursOnlyLiveCoveringTrustedRecords(t *testing.T) {
 		t.Fatalf("live covering record did not refuse: %v", err)
 	}
 	var exit *exitError
-	if err := upgradeRefusal(x.env.refusal(inside)); !errors.As(err, &exit) || exit.code != 3 {
-		t.Fatalf("refusal does not carry exit status 3: %v", err)
+	if err := upgradeRefusal(x.env.refusal(inside)); !errors.As(err, &exit) || exit.code != 1 {
+		t.Fatalf("refusal does not carry exit status 1 (not now): %v", err)
 	}
 	if err := x.env.refusal(`D:\Other\OpenAbstractions\tools\openabstractionsw.exe`); err != nil {
 		t.Fatalf("record refused another installation: %v", err)
@@ -659,6 +660,9 @@ func TestUpgradeServiceArguments(t *testing.T) {
 		{[]string{"start", "--related", codeA}, serviceRequest{command: "start", scope: "user", related: codeA}},
 		{[]string{"start", "--user", testFolder, "0.8.0"}, serviceRequest{command: "start", scope: "user", folder: testFolder, version: "0.8.0"}},
 		{[]string{"remove-sandboxes"}, serviceRequest{command: "remove-sandboxes", scope: "user"}},
+		{[]string{"remove-sandboxes", "--all-accounts"}, serviceRequest{command: "remove-sandboxes", scope: "machine"}},
+		{[]string{"remove-sandboxes", "--records"}, serviceRequest{command: "remove-sandboxes", scope: "machine", records: true}},
+		{[]string{"repair-machine-folder"}, serviceRequest{command: "repair-machine-folder", scope: "machine"}},
 	} {
 		got, err := serviceArguments(tc.args)
 		if err != nil || got != tc.want {
@@ -674,7 +678,7 @@ func TestUpgradeServiceArguments(t *testing.T) {
 		{"end-upgrade"}, {"end-upgrade", "--user", "extra"}, {"upgrade-check", "--user"},
 		{"start"}, {"start", "--runtime"}, {"start", "--related"}, {"start", "--related", ""},
 		{"start", "--machine", "extra"}, {"start", "--user"}, {"start", "--related", codeA, "--user", testFolder},
-		{"remove-sandboxes", "--user"}, {"remove-sandboxes", "extra"},
+		{"remove-sandboxes", "--user"}, {"remove-sandboxes", "extra"}, {"remove-sandboxes", "--all-accounts", "extra"}, {"remove-sandboxes", "--records", "--all-accounts"}, {"repair-machine-folder", "--machine"},
 	} {
 		if _, err := serviceArguments(args); err == nil {
 			t.Fatalf("accepted %v", args)

@@ -6,28 +6,56 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
 )
 
-// A real runtime collects the partial file of a failed download once the
-// schedule's clock is past its age, logs the removal, and keeps a completed
-// download's result even a year later.
-func TestRuntimeCollectsFailedDownloadPartialAndKeepsCompletedResult(t *testing.T) {
+// A real runtime's scheduled temporary pass frees a staged model's bytes once
+// the person removed the model file and the result's retention has passed. It
+// keeps that result while the staged name exists, keeps the result of a
+// download no caller fetched yet and the partial of a download that is still
+// running, and removes a failed download's partial. Each removal writes one
+// log record, and no pass reports a problem.
+func TestRuntimeCollectsRemovedStagedModelAndKeepsActiveWork(t *testing.T) {
 	if !statusTransportProvesProgram(t) {
 		t.Skip("Program proof unavailable on current shared transport")
 	}
-	priorFirst, priorInterval, priorClock := runtimeJobTmpFirstPass, runtimeJobTmpInterval, runtimeJobTmpClock
-	runtimeJobTmpFirstPass, runtimeJobTmpInterval = 200*time.Millisecond, 200*time.Millisecond
-	runtimeJobTmpClock = func() time.Time { return time.Now().Add(365 * 24 * time.Hour) }
+	priorFirst, priorInterval, priorBound, priorClock := runtimeJobTmpFirstPass, runtimeJobTmpInterval, runtimeJobTmpPassBound, runtimeJobTmpClock
+	runtimeJobTmpFirstPass, runtimeJobTmpInterval, runtimeJobTmpPassBound = 200*time.Millisecond, 200*time.Millisecond, runtimeWait
+	// Passes see the real time while the work below is set up, then a year
+	// on, which is past every result retention and temporary grace. Each pass
+	// reads the clock once as it starts, and passes run one after another, so
+	// the start of a year-ahead pass means every earlier one has ended.
+	var ahead, aheadPasses atomic.Int64
+	runtimeJobTmpClock = func() time.Time {
+		d := ahead.Load()
+		if d != 0 {
+			aheadPasses.Add(1)
+		}
+		return time.Now().Add(time.Duration(d))
+	}
 	t.Cleanup(func() {
-		runtimeJobTmpFirstPass, runtimeJobTmpInterval, runtimeJobTmpClock = priorFirst, priorInterval, priorClock
+		runtimeJobTmpFirstPass, runtimeJobTmpInterval, runtimeJobTmpPassBound, runtimeJobTmpClock = priorFirst, priorInterval, priorBound, priorClock
 	})
+	// completedPasses waits until n more year-ahead passes have ended.
+	completedPasses := func(n int64) {
+		t.Helper()
+		target := aheadPasses.Load() + n + 1
+		for deadline := testWaitDeadline(t); aheadPasses.Load() < target; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d year-ahead passes did not complete", n)
+			}
+		}
+	}
 
 	options, _ := isolatedRuntime(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -52,17 +80,76 @@ func TestRuntimeCollectsFailedDownloadPartialAndKeepsCompletedResult(t *testing.
 	endpoint := options.endpoint
 	jobs := modelplace.JobStoreIn(options.stateDir)
 
-	// A completed download: its result stays.
-	body := []byte("bytes a completed download keeps")
-	completed := runJSON(t, "download", func(out, diag io.Writer) error {
-		return downloadCommand([]string{served(t, body), "--endpoint", endpoint, "--out", t.TempDir(), "--json", "--timeout", "90s"}, out, diag)
+	// A download that is still running: its source sends part of a larger
+	// file and then holds the connection until the test ends.
+	release := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(1<<20))
+		if _, err := w.Write(bytes.Repeat([]byte("running "), 8192)); err != nil {
+			return
+		}
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(slow.Close)
+	t.Cleanup(func() { close(release) })
+	active := runJSON(t, "download running", func(out, diag io.Writer) error {
+		return downloadCommand([]string{slow.URL + "/running.bin", "--endpoint", endpoint, "--no-wait", "--json"}, out, diag)
 	})
-	if completed.Receipt.OperationID == "" || completed.Snapshot == nil || completed.Snapshot.State != "complete" {
-		t.Fatalf("completed download: %+v", completed)
+	activeID := active.Receipt.OperationID
+	if activeID == "" {
+		t.Fatalf("running download: %+v", active)
 	}
-	result := filepath.Join(jobs, "results", completed.Receipt.OperationID)
+	activePartial := filepath.Join(jobs, "work", activeID)
+	deadline := testWaitDeadline(t)
+	for {
+		if st, err := os.Lstat(activePartial); err == nil && st.Size() > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the running download wrote no partial")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	stillRunning := func(when string) {
+		t.Helper()
+		if _, err := os.Lstat(activePartial); err != nil {
+			t.Fatalf("%s: the running download's partial was removed: %v", when, err)
+		}
+		shown := runJSON(t, "jobs show running", func(out, diag io.Writer) error {
+			return jobsCommand([]string{"show", activeID, "--endpoint", endpoint, "--json"}, out, diag)
+		})
+		if shown.Snapshot == nil || (shown.Snapshot.State != "running" && shown.Snapshot.State != "pending") {
+			t.Fatalf("%s: the download is no longer running: %+v", when, shown.Snapshot)
+		}
+	}
 
-	// A failed download: a wrong digest ends it permanently.
+	// A staged model: the download's result gets a second name in a model
+	// folder (JOB-A17).
+	models := filepath.Join(t.TempDir(), "OA-models", "fixture-set")
+	if err := os.MkdirAll(models, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := bytes.Repeat([]byte("staged model bytes "), 4096)
+	staged := runJSON(t, "download staged", func(out, diag io.Writer) error {
+		return downloadCommand([]string{served(t, body), "--endpoint", endpoint, "--out", models, "--json", "--timeout", "90s"}, out, diag)
+	})
+	stagedID := staged.Receipt.OperationID
+	if stagedID == "" || staged.Snapshot == nil || staged.Snapshot.State != "complete" {
+		t.Fatalf("staged download: %+v", staged)
+	}
+	result := filepath.Join(jobs, "results", stagedID)
+	if n := linkCount(t, staged.Out); n != 2 {
+		t.Fatalf("the staged model file has %d names; the result was copied, not linked", n)
+	}
+
+	// A failed download: a wrong digest ends it permanently. Its allocated
+	// partial name holds bytes, as an interrupted transfer leaves them.
 	wanted := sha256.Sum256([]byte("other bytes"))
 	var out, diagnostics bytes.Buffer
 	assertExit(t, downloadCommand([]string{served(t, []byte("held bytes")), "--endpoint", endpoint, "--out", t.TempDir(), "--sha256", hex.EncodeToString(wanted[:]), "--json", "--timeout", "90s"}, &out, &diagnostics), exitEnded, "download with a wrong digest")
@@ -78,57 +165,92 @@ func TestRuntimeCollectsFailedDownloadPartialAndKeepsCompletedResult(t *testing.
 	if failedID == "" {
 		t.Fatalf("no failed operation: %+v", listed.Snapshots)
 	}
-	// The failed work's allocated partial name holds bytes, as an
-	// interrupted transfer leaves them.
-	partial := filepath.Join(jobs, "work", failedID)
-	if err := os.WriteFile(partial, []byte("abandoned partial bytes"), 0o600); err != nil {
+	failedPartial := filepath.Join(jobs, "work", failedID)
+	if err := os.WriteFile(failedPartial, []byte("abandoned partial bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		_, err := os.Lstat(partial)
-		if os.IsNotExist(err) {
+	// A completed download no caller has fetched yet: its result stays.
+	unfetched := runJSON(t, "download unfetched", func(out, diag io.Writer) error {
+		return downloadCommand([]string{served(t, []byte("bytes a caller fetches later")), "--endpoint", endpoint, "--no-wait", "--json"}, out, diag)
+	})
+	unfetchedID := unfetched.Receipt.OperationID
+	unfetchedResult := filepath.Join(jobs, "results", unfetchedID)
+	for deadline := testWaitDeadline(t); ; time.Sleep(50 * time.Millisecond) {
+		shown := runJSON(t, "jobs show unfetched", func(out, diag io.Writer) error {
+			return jobsCommand([]string{"show", unfetchedID, "--endpoint", endpoint, "--json"}, out, diag)
+		})
+		if shown.Snapshot != nil && shown.Snapshot.State == "complete" {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("failed download's partial still present: %v", err)
+			t.Fatalf("the unfetched download did not complete: %+v", shown.Snapshot)
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if _, err := os.Lstat(result); err != nil {
-		t.Fatalf("completed result removed by partial collection: %v", err)
 	}
 
-	// One removal record names the failed operation and its partial; none
-	// names the completed operation.
-	removals := func() []string {
-		var lines []string
-		_ = filepath.WalkDir(options.out, func(path string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
+	gone := func(path, what string) {
+		t.Helper()
+		deadline := testWaitDeadline(t)
+		for {
+			_, err := os.Lstat(path)
+			if os.IsNotExist(err) {
+				return
 			}
-			data, readErr := os.ReadFile(path)
-			if readErr != nil {
-				return nil
+			if time.Now().After(deadline) {
+				t.Fatalf("%s still present: %v", what, err)
 			}
-			for _, line := range strings.Split(string(data), "\n") {
-				if strings.Contains(line, "abstraction.storage/retention.removed") {
-					lines = append(lines, line)
-				}
-			}
-			return nil
-		})
-		return lines
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
+	// The passes from now on see a year later. The first one, with all three
+	// downloads in place, removes the failed partial only.
+	ahead.Store(int64(365 * 24 * time.Hour))
+	completedPasses(1)
+	gone(failedPartial, "the failed download's partial")
+	if _, err := os.Lstat(result); err != nil {
+		t.Fatalf("the staged model's result was removed while it is staged: %v", err)
+	}
+	stillRunning("after the first collection")
+
+	// The person removes the staged model. The next pass frees its bytes.
+	if err := aroundScanners(t, func() error { return os.Remove(staged.Out) }); err != nil {
+		t.Fatal(err)
+	}
+	gone(result, "the removed model's result")
+	// Two further whole passes keep the running download's partial.
+	completedPasses(2)
+	stillRunning("after the result was collected")
+	if _, err := os.Lstat(unfetchedResult); err != nil {
+		t.Fatalf("a result no caller fetched was removed: %v", err)
+	}
+
+	// The collected result reads as gone.
+	if err := jobsCommand([]string{"result", stagedID, "--out", filepath.Join(t.TempDir(), "again.bin"), "--endpoint", endpoint, "--json"}, io.Discard, io.Discard); err == nil {
+		t.Fatal("jobs result read a collected result")
+	}
+
+	// One removal record each for the failed partial and the freed result;
+	// none names the running download.
 	var lines []string
-	for time.Now().Before(deadline) {
-		if lines = removals(); len(lines) > 0 {
+	for deadline := testWaitDeadline(t); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		lines = lines[:0]
+		data, _ := readStoredLog(options.out)
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(line, "abstraction.storage/retention.removed") {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) >= 2 {
 			break
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
-	if len(lines) != 1 || !strings.Contains(lines[0], failedID) || !strings.Contains(lines[0], "work/"+failedID) || strings.Contains(lines[0], completed.Receipt.OperationID) {
+	if len(lines) != 2 || !strings.Contains(lines[0], "work/"+failedID) || !strings.Contains(lines[1], "results/"+stagedID) || strings.Contains(strings.Join(lines, "\n"), activeID) {
 		t.Fatalf("removal records: %q", lines)
+	}
+	// A staged result, a running download and a never-linked result are the
+	// ordinary state: no pass reports a problem with them.
+	data, _ := readStoredLog(options.out)
+	if strings.Contains(string(data), "job temporary collection") {
+		t.Fatalf("a pass reported a problem:\n%s", data)
 	}
 }

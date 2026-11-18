@@ -11,8 +11,10 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsservice "github.com/openabstractions/abstraction-rights/go/authorization"
 	rc "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	storage "github.com/openabstractions/abstraction-storage/go"
 	"github.com/openabstractions/abstractions/conformance/clients/fixture"
 	"os"
@@ -67,13 +69,13 @@ func TestInstalledAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := host.Options{Endpoint: endpoint("resolver"), LogEndpoint: endpoint("log"), ConfigEndpoint: endpoint("config"), QuestionEndpoint: endpoint("asks"), QuestionBook: book, QuestionOperator: func(ctx context.Context, p *identity.Peer) error {
-		subject, err := rc.SubjectFromPeer(p)
+		subject, err := enforce.SubjectFromPeer(p)
 		if err != nil || filepath.Clean(subject.Program) != filepath.Clean(probe) || !operatorAllowed.Load() {
 			return asksservice.ErrOperatorForbidden
 		}
 		return ctx.Err()
 	}, RightsEndpoint: endpoint("rights"), RightsPolicy: policy, RightsEnforcer: func(ctx context.Context, p *identity.Peer, a, r string) bool {
-		s, e := rc.SubjectFromPeer(p)
+		s, e := enforce.SubjectFromPeer(p)
 		if e == nil && a == "fixture.read" {
 			subjects <- s
 		}
@@ -84,7 +86,7 @@ func TestInstalledAuthority(t *testing.T) {
 		return false
 	}}
 	o.RightsOperator = func(ctx context.Context, peer *identity.Peer) error {
-		subject, err := rc.SubjectFromPeer(peer)
+		subject, err := enforce.SubjectFromPeer(peer)
 		if err != nil || filepath.Clean(subject.Program) != filepath.Clean(probe) || !rightsOperatorAllowed.Load() {
 			return rightsservice.ErrOperatorForbidden
 		}
@@ -92,7 +94,7 @@ func TestInstalledAuthority(t *testing.T) {
 	}
 	o.Storage = provider
 	o.StorageEndpoint = endpoint("storage")
-	o.StoragePolicy = host.ContentPolicyFromRights(rc.New(o.RightsEndpoint), "abstraction.storage/content.read")
+	o.StoragePolicy = host.ContentPolicyFromRights(newIPCDecider(o.RightsEndpoint), "abstraction.storage/content.read")
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	start := func() func() {
@@ -194,3 +196,28 @@ func (*authorityContent) Place(string, int64) (storage.Ref, error) {
 	return storage.Ref{}, storage.ErrReadOnly
 }
 func (p *authorityContent) Path(storage.Ref) string { return p.path }
+
+// ipcDecider decides through the IPC decision services: Require with
+// enforce.Require over authorization@1, and the selector checks over the
+// generated authorization@2 client.
+type ipcDecider struct {
+	c *rc.Client
+	s *rwire.SelectorAuthorizationClient
+}
+
+func newIPCDecider(endpoint string) ipcDecider {
+	transport := listen.FrameClient{Endpoint: endpoint}
+	return ipcDecider{rc.NewWithTransport(transport), rwire.NewSelectorAuthorizationClient(transport)}
+}
+
+func (d ipcDecider) Require(ctx context.Context, peer *identity.Peer, action, resource string) error {
+	return enforce.Require(ctx, d.c, peer, action, resource)
+}
+
+func (d ipcDecider) CheckBatchForContext(ctx context.Context, subject rwire.Subject, request rwire.CheckBatchRequest) (rwire.BatchDecision, error) {
+	return d.s.WithContext(ctx).CheckBatchFor(subject, request)
+}
+
+func (d ipcDecider) CheckLegacyOperationForContext(ctx context.Context, subject rwire.Subject, request rwire.LegacyOperationRequest) (rwire.Decision, error) {
+	return d.s.WithContext(ctx).CheckLegacyOperationFor(subject, request)
+}

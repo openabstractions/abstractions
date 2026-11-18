@@ -20,6 +20,12 @@ pub enum CancellationOutcome
   pub const ALL: [Self; 6]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum DependencyOn
+  Complete
+  Terminal
+  pub const ALL: [Self; 2]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub enum WorkState
   Pending
   Running
@@ -49,7 +55,8 @@ pub mod failure_cause
   pub const TRANSPORT: &str
   pub const RESULT_LOST: &str
   pub const CREDENTIAL: &str
-  pub const ALL: [&str; 11]
+  pub const DEPENDENCY: &str
+  pub const ALL: [&str; 12]
 pub enum ObservationOutcome
   Observed
   Unknown
@@ -113,6 +120,16 @@ pub enum InventoryOutcome
   pub const ALL: [Self; 5]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum InventoryObservationOutcome
+  Changed
+  Unchanged
+  Gap
+  Forbidden
+  Unavailable
+  Invalid
+  pub const ALL: [Self; 6]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub enum OperatorCancellationOutcome
   Requested
   AlreadyTerminal
@@ -123,6 +140,18 @@ pub enum OperatorCancellationOutcome
   pub const ALL: [Self; 6]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum OperatorIntentOutcome
+  Requested
+  AlreadyTerminal
+  CancelRequested
+  Unsupported
+  Unknown
+  Forbidden
+  Invalid
+  Unavailable
+  pub const ALL: [Self; 8]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub mod service_error_code
   pub const HANDLER_ERROR: &str
   pub const INVALID_RESULT: &str
@@ -130,8 +159,9 @@ pub mod service_error_code
   pub const UNKNOWN_SERVICE: &str
   pub const UNKNOWN_METHOD: &str
   pub const WRONG_MODE: &str
+  pub const INTERNAL: &str
   pub const FORBIDDEN: &str
-  pub const ALL: [&str; 7]
+  pub const ALL: [&str; 8]
 pub const ADMISSION_GUARANTEES: [&str; 3]
 pub const ACCEPTANCE_ERROR_CODES: [&str; 1]
 pub const RESOURCE_ACTIONS: [&str; 3]
@@ -145,6 +175,9 @@ pub struct Submission
   spec: ::std::vec::Vec<u8>
   required_guarantees: ::std::vec::Vec<::std::string::String>
   label: ::std::string::String
+pub struct SubmissionWithExtensions
+  submission: Submission
+  extensions: ::std::collections::BTreeMap<::std::string::String, Raw>
 pub struct Receipt
   identity: RequestIdentity
   logical_owner: ::std::string::String
@@ -162,6 +195,21 @@ pub struct HistoryWindow
   result_retention_ms: i64
 pub struct CancellationResult
   outcome: CancellationOutcome
+pub struct SetMember
+  submission: Submission
+  parent: ::std::string::String
+  after: ::std::vec::Vec<::std::string::String>
+  on: ::std::option::Option<DependencyOn>
+  extensions: ::std::collections::BTreeMap<::std::string::String, Raw>
+pub struct JobSet
+  members: ::std::vec::Vec<SetMember>
+  group: bool
+  label: ::std::string::String
+pub struct SetAcceptance
+  outcome: AcceptanceOutcome
+  receipts: ::std::vec::Vec<Receipt>
+  reason: ::std::string::String
+  group: ::std::string::String
 pub struct WorkProgress
   done: i64
   total: i64
@@ -199,13 +247,44 @@ pub struct WorkObservation
   next: ::std::string::String
   snapshot: ::std::option::Option<OperationSnapshot>
   mechanism: WorkObservationMechanism
+pub struct TreeNode
+  snapshot: OperationSnapshot
+  parent: ::std::string::String
+  group: ::std::string::String
+  depth: i64
+pub struct WorkTree
+  outcome: ObservationOutcome
+  progress: WorkProgress
+  nodes: ::std::vec::Vec<TreeNode>
+  complete: bool
 pub struct InventoryPage
   outcome: InventoryOutcome
   snapshots: ::std::vec::Vec<OperationSnapshot>
   next: ::std::string::String
   complete: bool
+pub struct InventoryObservation
+  outcome: InventoryObservationOutcome
+  next: ::std::string::String
 pub struct OperatorCancellation
   outcome: OperatorCancellationOutcome
+pub struct OperatorIntent
+  outcome: OperatorIntentOutcome
+pub struct WorkUnit
+  head: ::std::string::String
+  group: bool
+  state: WorkState
+  progress: WorkProgress
+  operations: i64
+  complete: bool
+  cancellation_requested: bool
+  label: ::std::string::String
+  waiting: ::std::string::String
+  failure: ::std::option::Option<WorkFailure>
+pub struct WorkUnitPage
+  outcome: InventoryOutcome
+  units: ::std::vec::Vec<WorkUnit>
+  next: ::std::string::String
+  complete: bool
 pub fn encode(v: &AcceptanceResult) -> ::std::vec::Vec<u8>
 pub struct Refusal
   word: &'static str
@@ -229,6 +308,8 @@ pub trait RecoverableAcceptance
   fn submit(&self, submission: Submission) -> ::std::result::Result<AcceptanceResult, Self::Error>
   fn reconcile(&self, identity: RequestIdentity) -> ::std::result::Result<AcceptanceResult, Self::Error>
   fn cancel_work(&self, identity: RequestIdentity) -> ::std::result::Result<CancellationResult, Self::Error>
+  fn submit_set(&self, job_set: JobSet) -> ::std::result::Result<SetAcceptance, Self::Error>
+  fn submit_with_extensions(&self, request: SubmissionWithExtensions) -> ::std::result::Result<AcceptanceResult, Self::Error>
 pub struct RecoverableAcceptanceClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
@@ -238,27 +319,42 @@ pub trait OperationControl
   fn follow_work(&self, identity: RequestIdentity, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<WorkObservation, Self::Error>
   fn read_result(&self, identity: RequestIdentity, offset: i64, max_bytes: i64) -> ::std::result::Result<ResultRead, Self::Error>
   fn link_result(&self, identity: RequestIdentity, destination: ::std::string::String) -> ::std::result::Result<ResultLink, Self::Error>
+  fn children(&self, parent: RequestIdentity, cursor: ::std::string::String) -> ::std::result::Result<InventoryPage, Self::Error>
+  fn tree(&self, identity: RequestIdentity) -> ::std::result::Result<WorkTree, Self::Error>
+  fn follow_job(&self, identity: RequestIdentity, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<WorkObservation, Self::Error>
 pub struct OperationControlClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
   pub fn follow_work_pages(&self, identity: RequestIdentity, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<WorkObservation,CallError<T::Error>>> + '_
+  pub fn follow_job_pages(&self, identity: RequestIdentity, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<WorkObservation,CallError<T::Error>>> + '_
 pub trait JobInventory
   type Error
   fn list_work(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<InventoryPage, Self::Error>
+  fn observe_inventory(&self, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<InventoryObservation, Self::Error>
 pub struct JobInventoryClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn observe_inventory_pages(&self, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<InventoryObservation,CallError<T::Error>>> + '_
 pub trait JobOperator
   type Error
   fn list_account_work(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<InventoryPage, Self::Error>
   fn cancel_operation(&self, operation_id: ::std::string::String) -> ::std::result::Result<OperatorCancellation, Self::Error>
+  fn list_account_units(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<WorkUnitPage, Self::Error>
+  fn read_account_unit(&self, operation_id: ::std::string::String) -> ::std::result::Result<WorkTree, Self::Error>
+  fn pause_operation(&self, operation_id: ::std::string::String) -> ::std::result::Result<OperatorIntent, Self::Error>
+  fn resume_operation(&self, operation_id: ::std::string::String) -> ::std::result::Result<OperatorIntent, Self::Error>
+  fn observe_account_inventory(&self, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<InventoryObservation, Self::Error>
 pub struct JobOperatorClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn observe_account_inventory_pages(&self, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<InventoryObservation,CallError<T::Error>>> + '_
+pub fn new_idempotency_key() -> ::std::io::Result<String>
 pub fn encode_request_identity_document(v: &RequestIdentity) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_request_identity_document(data: &[u8]) -> ::std::result::Result<RequestIdentity, Refusal>
 pub fn encode_submission_document(v: &Submission) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_submission_document(data: &[u8]) -> ::std::result::Result<Submission, Refusal>
+pub fn encode_submission_with_extensions_document(v: &SubmissionWithExtensions) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_submission_with_extensions_document(data: &[u8]) -> ::std::result::Result<SubmissionWithExtensions, Refusal>
 pub fn encode_receipt_document(v: &Receipt) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_receipt_document(data: &[u8]) -> ::std::result::Result<Receipt, Refusal>
 pub fn encode_acceptance_result_document(v: &AcceptanceResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -267,6 +363,12 @@ pub fn encode_history_window_document(v: &HistoryWindow) -> ::std::result::Resul
 pub fn decode_history_window_document(data: &[u8]) -> ::std::result::Result<HistoryWindow, Refusal>
 pub fn encode_cancellation_result_document(v: &CancellationResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_cancellation_result_document(data: &[u8]) -> ::std::result::Result<CancellationResult, Refusal>
+pub fn encode_set_member_document(v: &SetMember) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_set_member_document(data: &[u8]) -> ::std::result::Result<SetMember, Refusal>
+pub fn encode_job_set_document(v: &JobSet) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_job_set_document(data: &[u8]) -> ::std::result::Result<JobSet, Refusal>
+pub fn encode_set_acceptance_document(v: &SetAcceptance) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_set_acceptance_document(data: &[u8]) -> ::std::result::Result<SetAcceptance, Refusal>
 pub fn encode_work_progress_document(v: &WorkProgress) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_work_progress_document(data: &[u8]) -> ::std::result::Result<WorkProgress, Refusal>
 pub fn encode_work_failure_document(v: &WorkFailure) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -283,10 +385,22 @@ pub fn encode_result_link_document(v: &ResultLink) -> ::std::result::Result<::st
 pub fn decode_result_link_document(data: &[u8]) -> ::std::result::Result<ResultLink, Refusal>
 pub fn encode_work_observation_document(v: &WorkObservation) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_work_observation_document(data: &[u8]) -> ::std::result::Result<WorkObservation, Refusal>
+pub fn encode_tree_node_document(v: &TreeNode) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_tree_node_document(data: &[u8]) -> ::std::result::Result<TreeNode, Refusal>
+pub fn encode_work_tree_document(v: &WorkTree) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_work_tree_document(data: &[u8]) -> ::std::result::Result<WorkTree, Refusal>
 pub fn encode_inventory_page_document(v: &InventoryPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_inventory_page_document(data: &[u8]) -> ::std::result::Result<InventoryPage, Refusal>
+pub fn encode_inventory_observation_document(v: &InventoryObservation) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_inventory_observation_document(data: &[u8]) -> ::std::result::Result<InventoryObservation, Refusal>
 pub fn encode_operator_cancellation_document(v: &OperatorCancellation) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_operator_cancellation_document(data: &[u8]) -> ::std::result::Result<OperatorCancellation, Refusal>
+pub fn encode_operator_intent_document(v: &OperatorIntent) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_operator_intent_document(data: &[u8]) -> ::std::result::Result<OperatorIntent, Refusal>
+pub fn encode_work_unit_document(v: &WorkUnit) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_work_unit_document(data: &[u8]) -> ::std::result::Result<WorkUnit, Refusal>
+pub fn encode_work_unit_page_document(v: &WorkUnitPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_work_unit_page_document(data: &[u8]) -> ::std::result::Result<WorkUnitPage, Refusal>
 pub mod internal
   pub fn decode_request_identity_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::RequestIdentity, usize), super::Refusal>
   pub fn check_request_identity(v: &super::RequestIdentity, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
@@ -294,6 +408,9 @@ pub mod internal
   pub fn decode_submission_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Submission, usize), super::Refusal>
   pub fn check_submission(v: &super::Submission, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_submission_at(v: &super::Submission, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_submission_with_extensions_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SubmissionWithExtensions, usize), super::Refusal>
+  pub fn check_submission_with_extensions(v: &super::SubmissionWithExtensions, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_submission_with_extensions_at(v: &super::SubmissionWithExtensions, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_receipt_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Receipt, usize), super::Refusal>
   pub fn check_receipt(v: &super::Receipt, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_receipt_at(v: &super::Receipt, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -306,6 +423,15 @@ pub mod internal
   pub fn decode_cancellation_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::CancellationResult, usize), super::Refusal>
   pub fn check_cancellation_result(v: &super::CancellationResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_cancellation_result_at(v: &super::CancellationResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_set_member_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SetMember, usize), super::Refusal>
+  pub fn check_set_member(v: &super::SetMember, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_set_member_at(v: &super::SetMember, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_job_set_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::JobSet, usize), super::Refusal>
+  pub fn check_job_set(v: &super::JobSet, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_job_set_at(v: &super::JobSet, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_set_acceptance_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SetAcceptance, usize), super::Refusal>
+  pub fn check_set_acceptance(v: &super::SetAcceptance, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_set_acceptance_at(v: &super::SetAcceptance, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_work_progress_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::WorkProgress, usize), super::Refusal>
   pub fn check_work_progress(v: &super::WorkProgress, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_work_progress_at(v: &super::WorkProgress, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -330,9 +456,27 @@ pub mod internal
   pub fn decode_work_observation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::WorkObservation, usize), super::Refusal>
   pub fn check_work_observation(v: &super::WorkObservation, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_work_observation_at(v: &super::WorkObservation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_tree_node_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::TreeNode, usize), super::Refusal>
+  pub fn check_tree_node(v: &super::TreeNode, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_tree_node_at(v: &super::TreeNode, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_work_tree_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::WorkTree, usize), super::Refusal>
+  pub fn check_work_tree(v: &super::WorkTree, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_work_tree_at(v: &super::WorkTree, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_inventory_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::InventoryPage, usize), super::Refusal>
   pub fn check_inventory_page(v: &super::InventoryPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_inventory_page_at(v: &super::InventoryPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_inventory_observation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::InventoryObservation, usize), super::Refusal>
+  pub fn check_inventory_observation(v: &super::InventoryObservation, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_inventory_observation_at(v: &super::InventoryObservation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_operator_cancellation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OperatorCancellation, usize), super::Refusal>
   pub fn check_operator_cancellation(v: &super::OperatorCancellation, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_operator_cancellation_at(v: &super::OperatorCancellation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_operator_intent_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OperatorIntent, usize), super::Refusal>
+  pub fn check_operator_intent(v: &super::OperatorIntent, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_operator_intent_at(v: &super::OperatorIntent, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_work_unit_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::WorkUnit, usize), super::Refusal>
+  pub fn check_work_unit(v: &super::WorkUnit, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_work_unit_at(v: &super::WorkUnit, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_work_unit_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::WorkUnitPage, usize), super::Refusal>
+  pub fn check_work_unit_page(v: &super::WorkUnitPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_work_unit_page_at(v: &super::WorkUnitPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

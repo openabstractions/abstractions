@@ -33,7 +33,7 @@ func TestMessagesNativeInboxSweepSharesHealthyPublicationCustody(t *testing.T) {
 
 	lookup, stop := context.WithTimeout(f.run.ctx, time.Second)
 	d.mu.RLock()
-	completed := book.sweep(lookup)
+	completed := book.sweep(lookup, nil, false)
 	d.mu.RUnlock()
 	stop()
 	if !completed {
@@ -46,7 +46,7 @@ func TestMessagesNativeInboxSweepSharesHealthyPublicationCustody(t *testing.T) {
 	lease.deadline = d.now()
 	d.instances[instance] = lease
 	d.unlock()
-	if row == nil || !book.sweep(f.run.ctx) {
+	if row == nil || !book.sweep(f.run.ctx, nil, false) {
 		t.Fatal("missing native inbox or failed expiry sweep")
 	}
 	d.mu.RLock()

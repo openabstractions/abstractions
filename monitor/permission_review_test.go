@@ -6,19 +6,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/grants"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	iclient "github.com/openabstractions/abstraction-inference/go/client"
+	rightsapi "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rights "github.com/openabstractions/abstraction-rights/go/client"
 )
 
@@ -45,7 +50,7 @@ func (f *reviewPolicyFixture) ReadRuleContext(_ context.Context, s rights.Subjec
 			f.readbacks++
 		}
 		if f.badReadback && f.writes > 0 {
-			record.Expires = ""
+			record.Expires = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
 		}
 		if f.finalReadback && f.writes == 5 && f.readbacks > 5 {
 			record.Why = "changed by another operator"
@@ -56,7 +61,8 @@ func (f *reviewPolicyFixture) ReadRuleContext(_ context.Context, s rights.Subjec
 }
 func (f *reviewPolicyFixture) SetRuleForContext(_ context.Context, expected string, rule rights.PolicyRule, ttl time.Duration, why string) (rights.PolicyEdit, error) {
 	f.writes++
-	if ttl != time.Hour || !strings.HasPrefix(why, "personal review ") {
+	// A reviewed permission lasts until the person removes it (ruling 31(b)).
+	if ttl != 0 || !strings.HasPrefix(why, "personal review ") {
 		return rights.PolicyEdit{}, errors.New("wrong write binding")
 	}
 	if f.uncertain {
@@ -67,7 +73,7 @@ func (f *reviewPolicyFixture) SetRuleForContext(_ context.Context, expected stri
 	}
 	f.revision++
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	f.rules[reviewRuleKey(rule.Subject, rule.Action, rule.Resource)] = rights.RuleRecord{Rule: rule, SetBy: f.setter, SetAt: now.Format(time.RFC3339Nano), Expires: now.Add(ttl).Format(time.RFC3339Nano), Why: why}
+	f.rules[reviewRuleKey(rule.Subject, rule.Action, rule.Resource)] = rights.RuleRecord{Rule: rule, SetBy: f.setter, SetAt: now.Format(time.RFC3339Nano), Why: why}
 	return rights.PolicyEdit{Outcome: rights.PolicyEditOutcomeApplied, Revision: f.rev(), Current: &rule}, nil
 }
 
@@ -111,20 +117,56 @@ func reviewRequest(t *testing.T, p *servicePanel, method, path string, body any)
 	return w
 }
 
-func TestPermissionReviewNativeChoiceAndReadback(t *testing.T) {
-	p, f, s, c := reviewFixture(t)
-	v, _, _, err := buildPermissionReview(context.Background(), *s, c)
+// shownReview opens the review of c through the Panel's own GET route, as the
+// page does, and returns the sealed view the person sees.
+func shownReview(t *testing.T, p *servicePanel, c permissionReviewContext) permissionReviewView {
+	t.Helper()
+	q := url.Values{"k": {"test-key"}, "feature": {c.Feature}}
+	for key, value := range map[string]string{"app": c.App, "program": c.Program, "host": c.Host} {
+		if value != "" {
+			q.Set(key, value)
+		}
+	}
+	w := reviewRequest(t, p, "GET", "/permission-review?"+q.Encode(), nil)
+	var v permissionReviewView
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &v) != nil || v.ID == "" {
+		t.Fatalf("review %d %s", w.Code, w.Body)
+	}
+	return v
+}
+
+// sealedReview builds the review of c and seals it with a link that expires
+// in an hour, for tests that call applyPermissionReview directly.
+func sealedReview(t *testing.T, s permissionReviewSources, c permissionReviewContext) (permissionReviewView, time.Time) {
+	t.Helper()
+	v, _, _, err := buildPermissionReview(context.Background(), s, c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Rules) != 1 || v.Rules[0] != (grants.Rule{Action: grants.NotificationPostAction, Resource: "account"}) || v.TTLMS != 3600000 || !strings.Contains(v.Disclosure, "all scripts") {
+	expires := time.Now().Add(permissionReviewTTL).Truncate(time.Second)
+	return sealPermissionReview(v, expires), expires
+}
+
+func TestPermissionReviewNativeChoiceAndReadback(t *testing.T) {
+	p, f, _, c := reviewFixture(t)
+	opened := time.Now()
+	v := shownReview(t, p, c)
+	shown := time.Now()
+	expires, err := time.Parse(time.RFC3339, v.LinkExpires)
+	if err != nil || expires.Before(opened.Add(permissionReviewTTL)) || expires.After(shown.Add(permissionReviewTTL)) {
+		t.Fatalf("link expiry %q after opening at %s: %v", v.LinkExpires, opened, err)
+	}
+	if again := shownReview(t, p, c); again.ID != v.ID || again.LinkExpires != v.LinkExpires {
+		t.Fatalf("a reload changed the open link: %+v", again)
+	}
+	if len(v.Rules) != 1 || v.Rules[0] != (grants.Rule{Action: grants.NotificationPostAction, Resource: "account"}) || !strings.Contains(v.Disclosure, "all scripts") {
 		t.Fatalf("wrong ceiling/disclosure: %+v", v)
 	}
 	if f.writes != 0 {
 		t.Fatal("review wrote permissions")
 	}
 	choice := permissionReviewChoice{Context: v.Context, Shown: v.ID, Allow: true}
-	w := reviewRequest(t, p, "POST", "/permission-review/choice?k=test-key", choice)
+	w := reviewRequest(t, p, "POST", "/permission-review/choice", choice)
 	if w.Code != http.StatusOK {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
@@ -132,7 +174,7 @@ func TestPermissionReviewNativeChoiceAndReadback(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Outcome != "applied" || len(result.Landed) != 1 || f.writes != 1 || result.Landed[0].SetBy != f.setter || result.Landed[0].Why != "personal review "+v.ID {
+	if result.Outcome != "applied" || len(result.Landed) != 1 || f.writes != 1 || result.Landed[0].SetBy != f.setter || result.Landed[0].Why != "personal review "+v.ID || result.Landed[0].Expires != "" {
 		t.Fatalf("wrong authoritative result: %+v", result)
 	}
 	if result.Landed[0].Rule.Subject.Program != v.Program.Program {
@@ -143,10 +185,7 @@ func TestPermissionReviewNativeChoiceAndReadback(t *testing.T) {
 func TestPermissionReviewPictureCompiledCeiling(t *testing.T) {
 	_, f, s, _ := reviewFixture(t)
 	c := permissionReviewContext{Feature: "picture-workflow", App: "registered-app", Host: "selected-image"}
-	v, _, _, err := buildPermissionReview(context.Background(), *s, c)
-	if err != nil {
-		t.Fatal(err)
-	}
+	v, expires := sealedReview(t, *s, c)
 	want, err := grants.FeatureRules(grants.Picture, grants.For{Hosts: []string{"selected-image"}})
 	if err != nil {
 		t.Fatal(err)
@@ -155,9 +194,19 @@ func TestPermissionReviewPictureCompiledCeiling(t *testing.T) {
 	if raw, _ := json.Marshal(v.Rules); string(raw) != func() string { b, _ := json.Marshal(want); return string(b) }() {
 		t.Fatalf("wrong rules %s", raw)
 	}
-	result, err := applyPermissionReview(context.Background(), *s, permissionReviewChoice{Context: v.Context, Shown: v.ID, Allow: true})
+	result, err := applyPermissionReview(context.Background(), *s, permissionReviewChoice{Context: v.Context, Shown: v.ID, Allow: true}, expires)
 	if err != nil || result.Outcome != "applied" || len(result.Landed) != 5 || f.writes != 5 {
 		t.Fatalf("%+v %v writes%d", result, err, f.writes)
+	}
+	// The rules written are exactly the reviewed ones, for the reviewed
+	// program alone, and each lasts until the person removes it.
+	if len(f.rules) != len(want) {
+		t.Fatalf("wrote %d rules for %d reviewed", len(f.rules), len(want))
+	}
+	for i, record := range result.Landed {
+		if record.Rule != (rights.PolicyRule{Subject: v.Subject, Action: want[i].Action, Resource: want[i].Resource, Permit: true}) || record.Expires != "" {
+			t.Fatalf("landed %d %+v, reviewed %+v for %+v", i, record, want[i], v.Subject)
+		}
 	}
 }
 
@@ -168,10 +217,7 @@ func TestPermissionReviewContextMutationRefused(t *testing.T) {
 			if strings.HasPrefix(name, "host-") || name == "registration" || name == "injected-host" {
 				c = permissionReviewContext{Feature: "picture-workflow", App: "registered-app", Host: "selected-image"}
 			}
-			v, _, _, err := buildPermissionReview(context.Background(), *s, c)
-			if err != nil {
-				t.Fatal(err)
-			}
+			v, expires := sealedReview(t, *s, c)
 			switch name {
 			case "program-bytes":
 				if err := os.WriteFile(c.Program, []byte("other program"), 0600); err != nil {
@@ -220,7 +266,7 @@ func TestPermissionReviewContextMutationRefused(t *testing.T) {
 				r := v.Rules[0]
 				f.rules[reviewRuleKey(v.Subject, r.Action, r.Resource)] = rights.RuleRecord{Rule: rights.PolicyRule{Subject: v.Subject, Action: r.Action, Resource: r.Resource, Permit: name == "existing-permit"}}
 			}
-			_, err = applyPermissionReview(context.Background(), *s, permissionReviewChoice{Context: c, Shown: v.ID, Allow: true})
+			_, err := applyPermissionReview(context.Background(), *s, permissionReviewChoice{Context: c, Shown: v.ID, Allow: true}, expires)
 			if err == nil || f.writes != 0 {
 				t.Fatalf("mutated context wrote: %v writes%d", err, f.writes)
 			}
@@ -231,11 +277,8 @@ func TestPermissionReviewContextMutationRefused(t *testing.T) {
 func TestPermissionReviewPartialAndUncertainRemainVisible(t *testing.T) {
 	for _, name := range []string{"second-conflict", "lost-reply", "bad-readback", "stale-revision", "final-readback"} {
 		t.Run(name, func(t *testing.T) {
-			p, f, s, _ := reviewFixture(t)
-			v, _, _, err := buildPermissionReview(context.Background(), *s, permissionReviewContext{Feature: "picture-workflow", App: "registered-app", Host: "selected-image"})
-			if err != nil {
-				t.Fatal(err)
-			}
+			p, f, _, _ := reviewFixture(t)
+			v := shownReview(t, p, permissionReviewContext{Feature: "picture-workflow", App: "registered-app", Host: "selected-image"})
 			switch name {
 			case "second-conflict":
 				f.failAt = 2
@@ -248,7 +291,7 @@ func TestPermissionReviewPartialAndUncertainRemainVisible(t *testing.T) {
 			case "final-readback":
 				f.finalReadback = true
 			}
-			w := reviewRequest(t, p, "POST", "/permission-review/choice?k=test-key", permissionReviewChoice{Context: v.Context, Shown: v.ID, Allow: true})
+			w := reviewRequest(t, p, "POST", "/permission-review/choice", permissionReviewChoice{Context: v.Context, Shown: v.ID, Allow: true})
 			var result permissionReviewResult
 			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 				t.Fatalf("%d %s: %v", w.Code, w.Body, err)
@@ -280,14 +323,11 @@ func TestPermissionReviewPrivateDecisionReceipt(t *testing.T) {
 				t.Fatal(err)
 			}
 			startPermissionReview, startPermissionReviewReceipt = c, path
-			v, _, _, err := buildPermissionReview(context.Background(), *s, c)
-			if err != nil {
-				t.Fatal(err)
-			}
+			v := shownReview(t, p, c)
 			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("receipt exists before human choice")
 			}
-			w := reviewRequest(t, p, "POST", "/permission-review/choice?k=test-key", permissionReviewChoice{Context: c, Shown: v.ID, Allow: allow})
+			w := reviewRequest(t, p, "POST", "/permission-review/choice", permissionReviewChoice{Context: c, Shown: v.ID, Allow: allow})
 			if w.Code != 200 {
 				t.Fatalf("%d %s", w.Code, w.Body)
 			}
@@ -299,7 +339,7 @@ func TestPermissionReviewPrivateDecisionReceipt(t *testing.T) {
 			if err := json.Unmarshal(raw, &receipt); err != nil {
 				t.Fatal(err)
 			}
-			if receipt.Profile != "oa-personal-permission-review@1" || receipt.PID != os.Getpid() || receipt.NativeActor != f.setter || receipt.Review.ID != v.ID || receipt.Review.Nonce != s.Nonce || receipt.Review.Context != c || receipt.DecidedAt == "" || receipt.StartedAt != s.StartedAt {
+			if receipt.Profile != "oa-personal-permission-review@2" || receipt.Review.LinkExpires != v.LinkExpires || receipt.PID != os.Getpid() || receipt.NativeActor != f.setter || receipt.Review.ID != v.ID || receipt.Review.Nonce != s.Nonce || receipt.Review.Context != c || receipt.DecidedAt == "" || receipt.StartedAt != s.StartedAt {
 				t.Fatalf("wrong receipt %+v", receipt)
 			}
 			if !allow && (receipt.Result.Outcome != "refused" || f.writes != 0) {
@@ -314,7 +354,7 @@ func TestPermissionReviewPrivateDecisionReceipt(t *testing.T) {
 				}
 			}
 			// Existing output is never replaced, including another explicit refusal.
-			w = reviewRequest(t, p, "POST", "/permission-review/choice?k=test-key", permissionReviewChoice{Context: c, Shown: v.ID, Allow: false})
+			w = reviewRequest(t, p, "POST", "/permission-review/choice", permissionReviewChoice{Context: c, Shown: v.ID, Allow: false})
 			if w.Code != 409 {
 				t.Fatalf("existing receipt accepted: %d", w.Code)
 			}
@@ -378,7 +418,7 @@ func TestPermissionReviewReceiptContextAndMissingChoice(t *testing.T) {
 	}
 	other := c
 	other.Program = filepath.Join(t.TempDir(), "other.exe")
-	w = reviewRequest(t, p, "POST", "/permission-review/choice?k=test-key", permissionReviewChoice{Context: other, Shown: v.ID, Allow: true})
+	w = reviewRequest(t, p, "POST", "/permission-review/choice", permissionReviewChoice{Context: other, Shown: v.ID, Allow: true})
 	if w.Code != 409 || f.writes != 0 {
 		t.Fatal("mutated native launch context accepted")
 	}
@@ -403,17 +443,14 @@ func TestPermissionReviewReceiptLinkedParentRefused(t *testing.T) {
 }
 
 func TestPermissionReviewRefuseAndMalformedRequestDoNotWrite(t *testing.T) {
-	p, f, s, c := reviewFixture(t)
-	v, _, _, err := buildPermissionReview(context.Background(), *s, c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := reviewRequest(t, p, "POST", "/permission-review/choice?k=test-key", permissionReviewChoice{Context: c, Shown: v.ID, Allow: false})
+	p, f, _, c := reviewFixture(t)
+	v := shownReview(t, p, c)
+	w := reviewRequest(t, p, "POST", "/permission-review/choice", permissionReviewChoice{Context: c, Shown: v.ID, Allow: false})
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"outcome":"refused"`) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	for _, body := range []any{map[string]any{"context": c, "shown": v.ID, "allow": true, "ttl_ms": 0}, map[string]any{"context": c, "shown": v.ID, "allow": true, "account": "other"}, map[string]any{"context": permissionReviewContext{Feature: "all", Program: c.Program}, "shown": v.ID, "allow": true}} {
-		w = reviewRequest(t, p, "POST", "/permission-review/choice?k=test-key", body)
+		w = reviewRequest(t, p, "POST", "/permission-review/choice", body)
 		if w.Code != 400 {
 			t.Fatalf("accepted injected field: %d %s", w.Code, w.Body)
 		}
@@ -424,13 +461,10 @@ func TestPermissionReviewRefuseAndMalformedRequestDoNotWrite(t *testing.T) {
 }
 
 func TestPermissionReviewRefuseCannotResetByReload(t *testing.T) {
-	p, f, s, c := reviewFixture(t)
-	v, _, _, err := buildPermissionReview(context.Background(), *s, c)
-	if err != nil {
-		t.Fatal(err)
-	}
+	p, f, _, c := reviewFixture(t)
+	v := shownReview(t, p, c)
 	choice := permissionReviewChoice{Context: c, Shown: v.ID, Allow: false}
-	w := reviewRequest(t, p, "POST", "/permission-review/choice?k=test-key", choice)
+	w := reviewRequest(t, p, "POST", "/permission-review/choice", choice)
 	if w.Code != 200 {
 		t.Fatalf("refuse %d %s", w.Code, w.Body)
 	}
@@ -443,18 +477,15 @@ func TestPermissionReviewRefuseCannotResetByReload(t *testing.T) {
 		t.Fatalf("reload reset %d %s", w.Code, w.Body)
 	}
 	choice.Allow = true
-	w = reviewRequest(t, p, "POST", "/permission-review/choice?k=test-key", choice)
+	w = reviewRequest(t, p, "POST", "/permission-review/choice", choice)
 	if w.Code != 409 || f.writes != 0 {
 		t.Fatalf("second choice granted: %d writes%d", w.Code, f.writes)
 	}
 }
 
 func TestPermissionReviewConcurrentDuplicateAndSettledReadback(t *testing.T) {
-	p, f, s, c := reviewFixture(t)
-	v, _, _, err := buildPermissionReview(context.Background(), *s, c)
-	if err != nil {
-		t.Fatal(err)
-	}
+	p, f, _, c := reviewFixture(t)
+	v := shownReview(t, p, c)
 	body, _ := json.Marshal(permissionReviewChoice{Context: c, Shown: v.ID, Allow: true})
 	var wg sync.WaitGroup
 	codes := make(chan int, 2)
@@ -462,7 +493,8 @@ func TestPermissionReviewConcurrentDuplicateAndSettledReadback(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r := httptest.NewRequest("POST", "/permission-review/choice?k=test-key", bytes.NewReader(body))
+			r := httptest.NewRequest("POST", "/permission-review/choice", bytes.NewReader(body))
+			r.Header.Set("X-Panel-Key", "test-key")
 			w := httptest.NewRecorder()
 			p.routes("test-key").ServeHTTP(w, r)
 			codes <- w.Code
@@ -491,17 +523,34 @@ func TestPermissionReviewConcurrentDuplicateAndSettledReadback(t *testing.T) {
 	}
 }
 
+// The review page offers Allow and Don't allow, names no lifetime, and says
+// behind its details when the review link expires and that the permission
+// lasts until removed on the Permissions page (ruling 31(b) of 2026-11-24).
 func TestPermissionReviewPageAndNativeEntry(t *testing.T) {
-	_, _, s, c := reviewFixture(t)
-	v, _, _, err := buildPermissionReview(context.Background(), *s, c)
-	if err != nil {
-		t.Fatal(err)
+	p, _, _, c := reviewFixture(t)
+	q := url.Values{"k": {"test-key"}, "feature": {c.Feature}, "program": {c.Program}}
+	r := httptest.NewRequest("GET", "/permission-review?"+q.Encode(), nil)
+	r.Header.Set("X-Panel-Key", "test-key")
+	w := httptest.NewRecorder()
+	p.routes("test-key").ServeHTTP(w, r)
+	page := w.Body.String()
+	if w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, page)
 	}
-	page := permissionReviewFragment(v)
-	for _, want := range []string{"Allow for one hour", "Refuse", "all scripts", "Lifetime: One hour", "Technical details"} {
+	for _, want := range []string{`>Allow</button>`, `>Don't allow</button>`, "all scripts", "Technical details", "This review link expires", permissionReviewKept} {
 		if !strings.Contains(page, want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+	for _, gone := range []string{"Lifetime", "One hour", "one hour", "next hour", "Refuse<", "Allow for"} {
+		if strings.Contains(page, gone) {
+			t.Errorf("still shows %q", gone)
+		}
+	}
+	settled := settledPermissionReviewFragment(permissionReviewDecision{View: shownReview(t, p, c), Result: permissionReviewResult{Outcome: "applied", Message: "Permissions saved.",
+		Landed: []rights.RuleRecord{{Rule: rights.PolicyRule{Action: grants.NotificationPostAction, Resource: grants.NotificationPostResource}}}}})
+	if !strings.Contains(settled, permissionReviewKept) || strings.Contains(settled, "hour") {
+		t.Errorf("settled page %s", settled)
 	}
 	if _, err := parsePanelStartPage("permission-review"); err != nil {
 		t.Fatal(err)
@@ -513,6 +562,109 @@ func TestPermissionReviewPageAndNativeEntry(t *testing.T) {
 		if _, err := parsePermissionReviewStart(args[0], args[1], args[2], args[3], args[4]); err == nil {
 			t.Fatalf("accepted %+v", args)
 		}
+	}
+}
+
+func TestPermissionReviewInstalledNotificationCopy(t *testing.T) {
+	p, policy, _, c := reviewFixture(t)
+	c.Program = filepath.Join(filepath.Dir(c.Program), "openabstractions.exe")
+	if err := os.WriteFile(c.Program, []byte("inert CLI fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	original := ownProgramTitles
+	ownProgramTitles = func() []oaProgramTitle { return []oaProgramTitle{{c.Program, oaProductTitle}} }
+	t.Cleanup(func() { ownProgramTitles = original })
+
+	v := shownReview(t, p, c)
+	if v.Title != oaProductTitle || v.Disclosure != "This covers OpenAbstractions every time it runs." ||
+		v.Subject.Program != v.Program.Program || policy.writes != 0 {
+		t.Fatalf("unexpected CLI review: %+v", v)
+	}
+	page := permissionReviewFragment(v)
+	if !strings.Contains(page, "Allow OpenAbstractions to use these features?") ||
+		!strings.Contains(page, ">Wants to</span>") || strings.Contains(page, ">Allowed operations</span>") {
+		t.Fatal("notification review used the wrong pending copy")
+	}
+
+	other := c
+	other.Program = filepath.Join(t.TempDir(), "openabstractions.exe")
+	if err := os.WriteFile(other.Program, []byte("unrecognized CLI fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if view := shownReview(t, p, other); view.Title != identity.ProgramFileTitle(view.Program.Program) || view.Title == oaProductTitle {
+		t.Fatalf("same-named executable took the product title: %q", view.Title)
+	}
+}
+
+func TestPermissionReviewDocumentAndChoiceRequireTheirOwnKeys(t *testing.T) {
+	p, policy, source, _ := reviewFixture(t)
+	listHosts := source.Hosts
+	source.Hosts = func(ctx context.Context) (iclient.HostList, error) {
+		list, err := listHosts(ctx)
+		alternate := list.Hosts[0]
+		alternate.Entry.Name = "other-image"
+		list.Hosts = append(list.Hosts, alternate)
+		return list, err
+	}
+	old := startPermissionReview
+	startPermissionReview = permissionReviewContext{Feature: "picture-workflow", App: "registered-app"}
+	t.Cleanup(func() { startPermissionReview = old })
+
+	const key = "test-key"
+	start, err := parsePanelStartPage("permission-review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := &panelRun{start: start, key: key, panel: p}
+	resources, initialURL := run.resources(panelResourceOriginWindows)
+	open := func(target string) panelResourceResponse {
+		return resources.serve(t.Context(), panelResourceRequest{Method: http.MethodGet, URL: target})
+	}
+	initial := open(initialURL)
+	hostURL := "/permission-review?" + url.Values{
+		"k": {key}, "feature": {"picture-workflow"}, "app": {"registered-app"}, "host": {"selected-image"},
+	}.Encode()
+	if initial.Status != http.StatusOK || !strings.Contains(string(initial.Body), "Choose an image server") ||
+		!strings.Contains(string(initial.Body), html.EscapeString(hostURL)) {
+		t.Fatalf("native entry did not offer the keyed image host link: %d %s", initial.Status, initial.Body)
+	}
+	if bad := open(panelResourceOriginWindows + strings.Replace(hostURL, "k="+key, "k=other-key", 1)); bad.Status != http.StatusForbidden {
+		t.Fatalf("native document accepted a foreign key: %d", bad.Status)
+	}
+
+	handler := p.handler(key)
+	readJSON := func(header string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+hostURL, nil)
+		r.Header.Set("Accept", "text/html, application/json")
+		r.Header.Set("X-Panel-Key", header)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	for _, header := range []string{"", "other-key"} {
+		if got := readJSON(header); got.Code != http.StatusForbidden || len(p.permissionReviewLinks) != 0 {
+			t.Fatalf("JSON read accepted header %q with a document key: %d", header, got.Code)
+		}
+	}
+	document := open(panelResourceOriginWindows + hostURL)
+	if document.Status != http.StatusOK || !strings.Contains(string(document.Body), "Make pictures with the selected image server.") {
+		t.Fatalf("image host link did not open the native review: %d %s", document.Status, document.Body)
+	}
+	api := readJSON(key)
+	var view permissionReviewView
+	if api.Code != http.StatusOK || json.Unmarshal(api.Body.Bytes(), &view) != nil || view.ID == "" ||
+		view.Context.Host != "selected-image" {
+		t.Fatalf("header-bearing JSON view did not name the reviewed host: %d %s", api.Code, api.Body)
+	}
+	raw, err := json.Marshal(permissionReviewChoice{Context: view.Context, Shown: view.ID, Allow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	choice := resources.serve(t.Context(), panelResourceRequest{
+		Method: http.MethodPost, URL: panelResourceOriginWindows + "/permission-review/choice?k=" + key, Body: raw,
+	})
+	if choice.Status != http.StatusForbidden || policy.writes != 0 || len(p.permissionReviewDecisions) != 0 {
+		t.Fatalf("query-only choice reached the decision owner: %d, writes %d", choice.Status, policy.writes)
 	}
 }
 
@@ -541,7 +693,7 @@ func TestPermissionReviewResolvesSelectedRegisteredApp(t *testing.T) {
 	_, _, _, c := reviewFixture(t)
 	d := fwire.ApplicationDescriptor{Name: "selected-app", Title: "Selected app", Program: c.Program}
 	apps := &appPageDirectory{entries: []fwire.ApplicationEntry{{Descriptor: d, Scope: fwire.ScopeLocal}}}
-	p := &servicePanel{comfyApps: apps}
+	p := &servicePanel{setupApps: apps}
 	s := p.permissionReviewSource()
 	program, title, digest, err := s.App(context.Background(), "selected-app")
 	if err != nil || program != c.Program || title != "Selected app" || digest != applicationDigest(&d) {
@@ -564,13 +716,133 @@ func TestPermissionReviewResolvesSelectedRegisteredApp(t *testing.T) {
 
 func TestPermissionReviewUsesExistingPanelRules(t *testing.T) {
 	_, _, s, c := reviewFixture(t)
-	v, _, _, err := buildPermissionReview(context.Background(), *s, c)
-	if err != nil {
-		t.Fatal(err)
-	}
+	v, _ := sealedReview(t, *s, c)
 	for name, fragment := range map[string]string{"review": permissionReviewFragment(v), "settled": settledPermissionReviewFragment(permissionReviewDecision{View: v, Result: permissionReviewResult{Outcome: "refused", Message: "No permissions were changed."}})} {
 		for _, violation := range append(lintPanelPage(fragment, loadRawValueShapes(t)), pageClassViolations(fragment)...) {
 			t.Errorf("%s: %s %s", name, violation.Rule, violation.Detail)
 		}
+	}
+}
+
+// A choice reaches the rights operator only through a review shown with an
+// open link. A choice on no shown review, or after its link expired, writes
+// nothing and claims no decision; showing the review again opens a fresh
+// link whose id the old page does not carry (ruling 31(b) of 2026-11-24).
+func TestPermissionReviewExpiredLinkWritesNothing(t *testing.T) {
+	p, f, s, c := reviewFixture(t)
+	unshown, _ := sealedReview(t, *s, c)
+	if w := reviewRequest(t, p, "POST", "/permission-review/choice", permissionReviewChoice{Context: c, Shown: unshown.ID, Allow: true}); w.Code != http.StatusGone || f.writes != 0 {
+		t.Fatalf("a choice on an unshown review: %d %s writes%d", w.Code, w.Body, f.writes)
+	}
+	if _, err := applyPermissionReview(context.Background(), *s, permissionReviewChoice{Context: c, Shown: unshown.ID, Allow: true}, time.Now().Add(-time.Second)); !errors.Is(err, errPermissionReviewExpired) || f.writes != 0 {
+		t.Fatalf("an expired link applied: %v writes%d", err, f.writes)
+	}
+	v := shownReview(t, p, c)
+	p.permissionReviewLinks[v.Context] = time.Now().Add(-time.Second)
+	if w := reviewRequest(t, p, "POST", "/permission-review/choice", permissionReviewChoice{Context: v.Context, Shown: v.ID, Allow: true}); w.Code != http.StatusGone || f.writes != 0 || len(p.permissionReviewDecisions) != 0 {
+		t.Fatalf("an expired link: %d %s writes%d decisions %d", w.Code, w.Body, f.writes, len(p.permissionReviewDecisions))
+	}
+	fresh := shownReview(t, p, c)
+	if fresh.ID == v.ID || fresh.LinkExpires == v.LinkExpires {
+		t.Fatalf("showing an expired review kept its link: %+v", fresh)
+	}
+	if w := reviewRequest(t, p, "POST", "/permission-review/choice", permissionReviewChoice{Context: v.Context, Shown: v.ID, Allow: true}); w.Code != http.StatusConflict || f.writes != 0 {
+		t.Fatalf("the expired page's id was accepted: %d %s writes%d", w.Code, w.Body, f.writes)
+	}
+	if w := reviewRequest(t, p, "POST", "/permission-review/choice", permissionReviewChoice{Context: fresh.Context, Shown: fresh.ID, Allow: true}); w.Code != http.StatusOK || f.writes != 1 {
+		t.Fatalf("the fresh link: %d %s writes%d", w.Code, w.Body, f.writes)
+	}
+}
+
+// A link that expires while a choice reads the review again writes nothing
+// and leaves no claimed decision: the person opens the review again and
+// chooses on the fresh link.
+func TestPermissionReviewLinkExpiringDuringAChoiceReleasesIt(t *testing.T) {
+	p, f, s, c := reviewFixture(t)
+	now := time.Now()
+	clock := now
+	permissionReviewNow = func() time.Time { return clock }
+	t.Cleanup(func() { permissionReviewNow = time.Now })
+	v := shownReview(t, p, c)
+	resolve, calls := s.Resolve, 0
+	s.Resolve = func(ctx context.Context) (permissionReviewOperator, rights.Subject, error) {
+		// The choice's own read is the first; the apply step's is the
+		// second, and the link expires while it runs.
+		if calls++; calls == 2 {
+			clock = now.Add(permissionReviewTTL)
+		}
+		return resolve(ctx)
+	}
+	w := reviewRequest(t, p, "POST", "/permission-review/choice", permissionReviewChoice{Context: v.Context, Shown: v.ID, Allow: true})
+	if w.Code != http.StatusGone || f.writes != 0 || len(p.permissionReviewDecisions) != 0 || calls != 2 {
+		t.Fatalf("a link expiring during the choice: %d %s writes%d decisions %d reads %d", w.Code, w.Body, f.writes, len(p.permissionReviewDecisions), calls)
+	}
+	s.Resolve = resolve
+	fresh := shownReview(t, p, c)
+	if fresh.ID == v.ID {
+		t.Fatalf("showing the review again kept the expired link: %+v", fresh)
+	}
+	if w := reviewRequest(t, p, "POST", "/permission-review/choice", permissionReviewChoice{Context: fresh.Context, Shown: fresh.ID, Allow: true}); w.Code != http.StatusOK || f.writes != 1 {
+		t.Fatalf("the fresh link: %d %s writes%d", w.Code, w.Body, f.writes)
+	}
+}
+
+// Through a real rights runtime: the Panel's review writes exactly the
+// reviewed rule for the reviewed program, lasting; the Permissions page's
+// list shows it with no expiry, and its Remove takes it away (ruling 31(b)
+// of 2026-11-24).
+func TestPermissionReviewAllowLastsUntilRemovedOnThePermissionsPage(t *testing.T) {
+	own(t)
+	var allow, outage atomic.Bool
+	allow.Store(true)
+	policy := panelRightsRuntimeWithActions(t, &allow, &outage, nil, []string{grants.NotificationPostAction, panelRightsAction})
+	program := filepath.Join(t.TempDir(), "python.exe")
+	if err := os.WriteFile(program, []byte("inert program fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := &servicePanel{}
+	c := permissionReviewContext{Feature: "notifications", Program: program}
+	list := func() policyPageView {
+		w := reviewRequest(t, p, "GET", "/rights?k=test-key&cursor=", nil)
+		return decodePanel[policyPageView](t, w.Code, w.Body.Bytes())
+	}
+	if before := list(); before.Outcome != "page" || len(before.Rules) != 0 {
+		t.Fatalf("policy before the review %+v", before)
+	}
+
+	v := shownReview(t, p, c)
+	if len(v.Rules) != 1 || v.Rules[0] != (grants.Rule{Action: grants.NotificationPostAction, Resource: grants.NotificationPostResource}) {
+		t.Fatalf("reviewed rules %+v", v.Rules)
+	}
+	w := reviewRequest(t, p, "POST", "/permission-review/choice", permissionReviewChoice{Context: v.Context, Shown: v.ID, Allow: true})
+	result := decodePanel[permissionReviewResult](t, w.Code, w.Body.Bytes())
+	if result.Outcome != "applied" || len(result.Landed) != 1 || result.Landed[0].Expires != "" || result.Message != "Permissions saved." {
+		t.Fatalf("review result %+v", result)
+	}
+
+	page := list()
+	if page.Outcome != "page" || len(page.Rules) != 1 {
+		t.Fatalf("the Permissions page lists %+v", page.Rules)
+	}
+	rule := page.Rules[0]
+	subject := v.Subject
+	subject.Program = identity.NormalizeSubjectProgram(subject.Program)
+	if rule.Subject != subject || rule.Action != v.Rules[0].Action || rule.Resource != v.Rules[0].Resource || !rule.Permit || rule.Expires != "" || rule.Expired || rule.Why != "personal review "+v.ID {
+		t.Fatalf("listed rule %+v for review %+v", rule, v)
+	}
+	if got := policy.Decide(rightsapi.Subject(rule.Subject), rule.Action, rule.Resource).Outcome.String(); got != "permitted" {
+		t.Fatalf("decision after Allow %s", got)
+	}
+
+	revoke := rightsEdit{Edit: "revoke", Revision: page.Revision, Account: rule.Subject.Account, Program: rule.Subject.Program, Action: rule.Action, Resource: rule.Resource}
+	w = reviewRequest(t, p, "POST", "/rights?k=test-key", revoke)
+	if removed := decodePanel[rightsapi.PolicyEdit](t, w.Code, w.Body.Bytes()); removed.Outcome != rightsapi.PolicyEditOutcomeApplied {
+		t.Fatalf("Remove on the Permissions page %+v", removed)
+	}
+	if after := list(); after.Outcome != "page" || len(after.Rules) != 0 {
+		t.Fatalf("the Permissions page after Remove %+v", after.Rules)
+	}
+	if got := policy.Decide(rightsapi.Subject(rule.Subject), rule.Action, rule.Resource).Outcome.String(); got != "not_granted" {
+		t.Fatalf("decision after Remove %s", got)
 	}
 }

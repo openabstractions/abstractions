@@ -60,6 +60,11 @@ enum AuditRoute
   REMOTE = 'remote'
 const CLAIM_EXTENSIONS
 const CREDENTIAL_CONSUMERS
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
 enum CancelOutcome
   CANCELLED = 'cancelled'
   ENDED = 'ended'
@@ -117,6 +122,13 @@ dataclass ChatContent
   required_extensions: list[str]
   guarantees: list[ChatGuarantee | str]
   credential: str
+class ChatDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass ChatEvent
   sequence: int
   kind: ChatEventKind | None
@@ -198,10 +210,13 @@ dataclass ChatProgress
   done: int | None
   total: int | None
   unit: str
+  waiting: str
 enum ChatProgressPhase
   QUEUED = 'queued'
   LOADING = 'loading'
   WARMING = 'warming'
+  ACTIVATING = 'activating'
+  AUTHORIZING = 'authorizing'
 dataclass ChatReasoning
   effort: ChatReasoningEffort | None
   budget: int | None
@@ -297,6 +312,13 @@ class ChatV2Client(ChatV2)
   start(request: RequestV2) -> AdmissionV2
   observe(operation: str, cursor: int, max_deltas: int, max_bytes: int, wait_ms: int) -> DeltaPage
   cancel(operation: str) -> Cancellation
+class ChatV2Dispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class ChatV3
   get_history_window() -> ChatHistoryRead
   start(request: RequestV3) -> ChatAdmission
@@ -308,6 +330,13 @@ class ChatV3Client(ChatV3)
   start(request: RequestV3) -> ChatAdmission
   observe(request: str, cursor: int, max_deltas: int, max_bytes: int, wait_ms: int) -> ChatPage
   cancel(request: str) -> ChatCancellation
+class ChatV3Dispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass Cost
   micros: int
   currency: str
@@ -378,6 +407,13 @@ class Embedder
 class EmbedderClient(Embedder)
   __init__(transport)
   embed(request: EmbedRequest) -> Embeddings
+class EmbedderDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass Embeddings
   outcome: EmbedOutcome | None
   reason: str
@@ -443,6 +479,13 @@ class ImageClient(Image)
   start(request: ImageRequest) -> Admission
   observe(operation: str, cursor: int, max_deltas: int, max_bytes: int, wait_ms: int) -> DeltaPage
   cancel(operation: str) -> Cancellation
+class ImageDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 enum ImageMode
   GENERATE = 'generate'
   EDIT = 'edit'
@@ -502,6 +545,13 @@ class ImageV2Client(ImageV2)
   start(request: ImageRequestV2) -> AdmissionV2
   observe(operation: str, cursor: int, max_deltas: int, max_bytes: int, wait_ms: int) -> DeltaPage
   cancel(operation: str) -> Cancellation
+class ImageV2Dispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass KeyIssued
   outcome: EditOutcome | None
   reason: str
@@ -536,6 +586,13 @@ class LiveClient(Live)
   observe(operation: str, cursor: int, max_deltas: int, max_bytes: int, wait_ms: int) -> DeltaPage
   commit(operation: str) -> LiveInputResult
   cancel(operation: str) -> Cancellation
+class LiveDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 enum LiveFormat
   PCM16_24000 = 'pcm16_24000'
 enum LiveInputOutcome
@@ -580,6 +637,18 @@ dataclass LocalKey
 dataclass Message
   role: Role | None
   parts: list[Part]
+dataclass OllamaChange
+  outcome: EditOutcome | None
+  revision: str
+  reason: str
+dataclass OllamaState
+  outcome: ListOutcome | None
+  revision: str
+  standard_port: bool
+  port_free: bool
+  listening: bool
+  extension_origins: list[str]
+  why: str
 class Operator
   hosts() -> HostList
   add_host(expected_revision: str, host: HostEntry) -> HostChange
@@ -591,6 +660,9 @@ class Operator
   requests(cursor: int, max_entries: int) -> RequestPage
   gateway() -> GatewayState
   set_gateway(expected_revision: str, open: bool, address: str) -> GatewayChange
+  ollama() -> OllamaState
+  observe_operator(after: str, wait_ms: int) -> OperatorObservation
+  set_ollama(expected_revision: str, standard_port: bool, extension_origins: list[str]) -> OllamaChange
   program_budgets(credential: str) -> ProgramBudgetPage
   set_program_budget(request: ProgramBudgetChange) -> ProgramBudgetResult
 class OperatorClient(Operator)
@@ -605,8 +677,29 @@ class OperatorClient(Operator)
   requests(cursor: int, max_entries: int) -> RequestPage
   gateway() -> GatewayState
   set_gateway(expected_revision: str, open: bool, address: str) -> GatewayChange
+  ollama() -> OllamaState
+  observe_operator(after: str, wait_ms: int) -> OperatorObservation
+  observe_operator_pages(after: str, wait_ms: int)
+  set_ollama(expected_revision: str, standard_port: bool, extension_origins: list[str]) -> OllamaChange
   program_budgets(credential: str) -> ProgramBudgetPage
   set_program_budget(request: ProgramBudgetChange) -> ProgramBudgetResult
+class OperatorDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
+dataclass OperatorObservation
+  outcome: OperatorObservationOutcome | None
+  next: str
+enum OperatorObservationOutcome
+  CHANGED = 'changed'
+  UNCHANGED = 'unchanged'
+  GAP = 'gap'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
 dataclass Options
   max_output: int
   temperature: Temperature | None
@@ -654,6 +747,13 @@ class Preloader
 class PreloaderClient(Preloader)
   __init__(transport)
   preload(request: Request) -> PreloadReply
+class PreloaderDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass ProgramBudget
   tokens_per_day: int
   micros_per_day: int
@@ -795,6 +895,13 @@ class SelectionOperatorV2Client(SelectionOperatorV2)
   read_account_default(name: str) -> SelectionReadV2
   put_account_default(expected_revision: str, policy: SelectionPolicyV2) -> SelectionChange
   delete_account_default(expected_revision: str, name: str) -> SelectionChange
+class SelectionOperatorV2Dispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass SelectionPolicyV2
   name: str
   candidates: list[SelectionCandidateV2]
@@ -829,15 +936,25 @@ enum ServiceErrorCode
   UNKNOWN_SERVICE = 'unknown_service'
   UNKNOWN_METHOD = 'unknown_method'
   WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
 class Speech
   start(request: SpeechRequest) -> Admission
+  start_by_policy(selection_policy: str, request: SpeechRequest) -> Admission
   observe(operation: str, cursor: int, max_deltas: int, max_bytes: int, wait_ms: int) -> DeltaPage
   cancel(operation: str) -> Cancellation
 class SpeechClient(Speech)
   __init__(transport)
   start(request: SpeechRequest) -> Admission
+  start_by_policy(selection_policy: str, request: SpeechRequest) -> Admission
   observe(operation: str, cursor: int, max_deltas: int, max_bytes: int, wait_ms: int) -> DeltaPage
   cancel(operation: str) -> Cancellation
+class SpeechDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 enum SpeechFormat
   MP3 = 'mp3'
   OPUS = 'opus'
@@ -913,13 +1030,22 @@ enum TranscriptUnitKind
   WORD = 'word'
 class Transcription
   start(request: TranscriptionRequest) -> Admission
+  start_by_policy(selection_policy: str, request: TranscriptionRequest) -> Admission
   observe(operation: str, cursor: int, max_deltas: int, max_bytes: int, wait_ms: int) -> DeltaPage
   cancel(operation: str) -> Cancellation
 class TranscriptionClient(Transcription)
   __init__(transport)
   start(request: TranscriptionRequest) -> Admission
+  start_by_policy(selection_policy: str, request: TranscriptionRequest) -> Admission
   observe(operation: str, cursor: int, max_deltas: int, max_bytes: int, wait_ms: int) -> DeltaPage
   cancel(operation: str) -> Cancellation
+class TranscriptionDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass TranscriptionReply
   outcome: ReplyOutcome | None
   reason: str
@@ -956,6 +1082,13 @@ class VideoClient(Video)
   start(request: VideoRequest) -> VideoAdmission
   observe(operation: str) -> VideoObservation
   cancel(operation: str) -> Cancellation
+class VideoDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass VideoObservation
   status: VideoState | None
   step: int
@@ -985,6 +1118,7 @@ enum VideoState
   INVALID = 'invalid'
   FORBIDDEN = 'forbidden'
   UNAVAILABLE = 'unavailable'
+def call_context()
 def decode(data)
 def decode_admission(data)
 def decode_admission_v2(data)
@@ -1041,6 +1175,9 @@ def decode_live_request(data)
 def decode_live_transcript(data)
 def decode_local_key(data)
 def decode_message(data)
+def decode_ollama_change(data)
+def decode_ollama_state(data)
+def decode_operator_observation(data)
 def decode_options(data)
 def decode_part(data)
 def decode_preload_reply(data)
@@ -1131,6 +1268,9 @@ def encode_live_request(v)
 def encode_live_transcript(v)
 def encode_local_key(v)
 def encode_message(v)
+def encode_ollama_change(v)
+def encode_ollama_state(v)
+def encode_operator_observation(v)
 def encode_options(v)
 def encode_part(v)
 def encode_preload_reply(v)
@@ -1166,5 +1306,7 @@ def encode_video_admission(v)
 def encode_video_observation(v)
 def encode_video_request(v)
 def from_json(kind, data)
+def new_idempotency_key()
+def serve_endpoint(frame, program, version, *services, closed)
 def service_name(frame)
 def to_json(value)

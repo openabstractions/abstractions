@@ -101,7 +101,7 @@ func TestChaosCodexForeignThreadKeepsTheChatReceiving(t *testing.T) {
 	if out := callAs(t, h, main, gateway.ToolMessagesInboxOpen, map[string]any{}); out.IsError {
 		t.Fatal("main chat inbox open after worker calls", out.Content[0].(*mcp.TextContent).Text)
 	}
-	h.recovered(5 * time.Second)
+	h.recovered()
 	out := callAs(t, h, main, gateway.ToolMessagesSend, map[string]any{
 		"to": "app:oa-claude-integration", "context": "target", "kind": "note", "body": "from the main chat",
 		"idempotency_key": "foreign-thread-main-send", "expires_unix_ms": time.Now().Add(time.Hour).UnixMilli()})
@@ -113,7 +113,7 @@ func TestChaosCodexForeignThreadKeepsTheChatReceiving(t *testing.T) {
 	}
 	// The receiver kept running: a new message wakes the main thread.
 	runtime.deliver()
-	woken(t, queue, 1, 5*time.Second)
+	woken(t, queue, 1)
 	queue.mu.Lock()
 	woke := queue.threads[h.thread]
 	queue.mu.Unlock()

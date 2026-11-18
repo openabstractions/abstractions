@@ -47,26 +47,39 @@ func packageFolder() string {
 }
 
 // LocalPackageAssetsSHA256 is the SHA-256 the preview build linked for the
-// folder's adopter_assets.json. Setup ignores a document with other bytes.
+// folder's adopter_assets.json. Setup refuses a document with other bytes.
 var LocalPackageAssetsSHA256 string
 
 // localPackageAssetsName is the adopter pin document a package folder carries
 // for its packages. Setup's catalogue projects it over the embedded pins.
 const localPackageAssetsName = "adopter_assets.json"
 
-func localPackageAssets() []byte {
-	if LocalPackageFolder == "" || !filepath.IsAbs(LocalPackageFolder) {
-		return nil
+// localPackageAssets returns the folder's pin document when the build linked
+// one. The installer links the folder and the document's SHA-256 together;
+// a build that linked no SHA-256 projects no document. A linked document
+// that is missing, oversized, of other bytes or unreadable is refused with
+// its cause, and the catalogue carries the refusal.
+func localPackageAssets() ([]byte, error) {
+	if LocalPackageFolder == "" || !filepath.IsAbs(LocalPackageFolder) || LocalPackageAssetsSHA256 == "" {
+		return nil, nil
 	}
-	raw, err := os.ReadFile(filepath.Join(LocalPackageFolder, localPackageAssetsName))
-	if err != nil || len(raw) > 1<<20 {
-		return nil
+	const limit = 1 << 20
+	f, err := os.Open(filepath.Join(LocalPackageFolder, localPackageAssetsName))
+	if err != nil {
+		return nil, fmt.Errorf("reading the linked %s: %w", localPackageAssetsName, err)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err := errors.Join(err, f.Close()); err != nil {
+		return nil, fmt.Errorf("reading the linked %s: %w", localPackageAssetsName, err)
+	}
+	if len(raw) > limit {
+		return nil, fmt.Errorf("the linked %s is larger than %d bytes", localPackageAssetsName, limit)
 	}
 	sum := sha256.Sum256(raw)
-	if LocalPackageAssetsSHA256 == "" || hex.EncodeToString(sum[:]) != LocalPackageAssetsSHA256 {
-		return nil
+	if hex.EncodeToString(sum[:]) != LocalPackageAssetsSHA256 {
+		return nil, fmt.Errorf("%s has SHA-256 %x, and this build linked %s", localPackageAssetsName, sum, LocalPackageAssetsSHA256)
 	}
-	return raw
+	return raw, nil
 }
 
 // localPackageOwner marks a journalled transfer served from LocalPackageFolder.

@@ -1,24 +1,33 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 )
 
-// The Device page's Storage section shows on arrival one row per storage
-// class with its keep rule, in the collector's order with data last
-// (STO-T3). Arrival reads sizes from Inventory and Logging. Pagination
-// starts hidden and follows the authorized committed-content page.
-func TestStorageSectionStatesEachClassOnArrival(t *testing.T) {
-	start := strings.Index(cardPage, `<section id="storage-section"`)
-	if start < 0 {
-		t.Fatal("the Device page has no Storage section")
+// The Storage page (rulings 2026-11-22, STORAGE-HOLDS-AND-QUOTA) has one
+// caption and shows state on arrival: the disk, each app's share with the
+// per-app limit off by default, models and unused files, and one row per
+// storage class with its keep rule in the collector's order with data last
+// (STO-T3). Every group reads on arrival; the Device page no longer holds
+// storage.
+func TestStoragePageStatesEachGroupOnArrival(t *testing.T) {
+	if !strings.Contains(storagePage, `<h1 class="oa-pagehead-title">Storage</h1><p class="oa-caption">Space apps and models use on this device.</p>`) {
+		t.Fatal("the page head and its one caption")
 	}
-	section := cardPage[start : start+strings.Index(cardPage[start:], `</section>`)]
-	if !strings.Contains(section, "<h2>Storage</h2>") || !strings.Contains(section, "Space OpenAbstractions uses on this device.") {
-		t.Fatalf("section heading or caption: %s", section)
+	for _, id := range []string{"storage-disk", "storage-apps", "storage-models", "storage-section"} {
+		if !strings.Contains(storagePage, `<section id="`+id+`"`) {
+			t.Fatalf("the page has no %s group", id)
+		}
 	}
+	start := strings.Index(storagePage, `<section id="storage-section"`)
+	section := storagePage[start : start+strings.Index(storagePage[start:], `</section>`)]
 	classes := regexp.MustCompile(`data-storage="([a-z]+)"`).FindAllStringSubmatch(section, -1)
 	var order []string
 	for _, m := range classes {
@@ -27,36 +36,40 @@ func TestStorageSectionStatesEachClassOnArrival(t *testing.T) {
 	if strings.Join(order, ",") != "tmp,cache,logs,data" {
 		t.Fatalf("class rows %v", order)
 	}
-	for _, row := range storageClassRows {
-		if !strings.Contains(section, `<span class="oa-row-label">`+row.Label+`</span><span class="oa-row-caption" id="storage-keep-`+row.Class+`">`+row.Keep+`</span>`) {
-			t.Fatalf("row %+v not shown", row)
+	if !strings.Contains(storagePage, `<select id="storage-budget" aria-label="Limit for each app" disabled><option value="">Off</option>`) {
+		t.Fatal("the per-app limit is a choice that starts at Off")
+	}
+	for _, endpoint := range []string{"/storage/usage", "/storage/candidates", "/storage/inventory", "/storage/logs", "/storage/remove"} {
+		if !strings.Contains(storagePage, "call('"+endpoint) {
+			t.Fatalf("the page is missing its call to %s", endpoint)
 		}
 	}
-	if !strings.Contains(section, "Reading storage sizes…") {
-		t.Fatal("the section must show that sizes are being read")
-	}
-	for _, endpoint := range []string{"/card/storage", "/card/storage/logs"} {
-		if !strings.Contains(cardPage, "call('"+endpoint+"'") {
-			t.Fatalf("the section is missing its owned read at %s", endpoint)
+	ready := regexp.MustCompile(`var storageReady\s*=\s*Promise\.all\(\[[^\]]*\]\)`).FindString(storagePage)
+	for _, read := range []string{"storageUsage()", "storageBudgetRead()", "storageCandidates()", "storage()", "storageLogs()"} {
+		if !strings.Contains(ready, read) {
+			t.Fatalf("the arrival read lacks %s", read)
 		}
 	}
-	ready := regexp.MustCompile(`var cardReady\s*=\s*Promise\.all\(\[[^\]]*\]\)`).FindString(cardPage)
-	if !strings.Contains(ready, "storage()") || !strings.Contains(ready, "storageLogs()") {
-		t.Fatal("the initial page read must request inventory and log sizes")
+	if strings.Contains(cardPage, "storage-section") || strings.Contains(cardPage, "/card/storage") {
+		t.Fatal("the Device page still holds storage")
 	}
-	for _, control := range []string{"<input", "<select", "Clean now"} {
-		if strings.Contains(section, control) {
-			t.Fatalf("the Storage section offers %s with no operation behind it", control)
-		}
+	if item, ok := navItemByID("storage"); !ok || item.Path != "/storage" || item.Label != "Storage" {
+		t.Fatalf("navigation item %+v (%v)", item, ok)
 	}
-	if strings.Count(section, "<button") != 2 ||
-		!strings.Contains(section, `id="storage-committed" hidden`) ||
-		!strings.Contains(section, `id="storage-committed-prev" hidden`) ||
-		!strings.Contains(section, `id="storage-committed-next" hidden`) ||
-		!strings.Contains(cardPage, "storageRemovalPage(v.committed,v.committed_next)") {
-		t.Fatal("committed-content pagination must start hidden and follow the returned page")
+}
+
+// An app's row reads by its registered title, spelled as the app spells it
+// ("OpenCode"), never a word made from its lower-case file name.
+func TestStorageUsageNamesAppsByTheirRegisteredTitle(t *testing.T) {
+	program := filepath.Join(t.TempDir(), "opencode.exe")
+	if err := os.WriteFile(program, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(section, `id="storage-items" hidden`) || !strings.Contains(cardPage, "el('storage-items').hidden=false") {
-		t.Fatal("inventory details must appear after the authorized read")
+	titler := newProgramTitler([]fwire.ApplicationEntry{{Descriptor: fwire.ApplicationDescriptor{Name: "opencode", Program: program, Title: "OpenCode"}, Scope: fwire.ScopeLocal}})
+	out := content.StoreUsageResult{Outcome: content.StoreUsageOutcomeAvailable, Usage: &content.StoreUsage{Free: 10, Floor: 1,
+		Applications: []content.ApplicationUsage{{Holder: content.Holder{Program: program}, Bytes: 48, Count: 3}}}}
+	view := storageUsageViewOf(out, func() *programTitler { return titler })
+	if len(view.Apps) != 1 || view.Apps[0].Title != "OpenCode" || view.Apps[0].Objects != 3 {
+		t.Fatalf("view %+v", view.Apps)
 	}
 }

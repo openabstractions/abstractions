@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
+	"github.com/openabstractions/abstractions/mcp-gateway/internal/chatlifetime"
 	"github.com/openabstractions/abstractions/mcp-gateway/internal/setupio"
 	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
 )
@@ -28,20 +30,80 @@ type codexReceivingConnection struct {
 	report          func(string)
 	binding         func(bool)
 	bindChat        func(string) error
+	// bound learns each thread this connection binds; nil learns nothing.
+	bound func(string)
 	// topLevel proves a thread top-level before host metadata binds it.
 	topLevel func(string) bool
+	// initializeProof keeps the initial metadata ahead of later calls until
+	// it is proven, refused, or past its deadline.
+	initializeProof *codexInitializeProof
+}
+
+const codexInitializeProofBudget = 5 * time.Second
+
+type codexInitializeProof struct {
+	thread string
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 func newCodexReceivingConnection(ctx context.Context, run func(context.Context, string) error, report func(string)) *codexReceivingConnection {
 	ctx, cancel := context.WithCancel(ctx)
 	r := &codexReceivingConnection{ctx: ctx, cancel: cancel, done: make(chan struct{}), run: run, report: report}
+	receivingHome, topLevel := codexReceivingHome, codexThreadTopLevel
 	r.topLevel = func(thread string) bool {
 		//unchecked: an unknown Codex folder reads as "", and codexProvenTopLevel proves no thread under a home that is not absolute
-		home, _ := codexReceivingHome()
-		return codexThreadTopLevel(home, thread)
+		home, _ := receivingHome()
+		return topLevel(home, thread)
 	}
 	r.report("unavailable_missing_thread_metadata")
 	return r
+}
+
+// proveAfterInitialize gives the initial thread one proof attempt without
+// holding the initialize response. The connection owns the attempt when
+// the request ends. Its deadline cannot outlast an explicit caller deadline.
+func (r *codexReceivingConnection) proveAfterInitialize(ctx context.Context, meta map[string]any) {
+	thread, ok := meta["threadId"].(string)
+	if !ok || !codexQueueThread.MatchString(thread) || ctx.Err() != nil {
+		return
+	}
+	r.mu.Lock()
+	if r.started || r.closed || r.ctx.Err() != nil || r.initializeProof != nil || r.topLevel == nil {
+		r.mu.Unlock()
+		return
+	}
+	deadline := time.Now().Add(codexInitializeProofBudget)
+	if caller, ok := ctx.Deadline(); ok && caller.Before(deadline) {
+		deadline = caller
+	}
+	proofCtx, cancel := context.WithDeadline(r.ctx, deadline)
+	proof := &codexInitializeProof{thread: thread, ctx: proofCtx, cancel: cancel}
+	r.initializeProof = proof
+	topLevel := r.topLevel
+	r.mu.Unlock()
+	go r.completeInitializeProof(proof, topLevel)
+}
+
+func (r *codexReceivingConnection) completeInitializeProof(proof *codexInitializeProof, topLevel func(string) bool) {
+	defer proof.cancel()
+	var proven bool
+	func() {
+		// The request guard cannot catch a fault in the detached proof.
+		defer func() {
+			if recover() != nil {
+				log.Print("gateway: Codex initialize thread proof failed")
+			}
+		}()
+		proven = proof.ctx.Err() == nil && topLevel(proof.thread)
+	}()
+	r.mu.Lock()
+	r.initializeProof = nil
+	if !proven || proof.ctx.Err() != nil || r.closed || r.started {
+		r.mu.Unlock()
+		return
+	}
+	r.startLocked(proof.thread)
 }
 
 // observe binds the first valid host thread proven top-level and reports
@@ -52,18 +114,42 @@ func newCodexReceivingConnection(ctx context.Context, run func(context.Context, 
 // 2026-11-22). The binding never retargets or restarts. A thread not proven
 // top-level (ruling 3, 2026-11-22) leaves the connection unbound and its call
 // is handled as another thread's; the main chat binds on its next call.
-func (r *codexReceivingConnection) observe(meta map[string]any) (foreign bool) {
+func (r *codexReceivingConnection) observe(ctx context.Context, meta map[string]any) (foreign bool) {
 	thread, ok := meta["threadId"].(string)
 	valid := ok && codexQueueThread.MatchString(thread)
 	r.mu.Lock()
+	for r.initializeProof != nil && r.initializeProof.ctx.Err() == nil && !r.started && !r.closed {
+		if !valid {
+			r.mu.Unlock()
+			return true
+		}
+		pending := r.initializeProof.ctx.Done()
+		r.mu.Unlock()
+		select {
+		case <-pending:
+		case <-ctx.Done():
+			return true
+		}
+		r.mu.Lock()
+	}
 	if r.started {
 		foreign = !valid || thread != r.thread
 		r.mu.Unlock()
 		return foreign
 	}
-	if r.closed || !valid {
+	if r.closed || ctx.Err() != nil || r.ctx.Err() != nil {
+		r.mu.Unlock()
+		return true
+	}
+	if !valid {
 		r.mu.Unlock()
 		return false
+	}
+	// An expired proof may still be in an OS read. A later request can
+	// prove a different thread. Avoid a duplicate read of the same thread.
+	if r.initializeProof != nil && r.initializeProof.thread == thread {
+		r.mu.Unlock()
+		return true
 	}
 	topLevel := r.topLevel
 	r.mu.Unlock()
@@ -76,9 +162,9 @@ func (r *codexReceivingConnection) observe(meta map[string]any) (foreign bool) {
 		r.mu.Unlock()
 		return foreign
 	}
-	if r.closed {
+	if r.closed || ctx.Err() != nil || r.ctx.Err() != nil {
 		r.mu.Unlock()
-		return false
+		return true
 	}
 	r.startLocked(thread)
 	return false
@@ -142,8 +228,14 @@ func (r *codexReceivingConnection) startLocked(thread string) {
 			return
 		}
 	}
+	if r.initializeProof != nil {
+		r.initializeProof.cancel()
+	}
 	if r.binding != nil {
 		r.binding(true)
+	}
+	if r.bound != nil {
+		r.bound(thread)
 	}
 	go func() {
 		defer close(r.done)
@@ -182,6 +274,8 @@ var codexChatBoundTools = map[string]bool{
 	gateway.ToolMessagesSend:      true,
 	gateway.ToolMessagesReply:     true,
 	gateway.ToolMessagesPrepare:   true,
+	// It asks the person about the bound chat's own reply-only turn.
+	gateway.ToolMessagesRequestFullTools: true,
 }
 
 // codexChatReads report a receiving state when receiving has ended.
@@ -235,8 +329,15 @@ func codexBareUnavailable(result mcp.Result) bool {
 
 func (r *codexReceivingConnection) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
-		if (method == "tools/call" || method == "initialize") && request.GetParams() != nil {
-			foreign := r.observe(request.GetParams().GetMeta())
+		if method == "initialize" {
+			result, err := next(ctx, method, request)
+			if err == nil && request.GetParams() != nil {
+				r.proveAfterInitialize(ctx, request.GetParams().GetMeta())
+			}
+			return result, err
+		}
+		if method == "tools/call" && request.GetParams() != nil {
+			foreign := r.observe(ctx, request.GetParams().GetMeta())
 			if tool, ok := request.(*mcp.CallToolRequest); ok && method == "tools/call" && tool.Params != nil {
 				name := tool.Params.Name
 				if foreign {
@@ -271,7 +372,11 @@ func (r *codexReceivingConnection) addSessionStartTool(server *mcp.Server, b *me
 		r.mu.Lock()
 		bound := r.started && !r.closed
 		r.mu.Unlock()
-		if !bound || codexForeignThread(ctx) || codexReceivingPresence(ctx, b) != nil {
+		if codexForeignThread(ctx) {
+			// A worker or other chat's thread never binds this connection.
+			return codexChatRefusal("not_permitted", codexForeignThreadReason), nil
+		}
+		if !bound || codexReceivingPresence(ctx, b) != nil {
 			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: `{"outcome":"unavailable"}`}}}, nil
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: `{"outcome":"observed"}`}}}, nil
@@ -295,7 +400,7 @@ func chatReceivingPresence(ctx context.Context, b *messagesBackend) error {
 	a := b.status.admission
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closed || a.final || !time.Now().Before(a.deadline) {
+	if a.closed || a.final || !a.withinLocked(time.Now()) {
 		return errors.New("Codex native receiving unavailable")
 	}
 	if !a.ready {
@@ -351,6 +456,11 @@ func codexReceivingQueue(ctx context.Context, b *messagesBackend, cli codexRecei
 			if promptErr != nil || text == "" {
 				return codexCLIResult{}, notStarted(errors.Join(promptErr, errors.New("Codex wake pointer unavailable")))
 			}
+			// The new wake replaces every OA wake still queued in the thread.
+			b.chatMu.Lock()
+			host := b.hostQueue
+			b.chatMu.Unlock()
+			withdrawQueuedWakes(call, host, ticket)
 			args = codexQueueArguments(thread, text)
 		}
 		observeCodexReceiving(ctx, "queue_attempt", thread, b.contextName)
@@ -445,6 +555,13 @@ func superviseCodexReceiver(receiving context.Context, b *messagesBackend, once 
 		if codexReceivingRetired(b) {
 			return errors.New("Codex native receiving retired")
 		}
+		if waited, err := waitCodexReceivingUpgrade(receiving, b); err != nil {
+			return err
+		} else if waited {
+			delay, forbidden = codexReceiverResumeFirst, false
+			observe("resuming")
+			continue
+		}
 		started := now()
 		err := func() (err error) {
 			defer func() {
@@ -457,6 +574,13 @@ func superviseCodexReceiver(receiving context.Context, b *messagesBackend, once 
 		}()
 		if receiving.Err() != nil {
 			return receiving.Err()
+		}
+		if waited, parkErr := waitCodexReceivingUpgrade(receiving, b); parkErr != nil {
+			return parkErr
+		} else if waited {
+			delay, forbidden = codexReceiverResumeFirst, false
+			observe("resuming")
+			continue
 		}
 		if errors.Is(err, errCodexObservationForbidden) {
 			if forbidden {
@@ -484,12 +608,39 @@ func superviseCodexReceiver(receiving context.Context, b *messagesBackend, once 
 			if codexReceivingRetired(b) {
 				return errors.Join(err, current)
 			}
+			if waited, parkErr := waitCodexReceivingUpgrade(receiving, b); parkErr != nil {
+				return parkErr
+			} else if waited {
+				delay, forbidden = codexReceiverResumeFirst, false
+				continue
+			}
 			if err := pause(receiving, time.Second); err != nil {
 				return err
 			}
 		}
 		observe("resuming")
 	}
+}
+
+// waitCodexReceivingUpgrade keeps the receiver and its progress in place while
+// either gate waits for a verified runtime change. Ordinary reconnects keep
+// their existing bounded retry behavior.
+func waitCodexReceivingUpgrade(ctx context.Context, b *messagesBackend) (bool, error) {
+	if b.status == nil || b.status.recovery == nil {
+		return false, nil
+	}
+	upstream, err := b.status.chatSourceAdmission.waitAfterPark(ctx)
+	if err != nil {
+		return upstream, err
+	}
+	parked, err := b.status.admission.waitAfterPark(ctx)
+	if err != nil {
+		return upstream || parked, err
+	}
+	if upstream || parked {
+		return true, errors.Join(b.status.chatSourceAdmission.finalError(), b.status.admission.finalError())
+	}
+	return false, nil
 }
 
 func codexReceivingRetired(b *messagesBackend) bool {
@@ -507,6 +658,12 @@ func codexReceivingRetired(b *messagesBackend) bool {
 var codexReceivingHome = setupio.CodexHome
 
 func runNativeMCPServerTransport(ctx context.Context, server *mcp.Server, backend gateway.Backend, directory string, driver codexSetupRunner, selectCLI codexReceiverCLISelection, transport mcp.Transport) error {
+	return chatlifetime.Run(ctx, func(ctx context.Context) error {
+		return runNativeMCPConnection(ctx, server, backend, directory, driver, selectCLI, transport)
+	})
+}
+
+func runNativeMCPConnection(ctx context.Context, server *mcp.Server, backend gateway.Backend, directory string, driver codexSetupRunner, selectCLI codexReceiverCLISelection, transport mcp.Transport) error {
 	b, ok := backend.(*messagesBackend)
 	if ok && nativecli.AgentApplicationBase(b.application) == "oa-claude-integration" {
 		return runClaudeChatServer(ctx, server, b, transport)
@@ -533,7 +690,7 @@ func runNativeMCPServerTransport(ctx context.Context, server *mcp.Server, backen
 		}
 	}
 	home, homeErr := codexReceivingHome()
-	// The thread lock, title and restore goroutines end with the connection.
+	// The thread lock and restore goroutines end with the connection.
 	// The transport returns after they have released the thread lock in
 	// directory, so a caller can remove or reuse that folder at once.
 	var background sync.WaitGroup
@@ -542,88 +699,140 @@ func runNativeMCPServerTransport(ctx context.Context, server *mcp.Server, backen
 		// A helper bound by host metadata keeps restoring helpers of the same
 		// app-server off its thread; a restored binding already holds this lock.
 		background.Go(func() { holdCodexThread(receiving, directory, thread, time.After) })
-		var wakeState *codexWakeState
-		var chat *messagesBackend
-		var stop func()
-		var err error
-		for {
-			chat, stop, err = b.newChatReceiver(receiving, func(candidate *messagesBackend) error {
-				if homeErr == nil {
-					candidate.status.setChatTitle(codexThreadTitle(home, thread))
+		// A runtime-verified replacement retires the route while this thread
+		// keeps its original connection and lock.
+		runRoute := func(receiving context.Context) (bool, error) {
+			receiving, cancelRoute := context.WithCancel(receiving)
+			defer cancelRoute()
+			var wakeState *codexWakeState
+			var chat *messagesBackend
+			var stop func()
+			var err error
+			for {
+				chat, stop, err = b.newChatReceiver(receiving, func(candidate *messagesBackend) error {
+					if homeErr == nil {
+						candidate.status.setChatTitle(codexThreadTitle(home, thread))
+					}
+					var err error
+					wakeState, err = codexWakeReceipt(receiving, b.application, candidate.contextName, thread)
+					if err != nil {
+						return err
+					}
+					candidate.useWakeState(wakeState)
+					candidate.hostQueue = newCodexHostQueue(thread)
+					return nil
+				})
+				if !errors.Is(err, errChatSourceAdmissionUnavailable) || receiving.Err() != nil || codexReceivingRetired(b) {
+					break
 				}
-				var err error
-				wakeState, err = codexWakeReceipt(ctx, b.application, candidate.contextName, thread)
+				if waited, parkErr := waitCodexReceivingUpgrade(receiving, b); parkErr != nil {
+					err = parkErr
+					break
+				} else if waited {
+					continue
+				}
+				// Initial host metadata can precede runtime/source admission. Keep
+				// this original connection alive under its existing bounded retry.
+				if err = pause(receiving, codexReceiverResumeFirst); err != nil {
+					break
+				}
+			}
+			if err != nil {
+				return false, err
+			}
+			var routeWorkers sync.WaitGroup
+			defer func() {
+				cancelRoute()
+				routeWorkers.Wait()
+				stop()
+			}()
+			if replaced := chat.status.chatReplaced; replaced != nil {
+				routeWorkers.Go(func() {
+					select {
+					case <-replaced:
+						cancelRoute()
+					case <-receiving.Done():
+					}
+				})
+			}
+			if homeErr == nil {
+				routeWorkers.Go(func() { followCodexThreadTitle(receiving, chat.status, home, thread, time.After) })
+			}
+			progress := &codexReceiverProgress{load: wakeState.Load}
+			headers := &codexInboxHeaders{owner: receiving, chat: chat}
+			defer headers.close()
+			once := func(receiving context.Context, observed func()) error {
+				observeCodexReceiving(ctx, "selecting_cli", thread, chat.contextName)
+				selection, cancel := context.WithTimeout(receiving, 10*time.Second)
+				cli, release, err := selectCLI(selection, func(ctx context.Context, program string) ([]byte, error) {
+					result, err := driver(ctx, program, directory, []string{"--version"})
+					if err == nil && result.Code != 0 {
+						err = errors.New("Codex version unavailable")
+					}
+					return result.Output, err
+				})
+				cancel()
 				if err != nil {
+					observeCodexReceiving(ctx, "cli_unavailable", thread, chat.contextName)
 					return err
 				}
-				candidate.useWakeState(wakeState)
-				return nil
-			})
-			if !errors.Is(err, errChatSourceAdmissionUnavailable) || receiving.Err() != nil || codexReceivingRetired(b) {
-				break
+				defer release()
+				defer chat.hostQueue.use(cli.Program(), directory)()
+				binding := codexReceiverBinding{context: chat.contextName, thread: thread, directory: directory, cli: cli, current: func(ctx context.Context) error { return codexReceivingPresence(ctx, chat) }, observe: func(event string) {
+					switch event {
+					case "observed":
+						observed()
+					case "wake_unconfirmed":
+						// A fresh message has waited behind an unconsumed pointer
+						// past its bound; senders now read that it is queued.
+						chat.publishWakeUnconfirmed(receiving, "wake_busy")
+						fmt.Fprintf(os.Stderr, "OA_CODEX_RECEIVING %s thread=%s context=%s\n", event, thread, chat.contextName)
+					case "wake_busy", "wake_stale", "queue_not_started":
+						// The host keeps this server's stderr; a waiting or unstarted
+						// wake is otherwise invisible in the bounded lifecycle row.
+						fmt.Fprintf(os.Stderr, "OA_CODEX_RECEIVING %s thread=%s context=%s\n", event, thread, chat.contextName)
+					}
+					observeCodexReceiving(ctx, event, thread, chat.contextName)
+				}}
+				run := codexReceivingQueue(receiving, chat, cli, thread, driver, wakeState)
+
+				// Only our bounded routing labels are recorded; never dump request
+				// metadata, tool arguments, vendor output, or conversation contents.
+				fmt.Fprintf(os.Stderr, "OA_CODEX_RECEIVING binding thread=%s context=%s\n", thread, chat.contextName)
+				return runCodexInboxReceiverProgress(receiving, binding, headers, run, time.Now, pause, progress)
 			}
-			// Initial host metadata can precede runtime/source admission. Keep
-			// this original connection alive under its existing bounded retry.
-			if err = pause(receiving, codexReceiverResumeFirst); err != nil {
-				break
+			err = superviseCodexReceiver(receiving, chat, once, func(event string) {
+				observeCodexReceiving(ctx, event, thread, chat.contextName)
+				fmt.Fprintln(os.Stderr, "OA_CODEX_RECEIVING "+event)
+			}, pause, time.Now)
+			select {
+			case <-chat.status.chatReplaced:
+				observeCodexReceiving(ctx, "legacy_replaced", thread, chat.contextName)
+				return true, nil
+			default:
+				return false, err
 			}
 		}
-		if err != nil {
-			return err
-		}
-		defer stop()
-		if homeErr == nil {
-			background.Go(func() { followCodexThreadTitle(receiving, chat.status, home, thread, time.After) })
-		}
-		progress := &codexReceiverProgress{load: wakeState.Load}
-		once := func(receiving context.Context, observed func()) error {
-			observeCodexReceiving(ctx, "selecting_cli", thread, chat.contextName)
-			selection, cancel := context.WithTimeout(receiving, 10*time.Second)
-			cli, release, err := selectCLI(selection, func(ctx context.Context, program string) ([]byte, error) {
-				result, err := driver(ctx, program, directory, []string{"--version"})
-				if err == nil && result.Code != 0 {
-					err = errors.New("Codex version unavailable")
-				}
-				return result.Output, err
-			})
-			cancel()
-			if err != nil {
-				observeCodexReceiving(ctx, "cli_unavailable", thread, chat.contextName)
+		for receiving.Err() == nil {
+			replaced, err := runRoute(receiving)
+			if !replaced {
 				return err
 			}
-			defer release()
-			binding := codexReceiverBinding{context: chat.contextName, thread: thread, directory: directory, cli: cli, current: func(ctx context.Context) error { return codexReceivingPresence(ctx, chat) }, observe: func(event string) {
-				switch event {
-				case "observed":
-					observed()
-				case "wake_unconfirmed":
-					// A fresh message has waited behind an unconsumed pointer
-					// past its bound; senders now read that it is queued.
-					chat.publishWakeUnconfirmed(ctx, "wake_busy")
-					fmt.Fprintf(os.Stderr, "OA_CODEX_RECEIVING %s thread=%s context=%s\n", event, thread, chat.contextName)
-				case "wake_busy", "wake_stale", "queue_not_started":
-					// The host keeps this server's stderr; a waiting or unstarted
-					// wake is otherwise invisible in the bounded lifecycle row.
-					fmt.Fprintf(os.Stderr, "OA_CODEX_RECEIVING %s thread=%s context=%s\n", event, thread, chat.contextName)
-				}
-				observeCodexReceiving(ctx, event, thread, chat.contextName)
-			}}
-			run := codexReceivingQueue(ctx, chat, cli, thread, driver, wakeState)
-
-			// Only our bounded routing labels are recorded; never dump request
-			// metadata, tool arguments, vendor output, or conversation contents.
-			fmt.Fprintf(os.Stderr, "OA_CODEX_RECEIVING binding thread=%s context=%s\n", thread, chat.contextName)
-			return runCodexInboxReceiverProgress(receiving, binding, chat, run, time.Now, pause, progress)
+			b.chatMu.Lock()
+			sameThread := b.chatID == thread
+			b.chatMu.Unlock()
+			if !sameThread {
+				return errAgentChatContextChanged
+			}
 		}
-		return superviseCodexReceiver(receiving, chat, once, func(event string) {
-			observeCodexReceiving(ctx, event, thread, chat.contextName)
-			fmt.Fprintln(os.Stderr, "OA_CODEX_RECEIVING "+event)
-		}, pause, time.Now)
+		return receiving.Err()
 	}, report)
 	b.chatMu.Lock()
 	b.requireChat = true
 	b.chatMu.Unlock()
 	r.bindChat = b.bindChat
+	// A connector update hands this binding to the published connector.
+	r.bound = observeCodexBinding
 	defer r.stop("unavailable_connection_closed")
 	r.addSessionStartTool(server, b)
 	if homeErr == nil {

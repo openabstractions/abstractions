@@ -14,10 +14,10 @@ import (
 // panelDefaultsRuntime serves a rights policy with the runtime's five
 // account-wide defaults, the agent-messages switch, and this test as its
 // operator.
-func panelDefaultsRuntime(t *testing.T, allow *atomic.Bool) *rights.DecisionPolicy {
+func panelDefaultsRuntime(t *testing.T, allow *atomic.Bool, configure ...func(*rights.DecisionPolicy)) *rights.DecisionPolicy {
 	t.Helper()
 	var outage atomic.Bool
-	policy := panelRightsRuntime(t, allow, &outage)
+	policy := panelRightsRuntimeWithActions(t, allow, &outage, nil, []string{panelRightsAction}, configure...)
 	defaults := append(grants.RuntimeAccountDefaults(), rights.AccountDefault{Name: agentMessagesDefault, Action: "abstraction.facade/application.message", EveryResource: true, Off: true, Covers: func(context.Context, wire.Subject, string) bool { return false }})
 	if err := policy.ConfigureDefaults(rightsSubject(exploreSelf()).Account, defaults, nil); err != nil {
 		t.Fatal(err)

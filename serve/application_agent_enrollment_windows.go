@@ -64,7 +64,7 @@ func readApplicationAgentImage(ctx context.Context, program, binding string) (ap
 	if verifyErr != nil {
 		return applicationAgentImage{}, verifyErr
 	}
-	if identity.SharedInterpreterProgram(program, code) {
+	if identity.ScriptHostProgram(program, code) {
 		return applicationAgentImage{}, errors.New("agent enrollment: shared interpreter is not an agent subject")
 	}
 	named, err := fileid.Open(ctx, fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks})
@@ -126,7 +126,40 @@ func readApplicationAgentStamp(program string) (applicationAgentStamp, error) {
 	if err = windows.GetFileInformationByHandleEx(fd, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))); err != nil {
 		return applicationAgentStamp{}, err
 	}
-	return applicationAgentStamp{Key: key, Links: uint64(info.NumberOfLinks), Size: int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow), Written: info.LastWriteTime.Nanoseconds(), Changed: basic.ChangeTime}, nil
+	return applicationAgentStamp{Key: key, Links: uint64(info.NumberOfLinks), Size: int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow), Written: info.LastWriteTime.Nanoseconds(), Changed: basic.ChangeTime, Journal: applicationAgentUSN(fd)}, nil
+}
+
+// fsctlReadFileUSNData is FSCTL_READ_FILE_USN_DATA.
+const fsctlReadFileUSNData = 0x000900eb
+
+// applicationAgentUSN is the update sequence number of the file's last change
+// in its volume's change journal. Every write moves it, including one whose
+// writer suppresses or restores the file's times. A volume without a change
+// journal reads 0, and the stamp's other fields remain.
+func applicationAgentUSN(fd windows.Handle) int64 {
+	// READ_FILE_USN_DATA asks for a version 2 or 3 record.
+	versions := [2]uint16{2, 3}
+	var record [1024]byte
+	var returned uint32
+	if err := windows.DeviceIoControl(fd, fsctlReadFileUSNData, (*byte)(unsafe.Pointer(&versions[0])), uint32(unsafe.Sizeof(versions)),
+		&record[0], uint32(len(record)), &returned, nil); err != nil {
+		return 0
+	}
+	// USN_RECORD_V2 holds the USN at byte 24; USN_RECORD_V3, with 128-bit
+	// file references, at byte 40.
+	var at uint32
+	switch *(*uint16)(unsafe.Pointer(&record[4])) {
+	case 2:
+		at = 24
+	case 3:
+		at = 40
+	default:
+		return 0
+	}
+	if returned < at+8 {
+		return 0
+	}
+	return *(*int64)(unsafe.Pointer(&record[at]))
 }
 
 // No caller spelling chooses the shared gateway. Selection reads the actual MSI
@@ -225,3 +258,7 @@ func openSharedGatewayBeside(ctx context.Context, runtimePath string) (*fileid.H
 	}
 	return &g, nil
 }
+
+// The p-1 ruling (2026-12-05) requires the bytes check on macOS and Linux.
+// Windows enrollment records no bytes.
+const applicationAgentBytesChecked = false

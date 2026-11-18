@@ -14,7 +14,6 @@ assert(!/<textarea|<input/.test(markup), 'the choice group has no text field');
 assert(!/selection-program|selection-name|selection-candidates|This Panel/.test(go), 'no typed program path, policy name or candidate list');
 assert(/<div id="selection-fallback" hidden>` \+ oaExpander\("Fallback order"/.test(markup), 'the fallback order sits behind an expander, shown once an app is listed');
 assert(markup.includes('id="models-profile" aria-label="Defaults for" disabled></select>'), 'uses arrive from the router catalogue');
-assert(go.includes("policyNames={chat:'oa-chat-default',image:'oa-image-default'}"), 'the policy names apps read stay the same');
 
 const shell = fs.readFileSync(__dirname + '/panel_shell.go', 'utf8');
 const plain = shell.slice(shell.indexOf('const plainScript = `') + 21).split('<script>')[1].split('</script>')[0];
@@ -27,8 +26,8 @@ function run(registrations, selection, defaultSelection, settings={}) {
  const fields = new Map();
  const element = id => { if (!fields.has(id)) fields.set(id, node('div')); return fields.get(id) };
  element('models-profile').value = settings.search?'':'chat';
- const reads = [], defaultReads=[];
- const context = {URLSearchParams, console, document: {getElementById: element, createElement: node}, location: {search: settings.search||'?k=test'},
+ const reads = [], defaultReads=[], warnings=[];
+ const context = {URLSearchParams, console:{...console,warn:(...words)=>warnings.push(words.join(' '))}, document: {getElementById: element, createElement: node}, location: {search: settings.search||'?k=test'},
   fetch: async (path, opts) => {
    assert.strictEqual(opts.headers['X-Panel-Key'], 'test');
    if (path.startsWith('/apps/registrations?')) return registrations();
@@ -41,13 +40,16 @@ function run(registrations, selection, defaultSelection, settings={}) {
  vm.runInNewContext(plain, context);
  vm.runInNewContext(goScript(inference, 'inferenceScript'), context);
  vm.runInNewContext(goScript(go, 'selectionPolicyScript'), context);
- return {element, reads, defaultReads, context, refresh:()=>context.oaModelsHooks[0](false)};
+ return {element, reads, defaultReads, warnings, context, refresh:()=>context.oaModelsHooks[0](false)};
 }
 const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(r => setTimeout(r, 0)) };
 (async () => {
  let page = run(() => ({ok: false, text: async () => 'forbidden'}));
  await settle();
- assert.strictEqual(page.element('selection-status').textContent, 'OpenAbstractions did not permit this Panel to do this; nothing was changed.');
+ assert.strictEqual(page.element('selection-status').textContent, '', 'the unreadable app list adds no repeated status');
+ assert(page.warnings.includes('Panel could not read apps for model defaults'));
+ assert.strictEqual(page.element('selection-apps').children.length, 0, 'unreadable apps leave no per-app rows');
+ assert.strictEqual(page.element('selection-fallback').hidden, true, 'unreadable apps leave no fallback chooser');
  assert.strictEqual(page.reads.length, 0, 'no policy is read without an app');
  page = run(() => ({ok: true, json: async () => ({outcome: 'page', entries: []})}));
  await settle();
@@ -132,7 +134,8 @@ const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(r =>
   settings.offersFail='router unavailable';
   await page.context.modelsLive();await settle();
   assert.strictEqual(page.element('selection-defaults').children.length,0,'unavailable picture listing clears old choices');
-  assert(page.element('selection-status').textContent,'unavailable stays an explained failure');
+  assert.strictEqual(page.element('selection-status').textContent,'','the unavailable offer list adds no repeated status');
+  assert(page.warnings.includes('Panel could not read models on offer for defaults'));
  }
  console.log('selection_page_test: ok');
 })().catch((error) => { console.error(error); process.exit(1); });

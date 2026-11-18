@@ -203,7 +203,7 @@ func TestPanelNativeMissingRequiredABI2ExportsRefusesBeforeModel(t *testing.T) {
 func TestPanelNativeFaultCompletionRetiresIssuedCall(t *testing.T) {
 	library := os.Getenv("OA_PANEL_APPMODEL_TEST_LIBRARY")
 	if library == "" {
-		t.Skip("explicit source-owned ABI2 library required")
+		t.Skip("explicit source-owned ABI3 library required")
 	}
 	manifest, err := panelOwnedResources.ReadFile("panel-application.json")
 	if err != nil {
@@ -251,7 +251,7 @@ func TestPanelNativeFaultCompletionRetiresIssuedCall(t *testing.T) {
 				if test.fault {
 					mode = "&fault=1"
 				}
-				return resources.serve(context.Background(), panelResourceRequest{Method: http.MethodPost, URL: panelResourceOriginWindows + "/native-host/write?call=" + id + "&k=" + key + mode, Header: http.Header{"Content-Type": {"application/octet-stream"}}, Body: test.body})
+				return resources.serve(context.Background(), panelResourceRequest{Method: http.MethodPost, URL: panelResourceOriginWindows + "/native-host/write?call=" + id + mode, Header: http.Header{"Content-Type": {"application/octet-stream"}, "X-Panel-Key": {key}}, Body: test.body})
 			}
 			if got := post("stale-key"); got.Status != http.StatusForbidden || len(frames.pending) != 1 {
 				t.Fatal("stale key altered original callback")
@@ -299,7 +299,7 @@ func TestPanelNativeFaultCompletionRetiresIssuedCall(t *testing.T) {
 func TestPanelNativeActivationCatalogueBelongsToItsSession(t *testing.T) {
 	library := os.Getenv("OA_PANEL_APPMODEL_TEST_LIBRARY")
 	if library == "" {
-		t.Skip("explicit source-owned ABI2 library required")
+		t.Skip("explicit source-owned ABI3 library required")
 	}
 	manifest, err := panelOwnedResources.ReadFile("panel-application.json")
 	if err != nil {
@@ -447,7 +447,7 @@ func TestPanelNativeSchemaAndOriginalWindowKeyScope(t *testing.T) {
 	host := &panelOwnedWindow{frames: frames, instance: "current-native-instance", manifest: string(manifest)}
 	resources := newPanelResources(panelResourceOriginWindows, host.routes("new-window-key", http.NotFoundHandler()))
 	post := func(key, id string) panelResourceResponse {
-		return resources.serve(context.Background(), panelResourceRequest{Method: http.MethodPost, URL: panelResourceOriginWindows + "/native-host/write?call=" + url.QueryEscape(id) + "&k=" + url.QueryEscape(key), Header: http.Header{"Content-Type": {"application/octet-stream"}}, Body: []byte(`{"outcome":"applied","reason":""}`)})
+		return resources.serve(context.Background(), panelResourceRequest{Method: http.MethodPost, URL: panelResourceOriginWindows + "/native-host/write?call=" + url.QueryEscape(id), Header: http.Header{"Content-Type": {"application/octet-stream"}, "X-Panel-Key": {key}}, Body: []byte(`{"outcome":"applied","reason":""}`)})
 	}
 	if got := post("old-window-key", callback.ID); got.Status != 403 || output.Len() != 0 || frames.ctx.Err() != nil {
 		t.Fatal("foreign retained window completed current callback")

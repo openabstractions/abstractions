@@ -6,7 +6,9 @@ import (
 	"slices"
 	"strings"
 
+	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
@@ -84,6 +86,55 @@ func projectHostedObjects(host *router.Host, hosted []hostedModel, models, profi
 	if projected && !slices.ContainsFunc(host.Engines, func(e router.Engine) bool { return e.ID == hostedEngineID }) {
 		host.Engines = append(host.Engines, router.Engine{ID: hostedEngineID, Name: "llama.cpp", Source: source})
 	}
+}
+
+// setDescribedEngineBindings sets each engine's binding and reason from the
+// provider's last endpoint description (architect ruling 2026-11-28 B,
+// amendment): the first service that states engine.<id>.binding names that
+// engine's. A stated binding for an engine the registration does not declare
+// is left out, and an engine with none stated shows none. The facts are
+// display and grant nothing.
+func setDescribedEngineBindings(host *router.Host, described []wire.ServiceState) {
+	stated := describedEngineBindings(described)
+	for i := range host.Engines {
+		b := stated[host.Engines[i].ID]
+		host.Engines[i].Binding, host.Engines[i].BindingReason = b.Binding, b.BindingReason
+	}
+}
+
+// describedEngineBindings is each engine's stated binding by id, the first
+// service's statement winning.
+func describedEngineBindings(described []wire.ServiceState) map[string]router.Engine {
+	out := map[string]router.Engine{}
+	for _, service := range described {
+		for _, e := range router.ParseEngineBindingCapabilities(service.Capabilities) {
+			if _, seen := out[e.ID]; !seen {
+				out[e.ID] = e
+			}
+		}
+	}
+	return out
+}
+
+// modelHostOutputLimits are the output token limits of a model host
+// declaration's chat models: the limit modelhostd's bundled chat engine
+// package states in its profile key output (architect ruling 49.10).
+func modelHostOutputLimits(models, profiles []string) map[string]int64 {
+	return chatOutputLimits(models, profiles, modelhost.ChatOutput())
+}
+
+// chatOutputLimits names limit for each chat model the declaration lists,
+// nil when limit states none.
+func chatOutputLimits(models, profiles []string, limit int64) map[string]int64 {
+	if limit <= 0 {
+		return nil
+	}
+	_, byProfile := router.DeclaredModels(models, profiles)
+	out := map[string]int64{}
+	for _, name := range byProfile[router.ProfileChat] {
+		out[name] = limit
+	}
+	return out
 }
 
 // hostedEngineID is the engine id modelhostd's declaration names llama.cpp by.

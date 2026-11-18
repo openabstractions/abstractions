@@ -3,13 +3,17 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
 // Owner's PC, 2026-11-12: the model host read program:changed, its review
@@ -102,4 +106,110 @@ func TestChangedProgramIsAskedAgainAtTheNextNeed(t *testing.T) {
 	if pending != 1 {
 		t.Fatal("pending reviews", pending)
 	}
+}
+
+func TestProviderCloseCancelsReturnedImageReadingBeforeJoiningItsFence(t *testing.T) {
+	r, run, original, _, _ := keptUnpinnedContainedProvider(t)
+	p := r.providers
+	source, revision, err := run.d.programImage(run.ctx, original.Key)
+	if err != nil || source == nil {
+		t.Fatal(source, err)
+	}
+	held, digest, err := captureReturnedProviderImage(run.ctx, source.Program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if reason := observedProviderChangeReason(held, digest, *source); reason != "identity:unpinned" {
+		t.Fatal("expected the actual old proof to need review", reason)
+	}
+	files, _, _, err := p.readWithDisabled(true)
+	if err != nil || len(files) != 1 || !p.providerImageReadingCurrent(files[0], "") {
+		t.Fatalf("fixture lacked a current provider for the Registry CAS: %+v %v", files, err)
+	}
+
+	parent, cancelParent := context.WithCancel(run.ctx)
+	leave := make(chan struct{})
+	release := sync.OnceFunc(func() { close(leave) })
+	guard := &shutdownImageRecheck{
+		activationImageHold: held,
+		entered:             make(chan struct{}),
+		cancelled:           make(chan error, 1),
+		leave:               leave,
+	}
+	changed := make(chan registration.Change, 1)
+	worker := watch.NewRecheck(parent, 0, func(ctx context.Context) {
+		changed <- p.writeProviderImageReading(ctx, files[0], savedProviderLaunch{source: *source, revision: revision}, guard,
+			false, registration.VerificationChanged, "identity:unpinned", nil)
+	})
+	p.returnedImageReview.Store(worker)
+	defer func() {
+		cancelParent()
+		release()
+		worker.Stop()
+	}()
+	worker.Request()
+	// This bound guards the fixture's channel joins if the old lock order
+	// returns. The observing pass itself has only its parent's lifetime.
+	limit, cancelLimit := context.WithTimeout(t.Context(), watch.MaxWait)
+	defer cancelLimit()
+	select {
+	case <-guard.entered:
+	case out := <-changed:
+		t.Fatal("the pass left before reaching the Registry CAS", out)
+	case <-limit.Done():
+		t.Fatal("the observing pass never reached the Registry CAS")
+	}
+	if p.mu.TryLock() {
+		p.mu.Unlock()
+		t.Fatal("the pass did not hold the provider fence")
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- p.Close() }()
+	select {
+	case err := <-guard.cancelled:
+		if !errors.Is(err, context.Canceled) || parent.Err() != nil {
+			t.Fatalf("Close did not independently cancel the pass: pass=%v parent=%v", err, parent.Err())
+		}
+	case <-limit.Done():
+		t.Fatal("Close did not cancel the pass while it held the provider fence")
+	}
+	select {
+	case err := <-closed:
+		t.Fatal("Close returned before the cancelled pass left the Registry CAS", err)
+	default:
+	}
+	release()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-limit.Done():
+		t.Fatal("Close did not finish after the pass released the provider fence")
+	}
+	if out := <-changed; out.Outcome == registration.OutcomeApplied {
+		t.Fatal("the cancelled reading committed during shutdown", out)
+	}
+	reading, found := run.d.programReviewReading(run.ctx, original.Key)
+	if !found || reading.record.Revision != revision || reading.record.Verification == registration.VerificationChanged || reading.approval.Review != "" {
+		t.Fatalf("shutdown altered the committed registration or its review: %+v", reading)
+	}
+}
+
+type shutdownImageRecheck struct {
+	activationImageHold
+	entered   chan struct{}
+	cancelled chan error
+	leave     <-chan struct{}
+}
+
+func (h *shutdownImageRecheck) Recheck(ctx context.Context) error {
+	close(h.entered)
+	<-ctx.Done()
+	err := ctx.Err()
+	h.cancelled <- err
+	<-h.leave
+	return err
 }

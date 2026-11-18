@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strconv"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
@@ -28,11 +27,11 @@ func readClaudeStartup(ctx context.Context) (wire.ApplicationDescriptor, applica
 }
 
 func readClaudeStartupSelected(ctx context.Context, application, program string) (wire.ApplicationDescriptor, applications.AgentEnrollmentResult, error) {
-	directory, err := panelMachine().ResolveApplications(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	directory, err := panelMachine().ResolveApplicationsV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return wire.ApplicationDescriptor{}, applications.AgentEnrollmentResult{}, err
 	}
-	page, err := directory.Observe(ctx, "", 0)
+	page, err := directory.WithContext(ctx).Observe("", 0)
 	if err != nil || page.Outcome != wire.ApplicationOutcomePage {
 		return wire.ApplicationDescriptor{}, applications.AgentEnrollmentResult{}, errors.New("current connection descriptor unavailable")
 	}
@@ -308,7 +307,7 @@ func (c *claudePanelConnections) changeStartup(ctx context.Context, edit claudeS
 			contextName = prior.Context
 		}
 		if contextName == "" {
-			contextName, err = applications.NewRequestKey()
+			contextName, err = applications.NewIdempotencyKey()
 			if err != nil {
 				return err
 			}
@@ -408,7 +407,7 @@ func (p *servicePanel) claudeStartupRoutes(mux *http.ServeMux, key string) {
 
 func configureClaudeStartup(c *claudePanelConnections) {
 	c.startupRead, c.startupSet = readClaudeStartup, setClaudeStartup
-	if runtime.GOOS == "darwin" {
+	if nativecli.VersionedAgentImages() {
 		c.startupRead = func(ctx context.Context) (wire.ApplicationDescriptor, applications.AgentEnrollmentResult, error) {
 			program, err := c.selectedUserHelperProgram()
 			if err != nil {
@@ -424,7 +423,7 @@ func configureClaudeStartup(c *claudePanelConnections) {
 	c.startupFinish = finishClaudeStartup
 	c.startupImage = func(ctx context.Context) (claudePanelImage, error) {
 		return selectClaudeStartupImage(ctx, func(ctx context.Context) (*setup.EnrolledAgentImage, error) {
-			if runtime.GOOS == "darwin" {
+			if nativecli.VersionedAgentImages() {
 				program, err := c.selectedUserHelperProgram()
 				if err != nil {
 					return nil, err

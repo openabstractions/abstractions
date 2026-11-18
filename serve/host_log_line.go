@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+
 	"io"
 	"log"
 	"os"
@@ -18,14 +20,15 @@ func writeHostLogLine(w io.Writer, message string) {
 	_, _ = fmt.Fprintf(w, "%s [%d] %s\n", time.Now().UTC().Format(time.RFC3339Nano), os.Getpid(), message)
 }
 
-// hostLogLines writes each standard log message as one host log line, so a
-// package's log.Printf, such as the download archive's, carries the same UTC
-// time as the runtime's own lines (R34 live test, D6: the archive's lines
-// read local time beside UTC ones).
+// hostLogLines writes each standard log message as one INFO record of the
+// runtime while its store is open (runtime_diagnostics.go), and otherwise as
+// one host log line, so a package's log.Printf, such as the download
+// archive's, carries the same UTC time as the runtime's own lines (R34 live
+// test, D6: the archive's lines read local time beside UTC ones).
 type hostLogLines struct{ w io.Writer }
 
 func (l hostLogLines) Write(p []byte) (int, error) {
-	writeHostLogLine(l.w, strings.TrimSuffix(string(p), "\n"))
+	runtimeDiagnosticTo(l.w, logstore.LevelInfo, strings.TrimSuffix(string(p), "\n"))
 	return len(p), nil
 }
 
@@ -39,8 +42,9 @@ func useHostLogLines() {
 	log.SetOutput(hostLogLines{w: log.Writer()})
 }
 
-// runtimeReporter returns the runtime's error reporter, which writes each
-// error as one timestamped host log line.
+// runtimeReporter returns the runtime's error reporter: each error is a
+// WARN record of the runtime while its store is open, and otherwise one
+// timestamped host log line written to w.
 func runtimeReporter(w io.Writer) func(error) {
-	return func(err error) { writeHostLogLine(w, "runtime: "+err.Error()) }
+	return func(err error) { runtimeDiagnosticTo(w, logstore.LevelWarn, "runtime: "+err.Error()) }
 }

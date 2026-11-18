@@ -12,7 +12,6 @@ import (
 
 	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
 	"github.com/openabstractions/abstraction-identity/listen"
-	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
 	"golang.org/x/sys/windows"
 )
 
@@ -26,12 +25,13 @@ func TestRuntimeAppAdmissionUsesConfiguredListenerNames(t *testing.T) {
 	for _, endpoint := range []string{options.endpoint, options.logEndpoint, options.configEndpoint, options.jobEndpoint,
 		options.endpoint + "-model", options.endpoint + "-credentials", options.endpoint + "-rights", options.endpoint + "-inference",
 		options.endpoint + "-inference-remote", options.endpoint + "-asks", options.endpoint + "-router", options.endpoint + "-resource-table",
-		options.endpoint + "-registry", options.endpoint + "-lend", options.endpoint + "-applications", options.endpoint + "-content"} {
+		options.endpoint + "-registry", options.endpoint + "-lend", options.endpoint + "-applications", options.endpoint + "-content",
+		options.endpoint + "-opencode-session-messages"} {
 		if !slices.Contains(endpoints, endpoint) {
 			t.Fatalf("missing actual configured listener %s from %v", endpoint, endpoints)
 		}
 	}
-	if len(endpoints) != 16 {
+	if len(endpoints) != 17 {
 		t.Fatalf("unexpected extra admitted endpoint: %v", endpoints)
 	}
 	options.withoutJobs, options.withoutModels = true, true
@@ -44,7 +44,10 @@ func TestRuntimeAppAdmissionUsesConfiguredListenerNames(t *testing.T) {
 	}
 }
 
-func TestRuntimeAppAdmissionBeforeSetupReservesOnlyItsSupportedProfile(t *testing.T) {
+// TestRuntimeAppAdmissionAdmitsNoFixedProfile: before any box exists the
+// runtime's application pipes admit no AppContainer. The fixed OpenCode
+// profile of earlier releases is admitted nowhere (box admission ruling §1).
+func TestRuntimeAppAdmissionAdmitsNoFixedProfile(t *testing.T) {
 	state := t.TempDir()
 	endpoint := `\\.\pipe\oa-before-setup-` + filepath.Base(state)
 	release, err := configureRuntimeAppSandbox(runtimeFlags{endpoint: endpoint, logEndpoint: endpoint + "-logging", configEndpoint: endpoint + "-config", jobEndpoint: endpoint + "-jobs", stateDir: state})
@@ -59,21 +62,12 @@ func TestRuntimeAppAdmissionBeforeSetupReservesOnlyItsSupportedProfile(t *testin
 	if entries, err := os.ReadDir(state); err != nil || len(entries) != 0 {
 		t.Fatalf("absent record created state: %v %v", entries, err)
 	}
-	profile, err := sandbox.ApplicationProfileName("opencode", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sid, err := sandbox.ProfileSID(profile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Inspect ordinary positive fixture descriptors, without launching a guest.
-	// Unconfigured listeners keep the shared owner's account-only default.
+	// Inspect the fixture descriptors, without launching a guest.
 	for _, fixture := range []struct {
 		name string
 		want []string
 	}{
-		{endpoint, []string{sid}}, {endpoint + "-unconfigured", nil},
+		{endpoint, nil}, {endpoint + "-unconfigured", nil},
 	} {
 		listener, err := listen.Listen(fixture.name)
 		if err != nil {

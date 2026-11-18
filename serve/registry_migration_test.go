@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -98,6 +99,30 @@ func readRegistryListing(t *testing.T, endpoint []string) (registryListing, stri
 	return listing, out
 }
 
+// The partial Provider and Registry snapshots do not include the earlier
+// runtime's policy. Save its exact fixture caller rules through the Rights
+// owner before startup, keeping the archived records and marker separate.
+func savePriorRegistryPolicy(t *testing.T, state string, rules ...installationRule) {
+	t.Helper()
+	r := testRights(t, state)
+	defer r.close()
+	for _, rule := range rules {
+		if err := r.policy.RegisterAction(rule.Action); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.policy.Set(r.self(), rule.Action, rule.Resource, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.policy.StateRequired = true
+	if err := r.policy.CheckState(t.Context()); err != nil {
+		t.Fatalf("the saved fixture policy is unreadable: %v", err)
+	}
+	if _, err := os.Lstat(r.marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the fixture policy must have no adoption marker: %v", err)
+	}
+}
+
 // readiness is each listed declaration's readiness by name.
 func (l registryListing) readiness() map[string]string {
 	out := map[string]string{}
@@ -110,7 +135,9 @@ func (l registryListing) readiness() map[string]string {
 // A state directory the registration build wrote, with providers/<name>.json
 // carrying stores and profiles and hosts.json carrying a remote runtime,
 // starts on the registry runtime: the files are rewritten once, and the
-// registry lists the same two providers and the remote, each ready.
+// registry lists the same two providers and the remote. On Windows the bare
+// version 1 rows have no saved image approval, so the attached providers stay
+// off for review. The separate native fixture proves readiness after Keep.
 func TestAStateDirectoryFromTheRegistrationBuildMigratesOnce(t *testing.T) {
 	for _, pinned := range []bool{true, false} {
 		name := "pinned"
@@ -150,6 +177,11 @@ func testRegistrationBuildMigration(t *testing.T, pinned bool) {
 	}
 
 	options, _ := isolatedRuntime(t)
+	permits := []installationRule{{ActionProviderManage, "account"}}
+	if pinned {
+		permits = append(permits, installationRule{routerservice.ActionInventory, routerservice.ResourceInventory})
+	}
+	savePriorRegistryPolicy(t, options.stateDir, permits...)
 	write := func(path, body string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -223,7 +255,11 @@ func testRegistrationBuildMigration(t *testing.T, pinned bool) {
 `)
 
 	endpoint := []string{"--endpoint", options.endpoint, "--timeout", "30s"}
-	want := map[string]string{"local-chat": "ready", "local-stores": "ready"}
+	localReadiness := "ready"
+	if runtime.GOOS == "windows" {
+		localReadiness = "disabled"
+	}
+	want := map[string]string{"local-chat": localReadiness, "local-stores": localReadiness}
 	if pinned {
 		want["lab"] = "ready"
 	}
@@ -257,6 +293,9 @@ func testRegistrationBuildMigration(t *testing.T, pinned bool) {
 			seen[decl.Name] = true
 			if role, known := roles[decl.Name]; known && (d.Role != role || decl.Role != role) {
 				t.Fatalf("%s: %s reads role %q/%q, want %q", round, decl.Name, d.Role, decl.Role, role)
+			}
+			if runtime.GOOS == "windows" && (decl.Name == "local-chat" || decl.Name == "local-stores") && d.Why != programChangedReason {
+				t.Fatalf("%s: %s without saved image approval read %s/%s", round, decl.Name, d.Readiness, d.Why)
 			}
 			switch decl.Name {
 			case "ollama":

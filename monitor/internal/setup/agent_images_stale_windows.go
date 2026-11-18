@@ -28,7 +28,7 @@ func removeStaleAgentImageCopies(ctx context.Context, root, program string, keep
 		return nil
 	}
 	baseLen := len(target.Name())
-	return removeAgentImageCopies(ctx, root, nil, func(name string) bool {
+	return removeAgentImageCopies(ctx, root, func(name string) bool {
 		if len(name) <= baseLen || name[baseLen] != '.' || !staleAgentImageSuffix(name[baseLen+1:]) {
 			return false
 		}
@@ -47,9 +47,8 @@ func staleAgentImageSuffix(name string) bool {
 }
 
 // removeAgentImageCopies applies a Setup-owned naming rule within the held
-// helper directory. The caller's directory check runs inside that hold. Keep
-// applies to the named slots, even if replaced.
-func removeAgentImageCopies(ctx context.Context, root string, checkDirectory func(string) error, stale func(string) bool, keep ...string) []string {
+// helper directory. Keep applies to the named slots, even if replaced.
+func removeAgentImageCopies(ctx context.Context, root string, stale func(string) bool, keep ...string) []string {
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -58,9 +57,6 @@ func removeAgentImageCopies(ctx context.Context, root string, checkDirectory fun
 		return nil
 	}
 	defer directory.Release()
-	if checkDirectory != nil && checkDirectory(root) != nil {
-		return nil
-	}
 	parent, err := fileid.Open(ctx, fileid.Self, root, fileid.Options{Links: fileid.RefuseLinks, Read: true})
 	if err != nil {
 		return nil

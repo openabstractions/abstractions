@@ -10,11 +10,13 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 )
 
 const claudeSessionStartTool = "oa_claude_session_start"
@@ -62,6 +64,9 @@ type claudeSessionEndInput struct {
 	ChildInstance string `json:"child_instance"`
 	SessionID     string `json:"session_id"`
 	Retire        bool   `json:"retire,omitempty"`
+	// AdapterKey is the Mod's key from start. Once a key registered, end
+	// needs it (security review CLAUDE-SESSION-TOOLS-HIDDEN 2026-11-28).
+	AdapterKey string `json:"adapter_key,omitempty"`
 }
 
 // The host supplies an opaque session string. Reuse the native ChatBinding
@@ -81,7 +86,15 @@ func (b *messagesBackend) bindClaudeChat(id string) error {
 	if !validClaudeSessionID(id) {
 		return errors.New("native Claude chat metadata unavailable")
 	}
-	return b.bindChatID(id)
+	if err := b.bindChatID(id); err != nil {
+		return err
+	}
+	// The predecessor's own transcript must exist beside this one's.
+	config := claudeConfigDirectory()
+	if predecessor := claudeTranscriptPredecessor(claudeTranscriptPath(config, id), id); claudeTranscriptPath(config, predecessor) != "" {
+		b.setChatPredecessor(predecessor)
+	}
+	return nil
 }
 
 func claudeWakeReceipt(ctx context.Context, application, nativeContext, session string) (*codexWakeState, error) {
@@ -122,8 +135,11 @@ func runClaudeChatServer(ctx context.Context, server *mcp.Server, b *messagesBac
 	child := hex.EncodeToString(nonce[:])
 	var mu sync.Mutex
 	var stop func()
+	var backgroundStop context.CancelFunc
+	var backgroundEpoch atomic.Uint64
 	var generation uint64
 	retired := false
+	background := claudeBackgroundTransport(ctx, transport)
 	// The Mod sends its title with every observation. Only a changed one is
 	// applied, so a rename the transcript carries is not reverted by the
 	// Mod's older title.
@@ -133,12 +149,19 @@ func runClaudeChatServer(ctx context.Context, server *mcp.Server, b *messagesBac
 		fields := map[string]string{"outcome": outcome, "session_id": id, "context": contextName, "child_instance": childInstance, "launch_facts": "supported"}
 		if len(adapterOutcome) == 1 {
 			fields["adapter"] = adapterOutcome[0]
+			if outcome == "observed" && adapterOutcome[0] == "accepted" && background != nil && background.currentClaudeBackgroundRoute() {
+				fields["background_watch"] = "supported"
+			}
 		}
 		raw, _ := json.Marshal(fields)
 		return &mcp.CallToolResult{IsError: outcome == "unavailable", Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}
 	}
 	end := func() {
 		mu.Lock()
+		backgroundEpoch.Add(1)
+		if backgroundStop != nil {
+			backgroundStop()
+		}
 		release := stop
 		stop = nil
 		mu.Unlock()
@@ -147,6 +170,9 @@ func runClaudeChatServer(ctx context.Context, server *mcp.Server, b *messagesBac
 		}
 	}
 	defer end()
+	// The Mod reaches OA through $.mcp.call, which Claude resolves through
+	// tools/list: its receiving tool stays listed from the start (MCPG-T1).
+	gateway.ListHostTool(server, gateway.ToolMessagesWatch)
 	server.AddTool(&mcp.Tool{Name: claudeSessionStartTool, Description: "Internal Claude host lifecycle correlation; optional host launch facts and chat title (the host session title, else the folder label) grant no identity, permissions or launch authority.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: true}, InputSchema: map[string]any{"type": "object", "properties": map[string]any{"chat_title": map[string]any{"type": "string", "maxLength": 800}, "launch": map[string]any{"anyOf": []any{map[string]any{"type": "null"}, map[string]any{"type": "object", "required": []string{"cwd", "origin", "mode"}, "properties": map[string]any{"cwd": map[string]any{"type": "string", "maxLength": 4096}, "origin": map[string]any{"type": "string"}, "mode": map[string]any{"type": "string"}}, "additionalProperties": false}}}, "adapter_key": map[string]any{"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "The Mod's own key for this child. The first key registers; a later different key is refused."}}, "additionalProperties": false}}, func(call context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input struct {
 			ChatTitle  string                 `json:"chat_title"`
@@ -184,6 +210,16 @@ func runClaudeChatServer(ctx context.Context, server *mcp.Server, b *messagesBac
 			adapterOutcome = adapter.present(input.AdapterKey)
 		}
 		launch := claudeHostLaunch(call, id, startupDirectory, input.Launch)
+		// While OA refuses this connection or the runtime is down, an unbound
+		// start waits for the next admission or the call's own end. The Mod
+		// makes one call per outage instead of a retry every 30 s, each a row
+		// of Claude's resumed ledger.
+		mu.Lock()
+		unbound := stop == nil && !retired
+		mu.Unlock()
+		if unbound && b.status != nil {
+			b.status.admission.holdAdmission(call)
+		}
 		outcome := "unavailable"
 		reason := "retired"
 		mu.Lock()
@@ -201,24 +237,23 @@ func runClaudeChatServer(ctx context.Context, server *mcp.Server, b *messagesBac
 				reason = "invalid_child_session"
 			}
 			if err := b.bindClaudeChat(id); err == nil {
-				receiver, release, err := b.newChatReceiver(ctx, func(receiver *messagesBackend) error {
+				release, err := b.followChatReceiver(ctx, func(route context.Context, receiver *messagesBackend) error {
 					receiver.status.setChatTitle(title)
-					state, err := claudeWakeReceipt(ctx, b.application, receiver.contextName, id)
+					state, err := claudeWakeReceipt(route, b.application, receiver.contextName, id)
 					if err != nil {
 						return err
 					}
 					receiver.useWakeState(state)
-					return nil
-				})
-				if err == nil {
-					modTitle = title
-					following, cancel := context.WithCancel(ctx)
 					refresh := b.claudeTitleRefresh
 					if refresh == 0 {
 						refresh = claudeTitleRefresh
 					}
-					go followClaudeSessionTitle(following, receiver.status, claudeConfigDirectory(), id, refresh, time.After)
-					stop = func() { cancel(); release() }
+					go followClaudeSessionTitle(route, receiver.status, claudeConfigDirectory(), id, refresh, time.After)
+					return nil
+				})
+				if err == nil {
+					modTitle = title
+					stop = release
 				} else {
 					reason = "receiver_" + agentLossWord(err)
 				}
@@ -245,12 +280,22 @@ func runClaudeChatServer(ctx context.Context, server *mcp.Server, b *messagesBac
 		mu.Unlock()
 		return result, nil
 	})
-	mcp.AddTool(server, &mcp.Tool{Name: claudeSessionEndTool, Description: "Internal Claude host lifecycle teardown. Echo only fixed metadata from this child's start result. Retirement fences a mismatched child; ordinary end permits a fresh association.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: true}, InputSchema: map[string]any{"type": "object", "properties": map[string]any{"child_instance": map[string]any{"type": "string", "minLength": 1, "maxLength": 64}, "session_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "retire": map[string]any{"type": "boolean"}}, "required": []string{"child_instance", "session_id"}, "additionalProperties": false}}, func(call context.Context, _ *mcp.CallToolRequest, in claudeSessionEndInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: claudeSessionEndTool, Description: "Internal Claude host lifecycle teardown. Echo only fixed metadata from this child's start result. Retirement fences a mismatched child; ordinary end permits a fresh association.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: true}, InputSchema: map[string]any{"type": "object", "properties": map[string]any{"child_instance": map[string]any{"type": "string", "minLength": 1, "maxLength": 64}, "session_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "retire": map[string]any{"type": "boolean"}, "adapter_key": map[string]any{"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "The Mod's key from start; required once a key registered."}}, "required": []string{"child_instance", "session_id"}, "additionalProperties": false}}, func(call context.Context, _ *mcp.CallToolRequest, in claudeSessionEndInput) (*mcp.CallToolResult, any, error) {
 		mu.Lock()
 		if in.ChildInstance != instance() || in.SessionID != id || !validClaudeSessionID(id) {
 			observeClaudeBinding(ctx, "end", "unavailable", "metadata_mismatch")
 			mu.Unlock()
 			return reply("unavailable", "", ""), nil, nil
+		}
+		// The Mod registered its key: only the Mod ends this child.
+		if adapter.latched() && !adapter.admits(in.AdapterKey, true) {
+			observeClaudeBinding(ctx, "end", "unavailable", "adapter_key")
+			mu.Unlock()
+			return reply("unavailable", "", ""), nil, nil
+		}
+		backgroundEpoch.Add(1)
+		if backgroundStop != nil {
+			backgroundStop()
 		}
 		release := stop
 		stop = nil
@@ -270,6 +315,46 @@ func runClaudeChatServer(ctx context.Context, server *mcp.Server, b *messagesBac
 		observeClaudeBinding(ctx, "end", outcome, "none")
 		return reply(outcome, "", ""), nil, nil
 	})
+	if background != nil {
+		b.addClaudeBackgroundWatch(server, func(call context.Context, in claudeBackgroundWatchInput) (context.Context, func(), bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			if !background.currentClaudeBackgroundRoute() || retired || stop == nil || backgroundStop != nil || in.ChildInstance != instance() ||
+				in.SessionID != id || !validClaudeSessionID(id) || !adapter.admits(in.AdapterKey, true) {
+				return call, nil, false
+			}
+			b.chatMu.Lock()
+			receiver := b.chatReceiver
+			b.chatMu.Unlock()
+			if receiver == nil || receiver.chatID != id || chatReceivingPresence(call, b) != nil || chatReceivingPresence(call, receiver) != nil {
+				return call, nil, false
+			}
+			sourceInstance, receiverInstance := b.inboxInstance(), receiver.inboxInstance()
+			if sourceInstance == "" || receiverInstance == "" {
+				return call, nil, false
+			}
+			epoch := backgroundEpoch.Load()
+			current := func() bool {
+				return epoch == backgroundEpoch.Load() && sourceInstance == b.inboxInstance() && receiverInstance == receiver.inboxInstance() &&
+					chatReceivingPresence(ctx, b) == nil && chatReceivingPresence(ctx, receiver) == nil
+			}
+			owned, cancel := context.WithCancel(call)
+			done := make(chan struct{})
+			if !background.bindClaudeBackground(current, cancel, done) {
+				cancel()
+				return call, nil, false
+			}
+			backgroundStop = cancel
+			owned = context.WithValue(owned, claudeBackgroundReceiverKey{}, receiver)
+			return owned, func() {
+				cancel()
+				mu.Lock()
+				backgroundStop = nil
+				mu.Unlock()
+				close(done)
+			}, true
+		})
+	}
 	guardAgentServer(server)
 	return server.Run(ctx, transport)
 }

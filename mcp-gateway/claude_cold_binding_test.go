@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
@@ -51,7 +50,7 @@ func TestClaudeConfiguredColdStartupUsesOrdinaryCanonicalAdmission(t *testing.T)
 	c := coldBindingFixture(t)
 	runtime, queue := newChaosRuntime(), new(chaosQueue)
 	h := startChaosHelperConfigured(t, runtime, queue, 96, func(ctx context.Context) context.Context { return context.WithValue(ctx, claudeColdBindingKey{}, c) }, true, "oa-claude-integration")
-	h.recovered(3 * time.Second)
+	h.recovered()
 	runtime.mu.Lock()
 	claim := runtime.chatBindings[c.context]
 	runtime.mu.Unlock()
@@ -78,15 +77,16 @@ func TestClaudeConfiguredColdStartupUsesOrdinaryCanonicalAdmission(t *testing.T)
 	}
 	// A later Desktop/helper claim owns the canonical route and fences this run.
 	live := startChaosHelper(t, runtime, queue, 97, "oa-claude-integration")
+	h.retired = true
 	liveLaunch := wire.ChatLaunch{Session: c.launch.Session, Cwd: c.launch.Cwd, Origin: wire.ChatOriginCli, Mode: wire.ChatModePlan}
 	if out := live.call(claudeSessionStartTool, map[string]any{"launch": map[string]any{"cwd": liveLaunch.Cwd, "origin": string(liveLaunch.Origin), "mode": string(liveLaunch.Mode)}}); out.IsError {
 		t.Fatal(out.Content)
 	}
-	live.recovered(3 * time.Second)
+	live.recovered()
 	if out := h.wait(); !out.IsError {
 		t.Fatal("retired cold helper kept body access", out.Content)
 	}
-	live.recovered(3 * time.Second)
+	live.recovered()
 	runtime.mu.Lock()
 	claim = runtime.chatBindings[c.context]
 	runtime.mu.Unlock()
@@ -121,6 +121,11 @@ func TestClaudeConfiguredColdStartupMissingOrWrongFactsStayClosed(t *testing.T) 
 				}
 				return context.WithValue(ctx, claudeColdBindingKey{}, c)
 			}, true, "oa-claude-integration")
+			if variant == "source-refused" {
+				// The refused source parks the helper; its row may end
+				// connection_end with the verdict.
+				h.parked = true
+			}
 			out := h.wait()
 			if !strings.Contains(out.Content[0].(*mcp.TextContent).Text, "unavailable") {
 				t.Fatal("unproved cold binding became readable", out.Content)

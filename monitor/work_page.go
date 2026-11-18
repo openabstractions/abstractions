@@ -9,8 +9,8 @@ package main
 // by a quick range and a chooser of registered apps; downloads and other
 // background work every app started (/account-work, with Cancel); the work
 // this Panel started (/inventory); and the runtime's detailed log behind an
-// expander (logging_page.go). Everything reads on arrival and again every
-// few seconds while the page is visible, so the page has no Refresh button.
+// expander (logging_page.go). Everything reads on arrival and again when its
+// source changes (/activity/changes), so the page has no Refresh button.
 // "Show more" appears only past a page. Section ids account-work and work
 // keep their reference anchors (help.go). Its rows say job (D1) and the wire
 // keeps RequestIdentity until job/acceptance@2,
@@ -47,7 +47,7 @@ var workPage = oaPageHead("work", "Activity", "What happened, and who allowed it
 		`<p class="oa-empty" id="records-empty" hidden>This Panel has started no work.</p><div id="records"></div>`,
 		`<div class="oa-toolbar"><button id="next" type="button" data-status="inventory-status" hidden>Show more</button></div>`)) +
 	oaExpander("Detailed log", loggingSection) +
-	`<script>` + serviceCommonScript + messageActivityScript + agentExitActivityScript + workScript + loggingScript + `</script>`
+	`<script>` + serviceCommonScript + messageActivityScript + messageLoopScript + agentExitActivityScript + workScript + packageSaveScript + loggingScript + `</script>`
 
 const workScript = `
 let binding=null;
@@ -129,21 +129,27 @@ el('request-more').onclick=()=>{requestShown+=timelinePage;renderRequests()};
 async function readOwner(path){const back=Date.now()-7*86400e3;for(let attempt=0;attempt<2;attempt++){let cursor='',events=[],changed=false;
  for(let i=0;i<8;i++){const p=await call(path+'?cursor='+encodeURIComponent(cursor));if(p.outcome==='gap'||p.outcome==='stale'){changed=true;break}if(p.outcome==='unsupported')return {outcome:'page',events:[],since:0};if(p.outcome!=='page')return {outcome:p.outcome};const page=p.events||[];events.push(...page);if(p.complete||!p.next||!page.length||page[page.length-1].at<back)return {outcome:'page',events,since:p.completeSince||0};cursor=p.next}
  if(!changed)return {outcome:'page',events,since:0}}return {outcome:'gap'}}
-// Answers and app starts change rarely: they reread every 30 seconds, model
-// calls every pass.
-const answersEveryMs=30000;let answersAt=0;
-async function readAnswers(){if(answersAt&&Date.now()-answersAt<answersEveryMs)return 'page';answersAt=Date.now();const a=await readOwner('/activity/answers'),s=await readOwner('/activity/starts');
- if(a.outcome==='page')answers=a.events;if(s.outcome==='page')starts=s.events;ownerSince=Math.max(a.since||0,s.since||0);
- const g=await call('/activity/setup-grants');if(g.outcome==='page')setupGrants=g.events||[];
- const q=await call('/activity/app-requests');if(q.outcome==='page')appRequestLines=q.events||[];
- try{const v=await call('/activity/elevated');if(v.outcome==='page')elevatedLines=v.events||[]}catch(e){elevatedLines=[]}
- try{const v=await call('/activity/memory');if(v.outcome==='page')memoryLines=v.events||[]}catch(e){memoryLines=[]}
- try{const v=await call('/activity/storage');storageLines=v.outcome==='page'?v.events||[]:[]}catch(e){storageLines=[]}
- return a.outcome!=='page'?a.outcome:s.outcome}
+// timelineReads read one timeline section each, named as /activity/changes
+// names them. Each keeps its last good list when a read answers otherwise.
+let answersSince=0,startsSince=0;
+const timelineReads={answers:async()=>{const a=await readOwner('/activity/answers');if(a.outcome==='page'){answers=a.events;answersSince=a.since||0}return a.outcome},
+ starts:async()=>{const s=await readOwner('/activity/starts');if(s.outcome==='page'){starts=s.events;startsSince=s.since||0}return s.outcome},
+ grants:async()=>{const g=await call('/activity/setup-grants');if(g.outcome==='page')setupGrants=g.events||[];return 'page'},
+ 'app-requests':async()=>{const q=await call('/activity/app-requests');if(q.outcome==='page')appRequestLines=q.events||[];return 'page'},
+ elevated:async()=>{try{const v=await call('/activity/elevated');if(v.outcome==='page')elevatedLines=v.events||[]}catch(e){elevatedLines=[]}return 'page'},
+ memory:async()=>{try{const v=await call('/activity/memory');if(v.outcome==='page')memoryLines=v.events||[]}catch(e){memoryLines=[]}return 'page'},
+ storage:async()=>{try{const v=await call('/activity/storage');storageLines=v.outcome==='page'?v.events||[]:[]}catch(e){storageLines=[]}return 'page'}};
+const timelineSections=['requests',...Object.keys(timelineReads)];
 const timelineOutcome={forbidden:'You hold no rule to read this; nothing was listed.',unavailable:'The runtime could not answer right now.',gap:'The list kept changing; it reads again shortly.'};
-async function timeline(){const problems=[];for(const read of [readAudit,readAnswers]){try{const o=await read();if(read===readAudit){requestHistoryAvailable=o==='page';if(!requestHistoryAvailable){auditEntries=[];auditCursor=0;auditRead=false;oaSetStatus('request-status','error',o==='forbidden'?'This Panel may not read model requests.':'Model requests are unavailable right now.')}else oaSetStatus('request-status','idle','')}if(o!=='page')problems.push(timelineOutcome[o]||'The runtime answered '+String(o).replace(/_/g,' ')+'.')}catch(e){if(read===readAudit){requestHistoryAvailable=false;auditEntries=[];auditCursor=0;auditRead=false;oaShowError('request-status',e)}problems.push(e.message||String(e))}}renderTimeline();if(problems.length)oaShowError('timeline-status',problems.join(' '));else oaSetStatus('timeline-status','ok',ownerSince>rangeSince(rangeKey)?'Answers and app starts before '+oaLocalTime(new Date(ownerSince).toISOString())+' are no longer kept.':'')}
+// timelineProblems keeps each section's last problem, so a section that did
+// not change keeps its sentence.
+const timelineProblems={};
+async function timeline(sections=timelineSections){for(const section of sections){if(!timelineSections.includes(section))continue;try{const o=section==='requests'?await readAudit():await timelineReads[section]();if(section==='requests'){requestHistoryAvailable=o==='page';if(!requestHistoryAvailable){auditEntries=[];auditCursor=0;auditRead=false;oaSetStatus('request-status','error',o==='forbidden'?'This Panel may not read model requests.':'Model requests are unavailable right now.')}else oaSetStatus('request-status','idle','')}timelineProblems[section]=o!=='page'?timelineOutcome[o]||'The runtime answered '+String(o).replace(/_/g,' ')+'.':''}catch(e){if(section==='requests'){requestHistoryAvailable=false;auditEntries=[];auditCursor=0;auditRead=false;oaShowError('request-status',e)}timelineProblems[section]=e.message||String(e)}}ownerSince=Math.max(answersSince,startsSince);renderTimeline();const problems=Object.values(timelineProblems).filter(Boolean);if(problems.length)oaShowError('timeline-status',problems.join(' '));else oaSetStatus('timeline-status','ok',ownerSince>rangeSince(rangeKey)?'Answers and app starts before '+oaLocalTime(new Date(ownerSince).toISOString())+' are no longer kept.':'')}
 
-// --- Downloads and background work every app started. ---
+// --- Downloads and background work every app started: one row per unit of
+// work, a job with the jobs it started or one group of jobs (abstraction-job
+// JOB-Y10), with its rolled-up progress. A unit of several jobs opens to
+// list them, read when it opens and again while it stays open. ---
 let accountCursor='',accountPages=1;const accountText={forbidden:'You hold no rule for this; nothing was listed or changed.',unavailable:'The runtime could not obtain a decision; nothing was listed or changed. Try again.',gap:'The jobs changed while listing; they read again shortly.',invalid:'The job service rejected this request.',unknown:'No job has this id.'};
 async function accountCancel(row,id){try{const r=await call('/account-work',{operation:id});row.status.textContent=r.Outcome==='requested'?'Cancellation requested; the program that submitted it sees the end.':r.Outcome==='already_terminal'?'Already finished.':(accountText[r.Outcome]||'The job service answered '+r.Outcome+'.')}catch(e){row.status.textContent=e.message||String(e)}}
 const accountRows=new Map();
@@ -154,35 +160,64 @@ function jobFinished(s){return ['complete','failed','cancelled'].includes(String
 // leading capital.
 const jobStates={pending:'Waiting to start',running:'Running',transferred:'Done; result not collected',complete:'Done',failed:'Failed',cancelled:'Cancelled',accepted:'Accepted',cancelling:'Cancelling'};
 function jobStateText(state){const word=String(state||'');return Object.prototype.hasOwnProperty.call(jobStates,word)?jobStates[word]:oaNameWords(word)}
-function accountRow(s){const id=s.Receipt.OperationID,label=s.Label||'Unlabelled job',state=jobStateText(s.State);let row=accountRows.get(id);if(!row){row=workRow(label,state,id);row.cancel=rowButton(row,'Cancel',()=>accountCancel(row,id));accountRows.set(id,row)}else setRowText(row,label,state,id);row.cancel.hidden=jobFinished(s);return row}
+// jobPercent is a running job's or unit's progress in words, or nothing.
+function jobPercent(s){const total=Number((s.Progress&&s.Progress.Total)||0),done=Number((s.Progress&&s.Progress.Done)||0);return total>0&&s.State==='running'?' · '+Math.floor(Math.min(done,total)*100/total)+'%':''}
+// unitCaption is a unit's state in words, with its count of jobs when it
+// holds more than one, and its progress while it runs.
+function unitCaption(u){const n=Number(u.Operations||1);return jobStateText(u.State)+(n>1?' · '+n+(u.Complete===false?'+':'')+' jobs':'')+jobPercent(u)+jobWaiting(u)}
+// unitBar shows a unit's rolled-up progress while it runs.
+function unitBar(row,u){const total=Number((u.Progress&&u.Progress.Total)||0),done=Number((u.Progress&&u.Progress.Done)||0);row.bar.hidden=u.State!=='running'||total<=0;if(total>0){row.bar.max=total;row.bar.value=Math.max(0,Math.min(done,total))}}
+// unitExpander is the row of a unit of several jobs: its header holds the
+// label, caption, status line, progress bar and Cancel, and its body the jobs.
+function unitExpander(label,caption,title){const node=(tag,cls)=>{const n=document.createElement(tag);if(cls)n.className=cls;return n};const row=node('details','oa-expander'),summary=node('summary'),text=node('span','oa-row-text'),l=node('span','oa-row-label'),c=node('span','oa-row-caption'),status=node('span','oa-status'),control=node('span','oa-row-control'),chevron=node('span','oa-row-chevron'),body=node('div','oa-expander-body');
+ status.setAttribute('role','status');status.setAttribute('aria-live','polite');chevron.setAttribute('aria-hidden','true');text.append(l,c,status);summary.append(text,control,chevron);row.append(summary,body);
+ Object.assign(row,{status,control,label:l,caption:c,body,text});setRowText(row,label,caption,title);row.addEventListener('toggle',()=>row.open?unitRead(row):undefined);return row}
+// unitNodeRow is one job of an open unit, its text indented by its depth.
+function unitNodeRow(n){const s=n.Snapshot||{};const row=workRow(s.Label||'Unlabelled job',jobStateText(s.State)+jobPercent(s)+jobWaiting(s),(s.Receipt||{}).OperationID);
+ const indent=(24*Number(n.Depth||0))+'px',text=row.children[0];if(text.style)text.style.marginLeft=indent;else text.style={marginLeft:indent};return row}
+function unitNote(text){const p=document.createElement('p');p.className='oa-status';p.textContent=text;return p}
+async function unitRead(row){const id=row.unit.Head;try{const t=await call('/account-work?unit='+encodeURIComponent(id));if(t.Outcome!=='observed'){row.body.replaceChildren(unitNote(accountText[t.Outcome]||'The job service answered '+t.Outcome+'.'));return}
+ const rows=(t.Nodes||[]).map(unitNodeRow);if(!t.Complete)rows.push(unitNote('Showing the first '+rows.length+' jobs.'));row.body.replaceChildren(...rows)}catch(e){row.body.replaceChildren(unitNote(e.message||String(e)))}}
+function accountRow(u){const id=u.Head,label=u.Label||'Unlabelled job',many=Number(u.Operations||1)>1;let row=accountRows.get(id);if(row&&row.many!==many){accountRows.delete(id);row=null}
+ if(!row){row=many?unitExpander(label,unitCaption(u),id):workRow(label,unitCaption(u),id);row.many=many;row.bar=document.createElement('progress');row.bar.hidden=true;(many?row.text:row.label.parentNode).append(row.bar);row.cancel=rowButton(row,'Cancel',e=>{if(e&&e.preventDefault)e.preventDefault();return accountCancel(row,id)});accountRows.set(id,row)}else setRowText(row,label,unitCaption(u),id);
+ row.unit=u;unitBar(row,u);row.cancel.hidden=jobFinished(u);if(many&&row.open)unitRead(row);return row}
 // accountList reads the first page (more=false, live) or the next one
 // (more=true, Show more).
-async function accountList(more){try{const p=await call('/account-work?cursor='+encodeURIComponent(more?accountCursor:''));if(p.Outcome!=='page'){if(!more){oaPlaceRows(el('account'),[]);accountRows.clear()}oaSetStatus('account-status','ok',accountText[p.Outcome]||'The job service answered '+p.Outcome+'.');el('account-more').hidden=true;el('account-empty').hidden=true;return}accountCursor=p.Next;const rows=(p.Snapshots||[]).map(accountRow);if(more){el('account').append(...rows);accountPages++;oaSetStatus('account-status','ok',rows.length?'Showing more work.':'No more work to show.')}else{oaPlaceRows(el('account'),rows);for(const id of [...accountRows.keys()])if(!rows.includes(accountRows.get(id)))accountRows.delete(id);accountPages=1;oaSetStatus('account-status','ok','')}
- el('account-empty').hidden=el('account').children.length>0;el('account-more').hidden=!!p.Complete||!p.Snapshots||!p.Snapshots.length}catch(e){fail('account-status',e)}}
+async function accountList(more){try{const p=await call('/account-work?cursor='+encodeURIComponent(more?accountCursor:''));if(p.Outcome!=='page'){if(!more){oaPlaceRows(el('account'),[]);accountRows.clear()}oaSetStatus('account-status','ok',accountText[p.Outcome]||'The job service answered '+p.Outcome+'.');el('account-more').hidden=true;el('account-empty').hidden=true;return}accountCursor=p.Next;const rows=(p.Units||[]).map(accountRow);if(more){el('account').append(...rows);accountPages++;oaSetStatus('account-status','ok',rows.length?'Showing more work.':'No more work to show.')}else{oaPlaceRows(el('account'),rows);for(const id of [...accountRows.keys()])if(!rows.includes(accountRows.get(id)))accountRows.delete(id);accountPages=1;oaSetStatus('account-status','ok','')}
+ el('account-empty').hidden=el('account').children.length>0;el('account-more').hidden=!!p.Complete||!p.Units||!p.Units.length}catch(e){fail('account-status',e)}}
 el('account-more').onclick=()=>accountList(true);
 
 // --- Work this Panel started. ---
 let cursor='',inventoryPages=1;
 // jobWaiting names what a job waits for in words; a reason this page does
 // not know reads "waiting".
-const jobWaits={'network:metered':'waiting for an unmetered network'};
+const jobWaits={'network:metered':'waiting for an unmetered network','model:loading':'loading the model'};
 function jobWaiting(s){return s.Waiting?' ('+(Object.prototype.hasOwnProperty.call(jobWaits,s.Waiting)?jobWaits[s.Waiting]:'waiting')+')':''}
 function jobLabel(s){return (s.Label?s.Label+(s.LabelDerived?' (derived)':''):'Unlabelled job')+jobWaiting(s)}
 const cancelOutcomeText={requested:'Cancellation requested; the program that submitted it sees the end.',already_terminal:'Nothing to cancel; this job has finished.',forbidden:'You are not authorized to cancel this; nothing was changed.',unavailable:'The job service could not complete this; try again.',unsupported:'This runtime does not support canceling this way.',unknown:'No job has this id.'};
 function jobActionSentence(action,r){if(action==='cancel')return cancelOutcomeText[r.Outcome]||'The job service answered '+r.Outcome+'.';if(r.Outcome!=='observed'||!r.Snapshot)return cancelOutcomeText[r.Outcome]||'The job service answered '+r.Outcome+'.';return 'State: '+jobStateText(r.Snapshot.State)+'.'}
+async function downloadWorkResult(row,b){
+ const snap=row.snapshot;
+ const q=new URLSearchParams({key:snap.Receipt.Identity.Key,epoch:snap.Receipt.Identity.HistoryEpoch,owner:b.history.LogicalOwner,endpoint:b.endpoint});
+ const path='/result?'+q;
+ row.status.textContent='Downloading the result.';
+ try{
+  const reply=await fetch(path,{headers:{'X-Panel-Key':key}});
+  if(!reply.ok||reply.headers.get('Content-Type')!=='application/octet-stream'){row.status.textContent='This result is unavailable.';return}
+  oaSavePanelBlob(await reply.blob(),'operation-result.bin');
+  row.status.textContent='The result is in your downloads.';
+ }catch(e){row.status.textContent='The result could not be downloaded.'}
+}
 const inventoryRows=new Map();
 function inventoryRow(s,b){const id=s.Receipt.OperationID,same=s.Receipt.LogicalOwner===b.history.LogicalOwner;let row=inventoryRows.get(id);if(!row){row=workRow('','',id);row.buttons=[];
  for(const action of ['observe','cancel'])row.buttons.push(rowButton(row,action==='observe'?'Check state':'Cancel',async()=>{const snap=row.snapshot;try{row.status.textContent=jobActionSentence(action,await call('/action',{action,endpoint:b.endpoint,owner:b.history.LogicalOwner,identity:snap.Receipt.Identity}))}catch(e){row.status.textContent=e.message||String(e)}}));
- row.buttons.push(rowButton(row,'Download result',()=>{const snap=row.snapshot;row.status.textContent='Downloading the result.';const q=new URLSearchParams({k:key,key:snap.Receipt.Identity.Key,epoch:snap.Receipt.Identity.HistoryEpoch,owner:b.history.LogicalOwner,endpoint:b.endpoint});location.href='/result?'+q}));
+ row.buttons.push(rowButton(row,'Download result',()=>downloadWorkResult(row,b)));
  if(!same)row.status.textContent='Another runtime holds this work, so it is read-only here.';inventoryRows.set(id,row)}
  row.snapshot=s;setRowText(row,jobLabel(s),jobStateText(s.State),id);for(const button of row.buttons)button.disabled=!same;row.buttons[1].hidden=jobFinished(s);return row}
 async function inventory(more){try{const p=await call('/inventory?cursor='+encodeURIComponent(more?cursor:''));if(p.Outcome!=='page'){oaSetStatus('inventory-status','ok',p.Outcome==='gap'?'The list changed while reading; it reads again shortly.':'The job service answered '+p.Outcome+'.');el('next').hidden=true;return}cursor=p.Next;const b=await bind();const rows=(p.Snapshots||[]).map(s=>inventoryRow(s,b));if(more){el('records').append(...rows);inventoryPages++;oaSetStatus('inventory-status','ok',rows.length?'Showing more work.':'No more work to show.')}else{oaPlaceRows(el('records'),rows);for(const id of [...inventoryRows.keys()])if(!rows.includes(inventoryRows.get(id)))inventoryRows.delete(id);inventoryPages=1;oaSetStatus('inventory-status','ok','')}
  el('records-empty').hidden=el('records').children.length>0;el('next').hidden=!!p.Complete||!rows.length}catch(e){fail('inventory-status',e)}}
 el('next').onclick=()=>inventory(true);
 
-// Everything reads on arrival and again while the page is visible. A list
-// the person paged through with Show more keeps its pages until reload.
-const workEveryMs=5000;
 // --- Notifications: per-app counts beside the switch (ASK-N6), and the
 // notifications the runtime holds now. ---
 const notifierRows=new Map();
@@ -203,7 +238,7 @@ async function notificationAct(row,a){const n=row.n;for(const b of row.control.c
  try{const r=await call('/notifications/act',{id:n.id,action:a.id,token:n.token});line=r.message;operation=r.operation||''}catch(e){line=oaPlain(e&&e.message||e).line;state='error'}
  await notifications();const now=notificationOpenRows.get(n.id);
  if(now){now.status.textContent=line;for(const b of now.control.children)b.disabled=false}else oaSetStatus('notifications-status',state,line);
- if(operation)focusJob(operation)}
+ if(operation)await focusJob(operation)}
 async function notifications(){try{const v=await call('/notifications');if(v.outcome!=='page'){oaSetStatus('notifications-status','ok','The notification service answered '+v.outcome+'.');return}
  const rows=notifierFold(v.notifiers||[]).map(notifierRow);oaPlaceRows(el('notifiers'),rows);for(const k of [...notifierRows.keys()])if(!rows.includes(notifierRows.get(k)))notifierRows.delete(k);el('notifiers-empty').hidden=rows.length>0;
  const open=(v.notifications||[]).filter(n=>n.actions&&n.actions.length).map(notificationOpenRow);oaPlaceRows(el('notifications-open'),open);for(const k of [...notificationOpenRows.keys()])if(!open.includes(notificationOpenRows.get(k)))notificationOpenRows.delete(k);
@@ -215,17 +250,33 @@ async function notifications(){try{const v=await call('/notifications');if(v.out
 // from a native click (the operation query) or from its button here.
 const focusOperation=new URLSearchParams(location.search).get('operation')||'';
 let focused=false;
-function focusJob(operation){const row=accountRows.get(operation);if(!row){oaSetStatus('account-status','ok','The job this notification named is not in the current list.');return false}row.setAttribute('aria-current','true');row.scrollIntoView({block:'center'});row.status.textContent='This is the job the notification named.';return true}
-function focusRow(){if(!focusOperation||focused)return;focused=focusJob(focusOperation)}
-// workRefresh skips a tick while the previous pass is still reading.
-let workBusy=false;
-async function workRefresh(){if(workBusy)return;workBusy=true;try{await timeline();await readMessageActivity();await refreshAgentExits();if(accountPages===1)await accountList(false);if(inventoryPages===1)await inventory(false);await notifications()}finally{workBusy=false}}
+// A job inside a unit focuses its unit's row, found through the unit's head.
+async function focusJob(operation){let row=accountRows.get(operation);if(!row){try{const t=await call('/account-work?unit='+encodeURIComponent(operation));if(t.Outcome==='observed'&&t.Nodes&&t.Nodes.length)row=accountRows.get(t.Nodes[0].Snapshot.Receipt.OperationID)}catch(e){}}if(!row){oaSetStatus('account-status','ok','The job this notification named is not in the current list.');return false}row.setAttribute('aria-current','true');row.scrollIntoView({block:'center'});row.status.textContent='This is the job the notification named.';return true}
+async function focusRow(){if(!focusOperation||focused)return;focused=await focusJob(focusOperation)}
+// The page follows its sections through one long-poll to this Panel
+// (/activity/changes, activity_changes.go), which waits on each section's
+// own source and names the sections that changed. Each named section reads
+// once. A hidden page keeps the names and reads them when it is shown. A
+// list the person paged through with Show more keeps its pages until reload.
+function readMessages(){return Promise.all([readMessageActivity(),readMessageLoopSettings()])}
+const sectionReads={messages:readMessages,exits:refreshAgentExits,account:()=>accountPages===1?accountList(false):null,inventory:()=>inventoryPages===1?inventory(false):null,notifications:()=>notifications()};
+const allSections=[...timelineSections,...Object.keys(sectionReads)];
+async function readSections(names){const reads=[];const shown=names.filter(n=>timelineSections.includes(n));if(shown.length)reads.push(timeline(shown));for(const n of names)if(sectionReads[n])reads.push(Promise.resolve(sectionReads[n]()));await Promise.all(reads.map(r=>r.catch(()=>{})))}
+let workBusy=false,changesAfter='';const pendingSections=new Set();
+async function flushSections(){if(workBusy||document.visibilityState!=='visible'||!pendingSections.size)return;workBusy=true;const names=[...pendingSections];pendingSections.clear();try{await readSections(names)}finally{workBusy=false}flushSections()}
+function changesRequest(wait){return call('/activity/changes',{after:changesAfter,wait_ms:wait,agent:agentExitFilter()})}
+// followChanges asks again as soon as an answer arrives. A Panel that did
+// not answer is asked again after five seconds.
+async function followChanges(){for(;;){const sent=changesAfter;let r;try{r=await changesRequest(25000)}catch(e){await new Promise(done=>setTimeout(done,5000));continue}if(changesAfter===sent)changesAfter=r.after||'';for(const n of r.sections||[])pendingSections.add(n);flushSections()}}
+document.addEventListener('visibilitychange',flushSections);
 renderRange();
 workBusy=true;
-var workReady=loadApps().then(()=>Promise.all([timeline(),readMessageActivity(),refreshAgentExits(),accountList(false).then(focusRow),inventory(false),notifications()])).finally(()=>{workBusy=false});
+// The first answer fixes where the follow starts, before the first reads.
+var workReady=loadApps().then(()=>changesRequest(0).then(r=>{changesAfter=r.after||''},()=>{})).then(()=>Promise.all([timeline(),readMessages(),readAgentExits(),accountList(false).then(focusRow),inventory(false),notifications()])).finally(()=>{workBusy=false;flushSections();followChanges()});
 // The page is ready for screenshots once its first reads finish, whether
 // they succeeded or failed (oaReady, panel_shell.go).
 workReady.catch(()=>{}).finally(()=>oaReady());
-setInterval(()=>{if(document.visibilityState==='visible')workRefresh()},workEveryMs);
-if(typeof oaOnRuntimeBack==='function')oaOnRuntimeBack(workRefresh);
+// A runtime that comes back starts the follow over, so a source that had
+// refused is waited on again.
+if(typeof oaOnRuntimeBack==='function')oaOnRuntimeBack(()=>{changesAfter='';for(const n of allSections)pendingSections.add(n);flushSections()});
 `

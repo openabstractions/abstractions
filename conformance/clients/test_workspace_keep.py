@@ -72,7 +72,7 @@ class NativeRustSources(unittest.TestCase):
         peer = (HERE / 'rust_shared/host.go').read_text(encoding='utf-8')
         self.assertNotIn('host.Listen(', peer)  # raw transport peer has no config service
         receiver = (HERE / 'rust_services/run.py').read_text(encoding='utf-8')
-        self.assertLess(receiver.index("HERE/'host_test.go'"), receiver.index("['go','build','-o',host"))
+        self.assertLess(receiver.index("HERE/'host_test.go'"), receiver.index("['go','build','-buildvcs=false','-o',host"))
 
     def test_all_native_runners_stage_the_generated_include(self):
         source_identity = workspace.layer('abstraction-identity')

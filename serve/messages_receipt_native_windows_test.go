@@ -34,7 +34,7 @@ func TestMessagesNativeReceiptReplaysCurrentHoldAndWatching(t *testing.T) {
 			waiting.ctx = ctx
 			done := make(chan msg.Page, 1)
 			go func() { done <- waiting.headersWait("target", initial.Revision, 30000) }()
-			deadline := time.Now().Add(3 * time.Second)
+			deadline := testWaitDeadline(t)
 			for !f.reader.host.messageIsWatching(f.run.ctx, f.self.Account, f.otherProgram, "target") && time.Now().Before(deadline) {
 				time.Sleep(10 * time.Millisecond)
 			}
@@ -42,7 +42,7 @@ func TestMessagesNativeReceiptReplaysCurrentHoldAndWatching(t *testing.T) {
 			cancel()
 			select {
 			case <-done:
-			case <-time.After(3 * time.Second):
+			case <-testWait(t):
 				t.Fatal("headers watcher did not join")
 			}
 			if err != nil || live.Outcome != msg.OutcomeSent || !live.ReceiverWatching || !live.AwaitingPermission {
@@ -97,7 +97,7 @@ func TestMessagesNativeReceiptReplaysCurrentHoldAndWatching(t *testing.T) {
 			}
 			actor := messageActor{Account: f.self.Account, Program: f.selfProgram, Application: "native-agent", Context: "source"}
 			pair := messagesReadPair(t, f.store, actor, f.otherProgram)
-			if pair.Count != 1 || len(pair.Pointers) != 1 {
+			if len(pair.Pointers) != 1 {
 				t.Fatal("replay charged admission", pair)
 			}
 			queueAfter, err := cas.ReadLimitContext(f.run.ctx, queuePath, 64<<10)

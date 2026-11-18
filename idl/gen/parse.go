@@ -119,6 +119,8 @@ func (p *parser) file() error {
 			err = p.refusalDef()
 		case "protocol":
 			err = p.protocolDef()
+		case "abi":
+			err = p.abiDef()
 		case "const":
 			err = p.constDef()
 		default:
@@ -559,6 +561,9 @@ func (p *parser) typeRef() (string, error) {
 		return "", fmt.Errorf("line %d: expected a type, found %q", t.line, t.text)
 	}
 	name := t.text
+	if abiScalars[name] || name == "bytes" || name == "buffer" || name == "handle" {
+		return "", fmt.Errorf("line %d: %s is legal only inside an abi block (DEF-C1)", t.line, name)
+	}
 	if td, ok := p.def.scalarAlias(name); ok {
 		return td.Base, nil
 	}
@@ -664,6 +669,23 @@ func (p *parser) structDef() error {
 		return err
 	}
 	st.Document = st.Ann["document"] == "true"
+	if v, ok := st.Ann["members"]; ok {
+		// members = "one": a reader requires exactly one member present
+		// (RULINGS-2026-11-24-generated-only.md, 2). The decoders check it
+		// after the codec accepts the document, so it belongs to a document
+		// whose every member is an optional record that may be absent.
+		if v != "one" {
+			return fmt.Errorf("struct %s: members takes \"one\"", name)
+		}
+		if !st.Document {
+			return fmt.Errorf("struct %s: members = \"one\" belongs to the document struct", name)
+		}
+		for _, f := range st.Fields {
+			if f.Omit != "absent" {
+				return fmt.Errorf("struct %s: members = \"one\" needs every member optional with omit = \"absent\"; %s is not", name, f.Name)
+			}
+		}
+	}
 	st.UnknownFields = st.Ann["unknown_fields"]
 	if st.UnknownFields != "refuse" && st.UnknownFields != "grant" && !st.PreservesUnknown() {
 		return fmt.Errorf("struct %s does not say what a reader does with a field it has never heard of; this profile defines unknown_fields = \"refuse\", \"grant\", or \"preserve\"", name)
@@ -958,10 +980,16 @@ func (p *parser) validate() error {
 	if err := p.validateServices(); err != nil {
 		return err
 	}
+	if err := p.validateAbi(); err != nil {
+		return err
+	}
 	if err := p.validateTraitKeys(); err != nil {
 		return err
 	}
 	if err := p.def.validateSizes(); err != nil {
+		return err
+	}
+	if _, err := receiverOf(p.def); err != nil {
 		return err
 	}
 	return p.validateProtocol()

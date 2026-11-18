@@ -36,7 +36,7 @@ func (d *applicationDirectory) currentChatRouteLocked(actor messageActor) bool {
 // ApplicationPresence.Interfaces supplies no chat binding or suppression.
 func (d *applicationDirectory) receivingNativeInboxLocked(row nativeInbox) bool {
 	lease, ok := d.instances[row.instance]
-	if !ok || !d.now().Before(lease.deadline) || lease.application != row.application || lease.session != row.session || lease.owner.Account != row.subject.Account || !samePrograms(lease.owner.Program, row.subject.Program) {
+	if !ok || lease.expiredAt(d.now()) || lease.application != row.application || lease.session != row.session || lease.owner.Account != row.subject.Account || !samePrograms(lease.owner.Program, row.subject.Program) {
 		return false
 	}
 	if row.chatID != "" && !row.sourceOnly {
@@ -45,7 +45,7 @@ func (d *applicationDirectory) receivingNativeInboxLocked(row nativeInbox) bool 
 			return false
 		}
 		sourceLease, live := d.instances[source.instance]
-		if !live || !d.now().Before(sourceLease.deadline) {
+		if !live || sourceLease.expiredAt(d.now()) {
 			return false
 		}
 	}

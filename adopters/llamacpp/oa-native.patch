@@ -1,0 +1,898 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index a04a6b27a8c11b8bbe35e20942bb8b9b7aa45a9f..0f49df84a490457e6528435deb4e24c2d0d2974c 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -817,6 +817,9 @@ struct vk_device_struct {
+     uint64_t suballocation_block_size;
+     uint64_t min_imported_host_pointer_alignment;
+     bool external_memory_host {};
++    // OA (adopters/llamacpp, KIT-MB8): the device imports exportable memory
++    // another process lent through an NT handle (VK_KHR_external_memory_win32).
++    bool external_memory_win32 {};
+     bool fp16;
+     bool bf16;
+     bool pipeline_robustness;
+@@ -6393,6 +6396,10 @@ static vk_device ggml_vk_get_device(size_t idx) {
+                 device->memory_priority = true;
+             } else if (strcmp("VK_EXT_external_memory_host", properties.extensionName) == 0) {
+                 device->external_memory_host = true;
++#if defined(_WIN32)
++            } else if (strcmp("VK_KHR_external_memory_win32", properties.extensionName) == 0) {
++                device->external_memory_win32 = true;
++#endif
+ #if defined(VK_EXT_shader_64bit_indexing)
+             } else if (strcmp("VK_EXT_shader_64bit_indexing", properties.extensionName) == 0) {
+                 device->shader_64b_indexing = true;
+@@ -6619,6 +6626,10 @@ static vk_device ggml_vk_get_device(size_t idx) {
+             device_extensions.push_back(VK_KHR_INTERNALLY_SYNCHRONIZED_QUEUES_EXTENSION_NAME);
+         }
+ 
++        if (device->external_memory_win32) {
++            device_extensions.push_back("VK_KHR_external_memory_win32");
++        }
++
+         VkPhysicalDevicePipelineRobustnessFeaturesEXT pl_robustness_features;
+         pl_robustness_features.pNext = nullptr;
+         pl_robustness_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_ROBUSTNESS_FEATURES_EXT;
+@@ -19400,11 +19411,97 @@ static ggml_backend_dev_t ggml_backend_vk_reg_get_device(ggml_backend_reg_t reg,
+     return devices[device];
+ }
+ 
++// OA (adopters/llamacpp, KIT-MB8): a buffer over exportable device memory
++// another process allocated, imported from an opaque NT handle of size
++// bytes. The handle stays the caller's; the buffer frees only its own
++// import. Weights in it are read by shaders and never written, so it needs
++// no device address. Answers NULL when the device cannot import it.
++static ggml_backend_buffer_t ggml_backend_vk_buffer_import_win32(ggml_backend_dev_t dev, void * handle, size_t size) {
++#if defined(_WIN32)
++    ggml_backend_vk_device_context * ctx = (ggml_backend_vk_device_context *)dev->context;
++    vk_device device = ggml_vk_get_device(ctx->device);
++    if (!device->external_memory_win32 || handle == nullptr || size == 0 || size > device->max_buffer_size) {
++        return nullptr;
++    }
++    vk_buffer buf = std::make_shared<vk_buffer_struct>();
++    buf->device = device;
++    vk::ExternalMemoryBufferCreateInfo external_bci;
++    external_bci.handleTypes = vk::ExternalMemoryHandleTypeFlagBits::eOpaqueWin32;
++    vk::BufferCreateInfo bci{
++        vk::BufferCreateFlags(), size,
++        vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst,
++        vk::SharingMode::eExclusive, 0, nullptr,
++    };
++    bci.setPNext(&external_bci);
++    try {
++        buf->buffer = device->device.createBuffer(bci);
++    } catch (const vk::SystemError & e) {
++        GGML_LOG_WARN("ggml_vulkan: OA loan: no buffer for an imported allocation (%s)\n", e.what());
++        return nullptr;
++    }
++    const vk::MemoryRequirements req = device->device.getBufferMemoryRequirements(buf->buffer);
++    const vk::PhysicalDeviceMemoryProperties props = device->physical_device.getMemoryProperties();
++    uint32_t type = 32;
++    for (uint32_t i = 0; i < props.memoryTypeCount; i++) {
++        if ((req.memoryTypeBits & (1u << i)) && (props.memoryTypes[i].propertyFlags & vk::MemoryPropertyFlagBits::eDeviceLocal)) {
++            type = i;
++            break;
++        }
++    }
++    if (type == 32 || req.size > size) {
++        device->device.destroyBuffer(buf->buffer);
++        return nullptr;
++    }
++    VkMemoryDedicatedAllocateInfo dedicated = {};
++    dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
++    dedicated.buffer = (VkBuffer)buf->buffer;
++    // VkImportMemoryWin32HandleInfoKHR, spelled here so that no Windows
++    // header is needed: sType, pNext, handleType, handle, name.
++    struct {
++        VkStructureType sType;
++        const void * pNext;
++        VkExternalMemoryHandleTypeFlagBits handleType;
++        void * handle;
++        const wchar_t * name;
++    } import_info = { VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR, &dedicated,
++                      VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT, handle, nullptr };
++    try {
++        buf->device_memory = device->device.allocateMemory(vk::MemoryAllocateInfo(size, type, &import_info));
++        device->device.bindBufferMemory(buf->buffer, buf->device_memory, 0);
++    } catch (const vk::SystemError & e) {
++        GGML_LOG_WARN("ggml_vulkan: OA loan: the lent allocation was not imported (%s)\n", e.what());
++        if (buf->device_memory) {
++            device->device.freeMemory(buf->device_memory);
++        }
++        device->device.destroyBuffer(buf->buffer);
++        return nullptr;
++    }
++    buf->memory_property_flags = props.memoryTypes[type].propertyFlags;
++    buf->ptr = nullptr;
++    buf->size = size;
++    ggml_backend_vk_buffer_context * bufctx = new ggml_backend_vk_buffer_context(device, std::move(buf), device->name);
++    return ggml_backend_buffer_init(ggml_backend_vk_device_get_buffer_type(dev), ggml_backend_vk_buffer_interface, bufctx, size);
++#else
++    GGML_UNUSED(dev);
++    GGML_UNUSED(handle);
++    GGML_UNUSED(size);
++    return nullptr;
++#endif
++}
++
++static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
++    GGML_UNUSED(reg);
++    if (strcmp(name, "ggml_backend_vk_buffer_import_win32") == 0) {
++        return (void *)ggml_backend_vk_buffer_import_win32;
++    }
++    return nullptr;
++}
++
+ static const struct ggml_backend_reg_i ggml_backend_vk_reg_i = {
+     /* .get_name         = */ ggml_backend_vk_reg_get_name,
+     /* .get_device_count = */ ggml_backend_vk_reg_get_device_count,
+     /* .get_device       = */ ggml_backend_vk_reg_get_device,
+-    /* .get_proc_address = */ NULL,
++    /* .get_proc_address = */ ggml_backend_vk_reg_get_proc_address,
+ };
+ 
+ ggml_backend_reg_t ggml_backend_vk_reg() {
+diff --git a/ggml/src/gguf.cpp b/ggml/src/gguf.cpp
+index 6c7b5817812b3246ecb9172e20b3dcf83dc216eb..aef17f9bca2217f4eb6f8237b44852d349f0ed8a 100644
+--- a/ggml/src/gguf.cpp
++++ b/ggml/src/gguf.cpp
+@@ -690,7 +690,10 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
+ 
+             // check that the total number of elements is representable
+             // (a zero-element tensor is trivially representable; the guard also avoids a division by zero below)
+-            if (ok && ggml_nelements(&info.t) > 0 &&
++            // OA: a zero dimension, read before any product: the product of large
++            // dimensions wraps, and a wrapped zero skipped this check.
++            const bool zero_elements = info.t.ne[0] == 0 || info.t.ne[1] == 0 || info.t.ne[2] == 0 || info.t.ne[3] == 0;
++            if (ok && !zero_elements &&
+                 ((INT64_MAX/info.t.ne[1] <= info.t.ne[0]) ||
+                  (INT64_MAX/info.t.ne[2] <= info.t.ne[0]*info.t.ne[1]) ||
+                  (INT64_MAX/info.t.ne[3] <= info.t.ne[0]*info.t.ne[1]*info.t.ne[2]))) {
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 221e14f7ff231af2ae9cba3cb60c94b03f3847fb..8e52cbb227feb9a06755ee0ceb2ac1b01ed3682c 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -65,3 +65,18 @@ if (BUILD_SHARED_LIBS)
+     target_compile_definitions(llama PRIVATE LLAMA_BUILD)
+     target_compile_definitions(llama PUBLIC  LLAMA_SHARED)
+ endif()
++
++# OpenAbstractions model loans (adopters/llamacpp): the model argument
++# oa-loan:<N> names an inherited handle carrying one encoded storage Loan.
++# LLAMA_OA_INCLUDE holds OA's generated receiver
++# (abstraction/storage/loan/rec.h) and its handle primitives
++# (oa_model_bytes.h).
++set(LLAMA_OA_INCLUDE "" CACHE PATH "OpenAbstractions loan receiver headers; empty builds no loan support")
++if (LLAMA_OA_INCLUDE)
++    if (NOT EXISTS "${LLAMA_OA_INCLUDE}/abstraction/storage/loan/rec.h" OR NOT EXISTS "${LLAMA_OA_INCLUDE}/oa_model_bytes.h")
++        message(FATAL_ERROR "LLAMA_OA_INCLUDE lacks abstraction/storage/loan/rec.h or oa_model_bytes.h")
++    endif()
++    target_sources(llama PRIVATE llama-oa-loan.cpp llama-oa-receiver.c)
++    target_include_directories(llama PRIVATE "${LLAMA_OA_INCLUDE}")
++    target_compile_definitions(llama PRIVATE LLAMA_OA_LOANS)
++endif()
+diff --git a/src/llama-mmap.cpp b/src/llama-mmap.cpp
+index 4d183cbc9c453bc742305712cf47b2344e7dfe59..75f15e0f2ef67239474a3470d3e2513853961e1e 100644
+--- a/src/llama-mmap.cpp
++++ b/src/llama-mmap.cpp
+@@ -400,15 +400,25 @@ llama_file::llama_file(const char * fname, const char * mode, const bool use_dir
+ 
+ llama_file::llama_file(FILE * file) : pimpl(std::make_unique<impl>(file)) {}
+ 
++llama_file::llama_file(const void * data, size_t size) :
++    mem(static_cast<const uint8_t *>(data)), mem_size(size) {
++    if (data == nullptr || size == 0) {
++        throw std::runtime_error("an empty memory region is no model");
++    }
++}
++
+ llama_file::~llama_file() = default;
+ 
+-size_t llama_file::tell() const { return pimpl->tell(); }
+-size_t llama_file::size() const { return pimpl->size; }
++size_t llama_file::tell() const { return mem ? mem_pos : pimpl->tell(); }
++size_t llama_file::size() const { return mem ? mem_size : pimpl->size; }
+ 
+-size_t llama_file::read_alignment() const { return pimpl->read_alignment(); }
+-bool llama_file::has_direct_io() const { return pimpl->has_direct_io(); }
++size_t llama_file::read_alignment() const { return mem ? 1 : pimpl->read_alignment(); }
++bool llama_file::has_direct_io() const { return mem ? false : pimpl->has_direct_io(); }
+ 
+ int llama_file::file_id() const {
++    if (mem) {
++        return -1;
++    }
+ #ifdef _WIN32
+     return _fileno(pimpl->fp);
+ #else
+@@ -423,18 +433,63 @@ int llama_file::file_id() const {
+ #endif
+ }
+ 
+-void llama_file::seek(size_t offset, int whence) const { pimpl->seek(offset, whence); }
+-void llama_file::read_raw(void * ptr, size_t len) { pimpl->read_raw(ptr, len); }
++void llama_file::seek(size_t offset, int whence) const {
++    if (!mem) {
++        pimpl->seek(offset, whence);
++        return;
++    }
++    size_t base = 0;
++    switch (whence) {
++        case SEEK_SET: base = 0;        break;
++        case SEEK_CUR: base = mem_pos;  break;
++        case SEEK_END: base = mem_size; break;
++        default: throw std::runtime_error("seek error: unknown origin");
++    }
++    if (offset > mem_size - base) {
++        throw std::runtime_error("seek error: past the end of the memory region");
++    }
++    mem_pos = base + offset;
++}
++
++void llama_file::read_raw(void * ptr, size_t len) {
++    if (!mem) {
++        pimpl->read_raw(ptr, len);
++        return;
++    }
++    if (len > mem_size - mem_pos) {
++        throw std::runtime_error("unexpectedly reached end of the memory region");
++    }
++    std::memcpy(ptr, mem + mem_pos, len);
++    mem_pos += len;
++}
+ #ifdef _WIN32
+-void llama_file::read_raw_unsafe(void * ptr, size_t len) { pimpl->read_raw(ptr, len); }
++void llama_file::read_raw_unsafe(void * ptr, size_t len) { read_raw(ptr, len); }
+ #else
+-void llama_file::read_raw_unsafe(void * ptr, size_t len) { pimpl->read_raw_unsafe(ptr, len); }
++void llama_file::read_raw_unsafe(void * ptr, size_t len) {
++    if (mem) {
++        read_raw(ptr, len);
++        return;
++    }
++    pimpl->read_raw_unsafe(ptr, len);
++}
+ #endif
+ 
+-uint32_t llama_file::read_u32() { return pimpl->read_u32(); }
++uint32_t llama_file::read_u32() {
++    if (!mem) {
++        return pimpl->read_u32();
++    }
++    uint32_t ret;
++    read_raw(&ret, sizeof(ret));
++    return ret;
++}
+ 
+-void llama_file::write_raw(const void * ptr, size_t len) const { pimpl->write_raw(ptr, len); }
+-void llama_file::write_u32(uint32_t val) const { pimpl->write_u32(val); }
++void llama_file::write_raw(const void * ptr, size_t len) const {
++    if (mem) {
++        throw std::runtime_error("write error: a memory region is read-only");
++    }
++    pimpl->write_raw(ptr, len);
++}
++void llama_file::write_u32(uint32_t val) const { write_raw(&val, sizeof(val)); }
+ 
+ // llama_mmap
+ 
+@@ -663,13 +718,25 @@ struct llama_mmap::impl {
+ };
+ 
+ llama_mmap::llama_mmap(struct llama_file * file, size_t prefetch, bool numa,
+-        const ranges & lazy_ranges) : pimpl(std::make_unique<impl>(file, prefetch, numa, lazy_ranges)) {}
++        const ranges & lazy_ranges) {
++    if (file->in_memory()) {
++        // The region is mapped already; tensors point into it in place.
++        mem_addr = const_cast<void *>(file->memory());
++        mem_size = file->size();
++        return;
++    }
++    pimpl = std::make_unique<impl>(file, prefetch, numa, lazy_ranges);
++}
+ llama_mmap::~llama_mmap() = default;
+ 
+-size_t llama_mmap::size() const { return pimpl->size; }
+-void * llama_mmap::addr() const { return pimpl->addr; }
++size_t llama_mmap::size() const { return pimpl ? pimpl->size : mem_size; }
++void * llama_mmap::addr() const { return pimpl ? pimpl->addr : mem_addr; }
+ 
+-void llama_mmap::unmap_fragment(size_t first, size_t last) { pimpl->unmap_fragment(first, last); }
++void llama_mmap::unmap_fragment(size_t first, size_t last) {
++    if (pimpl) {
++        pimpl->unmap_fragment(first, last);
++    }
++}
+ 
+ #if defined(_POSIX_MEMLOCK_RANGE) || defined(_WIN32)
+ const bool llama_mmap::SUPPORTED  = true;
+diff --git a/src/llama-mmap.h b/src/llama-mmap.h
+index cc28c8a73fa5ca4b861d28b2ef5fe858389f0765..eca45d04a80638ef216e0597cd58230a018c372b 100644
+--- a/src/llama-mmap.h
++++ b/src/llama-mmap.h
+@@ -17,8 +17,14 @@ using llama_mlocks = std::vector<std::unique_ptr<llama_mlock>>;
+ struct llama_file {
+     llama_file(const char * fname, const char * mode, bool use_direct_io = false);
+     llama_file(FILE * file);
++    // OA: a read-only memory region stands in for a file (oa-loan:<N>,
++    // OpenAbstractions adopters/llamacpp). The region outlives this object.
++    llama_file(const void * data, size_t size);
+     ~llama_file();
+ 
++    bool in_memory() const { return mem != nullptr; }
++    const void * memory() const { return mem; }
++
+     size_t tell() const;
+     size_t size() const;
+ 
+@@ -39,6 +45,9 @@ struct llama_file {
+ private:
+     struct impl;
+     std::unique_ptr<impl> pimpl;
++    const uint8_t * mem = nullptr;
++    size_t mem_size = 0;
++    mutable size_t mem_pos = 0;
+ };
+ 
+ struct llama_mmap {
+@@ -60,6 +69,9 @@ struct llama_mmap {
+ private:
+     struct impl;
+     std::unique_ptr<impl> pimpl;
++    // OA: the mapping of a memory-backed llama_file is its region itself.
++    void * mem_addr = nullptr;
++    size_t mem_size = 0;
+ };
+ 
+ struct llama_mlock {
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index 91bb5e7cc8acae02233bd9fb2494063feee9e6fe..b9e04e35e8c6becafaea0a1ca5290012a469b84f 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -4,6 +4,9 @@
+ #include "ggml.h"
+ #include "gguf.h"
+ #include "llama-hparams.h"
++#ifdef LLAMA_OA_LOANS
++#include "llama-oa-loan.h"
++#endif
+ #include "llama.h"
+ 
+ #include <algorithm>
+@@ -559,6 +562,50 @@ llama_model_loader::llama_model_loader(
+     this->use_mmap      = load_mode == LLAMA_LOAD_MODE_MMAP || load_mode == LLAMA_LOAD_MODE_MMAP_MLOCK || load_mode == LLAMA_LOAD_MODE_AUTO;
+     this->use_direct_io = load_mode == LLAMA_LOAD_MODE_DIRECT_IO;
+ 
++#ifdef LLAMA_OA_LOANS
++    if (llama_oa_loan_named(fname)) {
++        // OA model loan: the weights are a read-only region OA mapped into
++        // this process; no path and no file handle reach the engine.
++        const void * data = nullptr;
++        size_t       size = 0;
++        llama_oa_loan_part(fname, "weights", &data, &size);
++        oa_loan = fname;
++
++        struct ggml_context * ctx = NULL;
++        struct gguf_init_params params = {
++            /*.no_alloc = */ true,
++            /*.ctx      = */ &ctx,
++        };
++
++        metadata_ptr.reset(gguf_init_from_buffer(data, size, params));
++        metadata = metadata_ptr.get();
++        if (metadata == nullptr) {
++            throw std::runtime_error(format("%s: the loaned weights are not a GGUF model", __func__));
++        }
++
++        get_key(llm_kv(LLM_KV_GENERAL_ARCHITECTURE), arch_name, false);
++        llm_kv = LLM_KV(llm_arch_from_string(arch_name));
++
++        uint16_t n_split = 0;
++        get_key(llm_kv(LLM_KV_SPLIT_COUNT), n_split, false);
++        if (n_split > 1) {
++            throw std::runtime_error(format("%s: a loaned model is one GGUF, not %d splits", __func__, n_split));
++        }
++
++        files.emplace_back(new llama_file(data, size));
++        contexts.emplace_back(ctx);
++
++        for (ggml_tensor * cur = ggml_get_first_tensor(ctx); cur; cur = ggml_get_next_tensor(ctx, cur)) {
++            std::string tensor_name = std::string(cur->name);
++            if (weights_map.find(tensor_name) != weights_map.end()) {
++                throw std::runtime_error(format("invalid model: tensor '%s' is duplicated", ggml_get_name(cur)));
++            }
++            n_elements += ggml_nelements(cur);
++            n_bytes    += ggml_nbytes(cur);
++            weights_map.emplace(tensor_name, llama_tensor_weight(files.back().get(), 0, metadata, cur));
++        }
++    } else
++#endif
+     if (!fname.empty()) {
+         // Load the main GGUF
+         struct ggml_context * ctx = NULL;
+@@ -1622,6 +1669,12 @@ bool llama_model_loader::load_all_data(
+             continue;
+         }
+ 
++        if (oa_placed.count(cur)) {
++            // OA: the lent device memory holds this tensor's bytes already.
++            size_done += ggml_nbytes(cur);
++            continue;
++        }
++
+         if (progress_callback) {
+             if (!progress_callback((float) size_done / size_data, progress_callback_user_data)) {
+                 return false;
+diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
+index 9e51d0ce750503788d2236b4892b8fa3e409b478..806adb7a42d17599a344a557b89561db9b6c3315 100644
+--- a/src/llama-model-loader.h
++++ b/src/llama-model-loader.h
+@@ -15,6 +15,7 @@
+ #include <set>
+ #include <stdexcept>
+ #include <unordered_map>
++#include <unordered_set>
+ 
+ using llama_buf_map = std::unordered_map<uint32_t, ggml_backend_buffer_t>;
+ 
+@@ -80,6 +81,11 @@ struct llama_model_loader {
+ 
+     bool use_mmap = false;
+     bool use_direct_io = false;
++    // OA (adopters/llamacpp, KIT-MB8): the oa-loan argument this model came
++    // from, empty otherwise, and the tensors placed in memory the loan lent
++    // on the device, which load_all_data leaves as they are.
++    std::string oa_loan;
++    std::unordered_set<const ggml_tensor *> oa_placed;
+     bool check_tensors;
+     bool no_alloc;
+     bool load_mtp;
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index b837e27654175218d3e6f88015e47cf9b2c2f888..69627994aa7a67e433a495f61c3c049f137f5335 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -7,6 +7,9 @@
+ #include "llama-mmap.h"
+ #include "llama-cparams.h"
+ #include "llama-model-loader.h"
++#ifdef LLAMA_OA_LOANS
++#include "llama-oa-loan.h"
++#endif
+ 
+ #include "llama-kv-cache.h"
+ #include "llama-kv-cache-iswa.h"
+@@ -40,6 +43,68 @@
+ #include <string>
+ #include <vector>
+ 
++#ifdef LLAMA_OA_LOANS
++// OA (adopters/llamacpp, KIT-MB8): place each tensor of ctx that lies wholly
++// inside a device part the model's loan lends for its weights at its offset
++// in an import of that part. Tensors outside every part, straddling two,
++// misaligned for the buffer type or reaching past their part's end keep the
++// copy path. A part that does not import leaves the rest of the role on the
++// copy path. Answers the imported buffers.
++static std::vector<ggml_backend_buffer_t> llama_oa_place_weights(llama_model_loader & ml, ggml_context * ctx,
++        ggml_backend_buffer_type_t buft, ggml_backend_dev_t dev) {
++    std::vector<ggml_backend_buffer_t> imported;
++    const enum ggml_backend_dev_type type = ggml_backend_dev_type(dev);
++    if (ml.oa_loan.empty() || ml.no_alloc || buft != ggml_backend_dev_buffer_type(dev) ||
++            (type != GGML_BACKEND_DEVICE_TYPE_GPU && type != GGML_BACKEND_DEVICE_TYPE_IGPU)) {
++        return imported;
++    }
++    using import_fn = ggml_backend_buffer_t (*)(ggml_backend_dev_t, void *, size_t);
++    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
++    const auto import = reg ? (import_fn) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_import_win32") : nullptr;
++    if (import == nullptr) {
++        return imported;
++    }
++    const std::vector<llama_oa_device_part> parts = llama_oa_loan_device_parts(ml.oa_loan, "weights");
++    const size_t align = ggml_backend_buft_get_alignment(buft);
++    for (const auto & part : parts) {
++        std::vector<std::pair<ggml_tensor *, size_t>> inside;
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++            if (t->data != nullptr || t->view_src != nullptr) {
++                continue;
++            }
++            const auto * w = ml.get_weight(ggml_get_name(t));
++            if (w == nullptr || w->idx != 0 || w->offs < part.offset || w->offs - part.offset >= part.length) {
++                continue;
++            }
++            const size_t at   = w->offs - part.offset;
++            const size_t need = ggml_backend_buft_get_alloc_size(buft, t);
++            if (align == 0 || at % align != 0 || need > part.length - at) {
++                continue;
++            }
++            inside.emplace_back(t, at);
++        }
++        if (inside.empty()) {
++            continue;
++        }
++        ggml_backend_buffer_t buf = import(dev, part.handle, part.length);
++        if (buf == nullptr) {
++            LLAMA_LOG_WARN("%s: a lent device allocation did not import; the weights load from the mapping\n", __func__);
++            break;
++        }
++        char * base = (char *) ggml_backend_buffer_get_base(buf);
++        for (const auto & [t, at] : inside) {
++            if (ggml_backend_tensor_alloc(buf, t, base + at) != GGML_STATUS_SUCCESS) {
++                throw std::runtime_error(format("unable to place tensor %s in lent device memory", ggml_get_name(t)));
++            }
++            ml.oa_placed.insert(t);
++        }
++        LLAMA_LOG_INFO("%s: %zu tensors in lent device memory at offset %zu (%zu bytes)\n", __func__, inside.size(), part.offset, part.length);
++        imported.push_back(buf);
++    }
++    return imported;
++}
++#endif
++
+ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params & params) {
+     switch (arch) {
+         case LLM_ARCH_CLIP:
+@@ -1752,26 +1817,47 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+             }
+         } else {
+             ggml_backend_buffer_t buf;
++            bool oa_all_placed = false;
+             if (ml.no_alloc) {
+                 buf = ggml_backend_buft_alloc_buffer(buft, /*size =*/ 0); // dummy buffer
+                 for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+                     t->buffer = buf; // set dummy buffer for weights so that the backend scheduler won't try to allocate them
+                 }
+             } else {
++#ifdef LLAMA_OA_LOANS
++                for (ggml_backend_buffer_t placed : llama_oa_place_weights(ml, ctx, buft, dev)) {
++                    bufs.emplace_back(placed);
++                }
++                bool unplaced = false;
++                for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++                    unplaced = unplaced || (t->data == nullptr && t->view_src == nullptr);
++                }
++                // Every tensor in lent device memory: no buffer of its own.
++                buf = unplaced || bufs.empty() ? ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft) : nullptr;
++                oa_all_placed = !unplaced && !bufs.empty();
++#else
+                 buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft); // real buffer
++#endif
+             }
+-            if (buf == nullptr) {
++            if (buf == nullptr && !oa_all_placed) {
+                 throw std::runtime_error(format("unable to allocate %s buffer", ggml_backend_buft_name(buft)));
+             }
+-            if (use_mlock && ggml_backend_buffer_is_host(buf)) {
+-                pimpl->mlock_bufs.emplace_back(new llama_mlock);
+-                auto & mlock_buf = pimpl->mlock_bufs.back();
+-                mlock_buf->init   (ggml_backend_buffer_get_base(buf));
+-                mlock_buf->grow_to(ggml_backend_buffer_get_size(buf));
+-            }
+-            bufs.emplace_back(buf);
+-            for (uint32_t idx = 0; idx < ml.files.size(); idx++) {
+-                buf_map.emplace(idx, buf);
++            if (buf == nullptr) {
++                // OA: the context's tensors all sit in the lent device memory.
++                for (uint32_t idx = 0; idx < ml.files.size(); idx++) {
++                    buf_map.emplace(idx, bufs.back().get());
++                }
++            } else {
++                if (use_mlock && ggml_backend_buffer_is_host(buf)) {
++                    pimpl->mlock_bufs.emplace_back(new llama_mlock);
++                    auto & mlock_buf = pimpl->mlock_bufs.back();
++                    mlock_buf->init   (ggml_backend_buffer_get_base(buf));
++                    mlock_buf->grow_to(ggml_backend_buffer_get_size(buf));
++                }
++                bufs.emplace_back(buf);
++                for (uint32_t idx = 0; idx < ml.files.size(); idx++) {
++                    buf_map.emplace(idx, buf);
++                }
+             }
+         }
+ 
+diff --git a/src/llama-oa-loan.cpp b/src/llama-oa-loan.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..cbcd0aeb33ef1a856d7feb83dac1be812c1253bb
+--- /dev/null
++++ b/src/llama-oa-loan.cpp
+@@ -0,0 +1,134 @@
++#include "llama-oa-loan.h"
++
++#include "llama-impl.h"
++
++// The generated receiver of OpenAbstractions' loan.thrift and the handle
++// primitives it takes (idl/EXCEPTIONS.md, class E2). build_native.py places
++// both from the OpenAbstractions checkout under LLAMA_OA_INCLUDE; their
++// definitions compile in llama-oa-receiver.c.
++#include "abstraction/storage/loan/rec.h"
++#include "oa_model_bytes.h"
++
++#include <cstdint>
++#include <cstring>
++#include <map>
++#include <mutex>
++#include <stdexcept>
++
++static const char oa_loan_prefix[] = "oa-loan:";
++
++bool llama_oa_loan_named(const std::string & name) {
++    return name.compare(0, sizeof(oa_loan_prefix) - 1, oa_loan_prefix) == 0;
++}
++
++namespace {
++
++// One received loan, or the refusal its receipt answered. A loan is received
++// once: the receiver closes its handle, so a second read would name whatever
++// handle later reused the value.
++struct oa_loan_entry {
++    abstraction_storage_loan_received_loan received {};
++    std::string refusal;
++};
++
++std::mutex & oa_loan_mutex() {
++    static std::mutex m;
++    return m;
++}
++
++// The loans live until the process exits. Their mappings back the model's
++// tensors, and the engine's exit ends each lease (KIT-MB4).
++std::map<int64_t, oa_loan_entry *> & oa_loans() {
++    static auto * loans = new std::map<int64_t, oa_loan_entry *>();
++    return *loans;
++}
++
++// oa_loan_handle parses the decimal handle after the prefix: 1 to 19 digits,
++// no sign, at most INT64_MAX, nothing after it.
++bool oa_loan_handle(const std::string & name, int64_t * out) {
++    const size_t start = sizeof(oa_loan_prefix) - 1;
++    const size_t n = name.size() - start;
++    if (!llama_oa_loan_named(name) || n == 0 || n > 19) {
++        return false;
++    }
++    uint64_t v = 0;
++    for (size_t i = start; i < name.size(); i++) {
++        const char c = name[i];
++        if (c < '0' || c > '9') {
++            return false;
++        }
++        v = v * 10 + (uint64_t) (c - '0');
++    }
++    if (v > (uint64_t) INT64_MAX) {
++        return false;
++    }
++    *out = (int64_t) v;
++    return true;
++}
++
++const char * oa_loan_word(int code) {
++    if (code == ABSTRACTION_STORAGE_LOAN_ENOMEM) {
++        return "out of memory";
++    }
++    const char * word = abstraction_storage_loan_word(code);
++    return word != nullptr ? word : "refused";
++}
++
++} // namespace
++
++void llama_oa_loan_part(const std::string & name, const char * role, const void ** data, size_t * size) {
++    int64_t handle = 0;
++    if (!oa_loan_handle(name, &handle)) {
++        throw std::runtime_error("the model argument is not oa-loan:<handle>");
++    }
++    std::lock_guard<std::mutex> lock(oa_loan_mutex());
++    oa_loan_entry *& entry = oa_loans()[handle];
++    if (entry == nullptr) {
++        entry = new oa_loan_entry();
++        const int rc = abstraction_storage_loan_receive_loan(handle, oa_handles_ops(), &entry->received);
++        if (rc != 0) {
++            entry->refusal = oa_loan_word(rc);
++            LLAMA_LOG_ERROR("%s: the model loan was refused: %s\n", __func__, entry->refusal.c_str());
++        } else {
++            const auto * doc = entry->received.document;
++            LLAMA_LOG_INFO("%s: received loan %s of %s: %zu parts, proven %s\n", __func__,
++                    doc->id.data, doc->model.data, doc->parts_count, doc->proven ? "yes" : "not yet");
++        }
++    }
++    if (!entry->refusal.empty()) {
++        throw std::runtime_error("the model loan was refused: " + entry->refusal);
++    }
++    const void * region = nullptr;
++    uint64_t length = 0;
++    if (!abstraction_storage_loan_received_loan_mapped(&entry->received, role, &region, &length) || length > SIZE_MAX) {
++        throw std::runtime_error(std::string("the model loan carries no mapped ") + role + " part");
++    }
++    *data = region;
++    *size = (size_t) length;
++}
++
++std::vector<llama_oa_device_part> llama_oa_loan_device_parts(const std::string & name, const char * role) {
++    const void * data = nullptr;
++    size_t size = 0;
++    // Receives the loan once, as the mapping read does, and refuses alike.
++    llama_oa_loan_part(name, role, &data, &size);
++    int64_t handle = 0;
++    oa_loan_handle(name, &handle);
++    std::lock_guard<std::mutex> lock(oa_loan_mutex());
++    const auto * doc = oa_loans()[handle]->received.document;
++    const size_t n = std::strlen(role);
++    std::vector<llama_oa_device_part> parts;
++    for (size_t i = 0; i < doc->parts_count; i++) {
++        const auto & p = doc->parts[i];
++        if (p.delivery != ABSTRACTION_STORAGE_LOAN_DELIVERY_DEVICE || !p.has_device ||
++                p.device != ABSTRACTION_STORAGE_LOAN_DEVICE_HANDLE_VK_NT ||
++                p.role.length != n || std::memcmp(p.role.data, role, n) != 0) {
++            continue;
++        }
++        if ((uint64_t) p.offset > SIZE_MAX || (uint64_t) p.length > SIZE_MAX) {
++            continue;
++        }
++        parts.push_back({ (void *) (intptr_t) p.handle, (size_t) p.offset, (size_t) p.length });
++    }
++    return parts;
++}
+diff --git a/src/llama-oa-loan.h b/src/llama-oa-loan.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..61eff1783876bcbcac3bc872adf44ab451e591db
+--- /dev/null
++++ b/src/llama-oa-loan.h
+@@ -0,0 +1,38 @@
++#pragma once
++
++// OpenAbstractions model loans (adopters/llamacpp in the OpenAbstractions
++// repository; storage CONTRACT.md STO-N4, provider kit KIT-MB7).
++//
++// OA's build of llama.cpp takes a model as `oa-loan:<N>`, where N is an
++// inherited read handle carrying one encoded storage Loan. The generated
++// receiver of loan.thrift reads the document, closes the handle, checks each
++// part against its handle and maps it read-only. The engine then loads the
++// `weights` part from that memory: it holds no path and no file handle.
++
++#include <cstddef>
++#include <string>
++#include <vector>
++
++// llama_oa_loan_named is true when name is an oa-loan argument.
++bool llama_oa_loan_named(const std::string & name);
++
++// llama_oa_loan_part answers the read-only region of role in the loan name
++// names. The loan is received once per process, on its first use, and stays
++// mapped until the process exits; its lease ends with the process. A refused
++// loan, a malformed name and a loan with no such role throw
++// std::runtime_error naming the refusal word.
++void llama_oa_loan_part(const std::string & name, const char * role, const void ** data, size_t * size);
++
++// One exported device allocation a loan lends for a role (STO-N7): it holds
++// bytes offset..offset+length of the role's object from its own byte 0.
++// handle is the allocation's opaque NT handle in this process.
++struct llama_oa_device_part {
++    void * handle;
++    size_t offset;
++    size_t length;
++};
++
++// llama_oa_loan_device_parts answers the vk_nt device parts the loan name
++// names lends for role, in ascending offset (the generated receiver checked
++// their order and bounds). A loan with none answers an empty list.
++std::vector<llama_oa_device_part> llama_oa_loan_device_parts(const std::string & name, const char * role);
+diff --git a/src/llama-oa-receiver.c b/src/llama-oa-receiver.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..32cd4c8161495ec8c2667eb80c4c1c0da8adbe95
+--- /dev/null
++++ b/src/llama-oa-receiver.c
+@@ -0,0 +1,6 @@
++// The definitions of OpenAbstractions' generated loan receiver and its handle
++// primitives, compiled once as C (adopters/llamacpp; llama-oa-loan.cpp).
++#define OA_MODEL_BYTES_IMPLEMENTATION
++#include "oa_model_bytes.h"
++#define ABSTRACTION_STORAGE_LOAN_IMPLEMENTATION
++#include "abstraction/storage/loan/rec.h"
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index f78cfb36dd7dbeae8a144319d6d328ec5a1fda0f..27852da4917015abf6d69b42ae50cd1e3c5d38d7 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -19,6 +19,7 @@
+ 
+ #include <algorithm>
+ #include <cstddef>
++#include <cstdio>
+ #include <cinttypes>
+ #include <exception>
+ #include <memory>
+@@ -2563,6 +2564,24 @@ private:
+                         break;
+                     }
+ 
++                    // OA (adopters/llamacpp): a slot with a draft context (MTP)
++                    // saves the draft's sequence state beside the target's, in
++                    // <file>.draft, so a restore never leaves the draft empty.
++                    // A save without a draft context removes an older sidecar.
++                    const std::string draftpath = filepath + ".draft";
++                    size_t nwrite_dft = 0;
++                    if (slot->ctx_dft) {
++                        nwrite_dft = llama_state_seq_save_file(slot->ctx_dft, draftpath.c_str(), slot->id, nullptr, 0);
++                        if (nwrite_dft == 0) {
++                            std::remove(filepath.c_str());
++                            std::remove(draftpath.c_str());
++                            send_error(task, "Unable to save slot draft", ERROR_TYPE_SERVER);
++                            break;
++                        }
++                    } else {
++                        std::remove(draftpath.c_str());
++                    }
++
+                     const int64_t t_end = ggml_time_us();
+                     const double t_save_ms = (t_end - t_start) / 1000.0;
+ 
+@@ -2572,7 +2591,7 @@ private:
+                     res->filename = filename;
+                     res->is_save  = true;
+                     res->n_tokens = slot->prompt.tokens.size();
+-                    res->n_bytes  = nwrite;
++                    res->n_bytes  = nwrite + nwrite_dft;
+                     res->t_ms     = t_save_ms;
+                     queue_results.send(std::move(res));
+                 } break;
+@@ -2620,6 +2639,21 @@ private:
+                             throw std::runtime_error("Invalid tokens in slot save file");
+                         }
+ 
++                        // OA (adopters/llamacpp): a slot with a draft context
++                        // restores the draft's state from <file>.draft. A missing
++                        // or unreadable draft fails the whole restore, and the
++                        // catch below clears both sequences.
++                        if (slot->ctx_dft) {
++                            const std::string draftpath = filepath + ".draft";
++                            llama_token none = 0;
++                            size_t n_none = 0;
++                            const size_t nread_dft = llama_state_seq_load_file(slot->ctx_dft, draftpath.c_str(), slot->id, &none, 1, &n_none);
++                            if (nread_dft == 0) {
++                                throw std::runtime_error("No draft state for this slot save file");
++                            }
++                            nread += nread_dft;
++                        }
++
+                         slot->prompt.clear();
+                         slot->prompt.tokens = std::move(restored);
+                     } catch (const std::exception & err) {
+diff --git a/vendor/cpp-httplib/httplib.cpp b/vendor/cpp-httplib/httplib.cpp
+index 7fd10b3939bc7f79a82babf4db21db591c565082..2b880fa07c9dfc6373e95aeb20e7cad502f88ce6 100644
+--- a/vendor/cpp-httplib/httplib.cpp
++++ b/vendor/cpp-httplib/httplib.cpp
+@@ -9075,18 +9075,17 @@ bool Server::listen_internal() {
+     std::unique_ptr<TaskQueue> task_queue(new_task_queue());
+ 
+     while (svr_sock_ != INVALID_SOCKET) {
+-#ifndef _WIN32
++      // With no idle interval the loop blocks in accept() until a connection
++      // arrives. stop() closes the listening socket, which ends a blocked
++      // accept() (WSAEINTR on Windows), and the loop sees svr_sock_ is gone.
+       if (idle_interval_sec_ > 0 || idle_interval_usec_ > 0) {
+-#endif
+         auto val = detail::select_read(svr_sock_, idle_interval_sec_,
+                                        idle_interval_usec_);
+         if (val == 0) { // Timeout
+           task_queue->on_idle();
+           continue;
+         }
+-#ifndef _WIN32
+       }
+-#endif
+ 
+ #if defined _WIN32
+       // sockets connected via WASAccept inherit flags NO_HANDLE_INHERIT,
+diff --git a/vendor/cpp-httplib/httplib.h b/vendor/cpp-httplib/httplib.h
+index ca7c96a41a38b7aedeab3e9ce70094ddf6d0b3ce..f4a959374cf3a05d20b041634bc712e39ae3eeeb 100644
+--- a/vendor/cpp-httplib/httplib.h
++++ b/vendor/cpp-httplib/httplib.h
+@@ -99,12 +99,8 @@
+ #endif
+ 
+ #ifndef CPPHTTPLIB_IDLE_INTERVAL_USECOND
+-#ifdef _WIN32
+-#define CPPHTTPLIB_IDLE_INTERVAL_USECOND 1000
+-#else
+ #define CPPHTTPLIB_IDLE_INTERVAL_USECOND 0
+ #endif
+-#endif
+ 
+ #ifndef CPPHTTPLIB_REQUEST_URI_MAX_LENGTH
+ #define CPPHTTPLIB_REQUEST_URI_MAX_LENGTH 8192

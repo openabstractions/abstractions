@@ -19,6 +19,13 @@ enum EngineCause
   Incompatible
   Unknown
   Other
+enum HostsObservationOutcome
+  Changed
+  Unchanged
+  Gap
+  Forbidden
+  Unavailable
+  Invalid
 enum ModalityOutcome
   Page
   Gap
@@ -49,6 +56,8 @@ class RouterClient
   pick(request)
   offer(request)
   observeOffer(request, cursor, waitMs)
+  observeHosts(after, waitMs)
+  observeHostsPages(after, waitMs)
 object RouterService {wireName, Client}
 class ServiceError
 enum ServiceErrorCode
@@ -79,6 +88,7 @@ function newAlias()
   contextLength
   effectiveContextLength
   capabilities
+  outputLength
 function newAsk()
   at
   caller
@@ -111,6 +121,8 @@ function newEngine()
   name
   version
   source
+  binding
+  bindingReason
 function newFamily()
   family
   names
@@ -119,6 +131,7 @@ function newFamily()
   components
   title
   objects
+  offered
 function newHostAllowance()
   hosts
 function newHostState()
@@ -137,6 +150,10 @@ function newHostState()
   domain
   availabilityCause
   engines
+  residents
+function newHostsObservation()
+  outcome
+  next
 function newHostsSnapshot()
   observation
   hosts
@@ -154,6 +171,10 @@ function newModelCapabilities()
   structuredOutput
   reasoning
   extensions
+  voices
+  toolsStrict
+  toolsRequired
+  toolsParallel
 function newModelEngine()
   host
   model
@@ -189,6 +210,7 @@ function newOffer()
   input
   unknown
   title
+  output
 function newOfferObservation()
   observation
   offers
@@ -215,7 +237,21 @@ function newReasoningSupport()
   efforts
   budget
   defaultEffort
+function newResidentModel()
+  model
+  cards
+  bytes
+  lastUsed
+  unloadAt
+  loadedBy
+  loadReason
+function newVoice()
+  id
+  name
+  languages
 const profiles
+function resolveRouter(machine, options)
+string routerContract
 const routerErrorCodes
 function toJson(kind, value)
 const verdicts

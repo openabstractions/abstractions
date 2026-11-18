@@ -11,7 +11,7 @@ import (
 
 // A virtualized or unknown view refuses with exit status 4 and names the
 // package; a real view passes.
-func TestVirtualizedProfileRefusesWithExitFour(t *testing.T) {
+func TestVirtualizedProfileRefusesWithExitThree(t *testing.T) {
 	real := func() (bootstrap.ProfileView, error) { return bootstrap.ProfileView{}, nil }
 	if err := refuseVirtualizedProfile("serve runtime", real); err != nil {
 		t.Fatalf("real view refused: %v", err)

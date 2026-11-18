@@ -25,3 +25,6 @@ struct Local
   virtual std::string path(const Ref& reference)
 struct Writable
   virtual void commit(const Ref& reference)
+struct Reserving
+  virtual Ref reserve(const std::string& digest, const std::int64_t& size)
+  virtual void discard(const Ref& reference)

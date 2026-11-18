@@ -67,7 +67,7 @@ func (d *applicationDirectory) reconcileActivation(ctx context.Context, subject 
 	out := appChange(wire.ApplicationOutcomeConflict, "descriptor")
 	err := d.withRegistrationReadLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
 		if d.v3 != nil {
-			if _, ok := d.v3.entries[expected.Name]; ok {
+			if e, ok := d.v3.entries[expected.Name]; ok && e.servesApplication(expected.Name) {
 				out = appChange(wire.ApplicationOutcomeForbidden, "signed_manifest")
 				return nil
 			}
@@ -135,7 +135,8 @@ func (d *applicationDirectory) setActivationConditional(ctx context.Context, sub
 	err := d.withRegistrationReadLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
 		marks, _, err := d.readSelfMarksAtDescriptorLocked(ctx)
 		if d.v3 != nil {
-			_, manifest = d.v3.entries[request.Expected.Name]
+			entry, exists := d.v3.entries[request.Expected.Name]
+			manifest = exists && entry.servesApplication(request.Expected.Name)
 		}
 		if err == nil {
 			mark = marks[request.Expected.Name]
@@ -194,7 +195,7 @@ func (d *applicationDirectory) setActivationConditional(ctx context.Context, sub
 	prepared := false
 	err = d.withRegistrationLegacyEditLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
 		if d.v3 != nil {
-			if _, ok := d.v3.entries[next.Name]; ok {
+			if e, ok := d.v3.entries[next.Name]; ok && (e.servesApplication(next.Name) || e.LegacyJoin.Commit != "") {
 				out = appChange(wire.ApplicationOutcomeForbidden, "signed_manifest")
 				return nil
 			}

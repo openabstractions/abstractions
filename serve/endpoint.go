@@ -65,7 +65,3 @@ func warnUnverifiedEndpoint(diagnostics io.Writer, command, endpoint string) {
 	//unchecked: a warning with no return value to report a write failure through
 	fmt.Fprintf(diagnostics, "%s: warning: %s names %s; the installed runtime's registration does not verify a different endpoint, so this connects unverified\n", command, runtimeEndpointVar, endpoint)
 }
-
-// endpointRuleSentence is the one sentence every command's --help states,
-// naming the three-step rule resolveEndpoint applies.
-const endpointRuleSentence = "The endpoint is --endpoint if given, else ABSTRACTION_RUNTIME_ENDPOINT if set, else the installed runtime."

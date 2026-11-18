@@ -98,7 +98,7 @@ with ExitStack() as stack:
                   "cpus", os.cpu_count(), flush=True)
         tool = build/("breakdown" + EXE)
         platform = ["accept_windows.go", "clock_windows.go"] if WINDOWS else ["accept_other.go", "clock_other.go"]
-        run(["go", "build", "-o", tool, "main.go", "dial.go", *platform], cwd=HERE/"breakdown")
+        run(["go", "build", "-buildvcs=false", "-o", tool, "main.go", "dial.go", *platform], cwd=HERE/"breakdown")
         for mode, calls in (("fresh", a.calls), ("bound", a.calls * 10), ("session", a.calls * 10)):
             out = run([tool, mode, calls], cwd=build, timeout=600)
             for line in out.splitlines():
@@ -107,9 +107,9 @@ with ExitStack() as stack:
             print("PASS per-call breakdown on", sys.platform)
             raise SystemExit(0)
     runtime = build/("openabstractions" + EXE)
-    run(["go", "build", "-o", runtime, "."], cwd=ROOT/"serve")
+    run(["go", "build", "-buildvcs=false", "-o", runtime, "."], cwd=ROOT/"serve")
     go_probe = build/("go_percall" + EXE)
-    run(["go", "build", "-o", go_probe, "go_percall.go", "clock_windows.go" if WINDOWS else "clock_other.go"], cwd=HERE)
+    run(["go", "build", "-buildvcs=false", "-o", go_probe, "go_percall.go", "clock_windows.go" if WINDOWS else "clock_other.go"], cwd=HERE)
     probes = [("go", [go_probe], {}, ["single"]), ("go-session", [go_probe], {}, ["session"])]
 
     node = None

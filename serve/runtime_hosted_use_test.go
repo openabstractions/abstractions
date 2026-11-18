@@ -17,6 +17,7 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
@@ -48,14 +49,19 @@ func hostedUseFixture(t *testing.T) (*runtimeCredentials, rwire.Subject, *[][2]s
 			return "oa-panel-deepseek"
 		}
 		return ""
-	}}
+	}, hostBindings: &runtimeHostBindings{}}
+	c.hostBindings.current.Store(&hostBindingPublication{view: hostBindingView{}})
+	r.policy.CurrentHostBinding = c.hostBindings.currentHostBinding
+	if err := r.policy.AdoptHostBindings(t.Context(), map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.policy.Close)
 	return c, rwire.Subject{Account: r.owner, Program: identity.CanonicalProgramPath(filepath.Clean(exe))}, asked
 }
 
-// OpenCode's first call to a hosted server asks one question, about the
-// account the server spends, and the person's Allow lets both checks pass
-// (architect ruling C, 2026-11-08). Asking again replays the same question.
-func TestHostedServerFirstUseAsksOnceAboutItsAccount(t *testing.T) {
+// A hosted name proved absent retains the account question. Repeating the
+// lookup replays the same question.
+func TestAbsentHostedServerFirstUseAsksOnceAboutItsAccount(t *testing.T) {
 	c, bound, asked := hostedUseFixture(t)
 	subject := inference.Subject{Account: bound.Account, Program: bound.Program}
 	account := credentials.ResourceFor("oa-panel-deepseek")
@@ -106,6 +112,122 @@ func TestHostedServerDontAllowIsRemembered(t *testing.T) {
 	}
 	if refusal, _ := c.standingInference(context.Background(), subject, "deepseek", ""); refusal != "rights:denied" {
 		t.Fatalf("standing %q", refusal)
+	}
+}
+
+func TestSelectedHostedBindingAsksAgainAfterReplacement(t *testing.T) {
+	r, a, book := inputAsks(t)
+	t.Cleanup(r.policy.Close)
+	a.applied = &appliedEffects{path: filepath.Join(t.TempDir(), "first-use-effects.json"), report: a.report}
+	r.firstUseHost = a.admitSelectedHostFirstUse
+	if err := r.policy.RegisterAction(credentials.ActionApply); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		name       = "deepseek"
+		resource   = "host:" + name
+		credential = "fixture-account"
+	)
+	bindings := &runtimeHostBindings{}
+	r.policy.CurrentHostBinding = bindings.currentHostBinding
+	c := &runtimeCredentials{runtimeRights: r, hostBindings: bindings, hostedCredential: func(string) string { return credential }}
+	routes := router.New()
+	a.servers = routes.Hosts
+	publish := func(binding string) {
+		host := router.NewHosted(name, "https://fixture.invalid/v1", router.WireOpenAICompatible, credential)
+		host.BindingID = binding
+		routes.SetHosts(host)
+		bindings.current.Store(&hostBindingPublication{view: hostBindingView{name: {binding: binding, serving: true}}})
+	}
+	publish("B1")
+	if err := r.policy.AdoptHostBindings(t.Context(), map[string]string{name: "B1"}); err != nil {
+		t.Fatal(err)
+	}
+	bound := rwire.Subject{Account: r.owner, Program: appProgram("hosted-first-use")}
+	subject := inference.Subject{Account: bound.Account, Program: bound.Program}
+	if err := r.policy.Set(bound, credentials.ActionApply, credentials.ResourceFor(credential), true); err != nil {
+		t.Fatal(err)
+	}
+	decide := func(binding string, want rwire.DecisionOutcome, ask bool) string {
+		t.Helper()
+		ctx := enforce.WithExpectedHostBinding(t.Context(), name, binding)
+		asked := &inference.Asked{}
+		word, err := c.decideInference(inference.WithAsked(ctx, asked), subject, inference.ActionComplete, resource)
+		ids := asked.IDs()
+		if err != nil || word != want.String() || len(ids) > 1 || (len(ids) == 1) != ask {
+			t.Fatalf("binding %s outcome=%q err=%v questions=%v", binding, word, err, ids)
+		}
+		if !ask {
+			return ""
+		}
+		record, found, err := book.ApplicationRecord(ids[0])
+		if err != nil || !found || !record.Pending() {
+			t.Fatalf("selected question %+v found=%v err=%v", record, found, err)
+		}
+		permission, ok := asks.PermissionForRecord(r.owner, record)
+		if !ok || len(permission.Targets) != 1 || permission.Targets[0].Action != inference.ActionComplete ||
+			permission.Targets[0].Resource != resource {
+			t.Fatalf("selected question target %+v", record)
+		}
+		return ids[0]
+	}
+	first := decide("B1", rwire.DecisionOutcomeNotGranted, true)
+	if _, _, err := book.AnswerApplication(first, "allow"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := r.policy.OperatorSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	panel := rwire.Subject{Account: r.owner, Program: appProgram("panel")}
+	if edit, err := a.applyOperatorAllow(t.Context(), panel, before.Revision, first, func() error { return nil }); err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
+		t.Fatalf("first selected Allow %+v %v", edit, err)
+	}
+	decide("B1", rwire.DecisionOutcomePermitted, false)
+	publish("B2")
+	if second := decide("B2", rwire.DecisionOutcomeNotGranted, true); second == first {
+		t.Fatal("replacement replayed the old Allow")
+	}
+	bindings.current.Store(&hostBindingPublication{})
+	decide("B2", rwire.DecisionOutcomeUnavailable, false)
+
+	// Advance across a present generation during the policy read. Two
+	// separate absence answers would miss this publication displacement.
+	bindings.current.Store(&hostBindingPublication{view: hostBindingView{}})
+	r.policy.CurrentHostBinding = func(host string) (string, bool) {
+		bindings.current.Store(&hostBindingPublication{view: hostBindingView{name: {binding: "B2", serving: true}}})
+		current, known := bindings.currentHostBinding(host)
+		bindings.current.Store(&hostBindingPublication{view: hostBindingView{}})
+		return current, known
+	}
+	asked := &inference.Asked{}
+	word, err := c.decideInference(inference.WithAsked(t.Context(), asked), subject, inference.ActionComplete, resource)
+	if err != nil || word != rwire.DecisionOutcomeUnavailable.String() || len(asked.IDs()) != 0 {
+		t.Fatalf("displaced absence outcome=%q err=%v questions=%v", word, err, asked.IDs())
+	}
+}
+
+func TestHostedFallbackRequiresCompleteServingView(t *testing.T) {
+	c, bound, asked := hostedUseFixture(t)
+	subject := inference.Subject{Account: bound.Account, Program: bound.Program}
+	if err := c.policy.Set(bound, credentials.ActionApply, credentials.ResourceFor("oa-panel-deepseek"), true); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name string
+		view hostBindingView
+		want rwire.DecisionOutcome
+	}{
+		{name: "known absence", view: hostBindingView{}, want: rwire.DecisionOutcomePermitted},
+		{name: "unavailable serving view", want: rwire.DecisionOutcomeUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			c.hostBindings.current.Store(&hostBindingPublication{view: row.view})
+			word, err := c.decideInference(t.Context(), subject, inference.ActionComplete, "host:deepseek")
+			if err != nil || word != row.want.String() || len(*asked) != 0 {
+				t.Fatalf("outcome=%q err=%v questions=%v", word, err, *asked)
+			}
+		})
 	}
 }
 
@@ -161,8 +283,8 @@ func TestHostedPresetServerRegistersOnlyItsProfiles(t *testing.T) {
 	}
 }
 
-// twoAccountRouter is a router with two hosted servers serving deepseek-chat,
-// in the order named, each under its own declared key, and nothing local.
+// twoAccountRouter is a router with two serving hosts for deepseek-chat, in
+// the order named, each under its own declared key, and nothing local.
 // Its standing reader is the runtime's, for the subject bound.
 func twoAccountRouter(t *testing.T, c *runtimeCredentials, bound rwire.Subject, order ...string) *router.Router {
 	t.Helper()
@@ -174,9 +296,14 @@ func twoAccountRouter(t *testing.T, c *runtimeCredentials, bound rwire.Subject, 
 	credential := map[string]string{"deepseek": "oa-panel-deepseek", "second": "oa-panel-second"}
 	c.hostedCredential = func(host string) string { return credential[host] }
 	var hosts []*router.Host
+	view := hostBindingView{}
 	for _, name := range order {
-		hosts = append(hosts, router.NewHosted(name, listing.URL+"/v1", router.WireOpenAICompatible, credential[name]))
+		h := router.NewHosted(name, listing.URL+"/v1", router.WireOpenAICompatible, credential[name])
+		h.BindingID = "fixture-" + name
+		view[name] = hostBindingDeclaration{binding: h.BindingID, serving: true}
+		hosts = append(hosts, h)
 	}
+	c.hostBindings.current.Store(&hostBindingPublication{view: view})
 	r := router.New(hosts...)
 	r.UseCredentials(func(context.Context, string, string, string) (map[string]string, error) {
 		return map[string]string{"Authorization": "Bearer fixture"}, nil
@@ -200,20 +327,24 @@ func routeAndDecide(t *testing.T, c *runtimeCredentials, r *router.Router, bound
 		t.Fatalf("verdict %s: %s", d.Verdict, d.Why)
 	}
 	subject := inference.Subject{Account: bound.Account, Program: bound.Program}
-	word, err := c.decideInference(inference.WithAsked(context.Background(), &inference.Asked{}), subject, inference.ActionComplete, inference.ResourceHost(d.Host))
+	binding, known := c.hostBindings.currentHostBinding(d.Host)
+	if !known || binding == "" {
+		t.Fatal("router selected a host without a serving binding")
+	}
+	ctx := enforce.WithExpectedHostBinding(t.Context(), d.Host, binding)
+	word, err := c.decideInference(inference.WithAsked(ctx, &inference.Asked{}), subject, inference.ActionComplete, inference.ResourceHost(d.Host))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return d.Host, word
 }
 
-// A program the person allowed on DeepSeek is routed to DeepSeek when a
-// second account serves the same model and ranks first; nobody is asked about
-// the second account.
-func TestHostedRouteTakesTheAllowedAccountWithoutAsking(t *testing.T) {
+// A program allowed to complete on DeepSeek is routed there when a second
+// host serves the same model and ranks first.
+func TestHostedRouteTakesTheAllowedHostWithoutAsking(t *testing.T) {
 	c, bound, asked := hostedUseFixture(t)
 	r := twoAccountRouter(t, c, bound, "second", "deepseek")
-	if err := c.policy.Set(bound, credentials.ActionApply, credentials.ResourceFor("oa-panel-deepseek"), true); err != nil {
+	if err := c.policy.Set(bound, inference.ActionComplete, "host:deepseek", true); err != nil {
 		t.Fatal(err)
 	}
 	host, word := routeAndDecide(t, c, r, bound)
@@ -222,39 +353,41 @@ func TestHostedRouteTakesTheAllowedAccountWithoutAsking(t *testing.T) {
 	}
 }
 
-// With neither account allowed the ordinary ranking stands and the account
-// taken asks its one question. Reading the standings asked nothing.
-func TestHostedRouteWithNoAllowedAccountAsksOnce(t *testing.T) {
+// A credential alone neither ranks nor permits a serving host. The selected
+// host raises one complete question. Reading standings asks nobody.
+func TestHostedRouteAsksAboutTheSelectedHost(t *testing.T) {
 	c, bound, asked := hostedUseFixture(t)
 	r := twoAccountRouter(t, c, bound, "second", "deepseek")
+	for _, name := range []string{"oa-panel-deepseek", "oa-panel-second"} {
+		if err := c.policy.Set(bound, credentials.ActionApply, credentials.ResourceFor(name), true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	host, word := routeAndDecide(t, c, r, bound)
 	if host != "second" || word != rwire.DecisionOutcomeNotGranted.String() {
 		t.Fatalf("routed to %s, %s", host, word)
 	}
-	if len(*asked) != 1 || (*asked)[0] != [2]string{credentials.ActionApply, credentials.ResourceFor("oa-panel-second")} {
-		t.Fatalf("questions %q, want the second account's one question", *asked)
+	if len(*asked) != 1 || (*asked)[0] != [2]string{inference.ActionComplete, "host:second"} {
+		t.Fatalf("questions %q, want the selected host's one question", *asked)
 	}
 }
 
-// A denied account is passed over for an undecided one, which asks.
-func TestHostedRoutePassesOverADeniedAccount(t *testing.T) {
+// A denied host is ranked after an undecided one, which asks.
+func TestHostedRoutePassesOverADeniedHost(t *testing.T) {
 	c, bound, asked := hostedUseFixture(t)
 	r := twoAccountRouter(t, c, bound, "deepseek", "second")
-	if err := c.policy.Set(bound, credentials.ActionApply, credentials.ResourceFor("oa-panel-deepseek"), false); err != nil {
+	if err := c.policy.Set(bound, inference.ActionComplete, "host:deepseek", false); err != nil {
 		t.Fatal(err)
 	}
 	host, word := routeAndDecide(t, c, r, bound)
 	if host != "second" || word != rwire.DecisionOutcomeNotGranted.String() {
 		t.Fatalf("routed to %s, %s", host, word)
 	}
-	if len(*asked) != 1 || (*asked)[0] != [2]string{credentials.ActionApply, credentials.ResourceFor("oa-panel-second")} {
+	if len(*asked) != 1 || (*asked)[0] != [2]string{inference.ActionComplete, "host:second"} {
 		t.Fatalf("questions %q", *asked)
 	}
-	// A complete deny of the program's own on a server ranks it last too.
+	// A credential permission leaves the complete deny in place.
 	if err := c.policy.Set(bound, credentials.ActionApply, credentials.ResourceFor("oa-panel-deepseek"), true); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.policy.Set(bound, inference.ActionComplete, inference.ResourceHost("deepseek"), false); err != nil {
 		t.Fatal(err)
 	}
 	subject := inference.Subject{Account: bound.Account, Program: bound.Program}

@@ -65,9 +65,9 @@ func TestAddModelHostFeatureRefusesAnIsolatedSetupHome(t *testing.T) {
 	}
 }
 
-// Every x64 core installs the Lemonade and PyTorch adapters (abstraction.wxs
-// Level 1). Setup reads the adapter program beside the Panel and never asks
-// Windows Installer for it; a missing one names how to restore it.
+// Each engine's adapter installs from its own installer into the core's tools
+// folder. Setup reads the adapter program beside the Panel and never asks
+// Windows Installer for it; a missing one names its installer.
 func TestAdapterPresenceReadsTheProgramBesideThePanel(t *testing.T) {
 	tools := filepath.Join(t.TempDir(), "OpenAbstractions", "tools")
 	if err := os.MkdirAll(tools, 0o755); err != nil {
@@ -75,14 +75,14 @@ func TestAdapterPresenceReadsTheProgramBesideThePanel(t *testing.T) {
 	}
 	panel := filepath.Join(tools, "Abstraction Panel.exe")
 	missing := adapterPresence(panel, "pytorchd.exe", "PyTorch Image")
-	if missing.Installed || missing.Available || missing.Reason != "Install the latest OpenAbstractions to add PyTorch Image." {
+	if missing.Installed || missing.Available || missing.Reason != "Install PyTorch Image for OpenAbstractions from its own installer." {
 		t.Fatalf("missing adapter = %+v", missing)
 	}
 	if err := os.Mkdir(filepath.Join(tools, "pytorchd.exe"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if folder := adapterPresence(panel, "pytorchd.exe", "PyTorch Image"); folder.Installed {
-		t.Fatalf("a folder counted as the adapter: %+v", folder)
+	if folder := adapterPresence(panel, "pytorchd.exe", "PyTorch Image"); folder.Installed || folder.Reason == missing.Reason {
+		t.Fatalf("a folder counted as either the installed adapter or an absent one: %+v", folder)
 	}
 	if err := os.WriteFile(filepath.Join(tools, "thenoise-provider.exe"), []byte("inert"), 0o644); err != nil {
 		t.Fatal(err)
@@ -112,7 +112,7 @@ func TestAddEngineFeatureOnlyReadsAnAdapter(t *testing.T) {
 			return FeatureStatus{Reason: adapterRestoreSentence(engineFeatureTitle(engine))}, nil
 		}
 		status, err := runner.AddEngineFeature(ctx, engine)
-		want := "Install the latest OpenAbstractions to add " + engineFeatureTitle(engine) + "."
+		want := "Install " + engineFeatureTitle(engine) + " for OpenAbstractions from its own installer."
 		if err == nil || err.Error() != want || status.Installed {
 			t.Fatalf("%s missing adapter = %+v, %v", engine, status, err)
 		}

@@ -16,7 +16,7 @@ import (
 	asks "github.com/openabstractions/abstraction-asks/go"
 	store "github.com/openabstractions/abstraction-cas/go/api"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/client"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -66,15 +66,23 @@ func (d *applicationDirectory) unsignedProgram(ctx context.Context, program stri
 	if d.v3 == nil {
 		return false
 	}
-	for _, f := range d.v3.files {
-		if !f.Source.signed() && identity.SameSubjectProgram(f.Source.Program, program) {
+	for name, f := range d.v3.files {
+		if d.v3.entries[name].servesApplication(name) && !f.Source.signed() && identity.SameSubjectProgram(f.Source.Program, program) {
 			return true
 		}
 	}
-	for _, source := range d.v3.programSources {
-		if !source.signed() && identity.SameSubjectProgram(source.Program, program) {
-			return true
+	for key, source := range d.v3.programSources {
+		if source.signed() || !identity.SameSubjectProgram(source.Program, program) {
+			continue
 		}
+		record, ok := d.v3.programRecord(key)
+		if ok && registrationFacetCount(record.Spec) == 1 && len(record.Spec.Applications) == 1 {
+			name := record.Spec.Applications[0].Name
+			if !d.v3.entries[name].servesApplication(name) {
+				continue
+			}
+		}
+		return true
 	}
 	return false
 }
@@ -223,7 +231,7 @@ func (d *applicationDirectory) capturedUnsignedImage(ctx context.Context, f appl
 		}
 	}()
 	program := identity.NormalizeSubjectProgram(applicationV3HeldProgram(held))
-	if program != f.Source.Program || identity.SharedInterpreterProgram(program, held.Code) {
+	if program != f.Source.Program || identity.ScriptHostProgram(program, held.Code) {
 		return nil, next, "", errors.New("the program file is no longer the kept program")
 	}
 	image, size, err := d.heldPin(ctx, held)
@@ -231,10 +239,13 @@ func (d *applicationDirectory) capturedUnsignedImage(ctx context.Context, f appl
 		return nil, next, "", err
 	}
 	v, digest, err := decode(held.Bytes, program, held)
-	if err != nil || v.Name != kept.Name || v.Program != program || v.Title != kept.Title || client.ReservedApplicationTitle(v.Title) || !applicationImageDigest(digest) {
+	if err != nil || v.Name != kept.Name || v.Program != program || v.Title != kept.Title || appservice.ReservedApplicationTitle(v.Title) || !applicationImageDigest(digest) {
 		return nil, next, "", errors.Join(errors.New("the changed program declares another application"), err)
 	}
-	next = applicationV3ManifestFile{Raw: bytes.Clone(held.Bytes), Digest: digest, Source: applicationV3Source{Program: program, FileKey: applicationV3HeldKey(held), Code: held.Code, Proof: held.Proof}, Accepted: f.Accepted}
+	if _, err := parseApplicationPanel(held.Panel, kept.Name, held.Bytes); err != nil {
+		return nil, next, "", errors.Join(errors.New("the changed program declares an invalid Panel manifest"), err)
+	}
+	next = applicationV3ManifestFile{Raw: bytes.Clone(held.Bytes), Panel: bytes.Clone(held.Panel), Digest: digest, Source: applicationV3Source{Program: program, FileKey: applicationV3HeldKey(held), Code: held.Code, Proof: held.Proof}, Accepted: f.Accepted}
 	if !heldSigned(held) {
 		next.Image, next.ImageSize = image, size
 	}

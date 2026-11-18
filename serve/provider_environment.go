@@ -3,43 +3,66 @@ package main
 import (
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 
-	configclient "github.com/openabstractions/abstraction-config/go/client"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
-	logclient "github.com/openabstractions/abstraction-logging/go/client"
-	resourceclient "github.com/openabstractions/abstraction-resource/go/client"
-	routerclient "github.com/openabstractions/abstraction-router/go/client"
+	identity "github.com/openabstractions/abstraction-identity"
+	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+)
+
+// The variables a provider this runtime starts reads the endpoints of the
+// runtime's lease and table, configuration and router services from (facade
+// FAC-R8). The services' clients read none of them; a provider hands each
+// endpoint to the client it binds.
+const (
+	resourceEndpointVar = "ABSTRACTION_RESOURCE_ENDPOINT"
+	configEndpointVar   = "ABSTRACTION_CONFIG_ENDPOINT"
+	routerEndpointVar   = "ABSTRACTION_ROUTER_ENDPOINT"
+	// credentialsEndpointVar names the runtime's credentials service, whose
+	// wrap@1 the model host calls (credentials CRED-W1).
+	credentialsEndpointVar = "ABSTRACTION_CREDENTIALS_ENDPOINT"
 )
 
 // providerEnvironment names this runtime's own services to the providers it
-// starts on demand, in the variables each service's client reads: the lease
-// and table service, the log, configuration and the router, and the runtime
-// itself when it does not listen where the installed runtime does. A
-// declaration then names no endpoint of this runtime, and an isolated
-// runtime's provider holds its leases and logs where that runtime serves
-// them. An argument the declaration carries still wins over the variable in
+// starts on demand, in the variables each provider reads: the lease
+// and table service, configuration and the router, and the runtime itself
+// when it does not listen where the installed runtime does. A declaration
+// then names no endpoint of this runtime, and an isolated runtime's provider
+// holds its leases where that runtime serves them. A provider resolves the
+// logging service through the runtime (C1). An argument the declaration carries still wins over the variable in
 // a provider that reads both (modelhostd's --resource-endpoint). A runtime on
-// installed Mach services (--xpc) names none: its clients find those by name.
+// installed Mach services (--xpc) names none: its providers find those by name.
 // Isolated Mach services supply their own endpoint variables to every child.
 // A name this runtime does not set reaches no child (childEnvironment).
+//
+// Each launch adds the provider's runtime leaf to this environment
+// (providerLeaf).
 func providerEnvironment(options runtimeFlags, o host.Options) []string {
-	if options.xpc && options.isolated == "" {
-		return nil
-	}
 	var env []string
 	add := func(name, value string) {
 		if value != "" {
 			env = append(env, name+"="+value)
 		}
 	}
-	if o.ResourceTable != nil {
-		add(resourceclient.EnvEndpoint, o.ResourceTableEndpoint)
+	if o.RightsPolicy != nil {
+		if executable, err := os.Executable(); err == nil {
+			add(rightsclient.ServerProgramVariable, executable)
+		}
 	}
-	add(logclient.EnvEndpoint, o.LogEndpoint)
-	add(configclient.EnvEndpoint, o.ConfigEndpoint)
+	if options.xpc && options.isolated == "" {
+		return env
+	}
+	if o.ResourceTable != nil {
+		add(resourceEndpointVar, o.ResourceTableEndpoint)
+	}
+	add(configEndpointVar, o.ConfigEndpoint)
+	add(rightsclient.EndpointVariable, o.RightsEndpoint)
 	if o.Router != nil {
-		add(routerclient.EnvEndpoint, o.RouterEndpoint)
+		add(routerEndpointVar, o.RouterEndpoint)
+	}
+	if o.Credentials != nil {
+		add(credentialsEndpointVar, o.CredentialsEndpoint)
 	}
 	if options.endpoint != "" {
 		add(runtimeEndpointVar, o.Endpoint)
@@ -51,8 +74,8 @@ func providerEnvironment(options runtimeFlags, o host.Options) []string {
 // never inherits one this runtime does not set: a value the runtime's own
 // parent carried would send the provider to another runtime's services.
 var runtimeEndpointNames = []string{
-	resourceclient.EnvEndpoint, logclient.EnvEndpoint, configclient.EnvEndpoint,
-	routerclient.EnvEndpoint, runtimeEndpointVar,
+	resourceEndpointVar, configEndpointVar, routerEndpointVar, runtimeEndpointVar, credentialsEndpointVar,
+	rightsclient.EndpointVariable, rightsclient.ServerProgramVariable,
 }
 
 // hostCredentialPrefix names host credential bindings (ABSTRACTION_CRED_HF,
@@ -75,7 +98,9 @@ func childEnvironment(base, set []string) []string {
 		return key
 	}
 	dropped := map[string]bool{}
-	for _, n := range runtimeEndpointNames {
+	// A runtime leaf and a launcher handle are this runtime's own to hand:
+	// a value the runtime's own parent carried names another handle.
+	for _, n := range append(slices.Clone(runtimeEndpointNames), identity.RuntimeLeafVariable, identity.LauncherVariable) {
 		dropped[name(n)] = true
 	}
 	for _, entry := range set {

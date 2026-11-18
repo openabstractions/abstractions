@@ -192,11 +192,11 @@ func (b *appModelFixture) ApplicationsCall(_ context.Context, call appmodel.Gate
 func TestAppModelCatalogueAndRawRecords(t *testing.T) {
 	b := &appModelFixture{fixtureBackend: &fixtureBackend{}}
 	_, session := connected(t, b, "untrusted-metadata", "2026-07-28")
-	tools, err := session.ListTools(context.Background(), nil)
+	tools, err := listAllTools(context.Background(), session)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 13 {
+	if len(tools.Tools) != 14 {
 		t.Fatalf("generic inventory has %d tools", len(tools.Tools))
 	}
 	names := []string{}
@@ -362,7 +362,7 @@ func TestAppModelAssociationRestartCapacityAndCorruption(t *testing.T) {
 func TestAppModelOpenToolSchemaAndAnswer(t *testing.T) {
 	b := &appModelFixture{fixtureBackend: &fixtureBackend{}}
 	_, session := connected(t, b, "untrusted-metadata", "2026-07-28")
-	tools, err := session.ListTools(context.Background(), nil)
+	tools, err := listAllTools(context.Background(), session)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,5 +470,38 @@ func TestAppModelOpenToolSchemaAndAnswer(t *testing.T) {
 		got["sentence"] != "The payload does not match the selected verb's schema for required-payload."+openVerbsHint ||
 		len(b.opens) != 10 || b.opens[9].Payload != "{}" {
 		t.Fatalf("native invalid payload: %+v, opens=%+v", got, b.opens)
+	}
+}
+
+// appModelDetailFixture answers through CallWithDetail with an application's
+// cause and its sentence (architect ruling 2026-11-27).
+type appModelDetailFixture struct{ *appModelFixture }
+
+func (b *appModelDetailFixture) ApplicationsCallWithDetail(_ context.Context, call appmodel.GatewayCall) (applications.CallWithDetailResult, error) {
+	b.calls = append(b.calls, call)
+	return applications.CallWithDetailResult{Outcome: applications.OutcomeApplied, Answer: &appmodel.Envelope{Result: &appmodel.CommandResult{Outcome: appmodel.CommandOutcomeUnavailable, Reason: "app:page_unresponsive"}},
+		Detail: "The page stopped answering while editing the canvas."}, nil
+}
+
+// The application's sentence reaches the agent after the answer, framed as
+// untrusted application text for the assistant (FAC-M11, FAC-M25).
+func TestAppModelCallShowsTheApplicationsDetailAsUntrusted(t *testing.T) {
+	b := &appModelDetailFixture{&appModelFixture{fixtureBackend: &fixtureBackend{}}}
+	_, session := connected(t, b, "untrusted-metadata", "2026-07-28")
+	raw := json.RawMessage(`{"application":"fixture","instance":"live","tool":"graph.edit","arguments":{},"context":"doc","expected_revision":"r","idempotency_key":"k"}`)
+	out, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: ToolApplicationsCall, Arguments: raw})
+	if err != nil || !out.IsError || len(b.calls) != 1 {
+		t.Fatalf("call: %+v %v", out, err)
+	}
+	assertAppModelUntrusted(t, &mcp.CallToolResult{Content: out.Content[:1]})
+	found := false
+	for _, content := range out.Content[1:] {
+		text, ok := content.(*mcp.TextContent)
+		if ok && text.Text == "The page stopped answering while editing the canvas." {
+			found = text.Meta["org.openabstractions/untrusted"] == true && text.Annotations != nil && slices.Equal(text.Annotations.Audience, []mcp.Role{"assistant"})
+		}
+	}
+	if !found {
+		t.Fatalf("detail missing or not framed untrusted: %+v", out.Content)
 	}
 }

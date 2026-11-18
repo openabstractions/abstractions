@@ -31,7 +31,7 @@ int main(int argc,char** argv) {
   abstraction::model::Client client(argv[1],deadline);
 #else
   abstraction::facade::Machine machine(argv[1]);
-  auto client=machine.resolve_model({},abstraction::facade::Scope::Local,deadline);
+  auto client=machine.resolve_model_resolver({},abstraction::facade::Scope::Local,deadline);
 #endif
   abstraction::model::api::Ref ref;ref.registry="fixture";ref.repo="weights";
   auto result=client.resolve(ref);require(result.outcome=="resolved" && result.request.has_value());
@@ -41,7 +41,11 @@ int main(int argc,char** argv) {
   ref.repo="weights";
   abstraction::ipc::CancellationSource source;source.cancel();
   refuses([&]{client.with_cancellation(source.token()).resolve(ref);});
-  refuses([&]{client.with_deadline(abstraction::ipc::Clock::now()).resolve(ref);});
+#ifdef MODEL_DIRECT
+  refuses([&]{abstraction::model::Client(argv[1],abstraction::ipc::Clock::now()).resolve(ref);});
+#else
+  refuses([&]{machine.resolve_model_resolver({},abstraction::facade::Scope::Local,abstraction::ipc::Clock::now()).resolve(ref);});
+#endif
   auto bad=result;bad.outcome=abstraction::model::api::LookupOutcome::Forbidden;refuses_invalid_reply(bad);
   bad=result;bad.request.reset();refuses_invalid_reply(bad);
   bad=result;bad.request->artifact.digest="sha256:no";refuses([&]{abstraction::model::detail::validate(bad);});

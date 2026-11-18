@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,7 +211,8 @@ func TestConnectExpectationOnlyFromThePanel(t *testing.T) {
 
 // The runtime's Panel predicate admits the Panel among the operator
 // programs, never the runtime's own images, the presenter or a program that
-// is not an operator.
+// is not an operator. The admitted image is bound to its installed name: a
+// hard link to it from another folder is no Panel.
 func TestConnectExpectationPanelIsTheOnlyOperatorAdmitted(t *testing.T) {
 	dir := t.TempDir()
 	at := func(name string) string { return identity.NormalizeSubjectProgram(filepath.Join(dir, name)) }
@@ -236,7 +238,7 @@ func TestConnectExpectationPanelIsTheOnlyOperatorAdmitted(t *testing.T) {
 	}
 	for program, want := range map[string]bool{
 		at("Abstraction Panel.exe"):          true,
-		panelAlias:                           true,
+		panelAlias:                           false,
 		at("openabstractions.exe"):           false,
 		at("openabstractionsw.exe"):          false,
 		at("OpenAbstractions Presenter.exe"): false,
@@ -339,8 +341,25 @@ func TestExpectConnectChecksTheLivePanelImage(t *testing.T) {
 			// Force the directory's synthetic subject check to permit both
 			// requests. Only the production peer gate can refuse the second.
 			d.connectPanel = func(string) bool { return true }
-			d.connectPeer = policy.isPanelPeer
+			var cancellingOfferRead atomic.Bool
+			offerReadEntered := make(chan struct{}, 1)
+			d.connectPeer = func(ctx context.Context, peer *identity.Peer) bool {
+				ok := policy.isPanelPeer(ctx, peer)
+				if ok && cancellingOfferRead.Load() {
+					offerReadEntered <- struct{}{}
+				}
+				return ok
+			}
 			d.operator = func(string) bool { return true }
+			if err := d.attachApplicationV3(ctx, registration1459Decoder); err != nil {
+				t.Fatal(err)
+			}
+			_, holder := fixtureKeptOfferHolder(t, d, "native-panel-offer")
+			fixtureSaveOffer(t, d, holder, "Current model")
+			providers := &runtimeProviders{principal: principal, disabledPath: filepath.Join(t.TempDir(), "disabled.json"), hostBindings: &runtimeHostBindings{}}
+			providers.hostBindings.current.Store(&hostBindingPublication{adopted: true, view: hostBindingView{}})
+			providers.readyRegistrationDirectory.Store(d)
+			d.hostBindingOwner.Store(providers)
 			host := &applicationsHost{owner: account, directory: d, v3: &applicationV3Gateway{}}
 			id, err := applicationToken()
 			if err != nil {
@@ -365,13 +384,17 @@ func TestExpectConnectChecksTheLivePanelImage(t *testing.T) {
 				}
 				defer call.Close()
 				reply, err := host.exchangeApplicationFrame(ctx, call)
-				if err != nil {
+				if err != nil || call.WaitContext().Err() != nil {
 					return err
 				}
 				return call.Reply(reply)
 			}
+			calls := 4
+			if test.want == wire.ApplicationOutcomeApplied {
+				calls++
+			}
 			go func() {
-				for range 2 {
+				for range calls {
 					if err := serve(); err != nil {
 						done <- err
 						return
@@ -398,6 +421,68 @@ func TestExpectConnectChecksTheLivePanelImage(t *testing.T) {
 			}
 			if err != nil || enrollment.Outcome != want || enrollment.Reason != reason {
 				t.Fatalf("SetAgentEnrollment BindCatalogueHost = %+v, %v", enrollment, err)
+			}
+			// The Download list is the bound Panel's one row read (ruling AP 1).
+			list, err := client.ListModelOffers("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.want == wire.ApplicationOutcomeForbidden {
+				if list.Outcome != applications.OutcomeForbidden || len(list.Rows) != 0 || list.Cursor != "" {
+					t.Fatalf("another image received Download rows: %+v", list)
+				}
+			} else if list.Outcome != applications.OutcomePage || list.Cursor != "" || len(list.Rows) != 1 ||
+				list.Rows[0] != (applications.ModelOfferRow{Provider: "native-panel-offer", Model: "offered-model", Engine: "fixture-engine", Title: "Current model", TotalSize: 128}) {
+				t.Fatalf("bound Panel did not receive its Download row: %+v", list)
+			}
+			plan, err := client.ReadModelOffer("native-panel-offer", "offered-model", "fixture-engine")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.want == wire.ApplicationOutcomeForbidden {
+				if plan.Outcome != applications.OutcomeForbidden || plan.Offer != nil || plan.TotalSize != nil || plan.Token != "" {
+					t.Fatalf("another image received the bound offer: %+v", plan)
+				}
+			} else if plan.Outcome != applications.OutcomePage || plan.Offer == nil || plan.Offer.Title != "Current model" ||
+				plan.Token == "" || len(plan.Token) != 48 || plan.TotalSize == nil || *plan.TotalSize != 128 {
+				t.Fatalf("bound Panel did not receive the selected offer: %+v", plan)
+			}
+			if test.want == wire.ApplicationOutcomeApplied {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				// The prior read proved the ordinary plan. Hold the real Directory
+				// only for the next request, which would otherwise mint a new one.
+				d.offerPlans = nil
+				cancellingOfferRead.Store(true)
+				callerCtx, leave := context.WithCancel(ctx)
+				defer leave()
+				returned := make(chan error, 1)
+				go func() {
+					caller := applications.NewApplicationsOperatorClient(listen.FrameClient{Endpoint: endpoint, Server: &server, MaxFrame: 4096}.WithContext(callerCtx))
+					_, err := caller.ReadModelOffer("native-panel-offer", "offered-model", "fixture-engine")
+					returned <- err
+				}()
+				select {
+				case <-offerReadEntered:
+				case <-ctx.Done():
+					t.Fatal("the native Panel did not enter the offer read")
+				}
+				leave()
+				const leaveBudget = time.Second // shorter than the Registry observation's own budget
+				left, stop := context.WithTimeout(ctx, leaveBudget)
+				defer stop()
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-left.Done():
+					t.Fatal("offer read waited after the caller left")
+				}
+				if err := <-returned; err == nil || len(d.offerPlans) != 0 {
+					t.Fatalf("abandoned offer read minted a plan: returned %v, plans %d", err, len(d.offerPlans))
+				}
+				return
 			}
 			if err := <-done; err != nil {
 				t.Fatal(err)

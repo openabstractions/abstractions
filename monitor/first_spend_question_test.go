@@ -87,6 +87,26 @@ func TestFirstSpendQuestionNamesTheServiceAndItsBudget(t *testing.T) {
 	}
 }
 
+// J-KEY's token budget goes through the native presenter's own prompt builder.
+// The fake surface captures the prompt fields without showing a window.
+func TestFirstSpendPresenterShowsHostedOpenCodeTokenLimit(t *testing.T) {
+	opencode := nativePresenterProgram("opencode", "opencode.exe")
+	record := firstUseFixture("question-spend-opencode", opencode, "abstraction.credentials/apply", "credential:deepseek")
+	operator := &fakeOperator{records: []askclient.RecordMetadata{record}}
+	surface := &fakeSurface{option: "allow"}
+	p := testPresenter(unlockedSession(), surface, operator, &fakeRules{})
+	p.spend = func(_ context.Context, name string) (spendLimit, bool) {
+		return spendOf(name, []hostedServer{{Credential: "deepseek", Base: "https://api.deepseek.com/v1", Kind: "openai-compatible", Tokens: 200_000}})
+	}
+	if got := p.present(t.Context(), record); got.Outcome != presentAnswered || len(surface.shown) != 1 {
+		t.Fatalf("presentation %+v, prompts %d", got, len(surface.shown))
+	}
+	view := surface.shown[0]
+	if view.Instruction != "Allow opencode to use your DeepSeek account?" || view.Content != "Up to 200,000 tokens a day." {
+		t.Fatalf("native presenter instruction %q, content %q", view.Instruction, view.Content)
+	}
+}
+
 // Not now saves nothing: the app asks again (architect popup ruling
 // 2026-11-10, row 3).
 func TestFirstSpendNotNowSavesNoRule(t *testing.T) {

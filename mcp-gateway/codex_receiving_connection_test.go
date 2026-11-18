@@ -23,7 +23,7 @@ import (
 
 func TestCodexReceivingSupervisorConfirmsForbiddenAfterCurrentPresence(t *testing.T) {
 	a := new(agentToolAdmission)
-	a.confirm(time.Now().Add(time.Minute))
+	a.confirm(time.Now().Add(testBound(t)))
 	b := &messagesBackend{application: "oa-codex-integration", status: &messagesInboxStatus{admission: a}}
 	runs, waits, resumed := 0, 0, 0
 	joined := true
@@ -53,7 +53,7 @@ func TestCodexReceivingSupervisorConfirmsForbiddenAfterCurrentPresence(t *testin
 		}
 		waits++
 		if waits == 2 {
-			a.confirm(time.Now().Add(time.Minute))
+			a.confirm(time.Now().Add(testBound(t)))
 		}
 		if waits > 3 {
 			t.Fatal("confirmed forbidden was retried")
@@ -69,7 +69,7 @@ func TestCodexReceivingSupervisorStopsOnFinalAdmission(t *testing.T) {
 	for _, duringRun := range []bool{false, true} {
 		t.Run(fmt.Sprint(duringRun), func(t *testing.T) {
 			a := new(agentToolAdmission)
-			a.confirm(time.Now().Add(time.Minute))
+			a.confirm(time.Now().Add(testBound(t)))
 			b := &messagesBackend{application: "oa-codex-integration", status: &messagesInboxStatus{admission: a}}
 			if !duringRun {
 				a.refuse(errors.New("enrollment revoked"), true)
@@ -95,7 +95,7 @@ func TestCodexReceivingSupervisorStopsOnFinalAdmission(t *testing.T) {
 }
 
 func TestCodexSessionStartProductionCompositionInventory(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithCancel(testCaller(t))
 	defer cancel()
 	in, write, err := os.Pipe()
 	if err != nil {
@@ -170,7 +170,7 @@ func TestCodexSessionStartProductionCompositionInventory(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(testBound(t)):
 		t.Fatal("production server did not join")
 	}
 }
@@ -205,7 +205,7 @@ func (p *codexSuspensionWatchPeer) Wait(string, string, wire.View, string, strin
 func TestCodexReceivingActualWatchCancellationRetainsInitiatingSuspension(t *testing.T) {
 	for _, mode := range []string{"cancel-then-fresh", "fresh-before-result", "caller-cancel", "expiry", "revoked", "trust", "forbidden", "malformed"} {
 		t.Run(mode, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithCancel(testCaller(t))
 			defer cancel()
 			a := new(agentToolAdmission)
 			a.confirm(time.Now().Add(30 * time.Second))
@@ -264,7 +264,7 @@ func TestCodexReceivingActualWatchCancellationRetainsInitiatingSuspension(t *tes
 				t.Helper()
 				select {
 				case <-cancelled:
-				case <-time.After(time.Second):
+				case <-time.After(testBound(t)):
 					t.Fatal("admission did not cancel actual Watch")
 				}
 			}
@@ -332,8 +332,221 @@ func TestCodexReceivingInitializeMetadataAttachesBeforeTools(t *testing.T) {
 		if got != thread {
 			t.Fatal(got)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testBound(t)):
 		t.Fatal("initialize did not attach")
+	}
+}
+
+func connectCodexWithInitializeThread(ctx context.Context, server *mcp.Server, thread string) (*mcp.ServerSession, *mcp.ClientSession, error) {
+	local, remote := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, local, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "codex-initialize-proof", Version: "test"}, nil)
+	client.AddSendingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+			if method == "initialize" {
+				request.GetParams().(*mcp.InitializeParams).Meta = mcp.Meta{"threadId": thread}
+			}
+			return next(ctx, method, request)
+		}
+	})
+	cs, err := client.Connect(ctx, remote, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+	return ss, cs, err
+}
+
+func waitForCodexInitializeProof(t *testing.T, r *codexReceivingConnection) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		r.mu.Lock()
+		pending := r.initializeProof != nil
+		r.mu.Unlock()
+		if !pending {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatal("the completed proof still owns initialization")
+		}
+	}
+}
+
+func TestCodexInitializeAnswersWhileTheJournalProofIsStalled(t *testing.T) {
+	const forkThread = "01a1fdec-0000-7000-8000-000000000003"
+	for _, c := range []struct {
+		name, initial string
+		closeSession  bool
+	}{
+		{"top-level", codexMainThreadV7, false},
+		{"worker cannot bind", codexWorkerThreadV7, false},
+		{"disconnected", codexMainThreadV7, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			writeCodexSessionRecord(t, home, codexMainThreadV7, map[string]any{"source": "vscode"})
+			writeCodexSessionRecord(t, home, forkThread, map[string]any{"source": "vscode"})
+			writeCodexSessionRecord(t, home, codexWorkerThreadV7, codexWorkerPayload(codexMainThreadV7))
+			ctx, cancel := context.WithCancel(testCaller(t))
+			defer cancel()
+			started := make(chan string, 2)
+			r := newCodexReceivingConnection(ctx, func(ctx context.Context, thread string) error {
+				started <- thread
+				<-ctx.Done()
+				return ctx.Err()
+			}, func(string) {})
+			defer r.stop("test_end")
+			proofEntered, proofRelease := make(chan struct{}, 1), make(chan struct{})
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(proofRelease) }) }
+			defer release()
+			r.topLevel = func(thread string) bool {
+				if thread == c.initial {
+					proofEntered <- struct{}{}
+					<-proofRelease
+				}
+				return codexSessionRecordTopLevel(home, thread)
+			}
+			server := gateway.NewServer(new(reconciliationBackend))
+			var handled atomic.Int32
+			mcp.AddTool(server, &mcp.Tool{Name: gateway.ToolMessagesInboxOpen},
+				func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+					handled.Add(1)
+					return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: `{"outcome":"opened"}`}}}, nil, nil
+				})
+			server.AddReceivingMiddleware(r.middleware)
+			init, stopInit := context.WithTimeout(ctx, time.Second)
+			ss, cs, err := connectCodexWithInitializeThread(init, server, c.initial)
+			stopInit()
+			if ss != nil {
+				defer func() { release(); _ = ss.Close() }()
+			}
+			if err != nil {
+				t.Fatalf("initialize waited for a stalled journal: %v", err)
+			}
+			defer cs.Close()
+			connectionStopped := make(chan struct{})
+			go func() {
+				_ = ss.Wait()
+				r.stop("test_session_closed")
+				close(connectionStopped)
+			}()
+			select {
+			case <-proofEntered:
+			case <-ctx.Done():
+				t.Fatal("the background proof did not start")
+			}
+			r.mu.Lock()
+			proof := r.initializeProof
+			r.mu.Unlock()
+			if proof == nil || proof.thread != c.initial || proof.ctx.Err() != nil {
+				t.Fatal("initialize did not leave one current proof")
+			}
+			missing, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: gateway.ToolMessagesInboxOpen, Arguments: map[string]any{}})
+			if err != nil || !missing.IsError || handled.Load() != 0 {
+				t.Fatal("unproved chat request reached its handler", missing, err)
+			}
+			if c.initial == codexMainThreadV7 && !c.closeSession {
+				fork, stopFork := context.WithTimeout(ctx, 150*time.Millisecond)
+				out, err := cs.CallTool(fork, &mcp.CallToolParams{Name: gateway.ToolMessagesInboxOpen, Meta: mcp.Meta{"threadId": forkThread}, Arguments: map[string]any{}})
+				stopFork()
+				if !errors.Is(err, context.DeadlineExceeded) || r.settled() || handled.Load() != 0 {
+					t.Fatal("a later top-level fork overtook the initial thread's proof", out, err)
+				}
+			}
+			if c.closeSession {
+				_ = cs.Close()
+				select {
+				case <-connectionStopped:
+				case <-ctx.Done():
+					t.Fatal("the MCP disconnect did not stop the connection")
+				}
+				if proof.ctx.Err() == nil {
+					t.Fatal("disconnect kept the proof live")
+				}
+			}
+			release()
+			waitForCodexInitializeProof(t, r)
+			select {
+			case <-proof.ctx.Done():
+			case <-ctx.Done():
+				t.Fatal("the released journal proof did not settle")
+			}
+			if c.closeSession {
+				r.mu.Lock()
+				bound := r.thread
+				r.mu.Unlock()
+				if bound != "" {
+					t.Fatalf("closed session bound from a late proof: %s", bound)
+				}
+				return
+			}
+			if c.initial == codexWorkerThreadV7 && r.settled() {
+				t.Fatal("a Codex worker journal bound receiving")
+			}
+			call := func(thread string, denied bool) {
+				t.Helper()
+				out, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: gateway.ToolMessagesInboxOpen, Meta: mcp.Meta{"threadId": thread}, Arguments: map[string]any{}})
+				if err != nil || out.IsError != denied {
+					t.Fatalf("thread %s denied=%t: %v, %v", thread, denied, out, err)
+				}
+			}
+			if c.initial == codexMainThreadV7 {
+				call(forkThread, true)
+			}
+			call(codexMainThreadV7, false)
+			call(codexWorkerThreadV7, true)
+			if handled.Load() != 1 {
+				t.Fatalf("native chat handler calls = %d", handled.Load())
+			}
+			select {
+			case thread := <-started:
+				if thread != codexMainThreadV7 {
+					t.Fatalf("receiving bound the wrong thread: %s", thread)
+				}
+			case <-ctx.Done():
+				t.Fatal("the successful journal proof did not bind")
+			}
+		})
+	}
+}
+
+func TestCodexInitializeProofRejectsAResultAfterTheCallerDeadline(t *testing.T) {
+	ctx, cancel := context.WithCancel(testCaller(t))
+	defer cancel()
+	r := newCodexReceivingConnection(ctx, func(ctx context.Context, thread string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}, func(string) {})
+	defer r.stop("test_end")
+	released := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(released) }) }
+	defer release()
+	r.topLevel = func(string) bool { <-released; return true }
+	deadline := time.Now().Add(250 * time.Millisecond)
+	call, done := context.WithDeadline(ctx, deadline)
+	defer done()
+	r.proveAfterInitialize(call, mcp.Meta{"threadId": codexMainThreadV7})
+	r.mu.Lock()
+	proof := r.initializeProof
+	r.mu.Unlock()
+	if proof == nil {
+		t.Fatal("the accepted initialize did not start proof")
+	}
+	if actual, ok := proof.ctx.Deadline(); !ok || !actual.Equal(deadline) {
+		t.Fatalf("background proof deadline %v, want %v", actual, deadline)
+	}
+	<-proof.ctx.Done()
+	release()
+	waitForCodexInitializeProof(t, r)
+	if !errors.Is(proof.ctx.Err(), context.DeadlineExceeded) || r.settled() {
+		t.Fatal("the proof acquired a thread after the caller deadline")
 	}
 }
 
@@ -374,7 +587,7 @@ func TestCodexReceivingMetadataIgnoresArgumentsAndRetainsForkThread(t *testing.T
 		if got != thread {
 			t.Fatal("fork thread replaced by session tree", got)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testBound(t)):
 		t.Fatal("host metadata did not bind")
 	}
 	invoke(mcp.Meta{"threadId": thread, "sessionId": "different-tree"})
@@ -384,7 +597,7 @@ func TestCodexReceivingMetadataIgnoresArgumentsAndRetainsForkThread(t *testing.T
 }
 
 func TestCodexReceivingSuspensionResumesOriginalConnectionWithoutQueueReplay(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithCancel(testCaller(t))
 	defer cancel()
 	a := new(agentToolAdmission)
 	a.confirm(time.Now().Add(time.Minute))
@@ -507,7 +720,7 @@ func (p *codexConcurrentNativeProbe) Wait(_, _ string, view wire.View, _, _ stri
 }
 
 func TestCodexReceivingBackgroundWatchDoesNotBlockMCPReadAndReply(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithCancel(testCaller(t))
 	defer cancel()
 	watchCtx, stopWatch := context.WithCancel(ctx)
 	defer stopWatch()
@@ -516,7 +729,7 @@ func TestCodexReceivingBackgroundWatchDoesNotBlockMCPReadAndReply(t *testing.T) 
 	var calls sync.WaitGroup
 	// Reuse the real FrameClient and generated Messages dispatcher. The custom
 	// stream is a portable inert transport fixture, not native peer admission.
-	transport := listen.FrameClient{Endpoint: "inert-transport", Timeout: 4 * time.Second, Dialer: func(call context.Context, _ string) (net.Conn, error) {
+	transport := listen.FrameClient{Endpoint: "inert-transport", Timeout: testBound(t), Dialer: func(call context.Context, _ string) (net.Conn, error) {
 		client, server := net.Pipe()
 		calls.Add(1)
 		go func() {
@@ -560,9 +773,7 @@ func TestCodexReceivingBackgroundWatchDoesNotBlockMCPReadAndReply(t *testing.T) 
 		{Name: "oa_messages_wait", Arguments: map[string]any{"wait_ms": 0}},
 		{Name: "oa_messages_reply", Arguments: map[string]any{"message_id": "question-5", "body": "reply"}},
 	} {
-		call, stop := context.WithTimeout(ctx, time.Second)
-		result, err := cs.CallTool(call, params)
-		stop()
+		result, err := cs.CallTool(ctx, params)
 		if err != nil || result.IsError {
 			t.Fatal("background wait blocked ordinary MCP", result, err)
 		}
@@ -575,7 +786,7 @@ func TestCodexReceivingBackgroundWatchDoesNotBlockMCPReadAndReply(t *testing.T) 
 	stopWatch()
 	select {
 	case <-watchDone:
-	case <-time.After(time.Second):
+	case <-time.After(testBound(t)):
 		t.Fatal("cancelled watch did not join")
 	}
 	calls.Wait()
@@ -598,11 +809,11 @@ func TestCodexReceivingForeignOrMissingMetadataKeepsTheBinding(t *testing.T) {
 				return ctx.Err()
 			}, func(string) {})
 			defer r.stop("test_end")
-			if r.observe(bound) {
+			if r.observe(t.Context(), bound) {
 				t.Fatal("first thread reported foreign")
 			}
 			<-entered
-			if !r.observe(meta) {
+			if !r.observe(t.Context(), meta) {
 				t.Fatal("foreign metadata not reported")
 			}
 			select {
@@ -610,10 +821,10 @@ func TestCodexReceivingForeignOrMissingMetadataKeepsTheBinding(t *testing.T) {
 				t.Fatal("foreign metadata stopped the receiver")
 			default:
 			}
-			if r.observe(bound) || r.ended() {
+			if r.observe(t.Context(), bound) || r.ended() {
 				t.Fatal("bound thread lost its binding")
 			}
-			if !r.observe(mcp.Meta{"threadId": "33333333-3333-4333-8333-333333333333"}) || starts.Load() != 1 {
+			if !r.observe(t.Context(), mcp.Meta{"threadId": "33333333-3333-4333-8333-333333333333"}) || starts.Load() != 1 {
 				t.Fatal("binding retargeted")
 			}
 			r.stop("test_end")
@@ -676,7 +887,7 @@ func TestCodexReceivingRequiresCurrentNativePresence(t *testing.T) {
 }
 
 func TestCodexSessionStartPrivateToolUsesOnlyHostMetadata(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithCancel(testCaller(t))
 	defer cancel()
 	a := new(agentToolAdmission)
 	a.confirm(time.Now().Add(time.Minute))
@@ -750,8 +961,7 @@ func TestCodexSessionStartPrivateToolUsesOnlyHostMetadata(t *testing.T) {
 }
 
 func TestCodexSessionStartToolAbsentFromGenericCatalogue(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
+	ctx := testCaller(t)
 	st, ct := mcp.NewInMemoryTransports()
 	ss, err := gateway.NewServer(new(reconciliationBackend)).Connect(ctx, st, nil)
 	if err != nil {

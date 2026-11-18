@@ -55,7 +55,7 @@ func TestClaudeHostLaunchLifecycleReachesNativeClaimWithoutGrant(t *testing.T) {
 	if err := json.Unmarshal([]byte(out.Content[0].(*mcp.TextContent).Text), &binding); err != nil || out.IsError || binding["launch_facts"] != "supported" {
 		t.Fatal(binding, err)
 	}
-	h.recovered(3 * time.Second)
+	h.recovered()
 	read := func(want bool) {
 		t.Helper()
 		until := time.Now().Add(3 * time.Second)
@@ -90,5 +90,5 @@ func TestClaudeHostLaunchLifecycleReachesNativeClaimWithoutGrant(t *testing.T) {
 	}
 	call(map[string]any{"launch": nil})
 	read(false)
-	h.recovered(3 * time.Second)
+	h.recovered()
 }

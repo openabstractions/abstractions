@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/client"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
 	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
@@ -59,7 +59,7 @@ func validateMessageStartProfile(ctx context.Context, descriptor wire.Applicatio
 	if nativecli.AgentApplicationBase(descriptor.Name) != base || (descriptor.Name != base && nativecli.AgentApplicationName(filepath.Base(descriptor.Program)) != descriptor.Name) || descriptor.Activation == nil || hold == nil || sameInstall == nil {
 		return errors.New("message start: unsupported recipe")
 	}
-	if err := client.ValidApplicationDescriptor(descriptor); err != nil {
+	if err := appservice.ValidApplicationDescriptor(descriptor); err != nil {
 		return err
 	}
 	parsed, err := startprofile.Parse(descriptor.Activation.Arguments)
@@ -125,16 +125,22 @@ func messageStartProfileResolver(approve func(context.Context, wire.ApplicationD
 		}
 		return applicationMessageStartRequest{Session: session, Context: profile.Context, ProfileFingerprint: profile.Fingerprint(descriptor.Program), PermitRecipe: profile.PermitFingerprint(descriptor.Program), Validate: func(ctx context.Context) error {
 			current, err := messageStartNativeSession()
-			if err != nil || current != session {
-				return errors.New("message start: native session changed")
+			if err != nil {
+				return err
+			}
+			if current != session {
+				return errMessageStartIneligible
 			}
 			if err = approve(ctx, descriptor, profile); err != nil {
 				return err
 			}
 			for i, path := range []string{profile.Folder, profile.StateDir} {
 				current, err := fileid.Resolve(ctx, fileid.Self, path, fileid.Options{Links: fileid.RefuseLinks})
-				if err != nil || !current.IsDir() || !current.Equal(folders[i]) {
-					return errors.New("message start: approved folder changed")
+				if err != nil {
+					return err
+				}
+				if !current.IsDir() || !current.Equal(folders[i]) {
+					return errMessageStartIneligible
 				}
 			}
 			return ctx.Err()

@@ -53,7 +53,7 @@ func (w *standInWake) counts() (int, int) {
 // rights decision is RES-L1's, tested on its own.
 func TestTheRuntimeLeaseBookHoldsOnePlatformWakeRequest(t *testing.T) {
 	state := t.TempDir()
-	composed := composeResources(state, router.New(), nil, func(error) {})
+	composed := composeResources(state, router.New(), nil, nil, func(error) {})
 	t.Cleanup(composed.close)
 	if composed.book == nil {
 		t.Fatal("no lease book")

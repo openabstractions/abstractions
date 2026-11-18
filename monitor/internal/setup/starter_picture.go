@@ -27,10 +27,9 @@ const (
 )
 
 type pictureOfferRecipe struct {
-	plan       func() ModelPlan
-	journal    string
-	caption    string
-	stagedOnly bool
+	plan    func() ModelPlan
+	journal string
+	caption string
 }
 
 type starterPictureRecipe struct {
@@ -49,9 +48,9 @@ type starterPictureRecipe struct {
 	installedFallback   bool
 	standalone          bool
 	reviewedLayout      bool
-	stagedOnlyEngine    AppID
 	extraOffers         []pictureOfferRecipe
 	providerChoices     func() []ModelPlan
+	catalog             catalogPictureRecipe
 }
 
 var starterPictureRecipes, defaultPictureRecipes []starterPictureRecipe
@@ -72,11 +71,6 @@ func init() {
 		}
 		recipe.defaultRank = facts.DefaultRank
 		recipe.standalone, recipe.installedFallback = facts.Standalone, facts.InstalledFallback
-		for _, offer := range recipe.extraOffers {
-			if offer.stagedOnly {
-				recipe.stagedOnlyEngine = offer.plan().Engine
-			}
-		}
 		starterPictureRecipes = append(starterPictureRecipes, recipe)
 		if recipe.defaultRank > 0 {
 			defaultPictureRecipes = append(defaultPictureRecipes, recipe)
@@ -204,7 +198,7 @@ func PictureEngineOf(plan Plan) (engine AppID, app bool) {
 // engine supplies the plan's picture configuration.
 func (c Catalog) PicturePlanChoice(plan Plan) (Choice, AppID, bool) {
 	for _, choice := range c.Choices {
-		if choice.Use != UseImage || len(choice.Engines) == 0 || !slices.Contains(plan.Selected, choice.ID) {
+		if len(choice.Engines) == 0 || !slices.Contains(plan.Selected, choice.ID) {
 			continue
 		}
 		for _, engine := range choice.Engines {
@@ -252,19 +246,6 @@ func (offer PictureOffer) ReviewCaption() string {
 	return "Larger download"
 }
 
-// StagesPictureFilesOnly reports whether a reviewed picture plan is ready
-// once its files are staged and has no provider configuration to confirm.
-func (plan ModelPlan) StagesPictureFilesOnly() bool {
-	if plan.Engine != "" {
-		for _, recipe := range starterPictureRecipes {
-			if plan.Engine == recipe.stagedOnlyEngine {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // PictureModelOffers are the picture models Setup offers for engine, the
 // recommended starter first, followed by the reviewed optional offers.
 func PictureModelOffers(engine AppID) []PictureOffer {
@@ -274,12 +255,7 @@ func PictureModelOffers(engine AppID) []PictureOffer {
 	}
 	offers := []PictureOffer{{Plan: recipe.plan(), Recommended: true}}
 	for _, extra := range recipe.extraOffers {
-		plan := extra.plan()
-		caption := extra.caption
-		if plan.StagesPictureFilesOnly() && caption != "" {
-			caption += ", for " + ApplicationName(plan.Engine)
-		}
-		offers = append(offers, PictureOffer{Plan: plan, caption: caption})
+		offers = append(offers, PictureOffer{Plan: extra.plan(), caption: extra.caption})
 	}
 	return offers
 }

@@ -349,6 +349,8 @@ func (r *runtimeRights) repairMovedInstall(m installMove, report func(error)) {
 	if r == nil || r.policy == nil {
 		return
 	}
+	r.carryMovedReceipts(m)
+	r.reportAutomaticReceiptFailure()
 	snapshot, err := r.policy.OperatorSnapshot()
 	if err != nil {
 		report(fmt.Errorf("rights: installation moved; the rules were not read: %w", err))
@@ -362,12 +364,8 @@ func (r *runtimeRights) repairMovedInstall(m installMove, report func(error)) {
 		if !ok {
 			continue
 		}
-		old := r.policy.ReadRule(rule.Subject, rule.Action, rule.Resource)
-		if old.Outcome != rwire.RuleReadOutcomeFound || old.Record == nil || old.Record.Expires != "" {
-			continue
-		}
 		target := rwire.Subject{Account: r.owner, Program: program}
-		written, err := r.setMovedRule(target, rule.Action, rule.Resource, rule.Permit)
+		written, err := r.setMovedRule(rule.Subject, target, rule.Action, rule.Resource)
 		if err != nil {
 			report(err)
 			continue
@@ -379,11 +377,60 @@ func (r *runtimeRights) repairMovedInstall(m installMove, report func(error)) {
 	}
 }
 
-// setMovedRule writes one rule at target unless a rule on it exists, and
-// reports whether it wrote one.
-func (r *runtimeRights) setMovedRule(target rwire.Subject, action, resource string, permit bool) (bool, error) {
+// carryMovedReceipts copies the prior program's one-time targets before any
+// existing rule is carried. A failed copy stops subsequent automatic grants
+// at the affected destination while the existing rule transfer proceeds.
+func (r *runtimeRights) carryMovedReceipts(m installMove) {
+	ctx, cancel := context.WithTimeout(context.Background(), rights.DecisionReadBudget)
+	defer cancel()
+	pending := r.automaticReceipts.pending.Load()
+	marker, err := r.readMarkerContext(ctx)
+	if err != nil || marker.Applied == nil {
+		if err == nil {
+			if _, stateErr := os.Stat(r.path); errors.Is(stateErr, fs.ErrNotExist) {
+				return
+			}
+		}
+		r.automaticReceipts.badMarker.Store(true)
+		r.automaticReceipts.moveBlocked.Store(&installationReceiptHold{directory: m.tools})
+		return
+	}
+	hold := &installationReceiptHold{}
+	var moved []appliedRule
+	receipts := marker.Applied
+	if pending != nil {
+		receipts = append(slices.Clone(receipts), *pending...)
+	}
+	for _, old := range receipts {
+		if program, ok := m.path(old.Program); ok {
+			moved = append(moved, appliedRule{program, old.Action, old.Resource})
+			if !slices.Contains(hold.programs, program) {
+				hold.programs = append(hold.programs, program)
+			}
+		}
+	}
+	if len(moved) == 0 {
+		return
+	}
+	if err := r.writeMarkerContext(ctx, defaultsMarker{Applied: moved}); err != nil {
+		r.automaticReceipts.saveFailed.Store(true)
+		r.automaticReceipts.moveBlocked.Store(hold)
+	}
+}
+
+// setMovedRule copies one permanent restorable rule. The source proof and
+// absence at the target belong to the same revision the edit replaces.
+func (r *runtimeRights) setMovedRule(source, target rwire.Subject, action, resource string) (bool, error) {
+	ctx := context.Background()
 	for attempt := 0; attempt < installationAttempts; attempt++ {
-		existing := r.policy.ReadRule(target, action, resource)
+		previous, restorable := r.policy.ReadRuleForRestore(ctx, source, action, resource)
+		if previous.Outcome == rwire.RuleReadOutcomeUnavailable {
+			return false, fmt.Errorf("rights: installation moved; %s on %s for %s: source read unavailable", action, resource, source.Program)
+		}
+		if !restorable || previous.Record == nil || previous.Record.Expires != "" {
+			return false, nil
+		}
+		existing, _ := r.policy.ReadRuleForRestore(ctx, target, action, resource)
 		switch existing.Outcome {
 		case rwire.RuleReadOutcomeFound, rwire.RuleReadOutcomeExpired:
 			return false, nil
@@ -391,8 +438,17 @@ func (r *runtimeRights) setMovedRule(target rwire.Subject, action, resource stri
 		default:
 			return false, fmt.Errorf("rights: installation moved; %s on %s for %s: read %s", action, resource, target.Program, existing.Outcome)
 		}
-		edit, err := r.policy.ChangeRule(existing.Revision, target, action, resource,
-			rights.RuleEdit{Permit: &permit, By: r.self(), Why: installMovedWhy}, func() error { return nil })
+		if existing.Revision != previous.Revision {
+			continue
+		}
+		// An explicit person's rule keeps its recorded reason.
+		why := installMovedWhy
+		if w := previous.Record.Why; w != "" && !runtimeWrittenWhy(w) {
+			why = w
+		}
+		permit := previous.Record.Rule.Permit
+		edit, err := r.policy.ChangeRuleContext(ctx, previous.Revision, target, action, resource,
+			rights.RuleEdit{Permit: &permit, By: r.self(), Why: why}, func() error { return nil })
 		if err != nil {
 			return false, fmt.Errorf("rights: installation moved; %s on %s for %s: %w", action, resource, target.Program, err)
 		}

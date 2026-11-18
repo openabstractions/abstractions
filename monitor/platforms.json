@@ -21,7 +21,7 @@
         {
           "path": "research/release-0.8.0/published.json",
           "url": "https://github.com/openabstractions/redist/releases/tag/v0.8.0",
-          "shows": "0.8.0 public packages and checksums. Windows installers are signed; the release notes list App MSI, upgrade MCP and Smart App Control limits."
+          "shows": "Historical 0.8.0 packages and checksums. Windows installers are signed; the release notes list App MSI, upgrade MCP and Smart App Control limits."
         },
         {
           "path": "research/release-0.4.0/PLAN.md",
@@ -50,7 +50,7 @@
         {
           "path": "research/release-0.8.0/published.json",
           "url": "https://github.com/openabstractions/redist/releases/tag/v0.8.0",
-          "shows": "0.8.0 public packages and checksums. Windows installers are signed; the release notes list App MSI, upgrade MCP and Smart App Control limits."
+          "shows": "Historical 0.8.0 packages and checksums. Windows installers are signed; the release notes list App MSI, upgrade MCP and Smart App Control limits."
         },
         {
           "path": "research/release-0.4.0/PLAN.md",
@@ -78,7 +78,7 @@
         {
           "path": "research/release-0.8.0/published.json",
           "url": "https://github.com/openabstractions/redist/releases/tag/v0.8.0",
-          "shows": "0.8.0 public packages and checksums. Linux archives are unsigned; earlier lifecycle evidence retains its original release scope."
+          "shows": "Historical 0.8.0 packages and checksums. Linux archives are unsigned; earlier lifecycle evidence retains its original release scope."
         },
         {
           "path": "research/release-0.4.0/PLAN.md",
@@ -110,7 +110,7 @@
         {
           "path": "research/release-0.8.0/published.json",
           "url": "https://github.com/openabstractions/redist/releases/tag/v0.8.0",
-          "shows": "0.8.0 public packages and checksums. Linux archives are unsigned; earlier lifecycle evidence retains its original release scope."
+          "shows": "Historical 0.8.0 packages and checksums. Linux archives are unsigned; earlier lifecycle evidence retains its original release scope."
         },
         {
           "path": "research/release-0.4.0/PLAN.md",
@@ -146,7 +146,7 @@
         {
           "path": "research/release-0.8.0/published.json",
           "url": "https://github.com/openabstractions/redist/releases/tag/v0.8.0",
-          "shows": "0.8.0 public packages and checksums. The macOS package is signed; this observation adds no installed architecture result."
+          "shows": "Historical 0.8.0 packages and checksums. The macOS package is signed; this observation adds no installed architecture result."
         },
         {
           "path": "research/release-0.4.0/PLAN.md",

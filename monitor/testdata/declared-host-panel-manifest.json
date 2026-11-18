@@ -1,0 +1,11 @@
+{
+  "name": "opencode",
+  "panel": {"sections": [
+    {"id": "assistant", "title": "Assistant", "kind": "agent"}
+  ]},
+  "agent_host": {
+    "program": "Programs/@opencode-aidesktop/OpenCode.exe",
+    "signer": "authenticode-dn-sha256:3274e033ec485fa437c2dd32dece1ff2e0239de186821285781ddc0f748ba7c8",
+    "uninstall_key": "d074f30d-5f88-5885-b075-be1348cc7676"
+  }
+}

@@ -37,7 +37,7 @@ func TestRequestSetupNeedsAWatchingPresenter(t *testing.T) {
 	defer cancel()
 	done := make(chan applications.SetupRequestRead, 1)
 	go func() {
-		done <- q.read(readCtx, d, rights.Subject{Account: setupTestAccount, Program: setupTestPanel}, "")
+		done <- q.read(readCtx, d, rights.Subject{Account: setupTestAccount, Program: setupTestPanel}, "", nil)
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for {

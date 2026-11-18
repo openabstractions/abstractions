@@ -41,7 +41,8 @@ func TestProviderConfigManagedFacetsShareKeyWithExactChildCustody(t *testing.T) 
 	key := "logging.enabled"
 	d.programConfigKeyKnown = func(k string) bool { return k == key }
 	d.programConfigKeep = r.keepProviderConfig
-	d.programConfigReconcile = r.retireProviderConfig
+	d.programConfigReconcile = r.retireProviderConfigChecked
+	t.Cleanup(d.followProviderConfig(t.Context()))
 	p := &runtimeProviders{supervisors: map[string]*providerSupervisor{}}
 	d.programConfigManaged = p.managedProviderConfigProof
 	candidate := registry3Candidate(t, "shared-first")

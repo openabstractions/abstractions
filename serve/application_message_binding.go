@@ -18,18 +18,22 @@ import (
 const messageRemovalQuestion = "message-binding:"
 const messagePublicationQuestion = messageRemovalQuestion + "publish:"
 
-func (d *applicationDirectory) publishMessageLegacyLocked(ctx context.Context, v wire.ApplicationDescriptor, mark *selfMark, pin *applicationLegacyPin) wire.ApplicationChange {
+func (d *applicationDirectory) publishMessageLegacyLocked(ctx context.Context, v wire.ApplicationDescriptor, mark *selfMark, pin *applicationLegacyPin) (wire.ApplicationChange, bool) {
+	// Its registration and self-mark writes can alter an agent admission.
+	defer d.agentAdmissionChanged()
 	mode := "operator"
 	if mark != nil {
 		mode = "self"
 	}
 	question := messagePublicationQuestion + mode
 	if d.v3 != nil {
-		if _, exists := d.v3.entries[v.Name]; exists {
-			return appChange(wire.ApplicationOutcomeConflict, "name")
+		if entry, exists := d.v3.entries[v.Name]; exists && (entry.servesApplication(v.Name) || entry.LegacyJoin.Commit != "") || d.v3.holds.names[v.Name] {
+			return appChange(wire.ApplicationOutcomeConflict, "name"), false
 		}
 	}
-	if current, exists := d.descriptors[v.Name]; exists {
+	current, exists := d.descriptors[v.Name]
+	var candidate selfMark
+	if exists {
 		candidate := d.unconfirmed[v.Name]
 		left, _ := json.Marshal(current)
 		right, _ := json.Marshal(v)
@@ -37,51 +41,68 @@ func (d *applicationDirectory) publishMessageLegacyLocked(ctx context.Context, v
 			// No publication of this name is in flight: the same program
 			// with the same identity updates the entry in place; it keeps its
 			// receiver, so no message permission is invalidated.
-			return d.updateSameProgramLocked(ctx, current, v, pin)
+			return d.updateSameProgramLocked(ctx, current, v, pin), false
 		}
 		if !bytes.Equal(left, right) {
-			return appChange(wire.ApplicationOutcomeConflict, "name")
+			return appChange(wire.ApplicationOutcomeConflict, "name"), false
 		}
 		if mark != nil && (candidate.Program != mark.Program || candidate.ProgramKey != mark.ProgramKey || candidate.Publisher != mark.Publisher || candidate.Trusted != mark.Trusted || candidate.Description != mark.Description || candidate.OriginalName != mark.OriginalName) {
-			return appChange(wire.ApplicationOutcomeConflict, "source")
+			return appChange(wire.ApplicationOutcomeConflict, "source"), false
 		}
 	} else {
 		if mark != nil && len(d.unconfirmedOfLocked(v.Program)) > 0 {
-			return appChange(wire.ApplicationOutcomeConflict, "unconfirmed")
+			return appChange(wire.ApplicationOutcomeConflict, "unconfirmed"), false
 		}
 		if len(d.descriptors) >= 64 {
-			return appChange(wire.ApplicationOutcomeUnavailable, "capacity")
+			return appChange(wire.ApplicationOutcomeUnavailable, "capacity"), false
 		}
-		candidate := selfMark{Program: v.Program, ProgramKey: identity.ProgramKey(v.Program)}
+		candidate = selfMark{Program: v.Program, ProgramKey: identity.ProgramKey(v.Program)}
 		if mark != nil {
 			candidate = *mark
 		}
 		revision, err := applicationToken()
 		if err != nil {
-			return appChange(wire.ApplicationOutcomeUnavailable, "persistence")
+			return appChange(wire.ApplicationOutcomeUnavailable, "persistence"), false
 		}
 		candidate.RegistrationRevision, candidate.Question, candidate.Removing = revision, question, true
 		candidate.RemovalRevision, err = legacyApplicationRemovalRevision(v, candidate)
 		if err != nil {
-			return appChange(wire.ApplicationOutcomeUnavailable, "persistence")
+			return appChange(wire.ApplicationOutcomeUnavailable, "persistence"), false
 		}
+	}
+	// Adoption cannot start between the publication intent's first write and
+	// its descriptor or message-binding commits. A writer that loses the
+	// startup fence leaves all three records untouched.
+	finish := d.hostBindingOwner.Load().reserveStartupHostMutation()
+	if finish == nil {
+		return appChange(wire.ApplicationOutcomeUnavailable, "persistence"), false
+	}
+	defer finish()
+	if !exists {
+		// From the pin on, the publication's writes finish together.
+		var cancel context.CancelFunc
+		ctx, cancel = durableFinish(ctx)
+		defer cancel()
 		if err := d.setLegacyPinLocked(ctx, v.Name, pin); err != nil {
-			return appChange(wire.ApplicationOutcomeUnavailable, "persistence")
+			return appChange(wire.ApplicationOutcomeUnavailable, "persistence"), false
 		}
 		if err := d.setMarkLocked(ctx, v.Name, candidate); err != nil {
-			return appChange(wire.ApplicationOutcomeUnavailable, "persistence")
+			return appChange(wire.ApplicationOutcomeUnavailable, "persistence"), false
 		}
 		next := maps.Clone(d.descriptors)
 		next[v.Name] = v
 		if err := d.persistLocked(ctx, next); err != nil {
-			return appChange(wire.ApplicationOutcomeUnavailable, "persistence")
+			return appChange(wire.ApplicationOutcomeUnavailable, "persistence"), false
 		}
 		d.generations[v.Name]++
 		d.notifyLocked()
 	}
 	reservedMark := d.unconfirmed[v.Name]
+	// Resuming a reserved publication writes from here on.
+	ctx, cancel := durableFinish(ctx)
+	defer cancel()
 	if err := d.messageBlock(ctx, v.Name); err != nil {
-		return appChange(wire.ApplicationOutcomeUnavailable, "message_binding")
+		return appChange(wire.ApplicationOutcomeUnavailable, "message_binding"), false
 	}
 	err := d.withRegistrationStorageLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
 		current, exists := legacy[v.Name]
@@ -122,11 +143,11 @@ func (d *applicationDirectory) publishMessageLegacyLocked(ctx context.Context, v
 		return err
 	})
 	if err != nil {
-		return appChange(wire.ApplicationOutcomeUnavailable, "persistence")
+		return appChange(wire.ApplicationOutcomeUnavailable, "persistence"), false
 	}
 	d.notifyLocked()
 	d.generations[v.Name]++
-	return appChange(wire.ApplicationOutcomeApplied, "")
+	return appChange(wire.ApplicationOutcomeApplied, ""), true
 }
 
 // reserveMessageV3 freezes a different receiver before retiring questions or
@@ -145,10 +166,13 @@ func (d *applicationDirectory) reserveMessageV3(ctx context.Context, name, expec
 	}
 	reserved := false
 	err := d.withRegistrationStorageLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+		entry, exists := d.v3.entries[name]
+		if exists && replacement == nil && expected == entry.Revision && !entry.servesApplication(name) && entry.LegacyJoin.Commit == "" {
+			return nil
+		}
 		if _, collision := legacy[name]; collision {
 			return errors.New("applications: name conflict")
 		}
-		entry, exists := d.v3.entries[name]
 		if !exists {
 			if expected != "" {
 				return errors.New("applications: registration changed")
@@ -202,6 +226,9 @@ func (d *applicationDirectory) reserveMessageLegacyLocked(ctx context.Context, n
 	programKey := identity.ProgramKey(d.descriptors[name].Program)
 	reserved := false
 	err := d.withRegistrationStorageLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+		if err := d.checkDeclarationJoinEditLocked(name); err != nil {
+			return err
+		}
 		v, ok := legacy[name]
 		if !ok {
 			return errors.New("applications: registration changed")
@@ -247,6 +274,8 @@ func (d *applicationDirectory) reserveMessageLegacyLocked(ctx context.Context, n
 }
 
 func (d *applicationDirectory) removeMessageLegacyLocked(ctx context.Context, name string) error {
+	// Its descriptor write can alter an agent admission.
+	defer d.agentAdmissionChanged()
 	if err := d.reserveMessageLegacyLocked(ctx, name); err != nil {
 		return err
 	}
@@ -255,33 +284,24 @@ func (d *applicationDirectory) removeMessageLegacyLocked(ctx context.Context, na
 			return err
 		}
 	}
-	var next map[string]wire.ApplicationDescriptor
-	var raw []byte
-	err := cas.ChangeLimitContext(ctx, filepath.Join(d.dir, "descriptors.json"), d.store.MaxBytes, func(current []byte) ([]byte, error) {
-		legacy, err := decodeLegacyApplications(current)
-		if err != nil {
-			return nil, err
+	err := d.withRegistrationLegacyEditLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+		if err := d.checkDeclarationJoinEditLocked(name); err != nil {
+			return err
 		}
 		marks, _, err := d.readSelfMarksAtDescriptorLocked(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		v, ok := legacy[name]
 		mark := marks[name]
 		actual, e := legacyApplicationRemovalRevision(v, mark)
 		if !ok || !mark.Removing || !strings.HasPrefix(mark.Question, messageRemovalQuestion) || e != nil || actual != mark.RemovalRevision {
-			return nil, errors.New("applications: Remove intent changed")
+			return errors.New("applications: Remove intent changed")
 		}
-		next = maps.Clone(legacy)
-		delete(next, name)
-		raw, err = json.Marshal(next)
-		return raw, err
-	})
+		delete(legacy, name)
+		return nil
+	}, nil, false, true)
 	if err != nil {
-		return err
-	}
-	d.base = store.Value{Data: raw}
-	if err := d.projectRegistrationsLocked(next); err != nil {
 		return err
 	}
 	// An interrupted cleanup leaves only an inert mark for an absent descriptor.

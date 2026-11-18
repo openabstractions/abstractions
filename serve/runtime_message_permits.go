@@ -48,7 +48,13 @@ func (r *runtimeRights) configureMessagePermits(d *applicationDirectory) error {
 				program = agent.program
 			}
 		}
-		if program == "" || facts.current(ctx) != nil {
+		if program == "" {
+			return nil, closedError("messages: current receiver unavailable")
+		}
+		if err := facts.current(ctx); err != nil {
+			if errors.Is(err, errOldMessageFacts) {
+				return nil, classedError{"messages: current receiver unavailable", err}
+			}
 			return nil, closedError("messages: current receiver unavailable")
 		}
 		return func() error {

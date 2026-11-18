@@ -41,7 +41,7 @@ the count. Before its first launch it takes the account's supervisor claim
 supervisor holds it, so concurrent starts from `start`, Restart Manager and
 client activation run one runtime. The runtime takes its own state
 directory's instance claim before it opens its log or binds a listener. Before
-each launch the host refuses during an installer upgrade (exit status 3) and
+each launch the host refuses during an installer upgrade (exit status 1) and
 exits cleanly when another runtime already answers the user's endpoint. Per-user, it holds a hidden session window for Restart Manager and
 sign-out shutdown and calls `RegisterApplicationRestart("serve supervisor")` with
 `RESTART_NO_CRASH|RESTART_NO_HANG|RESTART_NO_REBOOT` before the child is ready.

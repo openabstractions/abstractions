@@ -42,6 +42,12 @@ const LookupOutcomeUnsupportedMapping
 const LookupOutcomeForbidden
 func LookupOutcomeValues() []LookupOutcome
 func ParseLookupOutcome(word string) (LookupOutcome, bool)
+type RecipeFit wire.RecipeFit
+type Representation wire.Representation
+type RepresentationKind wire.RepresentationKind
+const RepresentationKindPlain
+const RepresentationKindOAArchive
+func RepresentationKindValues() []RepresentationKind
 type ServiceError wire.ServiceError
 type ServiceErrorCode wire.ServiceErrorCode
 const ServiceErrorCodeHandlerError
@@ -50,4 +56,5 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode

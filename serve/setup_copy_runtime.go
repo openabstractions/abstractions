@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"os"
 	"path/filepath"
 	"time"
@@ -12,7 +13,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	"github.com/openabstractions/abstractions/mcp-gateway/cacheproducer"
 )
 
@@ -246,7 +247,7 @@ func runtimeCopyRows(ctx context.Context, p *runtimeProviders, d *applicationDir
 // installer-owned upgrade restart. Provider registration/readiness changes also
 // request a coalesced pass. The runtime never launches a model or a new provider
 // merely to inspect copies. Stop cancels and joins the one worker.
-func startRuntimeSetupCopies(ctx context.Context, options runtimeFlags, h *applicationsHost, p *runtimeProviders, report func(error), activity ...logging.Sink) func() {
+func startRuntimeSetupCopies(ctx context.Context, options runtimeFlags, h *applicationsHost, p *runtimeProviders, report func(error), activity ...logstore.Sink) func() {
 	if h == nil || options.isolated != "" || options.stateDir != "" {
 		return func() {}
 	}
@@ -297,11 +298,11 @@ func startRuntimeSetupCopies(ctx context.Context, options runtimeFlags, h *appli
 	return startSetupCopyPasses(ctx, p, check, report)
 }
 
-func recordSetupCopyRepair(sink logging.Sink, result setupCopyResult, now time.Time) error {
+func recordSetupCopyRepair(sink logstore.Sink, result setupCopyResult, now time.Time) error {
 	if !result.Repaired || result.After.State != setupCopyCurrent || sink == nil {
 		return nil
 	}
-	return sink.Write(logging.Record{Schema: 1, Time: logging.Timestamp{Time: now.UTC()}, Level: logging.LevelInfo, Msg: "Connection companion repaired", Attrs: map[string]string{"connection.repair.owner": result.Owner, "connection.repair.kind": string(result.Kind)}})
+	return sink.Write(logstore.Record{Schema: 1, Time: logstore.Timestamp{Time: now.UTC()}, Level: logstore.LevelInfo, Msg: "Connection companion repaired", Attrs: map[string]string{"connection.repair.owner": result.Owner, "connection.repair.kind": string(result.Kind)}})
 }
 
 func startSetupCopyPasses(ctx context.Context, p *runtimeProviders, check func(context.Context) error, report func(error)) func() {

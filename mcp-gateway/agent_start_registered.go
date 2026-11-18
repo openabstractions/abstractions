@@ -108,12 +108,12 @@ func registeredAgentStartResolverCustody(args []string, custody agentStartCustod
 			return nil, errors.New("dedicated_receiver_required")
 		}
 		machine := receiverStartMachine()
-		directory, err := machine.ResolveApplications(ctx, client.Requirements{Scope: client.ScopeLocal})
+		directory, err := machine.ResolveApplicationsV2(ctx, client.Requirements{Scope: client.ScopeLocal})
 		if err != nil {
 			return nil, err
 		}
 		read := func(ctx context.Context) (wire.ApplicationDescriptor, error) {
-			page, err := directory.Observe(ctx, "", 0)
+			page, err := directory.WithContext(ctx).Observe("", 0)
 			if err != nil || page.Outcome != wire.ApplicationOutcomePage {
 				return wire.ApplicationDescriptor{}, errors.New("registration_unavailable")
 			}
@@ -234,7 +234,10 @@ func resolveRegisteredAgentStart(ctx context.Context, p startprofile.Profile, pr
 			return nil, err
 		}
 		var output agentStartOutput
-		call, cancel := context.WithTimeout(ctx, 5*time.Second)
+		// The probe lasts as long as its caller allows: every start bounds
+		// itself by the recipe's timeout, and a loaded machine answers
+		// --version in seconds.
+		call, cancel := context.WithCancel(ctx)
 		defer cancel()
 		output.max = 64 << 10
 		output.cancel = cancel
@@ -302,7 +305,7 @@ func resolveRegisteredAgentStart(ctx context.Context, p startprofile.Profile, pr
 	// the installed program's subscription sign-in, never an API-key backend.
 	var auth agentStartOutput
 	auth.max = 64 << 10
-	call, cancel := context.WithTimeout(ctx, 5*time.Second)
+	call, cancel := context.WithCancel(ctx)
 	auth.cancel = cancel
 	err = runOwnedAgentStart(call, selected.Program(), p.Folder, []string{"auth", "status"}, environment, &auth, p.MemoryBytes)
 	cancel()

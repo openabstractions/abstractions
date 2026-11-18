@@ -323,7 +323,7 @@ func use(ctx context.Context, c connection, label string, legacy bool, out io.Wr
 		return err
 	}
 	required := useGuarantees(legacy)
-	jobs, err := m.ResolveJobs(ctx, facade.Requirements{Scope: facade.ScopeLocal, Guarantees: required})
+	jobs, err := m.ResolveJobAcceptance(ctx, facade.Requirements{Scope: facade.ScopeLocal, Guarantees: required})
 	if err != nil {
 		return fmt.Errorf("Use unavailable: required credential route is not resolved: %w", err)
 	}

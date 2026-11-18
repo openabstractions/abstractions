@@ -37,12 +37,18 @@ func runModels(ctx context.Context, e *env, o *options, r *result) {
 		return
 	}
 	defer s.Close()
-	for i := 0; i < 2; i++ {
-		_, text, structured, _ := s.call(ctx, "oa_inference_complete", map[string]any{"model": journeyChatModel, "prompt": "hello", "hosting": "local", "max_output": 16})
-		if !permissionPending(text, structured) && !strings.Contains(text, rights.DecisionOutcomeNotGranted.String()) {
-			break
-		}
+	request := map[string]any{"model": journeyChatModel, "prompt": "hello", "hosting": "local", "max_output": 16}
+	reply, text, structured, err := s.call(ctx, "oa_inference_complete", request)
+	if err == nil && structured["outcome"] != "completed" &&
+		(permissionPending(text, structured) || structured["outcome"] == "not_permitted" && strings.Contains(text, rights.DecisionOutcomeNotGranted.String())) {
 		e.answers.waitIDs(ctx, questionIDs(structured), 30*time.Second)
+		reply, text, structured, err = s.call(ctx, "oa_inference_complete", request)
+	}
+	outcome, _ := structured["outcome"].(string)
+	reason, _ := structured["reason"].(string)
+	if !r.check("the local model completed a request", err == nil && reply != nil && !reply.IsError && outcome == "completed",
+		"outcome=%q reason=%q %s", outcome, reason, clip(firstNonEmpty(text, errString(err)), 400)) {
+		return
 	}
 	type entry struct {
 		Name    string   `json:"name"`

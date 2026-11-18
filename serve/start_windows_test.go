@@ -194,7 +194,7 @@ func TestWindowsActivationUsesOnlyOwnedInstalledPaths(t *testing.T) {
 			case "upgrading":
 				// The exclusion refuses before the service manager or the host is asked.
 				var exit *exitError
-				if !errors.As(err, &exit) || exit.code != 3 || len(commands)+len(launched) != 0 {
+				if !errors.As(err, &exit) || exit.code != 1 || len(commands)+len(launched) != 0 {
 					t.Fatal(err, commands, launched)
 				}
 				return

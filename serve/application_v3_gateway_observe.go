@@ -8,15 +8,16 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	watch "github.com/openabstractions/abstraction-watch/go"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
 )
 
-func (g *applicationV3Gateway) registrationRows(ctx context.Context, c applicationV3Caller, filter string) ([]registration.Registration, <-chan struct{}, time.Duration, error) {
-	views, changed, until, outcome := g.directory.applicationV3Snapshot(ctx, c.subject, "")
+func (g *applicationV3Gateway) registrationRows(ctx context.Context, c applicationV3Caller, filter string) ([]registration.Registration, heldApplicationExpiries, time.Time, error) {
+	views, _, expiry, outcome := g.directory.applicationV3Snapshot(ctx, c.subject, "")
 	if outcome != legacy.ApplicationOutcomePage {
-		return nil, changed, until, errors.New(outcome.String())
+		return nil, nil, expiry, errors.New(outcome.String())
 	}
 	visible := map[string]applicationV3RegistrationView{}
 	for _, view := range views {
@@ -24,9 +25,10 @@ func (g *applicationV3Gateway) registrationRows(ctx context.Context, c applicati
 	}
 	records, _, _, _, _, err := g.directory.programRegistrationsFor(ctx, true)
 	if err != nil {
-		return nil, changed, until, err
+		return nil, nil, expiry, err
 	}
 	rows := []registration.Registration{}
+	heldExpiries := make(heldApplicationExpiries)
 	covered := map[string]bool{}
 	for _, record := range records {
 		if len(record.Spec.Applications) == 0 {
@@ -43,7 +45,7 @@ func (g *applicationV3Gateway) registrationRows(ctx context.Context, c applicati
 				break
 			}
 			if view.Revision != record.Revision {
-				return nil, changed, until, errors.New("registration changed")
+				return nil, nil, expiry, errors.New("registration changed")
 			}
 			if facet.Name == filter {
 				selected = true
@@ -55,6 +57,7 @@ func (g *applicationV3Gateway) registrationRows(ctx context.Context, c applicati
 				}
 			}
 			record.Applications = append(record.Applications, reading)
+			maps.Copy(heldExpiries, view.heldExpiries)
 		}
 		for _, facet := range record.Spec.Applications {
 			covered[facet.Name] = true
@@ -65,10 +68,10 @@ func (g *applicationV3Gateway) registrationRows(ctx context.Context, c applicati
 	}
 	for name := range visible {
 		if !covered[name] && (filter == "" || filter == name) {
-			return nil, changed, until, errRegistrationEncodedSize
+			return nil, nil, expiry, errRegistrationEncodedSize
 		}
 	}
-	return rows, changed, until, nil
+	return rows, heldExpiries, expiry, nil
 }
 
 func (g *applicationV3Gateway) rowsCursor(c applicationV3Caller, filter string, rows []registration.Registration) string {
@@ -95,13 +98,14 @@ func (g *applicationV3Gateway) observe(ctx context.Context, c applicationV3Calle
 	var page applications.Page
 	var expiry time.Time
 	var selected string
+	wait := time.Duration(query.WaitMs) * time.Millisecond
 	read := func() (bool, error) {
 		if !c.valid(g.directory.owner) {
 			page = refuse(applications.OutcomeForbidden, "caller")
 			return true, nil
 		}
-		rows, _, until, err := g.registrationRows(ctx, c, query.Application)
-		expiry = time.Now().Add(until)
+		rows, heldExpiries, leaseExpiry, err := g.registrationRows(ctx, c, query.Application)
+		expiry = applicationObserveDeadline(ctx, wait, leaseExpiry)
 		if err != nil {
 			page = refuse(applications.OutcomeUnavailable, "directory")
 			if errors.Is(err, errRegistrationEncodedSize) {
@@ -125,7 +129,11 @@ func (g *applicationV3Gateway) observe(ctx context.Context, c applicationV3Calle
 		}
 		page = applications.Page{Outcome: applications.OutcomePage, Registrations: []registration.Registration{}}
 		for offset < len(rows) && len(page.Registrations) < int(query.Limit) {
-			page.Registrations = append(page.Registrations, rows[offset])
+			row := rows[offset]
+			for i := range row.Applications {
+				heldExpiries.apply(row.Applications[i].Instances)
+			}
+			page.Registrations = append(page.Registrations, row)
 			page.Cursor = selected + "." + strconv.Itoa(offset+1)
 			if !applicationV3ReplyFits(page) {
 				page.Registrations = page.Registrations[:len(page.Registrations)-1]
@@ -144,7 +152,7 @@ func (g *applicationV3Gateway) observe(ctx context.Context, c applicationV3Calle
 		}
 		return page.Cursor != query.Cursor, nil
 	}
-	outcome, err := g.directory.gate.Wait(ctx, time.Duration(query.WaitMs)*time.Millisecond, watch.Probe{Read: read, Recheck: func() error {
+	outcome, err := g.directory.gate.Wait(ctx, wait, watch.Probe{Read: read, Recheck: func() error {
 		if !c.valid(g.directory.owner) {
 			return errors.New("caller")
 		}

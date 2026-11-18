@@ -180,6 +180,32 @@ struct QuestionContent {
  1: required QuestionAsker question
  2: optional CatalogueContent content(omit="absent")
 }(unknown_fields="refuse",doc="Opt-in content from the same retained occurrence as question. Content is present only when the Book retained it; absence explicitly means unavailable structured content, including legacy occurrences. Every refusal carries no content. Existing QuestionAsker and RecordMetadata stay unchanged.")
+enum OccurrenceState {
+ 1: pending
+ 2: answered
+ 3: enforced
+ 4: withdrawn
+ 5: expired
+}(unknown="refuse",reader="act")
+enum OccurrenceKind {
+ 1: question
+ 2: permission
+ 3: choice
+ 4: notification
+ 5: terms
+ 6: link
+}(unknown="refuse",reader="act")
+typedef string OccurrenceId(length="1..128",pattern="no_control")
+struct OccurrenceChange {
+ 1: required OccurrenceId id
+ 2: required OccurrenceKind kind
+ 3: required OccurrenceState state
+}(unknown_fields="refuse",doc="One occurrence's state after a change. Kind names the operator read that discloses it: question is ReadQuestionContent, permission is permission-operator@1 ReadPermissionDetails, and choice is ReadChoice. Pending is an admission. Answered is a recorded answer, a dismissal or an acknowledged choice. Enforced is an answered Allow whose rights rule has landed; an answer with no rights effect never reads enforced. Withdrawn is an occurrence that left the Book unanswered or was released, and expired is one whose pending deadline passed. The change carries no record: the operator reads it by id under the same authorization.")
+struct OccurrenceChangePage {
+ 1: required OperatorPageOutcome outcome
+ 2: required list<OccurrenceChange> changes(length="0..256")
+ 3: required string next(length="..256")
+}(unknown_fields="refuse",doc="After a cursor, at most 256 changes in the order they committed; next continues from the last change returned, and is the cursor given when none is. An empty cursor returns every pending occurrence as pending, with next at the newest change. Gap means the cursor is older than the retained changes or another host epoch: restart with an empty cursor. Refusals carry no changes and an empty next.")
 service QuestionOperator {
  QuestionContent ReadQuestionContent(1:string id(length="1..128",pattern="no_control"))(remote="local",readonly="true",doc="Read the existing authenticated QuestionAsker projection and optional retained catalogue content for the same occurrence. The same operator authorization and ID bounds apply, with no disclosure on refusal. Legacy absent content stays absent; no rendered-English recovery occurs. An earlier operator@1 service answers unknown_method.")
  AnswerContentPage ListAnswerContents(1:string cursor(length="..256"),2:i64 limit(range="1..64"))(remote="local",readonly="true",doc="Read the existing answer audit with optional immutable catalogue content in each entry, including after the original question is retired. Reuse operator authorization, newest-first audit snapshots, caller/epoch/revision cursor binding, seven-day retention and 1..64/256-KiB encoded page bounds including content. No per-entry follow-up read is needed. Legacy content is absent. An earlier operator@1 service answers unknown_method; ListAnswers keeps its closed result.")
@@ -195,6 +221,7 @@ service QuestionOperator {
  QuestionAsker ReadQuestionAsker(1:string id)(readonly="true",doc="Read one retained occurrence's service-owned structured permission target, answer attribution and bound asking program for an explicitly authorized operator. Authorization is rechecked before disclosure. The receiving account scopes every target. An unrecoverable legacy target returns unavailable. An earlier operator@1 service answers unknown_method; published methods and result shapes remain unchanged.")
  OperatorDecision AnswerQuestionIfPending(1:string id,2:string option)(doc="Record an explicitly authorized operator's choice only while the question is still pending. A question ID names content that never changes, so pending is the whole precondition. An answered question is conflict for every option, the same one included, and is never replayed. Other outcomes follow AnswerQuestion. No automatic retry: after an uncertain reply, inspect history, since an explicit retry of a landed answer reads conflict. Added to operator@1 as a method; an earlier service answers unknown_method.")
  AnswerEntryPage ListAnswers(1:string cursor,2:i64 limit)(readonly="true",doc="Read bounded pages of the retained answers to catalogue questions and ordinary choices that arrived through operator@1, permission-operator@1 or responder@1, newest first. Entries survive release, dismissal, acknowledgement and replay expiry for seven days after the answer, within the Book's answer-audit bound. complete_since_ms names the time from which the list is complete. The same operator authorization, caller/epoch/revision cursor binding and 1..64/256-KiB page bounds apply. An earlier operator@1 service answers unknown_method.")
+ OccurrenceChangePage Observe(1:string cursor(length="..256"),2:i64 wait_ms(range="0..30000"))(remote="local",readonly="true",observe="cursor",doc="Wait at most wait_ms for a change after cursor to an occurrence ListQuestions, ListPermissions or ListChoices would list: admission, answer, enforcement of an answered Allow, withdrawal and expiry. Return at once when changes are ready. Operator authorization is rechecked after every read and before changes return. A wait that ends with none returns page with no changes. Waiting changes nothing. An earlier operator@1 service answers unknown_method.")
 }(wire_name="abstraction.asks/operator@1",doc="[QuestionOperator](https://openabstractions.github.io/reference.html#concept-asks.question-operator) provides operator history, answering and retirement on the configured application [Book](https://openabstractions.github.io/reference.html#concept-asks.book). [Host](https://openabstractions.github.io/reference.html#concept-asks.application-host) must explicitly authorize the receiving operator; requests contain no credentials, authority claims or provider paths. Authorization callbacks are trusted service configuration and may use the rights service. Retirement and native Forget both retain admission tombstones.")
 
 struct RequestRef {
@@ -570,6 +597,12 @@ struct NotifierPage {
  3: required string next
  4: required bool complete
 }(unknown_fields="refuse")
+struct NotificationChangePage {
+ 1: required OperatorPageOutcome outcome
+ 2: required list<NotificationRecord> records(length="0..64")
+ 3: required list<OccurrenceId> removed(length="0..256")
+ 4: required string next(length="..256")
+}(unknown_fields="refuse",doc="Notification occurrences changed after the caller's cursor, each as it stands now with its presentation token, at most 64 records and 256 KiB. removed lists the ids of occurrences no longer retained. An empty cursor returns every retained occurrence. next continues from the last change returned, and from the cursor given when none is. Gap means the cursor is older than the retained changes or another host epoch: restart with an empty cursor. Refusals carry no records and an empty next.")
 service NotificationOperator {
  NotificationPage ListNotifications(1:string cursor,2:i64 limit)(readonly="true",doc="List retained notification occurrences for an explicitly authorized operator, each with a presentation token. Authorization is rechecked before the page is returned.")
  NotificationRead ReadNotification(1:string id)(readonly="true",doc="Read one occurrence with its presentation token.")
@@ -577,6 +610,7 @@ service NotificationOperator {
  NotificationDecision Dismiss(1:string id)(doc="Record that the person dismissed one scheduled or posted notification without an action. The same dismissal replays; another terminal outcome conflicts.")
  NotificationDecision WithdrawProgram(1:string program)(doc="Withdraw every scheduled and posted notification of one bound program, for example after the person turned its notifications off. count reports how many changed.")
  NotifierPage ListNotifiers(1:string cursor,2:i64 limit)(readonly="true",doc="List per-program post counts for the last seven days under the same page rules (ASK-N6).")
+ NotificationChangePage Observe(1:string cursor(length="..256"),2:i64 wait_ms(range="0..30000"))(readonly="true",observe="cursor",doc="Wait at most wait_ms for an admission, posting, action, dismissal, withdrawal, expiry or removal after cursor. Return at once when changes are ready. Operator authorization is rechecked after every read and before records return. A wait that ends with none returns page with no records. An earlier notification-operator@1 service answers unknown_method.")
 }(wire_name="abstraction.asks/notification-operator@1",doc="Explicitly authorized presentation, action recording, dismissal and audit of application notifications. The session presenter and the Panel are its clients. A recorded action is application intent only.")
 
 // The rights actions an asks service enforces (ASK-R1, ASK-R3, ASK-R5):

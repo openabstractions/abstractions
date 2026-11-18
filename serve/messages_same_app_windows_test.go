@@ -25,7 +25,7 @@ func sameAppOn(t *testing.T) {
 func TestMessagePermissionSameAppGrantPath(t *testing.T) {
 	sameAppOn(t)
 	f, client, operator := messagePermissionFixture(t)
-	ctx, cancel := context.WithTimeout(f.run.ctx, 60*time.Second)
+	ctx, cancel := testWaitContext(t, f.run.ctx)
 	defer cancel()
 	a := f.run.f.a
 	// An excluded (shared) caller is refused with the gate on, too.

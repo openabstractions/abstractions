@@ -568,6 +568,7 @@ func jsDecoder(b *strings.Builder, s *Definition) {
 	if s.Document != "" {
 		fmt.Fprintf(b, "\nexport function decode(data) {\n  const r = new Reader(data);\n  r.ws();\n  const v = read%s(r);\n", jsStem(s.Document))
 		b.WriteString("  r.ws();\n  if (r.pos < r.buf.length) throw r.refuse(\"trailing_bytes\");\n")
+		b.WriteString(membersOneCheck(s, "javascript"))
 		if s.Vocab != nil {
 			b.WriteString("  derive(r, v);\n")
 		}
@@ -789,7 +790,7 @@ func genJS(s *Definition) string {
 	if s.NoIPC {
 		return genInterfaceOnly(s, "javascript")
 	}
-	s = serviceTypes(s)
+	s = serviceTypes(s, usesIntrinsicEndpoint(s, "javascript"))
 	var b strings.Builder
 	esc := jsEscMinimal
 	if s.Encoding.EscapeNonASCII() {
@@ -848,6 +849,8 @@ func genJS(s *Definition) string {
 	jsJSONAPI(&b, s)
 	jsProtocol(&b, s)
 	jsService(&b, s)
+	jsIdempotencyKey(&b, s)
+	jsResolve(&b, s)
 	configCatalogueJS(&b, s)
 	return b.String()
 }

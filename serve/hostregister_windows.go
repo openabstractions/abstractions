@@ -36,9 +36,9 @@ const hostUsage = `Usage: openabstractions host register|unregister
   unregister  stop and delete every per-session instance and the template,
               confirming each process exit within one 60-second budget.
   sandbox-roots
-              the machine-wide entry letting every OA sandbox read the
-              attributes of the system drive's root and the profiles folder
-              (a temporary exception; see host sandbox-roots --help).
+              the entries letting the box of each app whose declaration
+              widens it read the attributes of the system drive's root and
+              the profiles folder (see host sandbox-roots --help).
 
 register, unregister and sandbox-roots grant|revoke need an administrator token. A failure is also appended to
 %ProgramData%\abstraction\upgrade-v1\installer-actions.txt, because Windows
@@ -65,6 +65,13 @@ func hostCommand(args []string, output, diagnostics io.Writer) error {
 		_, err := io.WriteString(output, hostUsage)
 		return err
 	}
+	if len(args) == 5 && args[0] == "register" && args[1] == "--folder" && args[3] == "--programs" {
+		err := registerInstalledUpgradeHost(args[2], args[4], output)
+		if err != nil {
+			recordHostRegistrationFailure("register", err)
+		}
+		return err
+	}
 	switch {
 	case len(args) == 0:
 		return commandMistake(diagnostics, "host: a command is required", "openabstractions host --help")
@@ -84,6 +91,24 @@ func hostCommand(args []string, output, diagnostics io.Writer) error {
 		recordHostRegistrationFailure(args[0], err)
 	}
 	return err
+}
+
+func registerInstalledUpgradeHost(folder, argument string, output io.Writer) error {
+	programs, err := parseUpgradePackagePrograms(argument)
+	if err != nil {
+		return fmt.Errorf("service registration was left alone: %w", err)
+	}
+	held, err := holdInstalledUpgradeRuntime(folder, "machine", programs, nil)
+	if err != nil {
+		return fmt.Errorf("service registration was left alone: %w", err)
+	}
+	defer held.close()
+	registrar := systemHostRegistrar(io.Discard)
+	registrar.image = func() (string, error) { return held.supervisor.file.Name(), nil }
+	if err := registrar.register(); err != nil {
+		return err
+	}
+	return printLine(output, "registered the verified OpenAbstractions supervisor")
 }
 
 type hostRegistrar struct {

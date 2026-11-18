@@ -58,8 +58,12 @@ func TestEndpointSchemaCanonical(t *testing.T) {
 		"EndpointRefusalDetail", "rights.RefusalDetail", "EndpointRefusalSource", "rights.RefusalSource",
 		"EndpointRefusalDecision", "rights.RefusalDecision", "EndpointRefusalAsk", "rights.RefusalAsk",
 	)
-	for name, line := range derived.methods {
-		derived.methods[name] = names.Replace(line)
+	for name, method := range derived.methods {
+		method.header = names.Replace(method.header)
+		for i := range method.args {
+			method.args[i].line = names.Replace(method.args[i].line)
+		}
+		derived.methods[name] = method
 	}
 	decls := map[string]*shape{}
 	for name, declaration := range derived.decls {
@@ -125,29 +129,37 @@ func TestEndpointIntrinsicRefusalOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	extended := mustParse(t, low+strings.Replace(declaration, `Read()`, `Read(1:optional string proof(omit="absent"))`, 1))
 	for _, backend := range backends {
-		if backend.lang != "go" && backend.lang != "cpp" {
+		target := def
+		switch backend.lang {
+		case "go", "cpp":
+		case "python", "javascript", "rust":
+			target = extended
+		default:
 			continue
 		}
-		body := mustEmit(t, backend, def)
-		if err := checkWords(emitted{def: def, lang: backend.lang, body: body, whole: body}); err != nil {
-			t.Fatal(backend.lang, err)
-		}
-		if err := checkWords(emitted{def: def, lang: backend.lang, body: body + ` refuse("invented_refusal")`, whole: body}); err == nil || !strings.Contains(err.Error(), "invented_refusal") {
-			t.Fatal("noncanonical word admitted", err)
-		}
-		for _, word := range []string{"bad_timestamp", "encoded_size"} {
-			stage := "grammar"
-			if word == "encoded_size" {
-				stage = "structure"
+		t.Run(backend.lang, func(t *testing.T) {
+			body := mustEmit(t, backend, target)
+			if err := checkWords(emitted{def: target, lang: backend.lang, body: body, whole: body}); err != nil {
+				t.Fatal(err)
 			}
-			declared := *def
-			declared.Refusals = append(append([]Refusal(nil), def.Refusals...), Refusal{ID: len(def.Refusals) + 1, Word: word, Stage: stage})
-			output := mustEmit(t, backend, &declared)
-			if err := checkWords(emitted{def: &declared, lang: backend.lang, body: output, whole: output}); err == nil || !strings.Contains(err.Error(), "can never say") {
-				t.Fatal("intrinsic codec hid unreachable target word", word, err)
+			if err := checkWords(emitted{def: target, lang: backend.lang, body: body + ` refuse("invented_refusal")`, whole: body}); err == nil || !strings.Contains(err.Error(), "invented_refusal") {
+				t.Fatal("noncanonical word admitted", err)
 			}
-		}
+			for _, word := range []string{"bad_timestamp", "encoded_size"} {
+				stage := "grammar"
+				if word == "encoded_size" {
+					stage = "structure"
+				}
+				declared := *target
+				declared.Refusals = append(append([]Refusal(nil), target.Refusals...), Refusal{ID: len(target.Refusals) + 1, Word: word, Stage: stage})
+				output := mustEmit(t, backend, &declared)
+				if err := checkWords(emitted{def: &declared, lang: backend.lang, body: output, whole: output}); err == nil || !strings.Contains(err.Error(), "can never say") {
+					t.Fatal("intrinsic codec hid unreachable target word", word, err)
+				}
+			}
+		})
 	}
 	for _, mode := range []string{"noipc", "record", "python"} {
 		copy := *def

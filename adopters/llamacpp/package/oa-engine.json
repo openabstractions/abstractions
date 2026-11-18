@@ -1,0 +1,78 @@
+{
+  "name": "llama.cpp-oa",
+  "version": "b10825",
+  "publisher": "OpenAbstractions",
+  "serves": [
+    "abstraction.inference/chat@3",
+    "abstraction.inference/embed@1",
+    "abstraction.inference/preload@1"
+  ],
+  "binding": {
+    "kind": "oa-ipc",
+    "kit": "llamacpp"
+  },
+  "builds": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "backend": "vulkan",
+      "program": "llama-oa-engine.exe",
+      "files": [
+        {
+          "path": "llama-oa-engine.exe",
+          "size": 0,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "arch": "x64",
+      "backend": "hip",
+      "targets": [
+        "gfx1151"
+      ],
+      "program": "llama-oa-engine.exe",
+      "files": [
+        {
+          "path": "llama-oa-engine.exe",
+          "size": 0,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    }
+  ],
+  "arguments": [
+    {
+      "words": [
+        "--endpoint",
+        "{endpoint}"
+      ]
+    },
+    {
+      "words": [
+        "--model",
+        "{part:weights}"
+      ]
+    }
+  ],
+  "parts": [
+    {
+      "role": "weights",
+      "formats": [
+        "gguf"
+      ],
+      "required": true,
+      "loans": [
+        "device:vk_nt",
+        "mapping"
+      ]
+    }
+  ],
+  "resources": {
+    "device": "gpu",
+    "costs": {
+      "weight_byte": 1
+    }
+  }
+}

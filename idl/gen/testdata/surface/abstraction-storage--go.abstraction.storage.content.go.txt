@@ -60,6 +60,21 @@ func (CloseOutcome) UnmarshalJSON(data []byte) error
 func CloseOutcomeValues() []CloseOutcome
 func (CloseOutcome) IsKnown() bool
 func (CloseOutcome) Known() bool
+type MissingOutcome uint32
+const MissingOutcomeAnswered
+const MissingOutcomeForbidden
+const MissingOutcomeInvalid
+const MissingOutcomeUnavailable
+func (MissingOutcome) String() string
+func (MissingOutcome) WireName() (string, bool)
+func ParseMissingOutcome(word string) (MissingOutcome, bool)
+func (MissingOutcome) MarshalText() ([]byte, error)
+func (MissingOutcome) UnmarshalText(text []byte) error
+func (MissingOutcome) MarshalJSON() ([]byte, error)
+func (MissingOutcome) UnmarshalJSON(data []byte) error
+func MissingOutcomeValues() []MissingOutcome
+func (MissingOutcome) IsKnown() bool
+func (MissingOutcome) Known() bool
 type BeginOutcome uint32
 const BeginOutcomeStarted
 const BeginOutcomeCommitted
@@ -146,6 +161,21 @@ func (Evidence) UnmarshalJSON(data []byte) error
 func EvidenceValues() []Evidence
 func (Evidence) IsKnown() bool
 func (Evidence) Known() bool
+type WriterUsageOutcome uint32
+const WriterUsageOutcomeAvailable
+const WriterUsageOutcomeForbidden
+const WriterUsageOutcomeInvalid
+const WriterUsageOutcomeUnavailable
+func (WriterUsageOutcome) String() string
+func (WriterUsageOutcome) WireName() (string, bool)
+func ParseWriterUsageOutcome(word string) (WriterUsageOutcome, bool)
+func (WriterUsageOutcome) MarshalText() ([]byte, error)
+func (WriterUsageOutcome) UnmarshalText(text []byte) error
+func (WriterUsageOutcome) MarshalJSON() ([]byte, error)
+func (WriterUsageOutcome) UnmarshalJSON(data []byte) error
+func WriterUsageOutcomeValues() []WriterUsageOutcome
+func (WriterUsageOutcome) IsKnown() bool
+func (WriterUsageOutcome) Known() bool
 type ChangeKind uint32
 const ChangeKindAdded
 const ChangeKindRemoved
@@ -368,6 +398,21 @@ func (RemoveOutcome) UnmarshalJSON(data []byte) error
 func RemoveOutcomeValues() []RemoveOutcome
 func (RemoveOutcome) IsKnown() bool
 func (RemoveOutcome) Known() bool
+type StoreUsageOutcome uint32
+const StoreUsageOutcomeAvailable
+const StoreUsageOutcomeForbidden
+const StoreUsageOutcomeInvalid
+const StoreUsageOutcomeUnavailable
+func (StoreUsageOutcome) String() string
+func (StoreUsageOutcome) WireName() (string, bool)
+func ParseStoreUsageOutcome(word string) (StoreUsageOutcome, bool)
+func (StoreUsageOutcome) MarshalText() ([]byte, error)
+func (StoreUsageOutcome) UnmarshalText(text []byte) error
+func (StoreUsageOutcome) MarshalJSON() ([]byte, error)
+func (StoreUsageOutcome) UnmarshalJSON(data []byte) error
+func StoreUsageOutcomeValues() []StoreUsageOutcome
+func (StoreUsageOutcome) IsKnown() bool
+func (StoreUsageOutcome) Known() bool
 type SourceDescriptionOutcome uint32
 const SourceDescriptionOutcomeDescribed
 const SourceDescriptionOutcomeForbidden
@@ -422,6 +467,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 const ServiceErrorCodeCallerUnavailable
 const ServiceErrorCodeIdentityRequired
 func ServiceErrorCodeValues() []ServiceErrorCode
@@ -530,6 +576,9 @@ type ReadResult struct
   Chunk *Chunk
 type CloseResult struct
   Outcome CloseOutcome
+type MissingResult struct
+  Outcome MissingOutcome
+  Missing []string
 type Upload struct
   Handle string
   Digest string
@@ -553,6 +602,14 @@ type CommitResult struct
   Received int64
 type AbortResult struct
   Outcome AbortOutcome
+type WriterUsage struct
+  Free int64
+  Floor int64
+  Used int64
+  Budget *int64
+type WriterUsageResult struct
+  Outcome WriterUsageOutcome
+  Usage *WriterUsage
 type Change struct
   Sequence int64
   Kind ChangeKind
@@ -676,6 +733,19 @@ type InventoryPage struct
 type RemoveResult struct
   Outcome RemoveOutcome
   Holders []Holder
+type ApplicationUsage struct
+  Holder Holder
+  Bytes int64
+  Count int64
+type StoreUsage struct
+  Free int64
+  Floor int64
+  Applications []ApplicationUsage
+  Unattributed int64
+  Budget *int64
+type StoreUsageResult struct
+  Outcome StoreUsageOutcome
+  Usage *StoreUsage
 type SourceDescription struct
   Outcome SourceDescriptionOutcome
   Name string
@@ -743,6 +813,8 @@ type FrameWriter interface
   WriteFrame(frame []byte) error
 type DispatchError string
 func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 func ServiceName(frame []byte) (string, error)
 func ServiceMethod(frame []byte) (service string, method string, err error)
 type FrameExchanger interface
@@ -762,50 +834,61 @@ type ServedService interface
   ServiceContract() string
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
 type ContentReader interface
   Open(digest string) (OpenResult, error)
   Read(handle string, offset, maxBytes int64) (ReadResult, error)
   Close(handle string) (CloseResult, error)
+  Missing(digests []string) (MissingResult, error)
 type ContentReaderTransport interface
   FrameExchanger
 type ContentReaderClient struct
 func NewContentReaderClient(t ContentReaderTransport) *ContentReaderClient
 type ContentReaderDispatcher struct
   Handler ContentReader
+  HandlerFor func(ctx context.Context) ContentReader
+func (ContentReaderClient) WithContext(ctx context.Context) *ContentReaderClient
 func (ContentReaderDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ContentReaderClient) Open(digest string) (result OpenResult, err error)
 func (ContentReaderClient) Read(handle string, offset, maxBytes int64) (result ReadResult, err error)
 func (ContentReaderClient) Close(handle string) (result CloseResult, err error)
+func (ContentReaderClient) Missing(digests []string) (result MissingResult, err error)
 func (ContentReaderDispatcher) DescribeService() (contract string, ready bool, why string)
 func (ContentReaderDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (ContentReaderDispatcher) ServiceContract() string
 func (ContentReaderDispatcher) DescribeServiceDefinitionHash() string
 func (ContentReaderDispatcher) WriteFrame(frame []byte) error
 func (ContentReaderDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ContentReaderDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type ContentWriter interface
   Begin(request, digest string, size int64) (BeginResult, error)
   Append(handle string, offset int64, data []byte) (AppendResult, error)
   Commit(handle string) (CommitResult, error)
   Abort(handle string) (AbortResult, error)
+  Usage() (WriterUsageResult, error)
 type ContentWriterTransport interface
   FrameExchanger
 type ContentWriterClient struct
 func NewContentWriterClient(t ContentWriterTransport) *ContentWriterClient
 type ContentWriterDispatcher struct
   Handler ContentWriter
+  HandlerFor func(ctx context.Context) ContentWriter
+func (ContentWriterClient) WithContext(ctx context.Context) *ContentWriterClient
 func (ContentWriterDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ContentWriterClient) Begin(request, digest string, size int64) (result BeginResult, err error)
 func (ContentWriterClient) Append(handle string, offset int64, data []byte) (result AppendResult, err error)
 func (ContentWriterClient) Commit(handle string) (result CommitResult, err error)
 func (ContentWriterClient) Abort(handle string) (result AbortResult, err error)
+func (ContentWriterClient) Usage() (result WriterUsageResult, err error)
 func (ContentWriterDispatcher) DescribeService() (contract string, ready bool, why string)
 func (ContentWriterDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (ContentWriterDispatcher) ServiceContract() string
 func (ContentWriterDispatcher) DescribeServiceDefinitionHash() string
 func (ContentWriterDispatcher) WriteFrame(frame []byte) error
 func (ContentWriterDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ContentWriterDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type ContentChanges interface
   Observe(cursor string, maxChanges, waitMs int64) (ChangePage, error)
   List(continuation string, limit int64) (ListingPage, error)
@@ -815,6 +898,8 @@ type ContentChangesClient struct
 func NewContentChangesClient(t ContentChangesTransport) *ContentChangesClient
 type ContentChangesDispatcher struct
   Handler ContentChanges
+  HandlerFor func(ctx context.Context) ContentChanges
+func (ContentChangesClient) WithContext(ctx context.Context) *ContentChangesClient
 func (ContentChangesDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ContentChangesClient) Observe(cursor string, maxChanges, waitMs int64) (result ChangePage, err error)
 func (ContentChangesClient) List(continuation string, limit int64) (result ListingPage, err error)
@@ -824,6 +909,7 @@ func (ContentChangesDispatcher) ServiceContract() string
 func (ContentChangesDispatcher) DescribeServiceDefinitionHash() string
 func (ContentChangesDispatcher) WriteFrame(frame []byte) error
 func (ContentChangesDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ContentChangesDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type Holds interface
   Hold(request, target, purpose string, lifetime Lifetime, leaseMs int64) (HoldResult, error)
   Release(hold string) (ReleaseResult, error)
@@ -834,6 +920,8 @@ type HoldsClient struct
 func NewHoldsClient(t HoldsTransport) *HoldsClient
 type HoldsDispatcher struct
   Handler Holds
+  HandlerFor func(ctx context.Context) Holds
+func (HoldsClient) WithContext(ctx context.Context) *HoldsClient
 func (HoldsDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (HoldsClient) Hold(request, target, purpose string, lifetime Lifetime, leaseMs int64) (result HoldResult, err error)
 func (HoldsClient) Release(hold string) (result ReleaseResult, err error)
@@ -844,6 +932,7 @@ func (HoldsDispatcher) ServiceContract() string
 func (HoldsDispatcher) DescribeServiceDefinitionHash() string
 func (HoldsDispatcher) WriteFrame(frame []byte) error
 func (HoldsDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (HoldsDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type Manifests interface
   Describe(id string) (DescribeResult, error)
   Publish(request string, manifest Manifest) (PublishResult, error)
@@ -853,6 +942,8 @@ type ManifestsClient struct
 func NewManifestsClient(t ManifestsTransport) *ManifestsClient
 type ManifestsDispatcher struct
   Handler Manifests
+  HandlerFor func(ctx context.Context) Manifests
+func (ManifestsClient) WithContext(ctx context.Context) *ManifestsClient
 func (ManifestsDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ManifestsClient) Describe(id string) (result DescribeResult, err error)
 func (ManifestsClient) Publish(request string, manifest Manifest) (result PublishResult, err error)
@@ -862,6 +953,7 @@ func (ManifestsDispatcher) ServiceContract() string
 func (ManifestsDispatcher) DescribeServiceDefinitionHash() string
 func (ManifestsDispatcher) WriteFrame(frame []byte) error
 func (ManifestsDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ManifestsDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type Inventory interface
   List(continuation string, limit int64) (InventoryPage, error)
   ListStore(store, continuation string, limit int64) (InventoryPage, error)
@@ -874,6 +966,8 @@ type InventoryClient struct
 func NewInventoryClient(t InventoryTransport) *InventoryClient
 type InventoryDispatcher struct
   Handler Inventory
+  HandlerFor func(ctx context.Context) Inventory
+func (InventoryClient) WithContext(ctx context.Context) *InventoryClient
 func (InventoryDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (InventoryClient) List(continuation string, limit int64) (result InventoryPage, err error)
 func (InventoryClient) ListStore(store, continuation string, limit int64) (result InventoryPage, err error)
@@ -886,22 +980,28 @@ func (InventoryDispatcher) ServiceContract() string
 func (InventoryDispatcher) DescribeServiceDefinitionHash() string
 func (InventoryDispatcher) WriteFrame(frame []byte) error
 func (InventoryDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (InventoryDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type ContentRemover interface
   Remove(target string) (RemoveResult, error)
+  Usage() (StoreUsageResult, error)
 type ContentRemoverTransport interface
   FrameExchanger
 type ContentRemoverClient struct
 func NewContentRemoverClient(t ContentRemoverTransport) *ContentRemoverClient
 type ContentRemoverDispatcher struct
   Handler ContentRemover
+  HandlerFor func(ctx context.Context) ContentRemover
+func (ContentRemoverClient) WithContext(ctx context.Context) *ContentRemoverClient
 func (ContentRemoverDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ContentRemoverClient) Remove(target string) (result RemoveResult, err error)
+func (ContentRemoverClient) Usage() (result StoreUsageResult, err error)
 func (ContentRemoverDispatcher) DescribeService() (contract string, ready bool, why string)
 func (ContentRemoverDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (ContentRemoverDispatcher) ServiceContract() string
 func (ContentRemoverDispatcher) DescribeServiceDefinitionHash() string
 func (ContentRemoverDispatcher) WriteFrame(frame []byte) error
 func (ContentRemoverDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ContentRemoverDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type InventorySource interface
   Describe() (SourceDescription, error)
   Snapshot(continuation string, limit int64) (SourcePage, error)
@@ -914,6 +1014,9 @@ type InventorySourceClient struct
 func NewInventorySourceClient(t InventorySourceTransport) *InventorySourceClient
 type InventorySourceDispatcher struct
   Handler InventorySource
+  HandlerFor func(ctx context.Context) InventorySource
+  ParkedObserve func(context.Context, *int64) (InventorySource, error)
+func (InventorySourceClient) WithContext(ctx context.Context) *InventorySourceClient
 func (InventorySourceDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (InventorySourceClient) Describe() (result SourceDescription, err error)
 func (InventorySourceClient) Snapshot(continuation string, limit int64) (result SourcePage, err error)
@@ -926,6 +1029,8 @@ func (InventorySourceDispatcher) ServiceContract() string
 func (InventorySourceDispatcher) DescribeServiceDefinitionHash() string
 func (InventorySourceDispatcher) WriteFrame(frame []byte) error
 func (InventorySourceDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (InventorySourceDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+func NewIdempotencyKey() (string, error)
 func DecodeResourceAt(in []byte, depth, limit int) (*Resource, int, error)
 func EncodeResourceAt(v *Resource, depth int) []byte
 func EncodeResource(v *Resource) []byte
@@ -946,6 +1051,10 @@ func DecodeCloseResultAt(in []byte, depth, limit int) (*CloseResult, int, error)
 func EncodeCloseResultAt(v *CloseResult, depth int) []byte
 func EncodeCloseResult(v *CloseResult) []byte
 func DecodeCloseResult(in []byte) (*CloseResult, error)
+func DecodeMissingResultAt(in []byte, depth, limit int) (*MissingResult, int, error)
+func EncodeMissingResultAt(v *MissingResult, depth int) []byte
+func EncodeMissingResult(v *MissingResult) []byte
+func DecodeMissingResult(in []byte) (*MissingResult, error)
 func DecodeUploadAt(in []byte, depth, limit int) (*Upload, int, error)
 func EncodeUploadAt(v *Upload, depth int) []byte
 func EncodeUpload(v *Upload) []byte
@@ -970,6 +1079,14 @@ func DecodeAbortResultAt(in []byte, depth, limit int) (*AbortResult, int, error)
 func EncodeAbortResultAt(v *AbortResult, depth int) []byte
 func EncodeAbortResult(v *AbortResult) []byte
 func DecodeAbortResult(in []byte) (*AbortResult, error)
+func DecodeWriterUsageAt(in []byte, depth, limit int) (*WriterUsage, int, error)
+func EncodeWriterUsageAt(v *WriterUsage, depth int) []byte
+func EncodeWriterUsage(v *WriterUsage) []byte
+func DecodeWriterUsage(in []byte) (*WriterUsage, error)
+func DecodeWriterUsageResultAt(in []byte, depth, limit int) (*WriterUsageResult, int, error)
+func EncodeWriterUsageResultAt(v *WriterUsageResult, depth int) []byte
+func EncodeWriterUsageResult(v *WriterUsageResult) []byte
+func DecodeWriterUsageResult(in []byte) (*WriterUsageResult, error)
 func DecodeChangeAt(in []byte, depth, limit int) (*Change, int, error)
 func EncodeChangeAt(v *Change, depth int) []byte
 func EncodeChange(v *Change) []byte
@@ -1062,6 +1179,18 @@ func DecodeRemoveResultAt(in []byte, depth, limit int) (*RemoveResult, int, erro
 func EncodeRemoveResultAt(v *RemoveResult, depth int) []byte
 func EncodeRemoveResult(v *RemoveResult) []byte
 func DecodeRemoveResult(in []byte) (*RemoveResult, error)
+func DecodeApplicationUsageAt(in []byte, depth, limit int) (*ApplicationUsage, int, error)
+func EncodeApplicationUsageAt(v *ApplicationUsage, depth int) []byte
+func EncodeApplicationUsage(v *ApplicationUsage) []byte
+func DecodeApplicationUsage(in []byte) (*ApplicationUsage, error)
+func DecodeStoreUsageAt(in []byte, depth, limit int) (*StoreUsage, int, error)
+func EncodeStoreUsageAt(v *StoreUsage, depth int) []byte
+func EncodeStoreUsage(v *StoreUsage) []byte
+func DecodeStoreUsage(in []byte) (*StoreUsage, error)
+func DecodeStoreUsageResultAt(in []byte, depth, limit int) (*StoreUsageResult, int, error)
+func EncodeStoreUsageResultAt(v *StoreUsageResult, depth int) []byte
+func EncodeStoreUsageResult(v *StoreUsageResult) []byte
+func DecodeStoreUsageResult(in []byte) (*StoreUsageResult, error)
 func DecodeSourceDescriptionAt(in []byte, depth, limit int) (*SourceDescription, int, error)
 func EncodeSourceDescriptionAt(v *SourceDescription, depth int) []byte
 func EncodeSourceDescription(v *SourceDescription) []byte

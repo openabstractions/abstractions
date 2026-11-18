@@ -15,7 +15,7 @@ prefix on success or failure. It does not install an OS service or package.
 
 The Go handler test sets both legacy logging endpoints, starts with no resolver,
 and requires an error with no file creation. The fixture then supplies its known
-process principal and executable through NewResolvedHandler; it does not register
+process principal and executable through NewDefaultHandler over client.NewVerified; it does not register
 an OS installation. An actual service accepts the record through that verified
 resolver; removing the resolver selection does not change the retained binding.
 Cancellation and typed not_ready remain errors. The Python application receives

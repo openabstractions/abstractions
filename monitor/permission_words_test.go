@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
+	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -27,12 +29,12 @@ const context=vm.createContext({console,document:{documentElement:{dataset:{}},g
 context.window=context;vm.runInContext(fs.readFileSync(0,'utf8'),context);
 const words=(phrase,rule)=>JSON.parse(vm.runInContext('JSON.stringify(oaRuleWords('+JSON.stringify(phrase)+','+JSON.stringify(rule)+'))',context));
 const hold=resource=>({Action:'abstraction.resource/hold',Resource:resource});
-assert.deepEqual(words('Hold a device resource',hold('card:0')),{label:'Use the graphics card',caption:'Until removed'});
-assert.deepEqual(words('Hold a device resource',hold('card:1')),{label:'Use graphics card 2',caption:'Until removed'});
-assert.deepEqual(words('Hold a device resource',hold('memory')),{label:'Use memory',caption:'Until removed'});
-assert.deepEqual(words('Hold a device resource',hold('awake')),{label:'Keep this computer awake',caption:'Until removed'});
+assert.deepEqual(words('Hold a device resource',hold('card:0')),{label:'Use the graphics card',caption:''});
+assert.deepEqual(words('Hold a device resource',hold('card:1')),{label:'Use graphics card 2',caption:''});
+assert.deepEqual(words('Hold a device resource',hold('memory')),{label:'Use memory',caption:''});
+assert.deepEqual(words('Hold a device resource',hold('awake')),{label:'Keep this computer awake',caption:''});
 assert.deepEqual(words('Look up models',{Action:'abstraction.model/lookup',Resource:'card:0',Expired:true}),{label:'Look up models',caption:'Graphics card · Expired'});
-assert.deepEqual(words('Read stored content',{Action:'abstraction.storage/content.read',Resource:'sha256:ab'}),{label:'Read stored content',caption:'Stored content · Until removed'});
+assert.deepEqual(words('Read stored content',{Action:'abstraction.storage/content.read',Resource:'sha256:ab'}),{label:'Read stored content',caption:'Stored content'});
 `
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -75,16 +77,55 @@ func TestThreatModelQuotesElevatedCallersSwitch(t *testing.T) {
 	}
 }
 
-// Assistant identity shows on agent apps only.
+// Assistant identity shows on agent apps only (ruling 2026-11-28
+// adopters-declared-only 2.1): the core's own connectors and the Claude and
+// Codex agents they connect, an app whose kept Panel manifest declares an
+// agent section, and an app whose enrollment reads pending or enrolled.
+// OpenCode is an agent only by its declaration or its enrollment, and the
+// enrollment is read only when the others do not decide.
 func TestAssistantIdentityOnlyOnAgentApps(t *testing.T) {
-	for name, want := range map[string]bool{"example": false, "comfyui": false, "oa-claude-integration": true, "oa-codex-integration-0123": true, "opencode": true} {
-		if got := appIsAgent(name); got != want {
-			t.Errorf("%s: agent %v, want %v", name, got, want)
+	declares := &registrationwire.PanelManifest{Name: "example", Panel: &registrationwire.PanelDeclaration{Sections: []registrationwire.PanelSection{
+		{ID: "assistant", Title: "Assistant", Kind: registrationwire.PanelSectionKindAgent}}}}
+	status := &registrationwire.PanelManifest{Name: "example", Panel: &registrationwire.PanelDeclaration{Sections: []registrationwire.PanelSection{
+		{ID: "state", Title: "State", Kind: registrationwire.PanelSectionKindStatus, Context: "main"}}}}
+	state := func(s applications.AgentEnrollmentState) func() *applications.AgentEnrollment {
+		return func() *applications.AgentEnrollment { return &applications.AgentEnrollment{State: s} }
+	}
+	unread := func() *applications.AgentEnrollment { t.Error("the enrollment was read"); return nil }
+	failed := func() *applications.AgentEnrollment { return nil }
+	for _, tc := range []struct {
+		name       string
+		panel      *registrationwire.PanelManifest
+		enrollment func() *applications.AgentEnrollment
+		want       bool
+	}{
+		{"oa-claude-integration", nil, unread, true},
+		{"oa-codex-integration-0123", nil, unread, true},
+		{"example", declares, unread, true},
+		{"example", status, state(applications.AgentEnrollmentStatePending), true},
+		{"example", nil, state(applications.AgentEnrollmentStateEnrolled), true},
+		{"example", nil, state(applications.AgentEnrollmentStateNone), false},
+		{"claude", nil, unread, true},
+		{"codex", nil, unread, true},
+		{"opencode", nil, state(applications.AgentEnrollmentStateNone), false},
+		{"opencode", nil, failed, false},
+		{"opencode", declares, unread, true},
+		{"opencode", nil, state(applications.AgentEnrollmentStateEnrolled), true},
+		{"comfyui", nil, nil, false},
+	} {
+		if got := appIsAgent(tc.name, tc.panel, tc.enrollment); got != tc.want {
+			t.Errorf("%s: agent %v, want %v", tc.name, got, tc.want)
 		}
 	}
-	_, p := appPagePanel(t, true)
+	apps, p := appPagePanel(t, true)
 	doc := appPageGet(t, p, "/app/example?k="+appPageKey).Body.String()
 	if strings.Contains(doc, "Assistant identity") || strings.Contains(doc, "app-agent-identity") {
 		t.Fatal("a non-assistant app shows Assistant identity")
+	}
+	// An app the person kept as an assistant shows the group with its state.
+	p.setupApps = &sectionsEnrollment{appPageDirectory: apps, state: applications.AgentEnrollmentStateEnrolled}
+	doc = appPageGet(t, p, "/app/example?k="+appPageKey).Body.String()
+	if !strings.Contains(doc, `<section id="app-agent-identity" class="oa-group"><h2>Assistant identity</h2>`) || !strings.Contains(doc, "You kept this exact program as an assistant.") {
+		t.Fatal("an enrolled app shows no Assistant identity")
 	}
 }

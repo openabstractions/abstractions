@@ -8,6 +8,7 @@ import (
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	identity "github.com/openabstractions/abstraction-identity"
+	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	iclient "github.com/openabstractions/abstraction-inference/go/client"
 )
 
@@ -55,13 +56,14 @@ type providerBudgetFixture struct {
 	changes        []iclient.ProgramBudgetChange
 	conflict       bool
 	dropReadback   bool
+	readErr        error
 	reads          int
 	concurrentSame bool
 }
 
 func (f *providerBudgetFixture) ProgramBudgets(context.Context, string) (iclient.ProgramBudgetPage, error) {
 	f.reads++
-	return f.page, nil
+	return f.page, f.readErr
 }
 func (f *providerBudgetFixture) SetProgramBudget(_ context.Context, request iclient.ProgramBudgetChange) (iclient.ProgramBudgetResult, error) {
 	f.changes = append(f.changes, request)
@@ -97,9 +99,11 @@ func TestProviderConnectBudgetUsesNativeProgramAndChecksPersistedChoice(t *testi
 }
 
 func TestProviderConnectBudgetRefusesUnsupportedOrUnprovedReadback(t *testing.T) {
-	for _, mode := range []string{"unsupported", "uncovered", "missing-row", "usage-only", "wrong-program", "different-limit"} {
+	for _, mode := range []string{"unknown-method", "unsupported", "uncovered", "missing-row", "usage-only", "wrong-program", "different-limit"} {
 		f := &providerBudgetFixture{page: iclient.ProgramBudgetPage{Outcome: iclient.ProgramBudgetReadOutcomePage, Revision: "r1", Profiles: []string{"chat"}}, dropReadback: true}
 		switch mode {
+		case "unknown-method":
+			f.readErr = iwire.DispatchError("unknown_method")
 		case "unsupported":
 			f.page.Outcome = iclient.ProgramBudgetReadOutcomeUnsupported
 		case "uncovered":
@@ -114,7 +118,7 @@ func TestProviderConnectBudgetRefusesUnsupportedOrUnprovedReadback(t *testing.T)
 		if err := setProviderProgramBudget(t.Context(), f, "deepseek", "native-program", 0); err == nil {
 			t.Fatal(mode, "unproved budget accepted")
 		}
-		if (mode == "unsupported" || mode == "uncovered") && len(f.changes) != 0 {
+		if (mode == "unknown-method" || mode == "unsupported" || mode == "uncovered") && len(f.changes) != 0 {
 			t.Fatal(mode, "wrote before preflight")
 		}
 	}

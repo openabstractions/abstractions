@@ -10,6 +10,7 @@ import (
 	"os/exec"
 
 	"github.com/openabstractions/abstraction-facade/go-core/childproc"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -60,6 +61,13 @@ const (
 	// pytorchProgram is that provider's program, beside the runtime's own
 	// operator programs when Setup installed it.
 	pytorchProgram = "pytorchd"
+	// residencyProgram is model residency (oa:residency, provider kit
+	// KIT-MR1), the model host's lender, installed beside modelhostd by the
+	// ModelHost feature.
+	residencyProgram = "residencyd"
+	// residencyEndpoint is the per-account endpoint residencyd serves
+	// abstraction.storage/loan@1 on (KIT-MR1).
+	residencyEndpoint = "residency"
 )
 
 // modelHostArgument names the flags a declaration carries, so reading a
@@ -86,6 +94,16 @@ const (
 	argVideoEngineArg = "--video-engine-arg"
 	argImageModel     = "--image-model"
 	argImageTimeLimit = "--image-time-limit"
+	// argResidency names the lender modelhostd borrows model memory from
+	// (modelhostd serve --residency NAME).
+	argResidency = "--residency"
+	// argKeyWrap names the credentials service that wraps the persisted
+	// prompt cache's data keys (modelhostd serve --key-wrap NAME;
+	// credentials CRED-W1). keyWrapEndpoint is the runtime's credentials
+	// endpoint name; modelhostd reads the starting runtime's own instance of
+	// it from credentialsEndpointVar.
+	argKeyWrap      = "--key-wrap"
+	keyWrapEndpoint = "credentials-v1"
 	// pytorchd serve's names for the venv's python and AMD's source.
 	argPython = "--python"
 	argSource = "--source"
@@ -328,9 +346,12 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 		}
 	case command == "models host" && len(positional) == 0 && mediaFlags:
 		// Only the video and image engine is set.
+	case command == "models host" && len(positional) == 0 && *engine != "":
+		// The hosted models are declared again with this engine: Setup's
+		// start duty does this after an upgrade changed the pin.
 	case len(positional) != 1:
 		if command == "models host" {
-			return flagMistake(diagnostics, command, modelsUsage, "name exactly one object, as <store>/<id>, or set --video-model or --image-model")
+			return flagMistake(diagnostics, command, modelsUsage, "name exactly one object, as <store>/<id>, or set --engine, --video-model or --image-model")
 		}
 		return flagMistake(diagnostics, command, modelsUsage, "name exactly one object, as <store>/<id>")
 	}
@@ -418,14 +439,14 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 	// declaration from them. A registry that changed in between answers
 	// conflict before anything was withdrawn; run then reads again once.
 	run := func() error {
-		var legacyEditor modelHostRegistryEditor = registry
-		var typedEditor providerRegistrationEditor = typedRegistry
+		var legacyEditor modelHostRegistryEditor = registryV2Editor{registry}
+		var typedEditor providerRegistrationEditor = registryV3Editor{typedRegistry}
 		var plan *modelHostPlan
 		if *planOnly {
 			// The Panel declares what this command plans, through its own
 			// registry client (A-SEC6 declarer ruling, FAC-R9).
 			plan = &modelHostPlan{Steps: []modelHostPlanStep{}}
-			legacyEditor, typedEditor = modelHostPlanLegacy{plan}, modelHostPlanTyped{typedRegistry, plan}
+			legacyEditor, typedEditor = modelHostPlanLegacy{plan}, modelHostPlanTyped{registryV3Editor{typedRegistry}, plan}
 		}
 		call, done = w.call()
 		writer, snapshotErr := newModelHostRegistryWriter(call, legacyEditor, typedEditor)
@@ -434,7 +455,7 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 			return &exitError{exitNotResolved, snapshotErr}
 		}
 		call, done = w.call()
-		page, err := registry.DeclarationsPinned(call)
+		page, err := registry.WithContext(call).DeclarationsPinned()
 		list := wire.DeclarationList{Outcome: page.Outcome, Revision: page.Revision}
 		for _, entry := range page.Declarations {
 			list.Declarations = append(list.Declarations, entry.State)
@@ -465,11 +486,11 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 			// An earlier runtime answers no standing; every declaration then
 			// reads as third_party and must match the shipped defaults.
 			call, done = w.call()
-			standings, _ := registry.Standings(call)
+			standings, _ := registry.WithContext(call).Standings()
 			done()
 			for _, entry := range page.Declarations {
 				name := entry.State.Declaration.Name
-				if (name == modelHostName || name == pytorchName) && plannedFromAnotherProgram(entry.State, client.ShippedDeclaration(standings.Standings, entry.State.Declaration)) {
+				if (name == modelHostName || name == pytorchName || name == residencyName) && plannedFromAnotherProgram(entry.State, appservice.ShippedDeclaration(standings.Standings, entry.State.Declaration)) {
 					return refusal(command, "forbidden", name+" was declared by another program; Setup replaces it explicitly")
 				}
 			}
@@ -508,6 +529,9 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 			}
 			return declareHost(w, writer, list, settings, kept, command, output, options.asJSON,
 				fmt.Sprintf("unhosted %s/%s", store, id))
+		}
+		if len(positional) == 0 && !mediaFlags && len(models) == 0 {
+			return refusal(command, "unknown_object", "no model is hosted; name one as <store>/<id>")
 		}
 
 		// The declaration names a lease endpoint only when the person passes
@@ -1141,7 +1165,8 @@ var serveFlags = map[string]bool{
 	argEndpoint: false, argRuntimeProgram: true, argEngine: false, argResource: false, argHold: false,
 	argIdle: false, argState: false, argEngineArg: true, argModel: true, argModelContent: true, argVideoModel: false, argConfig: true,
 	argVideoKind: false, argVideoEngine: false, argTorchPython: false, argTorchSource: false,
-	argVideoOption: true, argVideoEngineArg: true, argImageModel: false, argImageTimeLimit: false,
+	argVideoOption: true, argVideoEngineArg: true, argImageModel: false, argImageTimeLimit: false, argResidency: false,
+	argKeyWrap: false,
 }
 
 // pytorchServeFlags are the pytorchd serve flags this command writes itself.
@@ -1209,7 +1234,7 @@ func readServeArguments(args []string) (hostSettings, []hostedModel) {
 		case argEmbed:
 			on, err := strconv.ParseBool(value)
 			settings.embed = !inline || err == nil && on
-		case argEndpoint, argRuntimeProgram:
+		case argEndpoint, argRuntimeProgram, argResidency, argKeyWrap:
 			// Rewritten from this runtime at every declaration.
 		case argEngine:
 			settings.engine = value
@@ -1376,6 +1401,15 @@ func hostArguments(settings hostSettings, models []hostedModel, runtimePrograms 
 	for _, program := range runtimePrograms {
 		arguments = append(arguments, argRuntimeProgram, program)
 	}
+	// The lender modelhostd borrows from, when the installation put
+	// residencyd beside it (KIT-MR1; architect rulings 2026-11-23, A3).
+	if residencyBeside(settings.program) {
+		arguments = append(arguments, argResidency, residencyEndpoint)
+	}
+	// The credentials service of the runtime that starts the model host
+	// wraps the keys of its persisted prompt cache; the runtime designates
+	// this declaration's program as the only wrap@1 caller (CRED-W1).
+	arguments = append(arguments, argKeyWrap, keyWrapEndpoint)
 	if settings.idle != "" {
 		arguments = append(arguments, argIdle, settings.idle)
 	}
@@ -1570,21 +1604,29 @@ func declareHost(w *waiting, registry modelHostRegistryEditor, list wire.Declara
 	}
 	settings = settings.withTorchDefaults()
 	settings.configs = hostStoreConfigs(list, settings.configs, models)
+	// Model residency is declared ahead of the model host, whose serve line
+	// names it, and withdrawn with the last engine provider it lends to
+	// (architect ruling R1 of 2026-11-24).
 	steps := []declarationStep{
 		{name: pytorchName, who: "the Diffusers provider", existing: existingDeclaration(list, pytorchName), extensions: settings.torch.declared.extensions, remotePin: settings.torch.declared.remotePin},
+		{name: residencyName, who: "model residency", existing: existingDeclaration(list, residencyName)},
 		{name: modelHostName, who: "the model host", existing: existingDeclaration(list, modelHostName), extensions: settings.declared.extensions, remotePin: settings.declared.remotePin},
 	}
+	const torchStep, residencyStep, hostStep = 0, 1, 2
 	if settings.media.torchAny() || len(settings.torch.declared.contracts) > 0 {
 		if settings.torch.program == "" {
 			return &exitError{exitNotResolved, fmt.Errorf("%s: the Diffusers sets are the Diffusers provider's, and no %s is beside this command; pass --pytorch-program",
 				command, pytorchProgram)}
 		}
 		d := pytorchDeclaration(settings, programs)
-		steps[0].next = &d
+		steps[torchStep].next = &d
 	}
 	if len(models) > 0 || settings.media.hostVideo() || len(settings.declared.contracts) > 0 {
 		d := modelHostDeclaration(settings, models, programs)
-		steps[1].next = &d
+		steps[hostStep].next = &d
+	}
+	if steps[hostStep].next != nil || steps[torchStep].next != nil {
+		steps[residencyStep].next = residencyDeclaration(settings)
 	}
 	// Validate the complete plan before generating its typed declaration or
 	// making its first edit. Scoped retention must keep the existing field refusal.
@@ -1595,8 +1637,8 @@ func declareHost(w *waiting, registry modelHostRegistryEditor, list wire.Declara
 			}
 		}
 	}
-	if steps[0].next != nil {
-		step := &steps[0]
+	if steps[torchStep].next != nil {
+		step := &steps[torchStep]
 		if command == "models unhost" {
 			step.next = step.existing
 		} else if writer, ok := registry.(*modelHostRegistryWriter); ok &&
@@ -1609,8 +1651,8 @@ func declareHost(w *waiting, registry modelHostRegistryEditor, list wire.Declara
 			step.recheckImage = settings.torch.proved != nil && spec != nil && managedPyTorchRecipes(*spec)
 		}
 	}
-	if steps[1].next != nil {
-		file := providerFile{Version: providerFileVersion, Declaration: declarationOf(*steps[1].next)}
+	if steps[hostStep].next != nil {
+		file := providerFile{Version: providerFileVersion, Declaration: declarationOf(*steps[hostStep].next)}
 		file.Declaration.SupportedExtensions = extensionsOf(settings.declared.extensions)
 		_, spec, buildErr := legacyRegistrationSpec(file)
 		if buildErr != nil {
@@ -1624,9 +1666,9 @@ func declareHost(w *waiting, registry modelHostRegistryEditor, list wire.Declara
 		if buildErr != nil {
 			return buildErr
 		}
-		steps[1].spec = &built
+		steps[hostStep].spec = &built
 	}
-	if steps[0].next == nil && steps[1].next == nil && steps[0].existing == nil && steps[1].existing == nil {
+	if steps[torchStep].next == nil && steps[hostStep].next == nil && steps[torchStep].existing == nil && steps[hostStep].existing == nil {
 		return refusal(command, "invalid", "the model host would serve nothing: host an object, or set --video-model or --image-model")
 	}
 	revision := list.Revision
@@ -2119,7 +2161,9 @@ func (p *runtimeProviders) declaredResources(kind string) map[string][]string {
 	out := map[string][]string{}
 	for _, s := range p.sorted() {
 		d := s.file.Declaration
-		if d.remote() || d.host() || d.Program == "" {
+		// A refused declaration (an engine package by path, rulings 48.4 and 48a.2)
+		// never runs and gets no rule.
+		if d.remote() || d.host() || d.Program == "" || s.refusal() != "" {
 			continue
 		}
 		if named := d.resources(kind); len(named) > 0 {
@@ -2127,6 +2171,51 @@ func (p *runtimeProviders) declaredResources(kind string) map[string][]string {
 		}
 	}
 	return out
+}
+
+// declaredLenders is each declared native program serving loan@1, with the
+// resources it counts its holdings in (lenderResources).
+func (p *runtimeProviders) declaredLenders() map[string][]string {
+	out := map[string][]string{}
+	for _, s := range p.sorted() {
+		d := s.file.Declaration
+		if held := d.lenderResources(); len(held) > 0 && s.refusal() == "" {
+			out[d.Program] = held
+		}
+	}
+	return out
+}
+
+// lenderHolds are the resources model residency holds
+// abstraction.resource/hold on beyond the card:<n> its declaration names,
+// whose hold every card holder's rules carry: memory, which counts each
+// model's sections (KIT-MR2, KIT-MR15). Only the declaration named
+// residency, whose program is residencyd, holds them (architect ruling R1
+// of 2026-11-24); another declaration naming loan@1 gets no hold. Its
+// declaration's rule list and the runtime's sweep both read them, so the
+// person who answers the declaration sees the rule.
+func (d providerDeclaration) lenderHolds() []string {
+	if d.remote() || d.host() || d.Program == "" || !slices.Contains(d.Contracts, storageLoan) ||
+		d.Name != residencyName || !strings.EqualFold(strings.TrimSuffix(filepath.Base(d.Program), ".exe"), residencyProgram) {
+		return nil
+	}
+	return []string{resourceMemory}
+}
+
+// lenderResources are every resource model residency counts its holdings
+// in: memory and each card:<n> its declaration names, which counts each
+// model's device allocations (KIT-MR9). The runtime's sweep writes
+// abstraction.resource/hold and abstraction.resource/lend on each, lend for
+// its lease-group calls (KIT-MR14).
+func (d providerDeclaration) lenderResources() []string {
+	held := d.lenderHolds()
+	if len(held) == 0 {
+		return nil
+	}
+	for _, card := range d.resources("card") {
+		held = append(held, ResourceCard(card))
+	}
+	return held
 }
 
 // declaredSignature flattens a declaredResources reading into one sorted
@@ -2150,19 +2239,29 @@ func declaredSignature(programs map[string][]string) []string {
 // that kind changes, which covers a live Declare.
 func writeDeclaredRules(operator *inferenceOperator, providers *runtimeProviders, kind string,
 	write func(by rwire.Subject, program string, resources []string) []error) func() {
+	return writeRules(operator, func() map[string][]string { return providers.declaredResources(kind) }, write)
+}
+
+// writeRules is writeDeclaredRules over any reading of programs and the
+// resources their rules name.
+func writeRules(operator *inferenceOperator, read func() map[string][]string,
+	write func(by rwire.Subject, program string, resources []string) []error) func() {
 	var mu sync.Mutex
 	var last []string
 	return func() {
-		programs := providers.declaredResources(kind)
+		programs := read()
 		signature := declaredSignature(programs)
 		mu.Lock()
 		unchanged := slices.Equal(signature, last)
 		last = signature
 		mu.Unlock()
+		rights := operator.credentials.runtimeRights
 		if unchanged {
+			rights.flushAutomaticReceipts(context.Background())
+			rights.reportAutomaticReceiptFailure()
 			return
 		}
-		by := operator.credentials.runtimeRights.self()
+		by := rights.self()
 		var errs []error
 		for program, named := range programs {
 			errs = append(errs, write(by, program, named)...)
@@ -2179,6 +2278,17 @@ func writeDeclaredRules(operator *inferenceOperator, providers *runtimeProviders
 // writes the permit rule its contract needs.
 func writeCardHoldRules(operator *inferenceOperator, providers *runtimeProviders) func() {
 	return writeDeclaredRules(operator, providers, "card", operator.permitCardRules)
+}
+
+// writeMemoryHoldRules writes abstraction.resource/hold and
+// abstraction.resource/lend on memory and on its card:<n> for model
+// residency's program, with why "provider add": residency counts each
+// model's sections in memory and its device allocations in the card, and
+// groups its borrowers' leases under those holdings (KIT-MR2, KIT-MR9,
+// KIT-MR14, KIT-MR15; architect ruling R1 of 2026-11-24). A declaration's
+// resources name no memory kind, so the contract names the lender.
+func writeMemoryHoldRules(operator *inferenceOperator, providers *runtimeProviders) func() {
+	return writeRules(operator, providers.declaredLenders, operator.permitLenderRules)
 }
 
 // writeStoreRules writes abstraction.storage/inventory.provide on each

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"reflect"
@@ -359,9 +360,16 @@ func closedHostReceipt(raw []byte) error {
 	if len(entry) == 0 {
 		return backupRefused("host-entry")
 	}
-	e, err := closedObject(entry, names("type", "command", "args", "env", "name", "enabled", "disabled_reason", "transport", "enabled_tools", "disabled_tools", "startup_timeout_sec", "tool_timeout_sec"))
+	e, err := closedObject(entry, names("type", "command", "args", "env", "name", "enabled", "disabled_reason", "transport", "enabled_tools", "disabled_tools", "startup_timeout_sec", "tool_timeout_sec", "timeout"))
 	if err != nil {
 		return err
+	}
+	if raw := e["timeout"]; len(raw) != 0 {
+		var timeout int
+		if fields["project"] == nil || fields["self"] == nil || fields["cli"] == nil || string(e["type"]) != `"stdio"` ||
+			json.Unmarshal(raw, &timeout) != nil || timeout != ClaudeMCPToolTimeoutMs {
+			return backupRefused("host-timeout")
+		}
 	}
 	if env := e["env"]; len(env) > 0 && string(env) != "{}" && string(env) != "null" {
 		return backupRefused("host-env")
@@ -478,15 +486,30 @@ func selectedClaudeRegistry(ctx context.Context, m companionMember, market strin
 	return selected, nil
 }
 
-func sameNative(a, b companionNative) bool {
+// sameNative compares two native snapshots field by field in canonical JSON.
+// A field that does not canonicalise is an error.
+func sameNative(a, b companionNative) (bool, error) {
 	for _, pair := range [][2]json.RawMessage{{a.Market, b.Market}, {a.Plugin, b.Plugin}, {a.Registry, b.Registry}} {
-		x, _ := canonicalCompanion(pair[0])
-		y, _ := canonicalCompanion(pair[1])
-		if !bytes.Equal(x, y) {
-			return false
+		if same, err := canonicalEqual(pair[0], pair[1]); err != nil || !same {
+			return false, err
 		}
 	}
-	return true
+	return true, nil
+}
+
+// canonicalEqual compares two values by their canonical JSON. A value that
+// does not canonicalise is an error, so two unreadable values never compare
+// equal.
+func canonicalEqual(a, b any) (bool, error) {
+	x, err := canonicalCompanion(a)
+	if err != nil {
+		return false, fmt.Errorf("companion value is not canonical JSON: %w", err)
+	}
+	y, err := canonicalCompanion(b)
+	if err != nil {
+		return false, fmt.Errorf("companion value is not canonical JSON: %w", err)
+	}
+	return bytes.Equal(x, y), nil
 }
 func sameCompanionScope(a, b companionMember) bool {
 	a.Version, b.Version = "", ""

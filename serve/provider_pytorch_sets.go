@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -21,10 +20,10 @@ const pyTorchEngineID = "pytorch"
 // shippedPyTorch checks the explicit installed image. Legacy declarations
 // for a custom program can still run their native host without these recipes.
 func (p *runtimeProviders) shippedPyTorch(file providerFile) bool {
-	return p.shippedPyTorchAt(file, os.Executable, shippedProviderImages)
+	return p.shippedPyTorchAt(file, currentImageName, shippedProviderImages)
 }
 
-func (p *runtimeProviders) shippedPyTorchAt(file providerFile, executable func() (string, error), embedded string) bool {
+func (p *runtimeProviders) shippedPyTorchAt(file providerFile, current func() (string, error), embedded string) bool {
 	if p.installation == "" || (file.Declaration.Name != product.Diffusers && file.Declaration.Name != product.DiffusersModelsHost) {
 		return false
 	}
@@ -53,8 +52,7 @@ func (p *runtimeProviders) shippedPyTorchAt(file providerFile, executable func()
 	if embedded == "" {
 		return false
 	}
-	self, err := executable()
-	return err == nil && matchesEmbeddedShippedImage(ctx, file.Declaration.Program, program.FileID().Key(), self, embedded)
+	return matchesEmbeddedShippedImage(ctx, file.Declaration.Program, program.FileID().Key(), current, embedded)
 }
 
 func pyTorchRecipe(model, modality string) (registration.ModelRecipe, bool) {

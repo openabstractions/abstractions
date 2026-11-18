@@ -14,9 +14,11 @@ void caller(const r::Observation& observed){
  auto path=observed.caller.path_description;std::transform(path.begin(),path.end(),path.begin(),[](unsigned char c){return char(std::tolower(c));});
  require(path.find("router_consumer")!=std::string::npos,"caller is not the C++ process");
 }
+// The runner hands this consumer the router endpoint; the client reads none.
+static std::string handed_endpoint(){const char* value=std::getenv("ABSTRACTION_ROUTER_ENDPOINT");return value?value:"";}
 int main(int argc,char**argv){
  try{
- if(argc!=2)return 2;std::string mode=argv[1];r::Client client;
+ if(argc!=2)return 2;std::string mode=argv[1];r::Client client(handed_endpoint());
  if(mode=="absent"){bool refused=false;try{client.models();}catch(const std::exception&){refused=true;}require(refused,"absent service succeeded");std::cout<<"PASS: absent service, no fallback\n";return 0;}
  // The proof installs no runtime, so installed-runtime selection has no
  // evidence. The harness names its fixture host; this user's principal and that
@@ -50,7 +52,7 @@ int main(int argc,char**argv){
  request.allowed->hosts={"lmstudio"};auto cold=client.pick(request);require(cold.decision.verdict=="would-load"&&cold.decision.loads==1&&cold.decision.host=="lmstudio"&&cold.decision.endpoint.empty(),"permitted fallback changed");
  request.model="";auto empty=client.pick(request);require(empty.decision.asked.empty()&&empty.decision.verdict=="unparseable"&&empty.decision.endpoint.empty(),"empty model changed");
  auto before=client.hosts();require(before.asked.size()==4,"audit lost decisions");for(const auto&a:before.asked)require(a.caller==before.observation.caller.path_description&&a.user==before.observation.caller.user_description,"audit not bound to caller");
- abstraction::ipc::FrameTransport transport(r::default_endpoint(),10000,1<<20);
+ abstraction::ipc::FrameTransport transport(handed_endpoint(),10000,1<<20);
  for(const auto&item:std::vector<std::pair<std::string,std::string>>{
  {R"({"version":1,"service":"abstraction.router/router@1","method":"Missing","arguments":{}})","unknown_method"},
  {R"({"version":1,"service":"abstraction.router/router@1","method":"Pick","arguments":{"request":{"model":"qwen2.5","fresh":"false"}}})","wrong_type"},

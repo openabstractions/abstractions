@@ -145,6 +145,7 @@ type claudeEnrollmentFixture struct {
 }
 
 func TestClaudeEnrollmentContinuationCancelsBlockingPoll(t *testing.T) {
+	changingQuestions(t, new(int))
 	outer := context.Background()
 	polled := false
 	client := claudeContextEnrollmentClient{read: func(ctx context.Context, _ string) (applications.AgentEnrollmentResult, error) {
@@ -162,7 +163,7 @@ func TestClaudeEnrollmentContinuationCancelsBlockingPoll(t *testing.T) {
 }
 
 func TestClaudeConnectionsSingleAddContinuesAfterSameKeep(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait(t))
 	defer cancel()
 	root := t.TempDir()
 	program := filepath.Join(root, "oa-claude-integration.exe")
@@ -177,6 +178,7 @@ func TestClaudeConnectionsSingleAddContinuesAfterSameKeep(t *testing.T) {
 	registered, requested := false, false
 	registers, sets, commands := 0, 0, 0
 	pendingRead, kept, cliCalled := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	questionsChangeOn(t, kept)
 	entry := applications.AgentEnrollment{Application: claudeIntegrationApplication, Program: program, Revision: "same-native-capture", State: applications.AgentEnrollmentStateNone}
 	client := claudeEnrollmentFixture{read: func() (applications.AgentEnrollmentResult, error) {
 		if !registered {

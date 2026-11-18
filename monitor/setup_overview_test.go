@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -11,26 +12,25 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
 // stubOverviewMachine keeps a test's overview off this computer: no setup
-// step journal, no OpenCode program and no ComfyUI.
+// step journal and no OpenCode program.
 func stubOverviewMachine(t *testing.T) {
 	t.Helper()
-	step, program, comfy, finish, kept := setupOverviewStep, desktopProgramPresent, officialPicture.discover, officialPicture.desktopToFinish, officialPicture.entryKept
+	step, program := setupOverviewStep, desktopProgramPresent
+	present := integrationAgentPresent
 	release := unsupportedDesktopRelease
 	t.Cleanup(func() {
-		setupOverviewStep, desktopProgramPresent, officialPicture.discover, officialPicture.desktopToFinish, officialPicture.entryKept = step, program, comfy, finish, kept
+		setupOverviewStep, desktopProgramPresent = step, program
 		unsupportedDesktopRelease = release
+		integrationAgentPresent = present
 	})
 	unsupportedDesktopRelease = func(setup.Catalog, setup.AppID) string { return "" }
-	officialPicture.entryKept = func(*servicePanel, context.Context, string) (bool, bool) { return true, true }
 	setupOverviewStep = func(*servicePanel, context.Context) setup.StepState { return setup.StepState{} }
-	desktopProgramPresent = func(setup.AppID) bool { return false }
-	officialPicture.discover = func() []setup.ExtensionHost { return nil }
-	officialPicture.desktopToFinish = func() (setup.ExtensionHost, bool) { return setup.ExtensionHost{}, false }
+	desktopProgramPresent = func(setup.OfficialProgram) bool { return false }
+	integrationAgentPresent = func(context.Context, string) bool { return false }
 }
 
 func readOverview(t *testing.T, p *servicePanel) setupOverview {
@@ -46,48 +46,45 @@ func readOverview(t *testing.T, p *servicePanel) setupOverview {
 	return overview
 }
 
-// The overview offers only pinned rows and reads OpenCode's facts.
+// The overview offers only pinned rows and reads the declared desktop app's
+// facts.
 func TestSetupOverviewOffersPinnedRowsAndOpenCodeFacts(t *testing.T) {
 	stubOverviewMachine(t)
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
 	p := &servicePanel{setupJournal: &journal}
+	declareTestDesktopApp(t, setup.OpenCode)
 	overview := readOverview(t, p)
-	picture := overview.PictureApplication
-	spec, ok := product.PackageDeclaration(string(setup.ComfyUI))
-	if !ok || string(picture.ID) != spec.ID || picture.Title != spec.Title || picture.State != "get" {
-		t.Fatalf("official picture row: %+v, package: %+v", picture, spec)
-	}
 	if slices.Contains(overview.Offered, setup.OpenCode) {
 		t.Fatalf("a row this release does not pin is offered: %v", overview.Offered)
 	}
 	if overview.Version == "" || overview.DesktopIntegration.App != setup.OpenCode || !overview.DesktopIntegration.Coding || overview.DesktopIntegration.Installed || overview.DesktopIntegration.Action != "" {
 		t.Fatalf("version or OpenCode facts: %+v", overview)
 	}
-	if overview.CodingModel.Title != "Qwen3.6 35B" || overview.CodingModel.Installed || len(overview.CodingModel.UsedBy) != 0 {
+	if overview.CodingModel.Title != "Qwen3.6 35B" || overview.CodingModel.Installed {
 		t.Fatalf("coding model facts: %+v", overview.CodingModel)
 	}
-	desktopProgramPresent = func(setup.AppID) bool { return true }
+	desktopProgramPresent = func(setup.OfficialProgram) bool { return true }
 	if overview = readOverview(t, p); !overview.DesktopIntegration.Installed || overview.DesktopIntegration.Action != "" {
 		t.Fatalf("an installed OpenCode reads no action: %+v", overview.DesktopIntegration)
 	}
 }
 
-// The coding model is installed when the setup step set it up for apps,
-// used by those apps; a model the person removed from OA is not.
+// The coding model is installed when the setup step set it up as the
+// account's chat default; a model the person removed from OA is not.
 func TestSetupOverviewCodingModelFollowsTheSetupStep(t *testing.T) {
 	stubOverviewMachine(t)
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
 	p := &servicePanel{setupJournal: &journal}
 	var step setup.StepState
-	if err := json.Unmarshal([]byte(`{"phase":"ready","title":"Another title","family":"qwen3.6-35b-a3b","apps":["opencode"]}`), &step); err != nil {
+	if err := json.Unmarshal([]byte(`{"phase":"ready","title":"Another title","family":"qwen3.6-35b-a3b"}`), &step); err != nil {
 		t.Fatal(err)
 	}
 	if !step.Ready() {
 		t.Fatal("the fixture step is not ready")
 	}
 	setupOverviewStep = func(*servicePanel, context.Context) setup.StepState { return step }
-	if got := readOverview(t, p).CodingModel; !got.Installed || !slices.Equal(got.UsedBy, []string{"OpenCode"}) {
-		t.Fatalf("a model the step set up for OpenCode: %+v", got)
+	if got := readOverview(t, p).CodingModel; !got.Installed {
+		t.Fatalf("a model the step set up: %+v", got)
 	}
 	// The step's pick is matched by family or plan, never by its title.
 	other := step
@@ -98,7 +95,7 @@ func TestSetupOverviewCodingModelFollowsTheSetupStep(t *testing.T) {
 	}
 	setupOverviewStep = func(*servicePanel, context.Context) setup.StepState { return step }
 	step.RemovedFromOA = true
-	if got := readOverview(t, p).CodingModel; got.Installed || len(got.UsedBy) != 0 {
+	if got := readOverview(t, p).CodingModel; got.Installed {
 		t.Fatalf("a model removed from OA still reads installed: %+v", got)
 	}
 }
@@ -125,7 +122,7 @@ func TestSetupEnginesAreTheUpstreamEngines(t *testing.T) {
 			if e.Ready != (e.Kind == "provider" && e.ID == setup.Lemonade) {
 				t.Fatalf("unexpected engine readiness: %+v", e)
 			}
-			if e.CanRemove != (e.Kind == "package" && (e.ID == setup.PyTorch || e.ID == setup.TheNoise)) {
+			if e.CanRemove {
 				t.Fatalf("unexpected engine removal capability: %+v", e)
 			}
 			out = append(out, e.Title+" — "+e.Caption+" ("+e.Kind+")")
@@ -143,6 +140,40 @@ func TestSetupEnginesAreTheUpstreamEngines(t *testing.T) {
 	setupInstalledEngineOverview = func(context.Context, setup.Journal, setup.AppID) (bool, bool) { return false, false }
 	if got := rows(setup.TheNoise); !slices.Equal(got, []string{want[0], want[3]}) {
 		t.Fatalf("without the core's Lemonade provider:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// An engine row carries the state of the engine's own installer
+// (installer/engines): a missing program names the installer and its release
+// page, and TheNoise, which has none, carries nothing.
+func TestSetupEngineRowsCarryTheirInstaller(t *testing.T) {
+	facts, adapter := setupInstalledEngineOverview, setupEngineAdapter
+	t.Cleanup(func() { setupInstalledEngineOverview, setupEngineAdapter = facts, adapter })
+	setupInstalledEngineOverview = func(_ context.Context, _ setup.Journal, engine setup.AppID) (bool, bool) {
+		return engine == setup.Lemonade, false
+	}
+	read := map[setup.AppID]int{}
+	setupEngineAdapter = func(engine setup.AppID) (setup.FeatureStatus, error) {
+		read[engine]++
+		installer, _ := setup.EngineInstallerOf(engine)
+		if engine == setup.PyTorch {
+			return setup.FeatureStatus{}, errors.New("unreadable")
+		}
+		return setup.FeatureStatus{Reason: "Install " + installer.Title + " for OpenAbstractions from its own installer.", Download: installer.Download}, nil
+	}
+	catalog := setup.NewCatalog()
+	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
+	rows := map[setup.AppID]setupEngine{}
+	for _, e := range setupEngines(context.Background(), catalog, journal, []setup.AppID{setup.PyTorch, setup.TheNoise}) {
+		rows[e.ID] = e
+	}
+	lemonade := rows[setup.Lemonade].Adapter
+	if lemonade == nil || lemonade.Installed || lemonade.Download != "https://github.com/openabstractions/abstraction-provider-lemonade/releases/latest" ||
+		lemonade.Reason != "Install Lemonade Image for OpenAbstractions from its own installer." {
+		t.Fatalf("Lemonade row adapter = %+v", lemonade)
+	}
+	if rows[setup.PyTorch].Adapter != nil || rows[setup.TheNoise].Adapter != nil || read[setup.TheNoise] != 0 || read[setup.PyTorch] != 1 {
+		t.Fatalf("PyTorch (unreadable) and TheNoise (no installer) rows = %+v %+v; reads %v", rows[setup.PyTorch], rows[setup.TheNoise], read)
 	}
 }
 

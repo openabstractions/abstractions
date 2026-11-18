@@ -4,6 +4,7 @@ No arguments shows help. Builds use .build/logging-service-proof; each run uses
 a fresh private output directory and isolated client home. No product is installed.
 """
 import argparse
+import gzip
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import uuid
 
 HERE = Path(__file__).resolve().parent
@@ -56,17 +58,17 @@ def run(command, cwd=ROOT, environment=env, timeout=120, echo=True):
 run(['go', 'version'])
 host = BUILD / ('host-' + uuid.uuid4().hex[:12]) / 'host.exe'
 host.parent.mkdir()  # selected artifact has an empty, fixture-owned sibling roster
-run(['go', 'build', '-o', host, './serve'])
+run(['go', 'build', '-buildvcs=false', '-o', host, './serve'])
 languages = ['go', 'cpp'] if args.language == 'all' else [args.language]
 clients = {}
 if 'go' in languages:
-    dependencies = run(['go', 'list', '-deps', 'github.com/openabstractions/abstraction-logging/go/client'], echo=False)
+    dependencies = run(['go', 'list', '-deps', HERE / 'client.go'], echo=False)
     for forbidden in ['github.com/openabstractions/abstraction-logging/go',
                       'github.com/openabstractions/abstraction-job/go',
                       'github.com/openabstractions/abstraction-download/go']:
         if forbidden in dependencies.splitlines():
             raise RuntimeError('client imports provider: ' + forbidden)
-    run(['go', 'build', '-o', BUILD / 'go-client.exe', HERE / 'client.go'])
+    run(['go', 'build', '-buildvcs=false', '-o', BUILD / 'go-client.exe', HERE / 'client.go'])
     clients['go'] = BUILD / 'go-client.exe'
 if 'cpp' in languages:
     # Short, fresh trees per run: a cache configured by another toolchain
@@ -95,8 +97,22 @@ if 'cpp' in languages:
     run([cmake, '--build', consumer, '--config', 'Release', '--parallel', '2'])
     clients['cpp'] = consumer / 'logging_consumer.exe'
 
+def stored_lines(output):
+    # The runtime's tiered store keeps history as gzip segments named by
+    # their position in the history folder; an earlier store kept plain files.
+    history = output.with_name(output.name + '.history')
+    files = sorted(history.glob('*.jsonl*')) if history.is_dir() else []
+    if output.is_file():
+        files.append(output)
+    for path in files:
+        data = path.read_bytes()
+        if path.suffix == '.gz':
+            data = gzip.decompress(data) if data else b''
+        yield from (line for line in data.decode('utf-8').splitlines() if line.strip())
+
+
 def fixture_records(output):
-    records = [json.loads(line) for line in output.read_text(encoding='utf-8').splitlines()]
+    records = [json.loads(line) for line in stored_lines(output)]
     # Generated-output retention writes directly to the runtime's own sink.
     # IPC writes carry the receiver's identity hop even if a client reuses
     # the lifecycle event name. Keep every other row in the proof.
@@ -106,6 +122,16 @@ def fixture_records(output):
         and record.get('attrs', {}).get('class') == 'tmp'
         and record.get('attrs', {}).get('kind') == 'generated-output'
     )]
+
+
+def settled_records(output, count=None, seconds=5.0):
+    # Application records reach the disk in batches, at most a second apart.
+    deadline = time.monotonic() + seconds
+    while True:
+        records = fixture_records(output)
+        if count is not None and len(records) >= count or time.monotonic() > deadline:
+            return records
+        time.sleep(0.1)
 
 
 for language, executable in clients.items():
@@ -122,7 +148,9 @@ for language, executable in clients.items():
                                '--isolated', 'logging-' + uuid.uuid4().hex[:12],
                                '--state-dir', str((case / 'service').resolve()),
                                '--log-endpoint', endpoint, '--out', str(output.resolve()),
-                               '--without-jobs', '--without-models', '--supervised'],
+                               '--without-jobs', '--without-models', '--supervised',
+                               # The proof's record is INFO; the default keeps WARN and above.
+                               '--log-keep', 'info'],
                               env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, encoding='utf-8')
     ready = ReadinessOutput(server)
@@ -132,7 +160,7 @@ for language, executable in clients.items():
         # The client process is gone; the service and its record remain.
         if server.poll() is not None:
             raise RuntimeError('service died with its client')
-        records = fixture_records(output)
+        records = settled_records(output, 1)
         if len(records) != 1:
             raise RuntimeError('wrong record count')
         record = records[0]
@@ -146,12 +174,12 @@ for language, executable in clients.items():
         assert peer['user'] and Path(peer['exe']).resolve() == executable.resolve()
         before = records
         run([executable, 'bad-schema'], cwd=client_home, environment=client_env, timeout=15)
-        assert fixture_records(output) == before, 'invalid record reached provider'
+        assert settled_records(output, seconds=2.0) == before, 'invalid record reached provider'
         assert not list(client_home.rglob('*')), 'client created local state'
     finally:
         ready.finish()
     run([executable, 'absent'], cwd=client_home, environment=client_env, timeout=15)
     assert not list(client_home.rglob('*')), 'absent-service fallback created state'
-    assert fixture_records(output) == before, 'absent client changed service storage'
+    assert settled_records(output, seconds=0.0) == before, 'absent client changed service storage'
     print('PASS:', language, 'independent client -> generated protocol -> shared IPC -> identity-bound Go service -> provider')
     print('PASS: client exited; record survived; schema refused; absent service errored; no client store')

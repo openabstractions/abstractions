@@ -27,7 +27,8 @@ func TestCatalogSaysSmartAppControlBlockedOpenCodesInstaller(t *testing.T) {
 		t.Skip("OpenCode integration is a Windows x64 catalog asset")
 	}
 	p := &servicePanel{setupJournal: &journal}
-	desktopProgramPresent = func(setup.AppID) bool { return false }
+	host := declareTestDesktopApp(t, setup.OpenCode)
+	desktopProgramPresent = func(setup.OfficialProgram) bool { return false }
 	written := time.Date(2026, 11, 22, 10, 56, 50, 0, time.UTC)
 	block := setup.CodeIntegrityBlock{At: written.Add(4 * time.Second), File: "nsis7z.dll", Policy: "VerifiedAndReputableDesktop", Signatures: "0"}
 	const sentence = "Windows Smart App Control blocked OpenCode's installer. Turn off Smart App Control in Windows Security, install OpenCode again, then select Retry."
@@ -46,9 +47,9 @@ func TestCatalogSaysSmartAppControlBlockedOpenCodesInstaller(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			readOfficialInstall = func(app setup.AppID) setup.OfficialInstallEvidence {
-				if app != setup.OpenCode {
-					t.Fatalf("read the installer records of %q", app)
+			readOfficialInstall = func(official setup.OfficialProgram) setup.OfficialInstallEvidence {
+				if official != host {
+					t.Fatalf("read the installer records of %+v", official)
 				}
 				return tc.evidence
 			}
@@ -57,7 +58,7 @@ func TestCatalogSaysSmartAppControlBlockedOpenCodesInstaller(t *testing.T) {
 				t.Fatalf("facts: %+v", facts)
 			}
 			if !tc.blocked {
-				if facts.Reason != "Get opens opencode.ai, where you download and install OpenCode yourself. Then Connect links it to OpenAbstractions." || facts.Detail != "" {
+				if facts.Reason != "Install OpenCode yourself. Then Connect links it to OpenAbstractions." || facts.Detail != "" {
 					t.Fatalf("an ordinary missing OpenCode changed its row: %+v", facts)
 				}
 				return
@@ -65,7 +66,7 @@ func TestCatalogSaysSmartAppControlBlockedOpenCodesInstaller(t *testing.T) {
 			if facts.Reason != sentence {
 				t.Fatalf("reason: %q", facts.Reason)
 			}
-			for _, part := range []string{"registered version 1.18.34", "OpenCode.exe is missing"} {
+			for _, part := range []string{"registered version 1.18.34", "opencode.exe is missing"} {
 				if !strings.Contains(facts.Detail, part) {
 					t.Fatalf("detail %q lacks %q", facts.Detail, part)
 				}

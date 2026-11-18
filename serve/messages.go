@@ -24,6 +24,15 @@ type messagesReceiver struct {
 	selectedPeer, selectedGeneration string
 }
 
+// finishing is a copy of r for the rest of a call whose durable change has
+// started: its ctx is durableFinish's.
+func (r *messagesReceiver) finishing() (*messagesReceiver, context.CancelFunc) {
+	ctx, cancel := durableFinish(r.ctx)
+	c := *r
+	c.ctx = ctx
+	return &c, cancel
+}
+
 func (r *messagesReceiver) reportMessageError(stage string, err error) {
 	if r.host.report != nil {
 		r.host.report(fmt.Errorf("messages: %s: %w", stage, err))
@@ -32,16 +41,38 @@ func (r *messagesReceiver) reportMessageError(stage string, err error) {
 
 func (r *messagesReceiver) InboxOpen(instance, contextName, status string) (msg.InboxChange, error) {
 	defer r.host.reportSlowPresence("inbox open", time.Now())
-	v := r.host.directory.openNativeInbox(r.ctx, r.call, instance, contextName, status)
+	v := r.host.directory.openNativeInbox(r.ctx, r.call, instance, contextName, status, r.host.messages)
+	r.host.reportUnreadCaller("inbox open", v.cause)
 	return r.inboxChange(v)
 }
 
+// DescribeMetadata names the optional trailing arguments this runtime reads.
+func (*messagesReceiver) DescribeMetadata() ([]string, map[string]string) {
+	return nil, map[string]string{"LoopsForPerson.cursor": "true", "InboxOpenChat.predecessor": "true"}
+}
+
 func (r *messagesReceiver) InboxOpenChat(instance, sourceContext, status string, binding msg.ChatBinding) (msg.ChatInboxChange, error) {
+	return r.InboxOpenChatWithPredecessor(instance, sourceContext, status, binding, nil)
+}
+
+func (r *messagesReceiver) InboxOpenChatWithPredecessor(instance, sourceContext, status string, binding msg.ChatBinding, predecessor *string) (msg.ChatInboxChange, error) {
 	if r.remote != nil || r.call == nil {
 		return msg.ChatInboxChange{Outcome: msg.OutcomeForbidden}, nil
 	}
 	defer r.host.reportSlowPresence("chat inbox open", time.Now())
-	v := r.host.directory.openNativeInboxClaim(r.ctx, r.call, instance, sourceContext, status, &binding, r.host.messages)
+	var continued string
+	if predecessor != nil {
+		continued = *predecessor
+	}
+	v := r.host.directory.openNativeInboxClaim(r.ctx, r.call, instance, sourceContext, status, &binding, continued, r.host.messages)
+	r.host.reportUnreadCaller("chat inbox open", v.cause)
+	if v.checkpoint != nil {
+		// Outside the directory lock. Last-seen is display data: a failed
+		// checkpoint keeps the older copy and writes a log line.
+		if err := v.checkpoint(); err != nil {
+			r.reportMessageError("chat last-seen checkpoint", fmt.Errorf("%T (canceled=%t deadline=%t)", err, errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded)))
+		}
+	}
 	change, err := r.inboxChange(v)
 	return msg.ChatInboxChange{Outcome: change.Outcome, Context: v.context, Revision: change.Revision, Holder: change.Holder, OpenedUnixMs: change.OpenedUnixMs}, err
 }
@@ -243,8 +274,14 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 		}
 		contextID = question.ContextID
 	} else if request.ReplyTo != "" {
-		result.Outcome = msg.OutcomeInvalid
-		return result, nil
+		// A note may answer a note addressed to this chat, in its thread:
+		// back to the note's sender chat, under the note's thread ID.
+		threadID, outcome := r.noteReplyThread(actor, sourceContext, request, receiver)
+		if outcome != msg.OutcomeSent {
+			result.Outcome = outcome
+			return result, nil
+		}
+		contextID = threadID
 	}
 	held := false
 	r.host.messageRights.prepareAgentMessageClass(r.ctx)
@@ -274,25 +311,38 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 	// holds it for the person: an unpermitted sender never starts a discovery.
 	var discovered *applicationAttachSession
 	if request.Kind != msg.KindReply && messageCanonicalChatContext(request.Context) {
-		// A Send held for the person's permit starts no discovery.
-		known, found, err := r.host.messageChatKnown(r.ctx, actor, strings.TrimPrefix(request.To, "app:"), request.Context, !held)
-		if err != nil {
-			result.Outcome = msg.OutcomeUnavailable
-			return result, nil
+		known := false
+		if requestToLauncherChat(&request) {
+			row, err := store.launcherDeliveryTarget(r.ctx, actor.Account, receiver.Program, request.Context)
+			if err != nil {
+				result.Outcome = msg.OutcomeUnavailable
+				if !held && errors.Is(err, errMessageChatRetired) &&
+					(messageSendTargetEligible(actor, senderInfo, target, receiver) ||
+						r.host.messageSameAppInProject(r.ctx, actor, receiver.Program, request.Context)) {
+					result.Reason = string(msg.UndeliveredReasonReceiverGone)
+				}
+				return result, nil
+			}
+			known = row.Box != ""
 		}
-		if !known && found == nil {
-			result.Outcome, result.Reason = msg.OutcomeUnavailable, "session_unknown"
-			return result, nil
+		if !known {
+			// A Send held for the person's permit starts no discovery.
+			known, found, err := r.host.messageChatKnown(r.ctx, actor, strings.TrimPrefix(request.To, "app:"), request.Context, !held)
+			if err != nil {
+				result.Outcome = msg.OutcomeUnavailable
+				return result, nil
+			}
+			if !known && found == nil {
+				result.Outcome, result.Reason = msg.OutcomeUnavailable, "session_unknown"
+				return result, nil
+			}
+			discovered = found
 		}
-		discovered = found
 	}
 	// A same-app message reaches only chats of the sender's own project.
 	if !messageSendTargetEligible(actor, senderInfo, target, receiver) && !r.host.messageSameAppInProject(r.ctx, actor, receiver.Program, request.Context) {
 		result.Outcome, result.Reason = msg.OutcomeUnavailable, "session_unknown"
 		return result, nil
-	}
-	if err := r.host.resumeMessageBudget(r.ctx, actor, receiver.Program, request); err != nil {
-		r.reportMessageError("message resume", err)
 	}
 	allowed, err := r.host.directory.withNativeMessageOwner(r.ctx, r.call, instance, sourceContext, []applications.AgentEnrollment{target}, func(_ *nativeInbox) error {
 		if chat != nil && !r.host.directory.currentChatRouteLocked(actor) {
@@ -315,6 +365,10 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 	} else if !allowed {
 		result.Outcome = msg.OutcomeForbidden
 	}
+	// The accepted message's records and its receipt's audit flush finish
+	// even when the caller leaves now.
+	r, finished := r.finishing()
+	defer finished()
 	if result.Outcome == msg.OutcomeSent && !result.AwaitingPermission && question != nil {
 		// Acceptance remains canonical even if the outgoing state projection needs
 		// recovery. Never relabel an accepted reply as an absent request.
@@ -331,7 +385,7 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 	// A question to a discovered conversation promotes it to a retained
 	// chat, whose existing start path then decides; a note writes nothing.
 	if result.Outcome == msg.OutcomeSent && discovered != nil && request.Kind == msg.KindQuestion {
-		if err := r.host.promoteDiscoveredChat(r.ctx, receiver.Program, *discovered); err != nil {
+		if err := r.host.promoteDiscoveredChat(r.ctx, receiver, *discovered); err != nil {
 			r.reportMessageError("discovered chat promotion", err)
 		}
 	}
@@ -342,18 +396,12 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 			r.reportMessageError("thread index", err)
 		}
 	}
-	if result.Outcome == msg.OutcomeExhausted {
-		if _, err = r.host.progressPairNotification(r.ctx, actor, receiver.Program, request); err != nil {
-			r.reportMessageError("pair notification pending", err)
-		}
-	}
 	return r.projectSendReceipt(result), nil
 }
 
 // messageSameAppReceivers admits other conversations of the sender's own
-// app as receivers (owner, 2026-11-09). TurnWake bounds open-chat loops, a
-// same-app message is budgeted per chat pair with a resumable pause, and the
-// person grants app:X → app:X through request access (backlog/AB-1s.md,
+// app as receivers (owner, 2026-11-09). The person grants app:X → app:X
+// through request access (done/AB-1s.md,
 // architect ruling 2026-11-09: same-app messaging on).
 var messageSameAppReceivers = true
 
@@ -411,7 +459,9 @@ func (r *messagesReceiver) Wait(instance, contextName string, view msg.View, aft
 			stopWatching()
 		}
 	}()
-	outcome, err := r.host.messages.gate.Wait(r.ctx, time.Duration(waitMs)*time.Millisecond, watch.Probe{
+	waiting, endWait := r.host.directory.nativeWaitContext(r.ctx)
+	defer endWait()
+	outcome, err := r.host.messages.gate.Wait(waiting, time.Duration(waitMs)*time.Millisecond, watch.Probe{
 		Read: func() (bool, error) {
 			var e error
 			page, e = r.bodySnapshot(instance, contextName, after, &handed)
@@ -426,7 +476,7 @@ func (r *messagesReceiver) Wait(instance, contextName string, view msg.View, aft
 					return err
 				}
 			}
-			if page.Outcome != msg.OutcomePage {
+			if page.Outcome != msg.OutcomePage && page.Outcome != msg.OutcomeGap {
 				return nil
 			}
 			_, _, _, ok := r.owner(instance, contextName)
@@ -443,8 +493,12 @@ func (r *messagesReceiver) Wait(instance, contextName string, view msg.View, aft
 				} else {
 					stopWatching, watchErr = r.watchMessages(actor)
 				}
+				if watchErr != nil {
+					// Failed admission has no watch event to wake this call.
+					endWait()
+				}
 			}
-			return time.Time{} // Gate's bounded wait ends with a fresh read.
+			return time.Time{} // Empty bodies change through the store gate.
 		},
 	})
 	if err != nil || watchErr != nil || outcome == watch.Busy || outcome == watch.Failed {
@@ -453,7 +507,8 @@ func (r *messagesReceiver) Wait(instance, contextName string, view msg.View, aft
 	// Read state belongs to the service (architect ruling 2026-11-09): the
 	// bodies this answered page hands its native owner are shown for waking,
 	// whether or not its model later passes after. ACK stays with after.
-	if page.Outcome == msg.OutcomePage && len(handed.refs) > 0 {
+	// A gap page carries the live page and marks it as an ok page does.
+	if (page.Outcome == msg.OutcomePage || page.Outcome == msg.OutcomeGap) && len(handed.refs) > 0 {
 		r.host.messages.markHandedShown(r.ctx, handed.account, handed.program, handed.context, handed.refs)
 	}
 	return page, nil
@@ -479,10 +534,6 @@ func (r *messagesReceiver) bodySnapshot(instance, contextName, after string, han
 	}
 	store := r.host.messages
 	if store == nil || r.host.messageRights == nil {
-		return page, nil
-	}
-	if err := r.host.progressMessages(r.ctx); err != nil {
-		r.reportMessageError("bounded state progress", err)
 		return page, nil
 	}
 	refs, err := store.queueCandidates(r.ctx, actor.Account, actor.Program, contextName)

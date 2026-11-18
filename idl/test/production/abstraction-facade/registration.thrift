@@ -146,6 +146,24 @@ struct ModelRecipe {
  3: required list<Modality> modalities(length="1..16")
  4: required list<RecipeObject> objects(length="1..16")
 }(unknown_fields="refuse",doc="Exact configured model/engine association. Engine references a declared EngineFact and model/modalities stay within this facet's explicit allowlist. All companions must be identified before router projection. No optional companion or capability inference.")
+struct OfferFile {
+ 1: required string role(length="1..64",pattern="no_control")
+ 2: required string name(length="1..256",pattern="no_control")
+ 3: required request.Artifact artifact
+ 4: required list<request.Source> sources(length="1..16")
+}(unknown_fields="refuse",doc="One file of a model offer. role is the model part's role, name is for display, and artifact fixes the digest and positive size. sources are the exact ordered sources of its Download request.")
+struct ModelOffer {
+ 1: required string model(length="1..256",pattern="no_control")
+ 2: required string title(length="1..128",pattern="no_control")
+ 3: required string engine(length="1..64",pattern="no_control")
+ 4: required list<Modality> modalities(length="1..16")
+ 5: required string license(length="1..256",pattern="no_control")
+ 6: optional string terms(omit="zero",length="1..4096",pattern="no_control")
+ 7: required list<OfferFile> files(length="1..64")
+}(unknown_fields="refuse",doc="A model offered by a declared engine. model uses the name its recipe uses when installed, title is display text, engine names its EngineFact, and modalities name its uses. license is an SPDX identifier or the terms' name. terms is the licence URL when the licence is not an SPDX identifier. Every file is required. An offer conveys no readiness or download authority.")
+struct ModelOffers {
+ 1: required list<ModelOffer> offers(length="0..256")
+}(unknown_fields="refuse",doc="Complete model offers decoded from models.json in an admitted provider package. It does not assert readiness or download authority.")
 struct ScopedModel {
  1: required Modality modality
  2: required ModelName model
@@ -225,6 +243,83 @@ struct Chooser {
 struct Choosers {
  1: required list<Chooser> entries(length="0..16")
 }(unknown_fields="refuse",doc="The explicitly declared chooser list. Empty means no chooser. An absent Manifest.choosers preserves the existing legacy convention until its separately reviewed migration.")
+enum SettingKind {
+ 1: boolean
+ 2: integer
+ 3: bytes
+ 4: duration
+ 5: text
+ 6: choice
+}(unknown="grant",reader="validate",doc="The config ValueKind words an app's own setting may use. Registration refuses another word.")
+struct SettingDeclaration {
+ 1: required config.ConfigKey key
+ 2: required SettingKind kind
+ 3: required config.ConfigReason description
+ 4: optional i64 minimum(omit="absent")
+ 5: optional i64 maximum(omit="absent")
+ 6: optional list<config.ConfigKey> choices(omit="zero",length="0..16")
+ 7: optional bool lockable(omit="zero")
+ 8: optional bool default_boolean(omit="zero")
+ 9: optional i64 default_number(omit="absent")
+ 10: optional config.ConfigText default_text(omit="absent")
+}(unknown_fields="grant",doc="One configuration key the app owns (ruling 2026-11-27 panel-declarations item 1). key is <manifest name>.<setting> with setting [a-z][a-z0-9_]{0,31}, at most 64 bytes, and never a config catalogue key or under a catalogue key's prefix. description is the Panel's label, 1..512 bytes. minimum and maximum bound integer, bytes and duration (milliseconds) values; both or neither, minimum at most maximum. choices lists 1..16 unique words for choice and is empty otherwise. lockable lets a trusted machine setting lock it. The default is default_boolean for boolean (absent is false), default_number for integer, bytes and duration, and default_text for text and choice, where it is one of choices; a number or text default is required for its kinds, a default member of another kind refuses, and a default outside its bounds or choices refuses. config serves it as a KeyDescriptor in the app's group with live apply, user as its lowest location and that default.")
+enum PanelSectionKind {
+ 1: status
+ 2: commands
+ 3: settings
+ 4: folders
+ 5: pane
+ 6: agent
+}(unknown="grant",reader="validate",doc="What one declared Panel section shows (rulings 2026-11-27 adopters-detached section 5 and panel-declarations, ruling 2026-11-28 adopters-declared-only 2.1). status: the named App Model context's entities as label and value rows. commands: buttons for the instance's commands the Panel can fill. settings: the app's own declared settings keys. folders: the app's box folders and the person's folder picker. pane: tier 2, PANEL-EXTENSION-MODULES. agent: the core's Assistant identity group, the state ReadAgentEnrollment answers and the link to the person's enrollment page; at most one per manifest. Registration refuses an unknown word; a Panel hides a section of a kind it cannot render, with one log line.")
+enum PanelInputSource {
+ 1: entity
+ 2: folder
+}(unknown="grant",reader="validate",doc="Where the Panel takes one command input's value (ruling 2026-11-28 adopters-declared-only 2.2). entity: one button per entity of the section's context whose kind is in the command's targets, at most 16; the value is the entity id. folder: one button that opens the Panel's native folder picker; the value is the picked path, and Cancel changes nothing. The value is data the person chose and grants nothing.")
+struct PanelInput {
+ 1: required string command(length="3..128",pattern="no_control")
+ 2: required string member(length="1..64",pattern="no_control")
+ 3: required PanelInputSource source
+}(unknown_fields="grant",doc="One input member a commands section fills for one command. command is a <kind>.<verb> the manifest's offers declare, of a class other than propose, at most once per section. member matches [a-z][a-z0-9_]{0,63}, and the command's live input_schema must hold it as a required string. entity requires the section's context. The call keeps its class, rights, Asks and by_person rules.")
+struct PanelPane {
+ 1: required string bundle(length="1..256",pattern="no_control")
+ 2: required string sha256(length="64..64",pattern="no_control")
+ 3: required string api(length="1..32",pattern="no_control")
+}(unknown_fields="grant",doc="A pane section's bundle: a clean relative path beside the manifest, its lowercase hex SHA-256 and the host API it declares (pane-host@1). Registration checks the spelling and opens no file. A Panel without pane support hides the section with one log line.")
+typedef string PanelCommandName (length="3..128",pattern="no_control")
+struct PanelSection {
+ 1: required string id(length="1..64",pattern="no_control")
+ 2: required string title(length="1..80",pattern="no_control")
+ 3: required PanelSectionKind kind
+ 4: optional string context(omit="zero",length="0..64",pattern="no_control")
+ 5: optional list<config.ConfigKey> keys(omit="zero",length="0..16")
+ 6: optional bool setup(omit="zero")
+ 7: optional PanelPane pane(omit="absent")
+ 8: optional list<PanelInput> inputs(omit="zero",length="0..4")
+ 9: optional list<PanelCommandName> commands(omit="zero",length="0..16")
+}(unknown_fields="grant",doc="One Panel section an app declares. id and context match [a-z][a-z0-9_]{0,63}; ids are unique in the manifest. title is untrusted app text shown escaped. status requires context; commands takes context optionally as the call's context, and inputs and commands optionally. commands lists offered <kind>.<verb> names, each once, none of class propose, in display order, and includes every inputs command; absent shows every fillable command. settings requires 1..16 keys, each declared in the manifest's settings. pane requires pane. agent takes none of context, keys, pane and inputs. A member its kind does not use refuses registration. setup also shows the section in Setup's card for the app. A declaration grants nothing; reads and calls keep their own rights.")
+struct PanelDeclaration {
+ 1: required list<PanelSection> sections(length="0..16")
+}(unknown_fields="grant",doc="The Panel sections an app's signed manifest declares, at most 16, rendered generically on the app's page.")
+struct AgentHost {
+ 1: required string program(length="1..256",pattern="no_control")
+ 2: required string signer(length="1..256",pattern="no_control")
+ 3: optional string uninstall_key(omit="zero",length="0..128",pattern="no_control")
+}(unknown_fields="grant",doc="An adopter's host pin. program is a clean relative path under the account's local application data. signer is the vendor's P-06 Authenticode key, authenticode-dn-sha256: followed by 64 lowercase hex digits. uninstall_key names the vendor's per-user uninstall entry. Reading a declaration grants nothing.")
+struct BoxWidening {
+ 1: required string kind(length="1..64",pattern="no_control")
+ 2: required string reason(length="1..512",pattern="no_control")
+}(unknown_fields="grant",doc="An adopter box's ancestor-attributes or write-attributes widening and the reason for it. Reading a declaration grants nothing.")
+struct BoxDeclaration {
+ 1: required list<BoxWidening> widenings(length="0..8")
+ 2: optional AgentHost host(omit="absent")
+}(unknown_fields="grant",doc="An adopter's box declaration. Widening kinds are unique. A box the person chose receives no adopter widening. host is the program a box runs, read, held and verified as agent_host is; its signer may differ from agent_host's. A box without host has no program and answers unavailable with no_box_program (ruling 2026-12-04 A5-HOSTS).")
+struct PanelManifest {
+ 1: required string name(length="1..64",pattern="no_control")
+ 2: optional list<SettingDeclaration> settings(omit="zero",length="0..16")
+ 3: optional PanelDeclaration panel(omit="absent")
+ 4: optional AgentHost agent_host(omit="absent")
+ 5: optional BoxDeclaration box(omit="absent",rust.name="box_declaration")
+}(max_encoded="65536",unknown_fields="grant",doc="The Panel manifest: a second signed document beside the application manifest (ruling 2026-11-27 panel-declarations ruling 0), the RCDATA resource OA_PANEL_MANIFEST on Windows and Contents/Resources/OA_PANEL_MANIFEST.json on macOS, read from the same held verified image. name equals the application manifest's name. settings declares the app's own configuration keys; panel declares its Panel sections. agent_host and box are adopter declarations from ruling 2026-11-28 items 2.3 and 2.4. agent_host is the program the person runs, which enrollment registers; box.host is the program a box runs. ReadPanel omits these declarations without current held OA release signer proof. An agent_host declaration also requires an agent section. Keep covers both documents, and a change to either is a manifest change. An image without it declares none of these members. A member a runtime does not know is ignored with one log line and grants nothing.")
 // Rename allowance, P4, 2026-11-04: 262144 +16 model needs +16 chooser
 // entries (profile -> modality) +1 host deadline spelling =262177.
 struct Manifest {
@@ -336,6 +431,15 @@ struct Page {
  6: required Reason reason
  7: optional rights.RefusalDetail refusal(omit="absent")
 }(max_encoded="1048576",unknown_fields="refuse",doc="Pack complete authorized entries/receipts into the actual generated IPC-F1 reply limit including its envelope, never truncate. The record-value ceiling alone does not prove the whole generated reply fits. One oversized visible record returns unavailable/bound:reply_bytes and empty lists. Cursor binds receiving subject, epoch and committed revision; expired/foreign cursor yields gap without hidden names. Unsupported carries D87 reason unsupported:not_implemented. Observe includes cleanup and typed endpoint@2 producer checks from the same observed epoch. Older descriptions leave checks absent/unobserved.")
+struct ProviderOffers {
+ 1: required Name provider
+ 2: required list<ModelOffer> offers(length="0..256")
+}(unknown_fields="refuse",doc="The complete model offers for one provider's current kept registration.")
+struct OffersPage {
+ 1: required Outcome outcome
+ 2: required list<ProviderOffers> providers(length="0..64")
+ 3: required string next(length="0..256",pattern="no_control")
+}(max_encoded="1048576",unknown_fields="refuse",doc="A page of complete provider offer lists. Only page carries providers and next. next is empty at the end and otherwise carries a continuation bound to the reading and caller. A foreign, expired or changed-reading cursor answers gap, and the reader starts again from an empty cursor. Every other outcome carries no providers and an empty next.")
 service RegistryV3 {
  Page Registrations(1:string cursor(length="0..256",pattern="no_control"),2:i64 limit(range="1..64"))(remote="local",readonly="true",doc="Read the operator directory under provider.manage, with one revision and exact caller-bound continuation. Starts and repairs nothing.")
  Change Register(1:RegistrationSpec registration)(remote="local",idempotent="true",doc="Create only; an existing registration returns conflict. No constant expected-revision argument is transmitted. Revalidate operator/native image/publisher/manifest and entire spec before one atomic epoch/revision commit. Source is derived from actual installation/operator/self context. A declaration grants no ungoverned rights. Unsupported facets return unsupported before effects.")
@@ -343,4 +447,6 @@ service RegistryV3 {
  Change Remove(1:string expected_revision(length="1..256",pattern="no_control"),2:FacetReference facet)(remote="local",idempotent="true",doc="Conditionally remove the exact typed facet under provider.manage. Stop eligibility at commit and return its cleanup receipt. Last facet removes the program record. Installation/product_record sources conflict with source:<word>; disable them through SetEnabled. Existing resource owners perform audited cleanup; unbuilt steps remain pending/unsupported. Facet data grants no authority.")
  Change SetEnabled(1:string expected_revision(length="1..256",pattern="no_control"),2:FacetReference facet,3:bool enabled)(remote="local",idempotent="true",doc="Directory-owned conditional lifecycle edit for the exact facet's program under provider.manage. False narrows access; true on pending_approval refuses forbidden with person_only RefusalDetail, because person Keep owns approval. Spec/Replace never carries lifecycle intent. Applications@3 adds no duplicate method. Eligibility requires enabled and verification verified or unverified; changed/missing refuse through identity RefusalDetail denied/ask available until current image evidence and any required fresh Keep agree.")
  Page Observe(1:string cursor(length="0..256",pattern="no_control"),2:i64 wait_ms(range="0..30000"))(remote="local",readonly="true",doc="Observe current registrations, producer checks and removal receipts under provider.manage. No presence lease is renewed. Empty cursor answers now; otherwise wait boundedly for a changed observation. Refusal discloses no rows.")
+ Change DeclareOffers(1:Name provider,2:list<ModelOffer> offers(length="0..256"))(remote="local",idempotent="true",doc="Replace the whole offer list for the current registration. The caller must hold that provider's registration, proved as for Replace. An empty list clears the offers. Removal of the registration removes its offers.")
+ OffersPage ListOffers(1:string cursor(length="0..256",pattern="no_control"))(remote="local",readonly="true",doc="Read the current kept providers' model offers for the router. An empty cursor starts a reading. Return whole provider lists within the reply limit. A caller without the registry's authority is forbidden; one provider list over the reply limit is unavailable.")
 }(wire_name="abstraction.facade/registry@3",doc="Complete Facade program-directory successor DRAFT. Published registry@1/@2 projections and closed records retain exact shape and behavior. Runtime store/producer/client migration remains pending implementation, review and the dated F-window gate.")

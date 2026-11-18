@@ -17,8 +17,12 @@ import (
 
 // The native Registry owns image capture, conditional edits and person Keep.
 // The Panel sends only the complete freshly observed Spec, never edited facets.
-type panelProgramRegistry interface {
+type panelProgramRegistrationReader interface {
 	Registrations(context.Context, string, int64) (registration.Page, error)
+}
+
+type panelProgramRegistry interface {
+	panelProgramRegistrationReader
 	Replace(context.Context, string, registration.RegistrationSpec) (registration.Change, error)
 	Observe(context.Context, string, time.Duration) (registration.Page, error)
 }
@@ -35,7 +39,7 @@ type programReviewResult struct {
 	Record  *registration.Registration `json:"record,omitempty"`
 }
 
-func programRegistrationList(ctx context.Context, owner panelProgramRegistry) ([]registration.Registration, error) {
+func programRegistrationList(ctx context.Context, owner panelProgramRegistrationReader) ([]registration.Registration, error) {
 	rows := []registration.Registration{}
 	cursor, revision := "", ""
 	seen := map[string]bool{}
@@ -139,7 +143,29 @@ func (p *servicePanel) programReviewOwner(ctx context.Context) (panelProgramRegi
 	if p.programRegistry != nil {
 		return p.programRegistry, nil
 	}
-	return panelMachine().ResolveRegistryV3(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	registry, err := panelMachine().ResolveRegistryV3(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		return nil, err
+	}
+	return contextProgramRegistry{registry}, nil
+}
+
+// contextProgramRegistry binds each call's context on the generated
+// registry@3 client.
+type contextProgramRegistry struct {
+	c *registration.RegistryV3Client
+}
+
+func (r contextProgramRegistry) Registrations(ctx context.Context, cursor string, limit int64) (registration.Page, error) {
+	return r.c.WithContext(ctx).Registrations(cursor, limit)
+}
+
+func (r contextProgramRegistry) Replace(ctx context.Context, expected string, spec registration.RegistrationSpec) (registration.Change, error) {
+	return r.c.WithContext(ctx).Replace(expected, spec)
+}
+
+func (r contextProgramRegistry) Observe(ctx context.Context, cursor string, wait time.Duration) (registration.Page, error) {
+	return r.c.WithContext(ctx).Observe(cursor, wait.Milliseconds())
 }
 
 func (p *servicePanel) programReviews(w http.ResponseWriter, r *http.Request) {

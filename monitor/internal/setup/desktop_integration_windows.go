@@ -21,6 +21,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"github.com/openabstractions/abstraction-storage/go/layout"
+	watch "github.com/openabstractions/abstraction-watch/go"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"golang.org/x/sys/windows"
 )
@@ -104,16 +105,44 @@ func (p DesktopIntegration) installerSelection(related func(string) ([]string, e
 	}
 }
 
-func (p DesktopIntegration) Running() (bool, error) {
-	official, found := OfficialProgramOf(p.App)
-	if !found {
-		return false, errors.New("The desktop integration has no official host in the Catalog.")
+func (p DesktopIntegration) hostFolder() (string, error) {
+	if p.Host == nil {
+		return "", errors.New("The desktop app declares no official program.")
 	}
+	official := *p.Host
 	local, err := layout.LocalAppData()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(local, filepath.Dir(filepath.FromSlash(official.LocalAppData))), nil
+}
+
+func (p DesktopIntegration) Running() (bool, error) {
+	folder, err := p.hostFolder()
 	if err != nil {
 		return false, err
 	}
-	return folderProgramRunning(filepath.Join(local, filepath.Dir(filepath.FromSlash(official.LocalAppData))))
+	return folderProgramRunning(folder)
+}
+
+// ObserveRunning retains exit events for the exact processes identified by
+// the same folder proof used by Running. Its second answer reports
+// complete exit coverage for the verified processes.
+func (p DesktopIntegration) ObserveRunning(ctx context.Context, retain func(*watch.ExitSource)) (bool, bool, error) {
+	folder, err := p.hostFolder()
+	if err != nil {
+		return false, false, err
+	}
+	pids, covered, err := observeFolderExits(ctx, []string{folder}, retain)
+	return len(pids) != 0, covered, err
+}
+
+// ApplyStagedWatchingHost keeps the staged-package checks and uses the
+// resident caller's exit observation during the installer admission checks.
+func (p DesktopIntegration) ApplyStagedWatchingHost(ctx context.Context, dir string, keep func(context.Context) error, running func() (bool, error)) error {
+	return p.applyStaged(ctx, dir, func(ctx context.Context, path, action string) error {
+		return p.runPackageWithHost(ctx, path, action, keep, running)
+	})
 }
 
 func (p DesktopIntegration) runPackage(ctx context.Context, path, action string) error {
@@ -121,10 +150,14 @@ func (p DesktopIntegration) runPackage(ctx context.Context, path, action string)
 }
 
 func (p DesktopIntegration) runPackageWithAdmission(ctx context.Context, path, action string, keep func(context.Context) error) error {
+	return p.runPackageWithHost(ctx, path, action, keep, p.Running)
+}
+
+func (p DesktopIntegration) runPackageWithHost(ctx context.Context, path, action string, keep func(context.Context) error, hostRunning func() (bool, error)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	running, err := p.Running()
+	running, err := hostRunning()
 	if err != nil {
 		return err
 	}
@@ -195,7 +228,7 @@ func (p DesktopIntegration) runPackageWithAdmission(ctx context.Context, path, a
 		if code == 1603 && projectLog {
 			log, status := desktopInstallerLog(logFile)
 			failure := newInstallerDiagnostics(diagnostics).failure(err, log, status)
-			if running, checkErr := p.Running(); checkErr == nil && running {
+			if running, checkErr := hostRunning(); checkErr == nil && running {
 				return errors.Join(failure, ErrDesktopIntegrationRunning)
 			}
 			return failure

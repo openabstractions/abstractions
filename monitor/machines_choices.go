@@ -20,7 +20,7 @@ type machinesChoices struct {
 func pairingChoices(ctx context.Context) machinesChoices {
 	choices := machinesChoices{Hosts: []string{}, Addresses: []string{}}
 	if registry, err := panelMachine().ResolveRegistry(ctx, facade.Requirements{Scope: facade.ScopeLocal}); err == nil {
-		if page, err := registry.Declarations(ctx); err == nil && page.Outcome == wire.DeclarationListOutcomePage {
+		if page, err := registry.WithContext(ctx).Declarations(); err == nil && page.Outcome == wire.DeclarationListOutcomePage {
 			for _, state := range page.Declarations {
 				d := state.Declaration
 				if state.Readiness == wire.DeclarationReadinessDisabled || d.Remote != nil || state.Role == wire.DeclarationRoleRemote {

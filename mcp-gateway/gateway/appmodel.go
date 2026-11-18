@@ -39,6 +39,24 @@ type AppModelBackend interface {
 	ApplicationsDescribeOpen(context.Context, appmodel.OpenHandleQuery) (applications.DescribeResult, error)
 }
 
+// AppModelDetailBackend is a backend that also answers a call with the
+// application's sentence beside an app: reason (applications@3
+// CallWithDetail; architect ruling 2026-11-27). A backend without it
+// answers through ApplicationsCall and the reason alone.
+type AppModelDetailBackend interface {
+	ApplicationsCallWithDetail(context.Context, appmodel.GatewayCall) (applications.CallWithDetailResult, error)
+}
+
+// appModelCall calls through CallWithDetail when backend offers it.
+func appModelCall(ctx context.Context, backend AppModelBackend, call appmodel.GatewayCall) (applications.CallResult, string, error) {
+	if detailed, ok := backend.(AppModelDetailBackend); ok {
+		out, err := detailed.ApplicationsCallWithDetail(ctx, call)
+		return applications.CallResult{Outcome: out.Outcome, Answer: out.Answer, Reason: out.Reason}, out.Detail, err
+	}
+	out, err := backend.ApplicationsCall(ctx, call)
+	return out, "", err
+}
+
 func (o *OA) appModelClient(ctx context.Context) (*applications.ApplicationsClient, error) {
 	binding, err := o.machine.ResolveService(ctx, "abstraction.facade/applications@3", facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
@@ -75,6 +93,37 @@ func (o *OA) ApplicationsCall(ctx context.Context, call appmodel.GatewayCall) (a
 	return c.Call(key, call)
 }
 
+func (o *OA) ApplicationsCallWithDetail(ctx context.Context, call appmodel.GatewayCall) (applications.CallWithDetailResult, error) {
+	key, err := o.appModelCallKey(ctx, call)
+	if err != nil {
+		return applications.CallWithDetailResult{}, err
+	}
+	c, err := o.appModelClient(ctx)
+	if err != nil {
+		return applications.CallWithDetailResult{}, err
+	}
+	return callWithDetail(c, key, call)
+}
+
+// applicationsCaller is the part of an applications@3 client a call uses.
+type applicationsCaller interface {
+	CallWithDetail(string, appmodel.GatewayCall) (applications.CallWithDetailResult, error)
+	Call(string, appmodel.GatewayCall) (applications.CallResult, error)
+}
+
+// callWithDetail calls through CallWithDetail, and through Call once on a
+// runtime that answers it unknown_method; that runtime admitted nothing
+// under the key, and its answer carries the reason alone.
+func callWithDetail(c applicationsCaller, key string, call appmodel.GatewayCall) (applications.CallWithDetailResult, error) {
+	out, err := c.CallWithDetail(key, call)
+	var service *applications.ServiceError
+	if errors.As(err, &service) && service.Code == applications.ServiceErrorCodeUnknownMethod {
+		result, err := c.Call(key, call)
+		return applications.CallWithDetailResult{Outcome: result.Outcome, Answer: result.Answer, Reason: result.Reason}, err
+	}
+	return out, err
+}
+
 // Opening runs the kept application's declared activation verb through the
 // native activation owner, which decides the verb's class for an agent and
 // reuses a running instance. A repeated open renews the same instance's page.
@@ -84,7 +133,7 @@ func (o *OA) ApplicationsCall(ctx context.Context, call appmodel.GatewayCall) (a
 // through Activate with the runtime's own wait, whose published answer
 // carries no question or handle.
 func (o *OA) ApplicationsOpen(ctx context.Context, request applications.OpenRequest) (applications.OpenResult, error) {
-	key, err := applications.NewRequestKey()
+	key, err := applications.NewIdempotencyKey()
 	if err != nil {
 		return applications.OpenResult{}, err
 	}
@@ -179,7 +228,7 @@ func (o *OA) appModelCallKey(ctx context.Context, call appmodel.GatewayCall) (st
 		return "", err
 	}
 	if operation == "" {
-		return applications.NewRequestKey()
+		return applications.NewIdempotencyKey()
 	}
 	path := filepath.Join(o.stateDir, "appmodel-requests.json")
 	store := casapi.BoundedFileStore{MaxBytes: maxAppModelAssociationBytes}
@@ -205,7 +254,7 @@ func (o *OA) appModelCallKey(ctx context.Context, call appmodel.GatewayCall) (st
 		if len(record.Keys) >= maxAppModelAssociations {
 			return "", errors.New("gateway: AppModel operation identity capacity reached")
 		}
-		key, err := applications.NewRequestKey()
+		key, err := applications.NewIdempotencyKey()
 		if err != nil {
 			return "", err
 		}
@@ -312,7 +361,7 @@ func appModelAnswer(tool string, answer *appmodel.Envelope) ([]byte, error) {
 	return raw, nil
 }
 
-func addAppModelTools(s *mcp.Server, backend AppModelBackend, bounded func(context.Context, func(context.Context) error) error) {
+func addAppModelTools(s *mcp.Server, backend AppModelBackend, bounded func(context.Context, func(context.Context) error) error, disclosed *disclosure) {
 	stringProperty := map[string]any{"type": "string"}
 	schema := func(properties map[string]any, required ...string) map[string]any {
 		out := map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
@@ -408,7 +457,11 @@ func addAppModelTools(s *mcp.Server, backend AppModelBackend, bounded func(conte
 		}
 		call.Arguments = appJobArguments(call.Tool, call.Arguments, call.Instance)
 		var out applications.CallResult
-		err = bounded(ctx, func(ctx context.Context) (err error) { out, err = backend.ApplicationsCall(ctx, *call); return err })
+		var detail string
+		err = bounded(ctx, func(ctx context.Context) (err error) {
+			out, detail, err = appModelCall(ctx, backend, *call)
+			return err
+		})
 		if err != nil {
 			if ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return nil, err
@@ -424,12 +477,12 @@ func addAppModelTools(s *mcp.Server, backend AppModelBackend, bounded func(conte
 			return nil, err
 		}
 		result, err := appModelResult(raw, false)
+		result = appModelWithDetail(result, detail)
 		if out.Answer != nil && out.Answer.Result != nil && result != nil && result.IsError {
 			return appModelWithSentence(result, err, appModelCallSentence(call.Application, out.Answer.Result.Outcome.String(), out.Answer.Result.Reason))
 		}
 		return result, err
 	})
-	handles := &openHandles{}
 	s.AddTool(&mcp.Tool{Name: ToolApplicationsOpen, Description: appModelOpenDescription, Annotations: &mcp.ToolAnnotations{OpenWorldHint: boolp(true), IdempotentHint: true, DestructiveHint: boolp(false)}, InputSchema: schema(map[string]any{
 		"application": stringProperty, "verb": stringProperty, "payload": map[string]any{"type": "object"}, "context": stringProperty,
 		"handle": stringProperty, "wait_ms": map[string]any{"type": "integer"},
@@ -439,10 +492,14 @@ func addAppModelTools(s *mcp.Server, backend AppModelBackend, bounded func(conte
 		if err != nil {
 			return appModelInvalid(ToolApplicationsOpen, err)
 		}
+		handles := &disclosed.session(request.Session).openHandles
 		if handle != "" {
 			value, ok := handles.get(handle)
 			if !ok {
 				return appModelInvalid(ToolApplicationsOpen, errOpenHandle)
+			}
+			if value.question != "" {
+				return followDeferredOpen(ctx, backend, bounded, handles, handle, value, began.Add(wait))
 			}
 			return openFollow(ctx, backend, bounded, handles, handle, value, began.Add(wait))
 		}
@@ -480,6 +537,9 @@ func addAppModelTools(s *mcp.Server, backend AppModelBackend, bounded func(conte
 			value, _ := handles.get(handle)
 			return openFollow(ctx, backend, bounded, handles, handle, value, began.Add(wait))
 		}
+		if openAwaitingPerson(out) && answered.Question != "" && answered.Handle != "" {
+			handles.remember(answered.Handle, openHandle{application: open.Application, title: out.Title, question: answered.Question})
+		}
 		// The gateway's own sentence follows the native answer, for the agent
 		// to relay to the person.
 		return openResultAnswer(open.Application, answered, "", "")
@@ -487,8 +547,8 @@ func addAppModelTools(s *mcp.Server, backend AppModelBackend, bounded func(conte
 }
 
 // appModelCallDescription tells an agent the simple call shape (FAC-M32) and
-// asks it to keep the staleness guard: an omitted expected_revision is the
-// current one, and an omitted mode is apply.
+// asks it to keep the staleness guard: a kept agent's edit needs its own
+// expected_revision (FAC-M32), and an omitted mode is apply.
 const appModelCallDescription = "Call an open instance's command per oa_applications_commands_list. " +
 	"For edits pass expected_revision from app_read, and mode propose if unsure; wait_ms bounds the wait."
 
@@ -520,7 +580,7 @@ func appModelOpenResultSentence(application string, open applications.OpenResult
 	case openAwaitingPerson(out) && open.Question != "" && open.Handle != "":
 		// The question stays up until the person answers (architect ruling
 		// 2026-11-22); their Allow opens the app then.
-		return "OpenAbstractions asked the person whether to open " + app + ". The question stays up until they answer, and their Allow opens " + app + " then. Ask them in this chat to look for it; there is no need to call oa_applications_open again. To see whether " + app + " opened, call " + ToolApplicationsDescribe + " with {\"open_handle\":\"" + open.Handle + "\"} later."
+		return "OpenAbstractions asked the person whether to open " + app + ". The question stays up until they answer, and their Allow opens " + app + " then. Ask them in this chat to look for it; then call " + ToolApplicationsOpen + " in this session with {\"handle\":\"" + open.Handle + "\"}. If Follow cannot find the handle, check the open with " + ToolApplicationsDescribe + " and {\"open_handle\":\"" + open.Handle + "\"}."
 	case openAwaitingPerson(out):
 		return "The person has not answered OpenAbstractions' question whether to open " + app + " yet. Ask them in this chat to look for it, then call oa_applications_open again; it asks them once more."
 	case out.Outcome == applications.ActivationOutcomeNotReady && strings.HasPrefix(out.Reason, "activation:refused: "):

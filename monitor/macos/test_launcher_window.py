@@ -84,11 +84,14 @@ class StubShell(BaseHTTPRequestHandler):
     def do_GET(self):
         parts = urlsplit(self.path)
         query = parse_qs(parts.query)
+        if parts.path == "/panel/nav.json":
+            if self.headers.get("X-Panel-Key") != "fixture" or "k" in query:
+                self.send_error(403)
+                return
+            self.reply("application/json", json.dumps({"items": NAV_ITEMS, "selected": "status"}))
+            return
         if query.get("k") != ["fixture"]:
             self.send_error(403)
-            return
-        if parts.path == "/panel/nav.json":
-            self.reply("application/json", json.dumps({"items": NAV_ITEMS, "selected": "status"}))
             return
         if parts.path == "/static/skin-macos.css":
             self.reply("text/css", (ROOT / "monitor/static/skin-macos.css").read_text())
@@ -160,7 +163,9 @@ extension AppDelegate {
 
     func checkServedWindow(_ base: URL) {
         // Pure contract helpers.
-        precondition(panelNavURL(base)!.absoluteString == base.absoluteString.replacingOccurrences(of: "/?", with: "/panel/nav.json?"))
+        let navRequest = panelNavRequest(base)!
+        precondition(navRequest.url?.path == "/panel/nav.json" && navRequest.url?.query == nil)
+        precondition(navRequest.value(forHTTPHeaderField: "X-Panel-Key") == "fixture")
         let rights = panelPageURL(base, path: "/rights#waiting")!
         precondition(rights.path == "/rights" && rights.fragment == "waiting" && rights.query == "k=fixture&shell=native", "\(rights)")
         precondition(panelPageURL(base, path: "https://example.com/") == nil && panelPageURL(base, path: "//example.com/x") == nil)

@@ -22,7 +22,21 @@ type bookOccurrence struct {
 	view trayQuestionPresentation
 	// authority is the Book key of an authority-granting question, or empty.
 	authority string
+	// commit records the person's answer while the window stays open to
+	// show its result; nil leaves the answer to the presenter after the
+	// window closes.
+	commit *answerCommit
 }
+
+// withCommit is the occurrence whose window records the answer with commit
+// and shows its result before closing.
+func (o bookOccurrence) withCommit(commit *answerCommit) bookOccurrence {
+	o.commit = commit
+	return o
+}
+
+// Commit is the occurrence's in-window answer, or nil.
+func (o bookOccurrence) Commit() *answerCommit { return o.commit }
 
 var errNotBookOccurrence = errors.New("native question: only an Asks Book occurrence is presented")
 

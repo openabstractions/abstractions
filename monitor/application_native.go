@@ -11,9 +11,8 @@ import (
 )
 
 // An installer's --register-application or --remove-application run shows
-// nothing (VISION 2026-10-06, amended 2026-11-10). Registration grants no
-// permission, so no person is asked: the registry owner decides it and Apps
-// lists the result.
+// nothing (VISION 2026-10-06, amended 2026-11-10). The runtime owns the
+// add-only permission check for a newly created entry.
 //   - A registration the Applications service applies is connected: a new
 //     name, or the same program registering its name again, which the service
 //     updates in place and keeps as kept.
@@ -22,9 +21,10 @@ import (
 //     runtime that could not be reached. Connect replaces only on the click.
 //   - A title that reads as OpenAbstractions is refused, logged and listed
 //     in Activity.
-//   - An uninstaller removes its own program's entry and the removal is
-//     listed in Activity; an entry of another program is kept and the refusal
-//     logged.
+//   - An uninstaller removes its own program's entry and lists the removal in
+//     Activity. It logs a refusal for another program's entry. A missing entry
+//     in the Panel's list leaves the request waiting and is listed in Activity
+//     as unconfirmed.
 
 // errApplicationNotChanged ends a run whose request left the entry as it was.
 var errApplicationNotChanged = errors.New("the application entry was not changed")
@@ -91,11 +91,7 @@ func (p *servicePanel) connectApplication(ctx context.Context, pending fwire.App
 	switch change.Outcome {
 	case fwire.ApplicationOutcomeApplied:
 		p.removeApplicationRequest(pending.Name)
-		message := pending.Title + " is connected to OpenAbstractions."
-		if err := p.applicationReads().allowPanelRead(ctx, pending.Name); err != nil {
-			message += " The Panel could not record that it may list it, so Apps does not show it: " + err.Error()
-		}
-		return message, nil
+		return pending.Title + " is connected to OpenAbstractions.", nil
 	case fwire.ApplicationOutcomeConflict:
 		if nativeOwns(ctx, pending.Name) {
 			return "", errNativeOwned
@@ -124,8 +120,10 @@ func (p *servicePanel) applyApplicationRemoval(ctx context.Context, name, record
 		log.Printf("apps: the removal of %s could not read the connected apps", name)
 		return fmt.Errorf("%w: the connected apps could not be read", errApplicationNotChanged)
 	case existing == nil:
-		p.removeApplicationRequest(name)
-		return nil
+		const unconfirmed = "Its uninstaller couldn't confirm that it was removed"
+		p.appActivity.add(applicationActivity{App: name, What: unconfirmed})
+		// The installer command logs the returned error once before exiting.
+		return fmt.Errorf("%w: %s: %s", errApplicationNotChanged, name, unconfirmed)
 	case !p.uninstallerProgram(ctx, name, existing.Program, recorded):
 		log.Printf("apps: the removal of %s is refused: its entry names %s, which its uninstaller did not install", name, existing.Program)
 		return fmt.Errorf("%w: the entry belongs to another program", errApplicationNotChanged)
@@ -140,9 +138,6 @@ func (p *servicePanel) applyApplicationRemoval(ctx context.Context, name, record
 		return fmt.Errorf("%w: %s", errApplicationNotChanged, change.Outcome)
 	}
 	p.removeApplicationRequest(name)
-	if err := p.applicationReads().clearPanelRead(ctx, name); err != nil {
-		log.Printf("apps: the Panel's permission to list %s could not be removed: %v", name, err)
-	}
 	p.appActivity.add(applicationActivity{App: existing.Title, Program: existing.Program,
 		What: "Its uninstaller removed it", Outcome: "Removed"})
 	log.Printf("apps: removed %s", name)

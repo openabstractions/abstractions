@@ -62,7 +62,7 @@ def main():
    return
   host=host_program(base,'host')
   run(['go','test',HERE/'host.go',HERE/'host_test.go','-count=1','-timeout=120s','-run','TestPrivateRuntimeDoesNotObserveDefaultProfile'])
-  run(['go','build','-o',host,HERE/'host.go'])
+  run(['go','build','-buildvcs=false','-o',host,HERE/'host.go'])
   home=base/'empty-home';home.mkdir();child_env=dict(env,HOME=str(home),USERPROFILE=str(home),OA_RUST_HISTORY_POLICY=str(base/'history-policy'))
   run([executable,'--help'],home,child_env)
   with fixture_endpoints(['absent'],'rust-service-'+uuid.uuid4().hex[:12]) as absent:

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go-core/crashoutput"
 	fwire "github.com/openabstractions/abstraction-facade/go-core/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	"github.com/openabstractions/abstraction-facade/go/client"
@@ -24,9 +25,8 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	logclient "github.com/openabstractions/abstraction-logging/go/client"
-	resourceclient "github.com/openabstractions/abstraction-resource/go/client"
 	rights "github.com/openabstractions/abstraction-rights/go/client"
+	router "github.com/openabstractions/abstraction-router/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 )
 
@@ -64,9 +64,8 @@ func init() {
 	}
 }
 
-// fixtureClientTimeout bounds one call a fixture application makes. It
-// exceeds the runtime's launch budget (nativeInferenceLaunchBudget, 30 s):
-// a Start may wait out an on-demand provider's launch before it answers.
+// fixtureClientTimeout bounds one call a fixture application makes,
+// including any admission wait for the provider's launch outcome.
 const fixtureClientTimeout = 60 * time.Second
 
 // fixtureExit names why a fixture process failed on its error output, which
@@ -181,7 +180,7 @@ func runMediatedImageFixture(endpoint, mode, operation, resultPath string) int {
 		}
 	case "terminal":
 		cursor := int64(0)
-		deadline := time.Now().Add(10 * time.Second)
+		deadline := time.Now().Add(fixtureClientTimeout)
 		for time.Now().Before(deadline) {
 			page, err := client.Observe(operation, cursor, 256, 65536, 250)
 			if err != nil || page.Outcome != iwire.PageOutcomePage {
@@ -198,7 +197,7 @@ func runMediatedImageFixture(endpoint, mode, operation, resultPath string) int {
 			cursor = page.Next
 		}
 		if result.End == "" {
-			return fixtureExit(13, "image Observe %s: no end within 10 s", operation)
+			return fixtureExit(13, "image Observe %s: no end within %v", operation, fixtureClientTimeout)
 		}
 	default:
 		return fixtureExit(14, "image fixture: unknown mode %q", mode)
@@ -239,17 +238,29 @@ func runProviderFixture(kind, endpoint, dir, brokerProgram string) int {
 	if kind == "image-exit-before-ready" {
 		return 42
 	}
+	if kind == "crash-goroutine" {
+		// Record the launch as the supervisor made it, then crash with the
+		// output captured as a provider captures it.
+		seen, _ := json.Marshal(map[string]any{"args": os.Args, "env": os.Environ()})
+		if err := os.WriteFile(filepath.Join(dir, "launch.json"), seen, 0o600); err != nil {
+			return fixtureExit(3, "provider fixture launch.json: %v", err)
+		}
+		if err := crashoutput.CrashOutputFromEnvironment(); err != nil {
+			return fixtureExit(3, "provider fixture crash output: %v", err)
+		}
+		crashOnGoroutine()
+	}
 	if kind == "env-inventory" {
 		// Record the runtime's services as the environment names them, and
 		// whether the lease service answers there; then serve as a source.
-		resource := os.Getenv(resourceclient.EnvEndpoint)
+		resource := os.Getenv(resourceEndpointVar)
 		answered := false
 		if conn, err := listen.Dial(resource); err == nil && resource != "" {
 			answered = true
 			conn.Close()
 		}
 		seen, _ := json.Marshal(map[string]any{"resource": resource, "answered": answered,
-			"runtime": os.Getenv(runtimeEndpointVar), "log": os.Getenv(logclient.EnvEndpoint)})
+			"runtime": os.Getenv(runtimeEndpointVar)})
 		if err := os.WriteFile(filepath.Join(dir, "env.json"), seen, 0o600); err != nil {
 			return fixtureExit(3, "provider fixture env.json: %v", err)
 		}
@@ -282,6 +293,10 @@ func runProviderFixture(kind, endpoint, dir, brokerProgram string) int {
 		return fixtureExit(4, "provider fixture endpoint record: %v", err)
 	}
 	time.AfterFunc(2*time.Minute, func() { os.Exit(fixtureExit(5, "provider fixture: served its two minutes")) })
+	callBudget := 5 * time.Second
+	if kind == "inventory-blocked" {
+		callBudget = fixtureClientTimeout
+	}
 	for {
 		conn, err := l.Accept()
 		if err != nil {
@@ -289,7 +304,7 @@ func runProviderFixture(kind, endpoint, dir, brokerProgram string) int {
 		}
 		go func() {
 			defer conn.Close()
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), callBudget)
 			defer cancel()
 			call, err := listen.ReceiveFramed(ctx, conn, listen.Program, 1<<20)
 			if call != nil {
@@ -321,6 +336,8 @@ func runProviderFixture(kind, endpoint, dir, brokerProgram string) int {
 				reply, err = (&content.InventorySourceDispatcher{Handler: fixtureInventory{}}).ExchangeFrame(call.Frame)
 			case "inventory-object":
 				reply, err = (&content.InventorySourceDispatcher{Handler: fixtureInventory{object: true}}).ExchangeFrame(call.Frame)
+			case "inventory-blocked":
+				reply, err = (&content.InventorySourceDispatcher{Handler: blockedFixtureInventory{dir: dir}}).ExchangeFrame(call.Frame)
 			case "inventory-gguf":
 				reply, err = (&content.InventorySourceDispatcher{Handler: fixtureGGUFInventory{}}).ExchangeFrame(call.Frame)
 			default:
@@ -349,7 +366,8 @@ func runMediatedAppFixture(oaEndpoint, providerEndpoint, resultPath, claim strin
 		StartOutcome  iwire.StartOutcome  `json:"start_outcome"`
 		Outcome       *iwire.ReplyOutcome `json:"outcome,omitempty"`
 		Operation     string              `json:"operation"`
-	}{DirectRefused: directErr != nil, StartOutcome: admission.Outcome, Operation: admission.Operation}
+		Reason        string              `json:"reason"`
+	}{DirectRefused: directErr != nil, StartOutcome: admission.Outcome, Operation: admission.Operation, Reason: admission.Reason}
 	if admission.Outcome == iwire.StartOutcomeAccepted {
 		cursor := int64(0)
 		deadline := time.Now().Add(10 * time.Second)
@@ -389,6 +407,25 @@ type fixtureChat struct {
 	delayed bool
 	// panics makes Start panic, as a provider handler with a bug does.
 	panics bool
+}
+
+// fixtureEngineBindings is the file in a fixture provider's pid directory
+// whose router.Engine list its chat@1 description states as engine
+// bindings, read at each Describe.
+const fixtureEngineBindings = "engine-bindings.json"
+
+// DescribeMetadata states the engine bindings the fixture's directory holds,
+// as a provider's EngineBindings hook does.
+func (f fixtureChat) DescribeMetadata() ([]string, map[string]string) {
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(f.calls), fixtureEngineBindings))
+	if err != nil {
+		return nil, nil
+	}
+	var engines []router.Engine
+	if json.Unmarshal(raw, &engines) != nil {
+		return nil, nil
+	}
+	return nil, router.EngineBindingCapabilities(engines)
 }
 
 type fixtureImage struct {
@@ -448,6 +485,40 @@ func (f fixtureImage) Cancel(operation string) (iwire.Cancellation, error) {
 }
 
 type fixtureInventory struct{ object bool }
+
+const (
+	attachedSnapshotGate    = "snapshot-gate"
+	attachedSnapshotEntered = "snapshot-entered"
+	attachedSnapshotRelease = "snapshot-release"
+)
+
+type blockedFixtureInventory struct {
+	fixtureInventory
+	dir string
+}
+
+func (f blockedFixtureInventory) Snapshot(cursor string, limit int64) (content.SourcePage, error) {
+	_, err := os.Stat(filepath.Join(f.dir, attachedSnapshotGate))
+	if errors.Is(err, os.ErrNotExist) {
+		return (fixtureInventory{object: true}).Snapshot(cursor, limit)
+	}
+	if err != nil {
+		return content.SourcePage{}, err
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, attachedSnapshotEntered), nil, 0o600); err != nil {
+		return content.SourcePage{}, err
+	}
+	deadline := time.Now().Add(fixtureClientTimeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(f.dir, attachedSnapshotRelease)); err == nil {
+			return (fixtureInventory{object: true}).Snapshot(cursor, limit)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return content.SourcePage{}, err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return content.SourcePage{}, errors.New("attached fixture Snapshot not released")
+}
 
 func (fixtureInventory) Describe() (content.SourceDescription, error) {
 	stores := []content.Store{
@@ -689,14 +760,6 @@ func TestOnDemandImageDeniedCancelledAndLostStart(t *testing.T) {
 			stranger := copyTestBinary(t, "oa-fixture-image-stranger")
 			pidDir := t.TempDir()
 			name := fmt.Sprintf("image-%d", time.Now().UnixNano()%1_000_000_000)
-			if scenario.kind == "image-exit-before-ready" {
-				// The launch budget stays under the Start call's own budget
-				// (listen.DefaultFrameTimeout, 5 s) less the 1.5 s admission
-				// leaves for its reply, so the budget is what Start waits out.
-				previous := nativeInferenceLaunchBudget
-				nativeInferenceLaunchBudget = 2 * time.Second
-				t.Cleanup(func() { nativeInferenceLaunchBudget = previous })
-			}
 			options, _ := isolatedRuntime(t)
 			if err := os.MkdirAll(filepath.Join(options.stateDir, "inference"), 0700); err != nil {
 				t.Fatal(err)
@@ -716,9 +779,12 @@ func TestOnDemandImageDeniedCancelledAndLostStart(t *testing.T) {
 			if scenario.name == "idle-before-cancel" {
 				idle, resumeIdle = 100*time.Millisecond, 100*time.Millisecond
 			}
-			retention := 10 * time.Second
-			if scenario.name == "withdraw-active" {
-				retention = 2 * fixtureClientTimeout
+			// Ended operations stay readable for the rest of the test: each
+			// later client is a fresh process, and a loaded machine starts one
+			// slower than any fixed retention.
+			retention := 10 * time.Minute // bounded fallback for go test -timeout=0
+			if deadline, ok := t.Deadline(); ok {
+				retention = time.Until(deadline) + time.Millisecond
 			}
 			config := fmt.Sprintf(`{"retention_ms":%d,"idle_ms":%d,"resume_idle_ms":%d}`, retention.Milliseconds(), idle.Milliseconds(), resumeIdle.Milliseconds())
 			if err := os.WriteFile(filepath.Join(options.stateDir, "inference", inferenceHostsFile), []byte(config), 0600); err != nil {
@@ -737,7 +803,7 @@ func TestOnDemandImageDeniedCancelledAndLostStart(t *testing.T) {
 			if out, err := runProvider(t, append(add, cliEndpoint...)...); err != nil {
 				t.Fatalf("add image fixture: %v\n%s", err, out)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := runtimeTestContext(t, context.Background())
 			defer cancel()
 			resolved, err := resolution.NewUnverifiedClient(options.endpoint, 5*time.Second).Resolve(ctx, fwire.ResolveRequest{
 				Capability: "abstraction.inference", Contracts: []string{inference.ImageContract}, Guarantees: []string{fixtureGuarantee}, Scope: fwire.ScopeLocal})
@@ -747,26 +813,20 @@ func TestOnDemandImageDeniedCancelledAndLostStart(t *testing.T) {
 			if len(pids(t, pidDir)) != 0 {
 				t.Fatal("resolution launched image provider")
 			}
-			runApp := func(executable, mode, operation string) struct {
+			type imageResult struct {
 				Start     string `json:"start"`
 				Cancel    string `json:"cancel"`
 				End       string `json:"end"`
 				Reason    string `json:"reason"`
 				Operation string `json:"operation"`
 				ElapsedMs int64  `json:"elapsed_ms"`
-			} {
+			}
+			runApp := func(executable, mode, operation string) imageResult {
 				path := filepath.Join(t.TempDir(), "result.json")
 				if output, err := exec.Command(executable, mediatedImageFixtureArg, resolved.Reference.Endpoint, mode, operation, path).CombinedOutput(); err != nil {
 					t.Fatalf("%s image fixture: %v: %s", mode, err, output)
 				}
-				var result struct {
-					Start     string `json:"start"`
-					Cancel    string `json:"cancel"`
-					End       string `json:"end"`
-					Reason    string `json:"reason"`
-					Operation string `json:"operation"`
-					ElapsedMs int64  `json:"elapsed_ms"`
-				}
+				var result imageResult
 				raw, err := os.ReadFile(path)
 				if err != nil || json.Unmarshal(raw, &result) != nil {
 					t.Fatalf("image fixture result %q: %v", raw, err)
@@ -787,16 +847,14 @@ func TestOnDemandImageDeniedCancelledAndLostStart(t *testing.T) {
 				// launches in a row end that way the supervisor stops
 				// relaunching it (providerStartFailure; R34 live test D1:
 				// Lemonade without Setup crash-looped while a picture waited
-				// without end). The first Start reads unavailable: with
-				// start_failed:<name> once the third exit lands inside the
-				// launch budget, or activating:<name> on a machine whose
-				// launches are slower than that.
+				// without end). The first Start observes its own launch exit.
+				// Its deadline can still end first on a slow machine.
 				failed := runApp(app, "start", "")
 				if failed.Start != iwire.StartOutcomeUnavailable.String() || failed.Operation != "" ||
-					failed.Reason != "start_failed:"+name && failed.Reason != "activating:"+name {
+					failed.Reason != "provider:closed" && failed.Reason != "activating:"+name {
 					t.Fatalf("provider exit before readiness: %+v", failed)
 				}
-				eventually(t, time.Minute, "the supervisor stopping after failed starts", func() bool {
+				eventuallyInTest(t, "the supervisor stopping after failed starts", func() bool {
 					state := providerStates(t, cliEndpoint)[name]
 					return state.Readiness == fwire.DeclarationReadinessNotReady && strings.HasPrefix(state.Why, "start_failed:exited:exit status 42")
 				})
@@ -805,6 +863,7 @@ func TestOnDemandImageDeniedCancelledAndLostStart(t *testing.T) {
 					t.Fatalf("the supervisor launched %d times before stopping, want 3", launched)
 				}
 				// Stopped means stopped: no relaunch while nothing asks for it.
+				// A negative wait: nothing may happen within these 2 seconds.
 				time.Sleep(2 * time.Second)
 				if again := len(pids(t, pidDir)); again != launched {
 					t.Fatalf("a stopped provider was relaunched: %d launches after %d", again, launched)
@@ -819,7 +878,7 @@ func TestOnDemandImageDeniedCancelledAndLostStart(t *testing.T) {
 					t.Fatalf("a refused Start relaunched the stopped provider: %d launches", again)
 				}
 				// The router lists the provider's model as not servable.
-				call, cancel := context.WithTimeout(context.Background(), time.Minute)
+				call, cancel := runtimeTestContext(t, context.Background())
 				defer cancel()
 				routes, err := client.New(options.endpoint).ResolveRouter(call, client.Requirements{Scope: client.ScopeLocal})
 				if err != nil {
@@ -859,7 +918,9 @@ func TestOnDemandImageDeniedCancelledAndLostStart(t *testing.T) {
 				}
 				return
 			}
-			admitted := runApp(app, startMode, "")
+			admitted := startPastActivation(t, func() imageResult { return runApp(app, startMode, "") }, func(r imageResult) bool {
+				return r.Start == iwire.StartOutcomeUnavailable.String() && r.Reason == "activating:"+name
+			})
 			if admitted.Start != iwire.StartOutcomeAccepted.String() || admitted.Operation == "" || len(pids(t, pidDir)) == 0 {
 				t.Fatalf("authorized image not admitted: %+v pids=%v", admitted, pids(t, pidDir))
 			}
@@ -894,7 +955,7 @@ func TestOnDemandImageDeniedCancelledAndLostStart(t *testing.T) {
 				if scenario.name == "idle-before-cancel" {
 					// Wait without Observe until the watchdog has cancelled the
 					// upstream. Starting an observer earlier would reset idle.
-					eventually(t, 5*time.Second, "unobserved image idle cancellation", func() bool {
+					eventuallyInTest(t, "unobserved image idle cancellation", func() bool {
 						calls, _ := os.ReadFile(callsPath)
 						return strings.Count(string(calls), "image-cancel\n") == 1
 					})
@@ -986,7 +1047,7 @@ func TestOnDemandProviderStartsRestartsAndStops(t *testing.T) {
 		t.Fatalf("before any resolution: %+v, launched %v", state, pids(t, pidDir))
 	}
 	resolve := func() fwire.ResolveResult {
-		call, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		call, cancel := runtimeTestContext(t, context.Background())
 		defer cancel()
 		result, err := resolution.NewUnverifiedClient(options.endpoint, 5*time.Second).Resolve(call, fwire.ResolveRequest{Capability: "abstraction.inference",
 			Contracts: []string{inference.Contract}, Guarantees: []string{fixtureGuarantee}, Scope: fwire.ScopeLocal})
@@ -1012,6 +1073,7 @@ func TestOnDemandProviderStartsRestartsAndStops(t *testing.T) {
 		StartOutcome  iwire.StartOutcome  `json:"start_outcome"`
 		Outcome       *iwire.ReplyOutcome `json:"outcome,omitempty"`
 		Operation     string              `json:"operation"`
+		Reason        string              `json:"reason"`
 	}
 	runApp := func(label, endpoint string) mediatedResult {
 		resultPath := filepath.Join(t.TempDir(), label+".json")
@@ -1054,7 +1116,10 @@ func TestOnDemandProviderStartsRestartsAndStops(t *testing.T) {
 		t.Fatalf("denied Start launched downstream provider: %v", launched)
 	}
 	setCompleteRule(t, options.endpoint, appProgram, name, true)
-	mediated := runApp("mediated", mediatedEndpoint)
+	activating := func(r mediatedResult) bool {
+		return r.StartOutcome == iwire.StartOutcomeUnavailable && r.Reason == "activating:"+name
+	}
+	mediated := startPastActivation(t, func() mediatedResult { return runApp("mediated", mediatedEndpoint) }, activating)
 	if !mediated.DirectRefused || mediated.StartOutcome != iwire.StartOutcomeAccepted || mediated.Outcome == nil || *mediated.Outcome != iwire.ReplyOutcomeCompleted || mediated.Operation == "" || mediated.Operation == "downstream-fixture" {
 		t.Fatalf("mediated result %+v", mediated)
 	}
@@ -1073,18 +1138,18 @@ func TestOnDemandProviderStartsRestartsAndStops(t *testing.T) {
 	if err := child.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, 10*time.Second, "the crash being noticed", func() bool {
+	eventuallyInTest(t, "the crash being noticed", func() bool {
 		return providerStates(t, endpoint)[name].Readiness != fwire.DeclarationReadinessReady
 	})
 	// The OA mediator stays resolvable while the downstream provider restarts.
 	if result := resolve(); result.Status != fwire.ResolutionStatusResolved || result.Reference.Endpoint != mediatedEndpoint {
 		t.Fatalf("mediator after downstream crash %+v", result)
 	}
-	eventually(t, 20*time.Second, "the provider restarting", func() bool {
+	eventuallyInTest(t, "the provider restarting", func() bool {
 		s := providerStates(t, endpoint)[name]
 		return s.Readiness == fwire.DeclarationReadinessReady && s.Restarts == 1 && len(pids(t, pidDir)) == 2
 	})
-	eventually(t, 10*time.Second, "the restarted provider returning to the catalogue", func() bool {
+	eventuallyInTest(t, "the restarted provider returning to the catalogue", func() bool {
 		resolved = resolve()
 		return resolved.Status == fwire.ResolutionStatusResolved
 	})
@@ -1105,7 +1170,7 @@ func TestOnDemandProviderStartsRestartsAndStops(t *testing.T) {
 		t.Fatal("a removed provider is still listed")
 	}
 	exited()
-	eventually(t, 10*time.Second, "the removed provider's child ending", func() bool { return !answersAt(string(childEndpoint)) })
+	eventuallyInTest(t, "the removed provider's child ending", func() bool { return !answersAt(string(childEndpoint)) })
 	if !answersAt(mediatedEndpoint) {
 		t.Fatal("withdrawal stranded the accepted OA operation")
 	}
@@ -1146,7 +1211,7 @@ func TestOnDemandProviderStartsRestartsAndStops(t *testing.T) {
 		t.Fatalf("replacement resolution launched downstream provider: %v", pids(t, pidDir))
 	}
 	previousPIDs := pids(t, pidDir)
-	replaced := runApp("replacement", resolved.Reference.Endpoint)
+	replaced := startPastActivation(t, func() mediatedResult { return runApp("replacement", resolved.Reference.Endpoint) }, activating)
 	if replaced.StartOutcome != iwire.StartOutcomeAccepted || replaced.Outcome == nil || *replaced.Outcome != iwire.ReplyOutcomeCompleted {
 		t.Fatalf("replacement result %+v", replaced)
 	}
@@ -1356,18 +1421,18 @@ func TestACallerWithoutProviderManageIsForbidden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if list, err := registry.Declarations(call); err != nil || list.Outcome != fwire.DeclarationListOutcomeForbidden || list.Revision != "" || len(list.Declarations) != 0 {
+	if list, err := registry.WithContext(call).Declarations(); err != nil || list.Outcome != fwire.DeclarationListOutcomeForbidden || list.Revision != "" || len(list.Declarations) != 0 {
 		t.Fatalf("Declarations without provider.manage: %+v %v", list, err)
 	}
 	declaration := fwire.Declaration{Name: "denied", Program: filepath.Join(t.TempDir(), "provider"), Arguments: []string{}, Endpoint: "denied",
 		Transport: fwire.DeclarationTransportNative, Contracts: []string{inference.Contract}, Activation: fwire.ActivationAttach}
-	if change, err := registry.Declare(call, "", declaration); err != nil || change.Outcome != fwire.DeclarationEditOutcomeForbidden {
+	if change, err := registry.WithContext(call).Declare("", declaration); err != nil || change.Outcome != fwire.DeclarationEditOutcomeForbidden {
 		t.Fatalf("Declare without provider.manage: %+v %v", change, err)
 	}
-	if change, err := registry.Withdraw(call, "", "denied"); err != nil || change.Outcome != fwire.DeclarationEditOutcomeForbidden {
+	if change, err := registry.WithContext(call).Withdraw("", "denied"); err != nil || change.Outcome != fwire.DeclarationEditOutcomeForbidden {
 		t.Fatalf("Withdraw without provider.manage: %+v %v", change, err)
 	}
-	if observed, err := registry.Observe(call, "", 0); err != nil || observed.Outcome != fwire.DeclarationListOutcomeForbidden {
+	if observed, err := registry.WithContext(call).Observe("", 0); err != nil || observed.Outcome != fwire.DeclarationListOutcomeForbidden {
 		t.Fatalf("Observe without provider.manage: %+v %v", observed, err)
 	}
 	_, err = runProvider(t, append([]string{"list"}, endpoint...)...)

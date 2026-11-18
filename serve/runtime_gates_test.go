@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir/privatetest"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	"io"
@@ -26,7 +27,6 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
-	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
@@ -34,33 +34,37 @@ import (
 
 var gatedRuntimeSeq atomic.Int64
 
-func TestOpenCodeFolderLeafUsesNativeOperatorAdmissionOnly(t *testing.T) {
+// TestRetiredProjectAskIsAskedByNobody is ruling 44.18 on the shipped
+// runtime: with the ask default on, a generic question is admitted, and the
+// retired project ask is refused as invalid even for the runtime's operator
+// program. The first-use key stays the runtime's own.
+func TestRetiredProjectAskIsAskedByNobody(t *testing.T) {
 	options := gatedRuntime(t)
-	// With the ask default off, a generic question needs its own rule.
-	turnDefault(t, options.endpoint, rights.DefaultAsk, false)
+	turnDefault(t, options.endpoint, rights.DefaultAsk, true)
 	ctx, cancel := context.WithTimeout(context.Background(), runtimeWait)
 	defer cancel()
-	app, err := client.NewVerified(options.endpoint, runtimeExpectation(t)).ResolveAsks(ctx, local)
+	app, err := client.NewVerified(options.endpoint, runtimeExpectation(t)).ResolveAsksApplication(ctx, local)
 	if err != nil {
 		t.Fatal(err)
 	}
 	folder := privatetest.Dir(t)
-	question := askclient.ApplicationQuestion{RequestKey: "opencode-folder-occurrence", Key: "opencode.project.edit",
-		Slots: map[string]string{"folder": folder, "code": "fixture-session-file-identity", "until": "this fixture exits"}}
-	if observation, err := app.AskContext(ctx, question); err != nil || observation.Outcome.String() != "pending" {
-		t.Fatalf("native operator cannot admit folder occurrence: %+v %v", observation, err)
-	}
-	for _, generic := range []askclient.ApplicationQuestion{
-		{RequestKey: "opencode-no-generic-ask", Key: "download.reach", Slots: map[string]string{"host": "example.com"}},
-		{RequestKey: "opencode-no-runtime-key", Key: asks.FirstUseKey, Slots: map[string]string{"program": probeSelf().Program, "action": host.JobSubmitAction, "resource": host.JobResource}},
+	for _, c := range []struct {
+		question askclient.ApplicationQuestion
+		want     string
+	}{
+		{askclient.ApplicationQuestion{RequestKey: "generic-ask", Key: "download.reach", Slots: map[string]string{"host": "example.com"}}, "pending"},
+		{askclient.ApplicationQuestion{RequestKey: "retired-project-ask", Key: "opencode.project.edit",
+			Slots: map[string]string{"folder": folder, "code": "fixture-session-file-identity", "until": "this fixture exits"}}, "invalid"},
 	} {
-		if observation, err := app.AskContext(ctx, generic); err != nil || observation.Outcome.String() != "forbidden" {
-			t.Fatalf("leaf admission changed generic/FirstUse policy: %+v %v", observation, err)
+		observation, err := app.AskContext(ctx, c.question)
+		if err != nil || observation.Outcome.String() != c.want {
+			t.Fatalf("%s: %+v %v, want %s", c.question.Key, observation, err, c.want)
 		}
 	}
-	a := &runtimeAsks{rights: &runtimeRights{owner: probeSelf().Account, operators: []string{probeSelf().Program}}}
-	if err := a.askPolicy(nil)(ctx, &identity.Peer{}, "opencode.project.edit"); err == nil {
-		t.Fatal("unproven peer admitted folder occurrence")
+	runtimeKey := askclient.ApplicationQuestion{RequestKey: "no-runtime-key", Key: asks.FirstUseKey,
+		Slots: map[string]string{"program": probeSelf().Program, "action": host.JobSubmitAction, "resource": host.JobResource}}
+	if observation, err := app.AskContext(ctx, runtimeKey); err != nil || observation.Outcome.String() == "pending" {
+		t.Fatalf("an app asked the first-use key: %+v %v", observation, err)
 	}
 }
 
@@ -76,10 +80,25 @@ func gatedRuntime(t *testing.T) runtimeFlags {
 // before the runtime starts.
 func gatedRuntimeWith(t *testing.T, adjust func(*runtimeFlags)) runtimeFlags {
 	t.Helper()
+	return gatedRuntimeIn(t, "", adjust)
+}
+
+// gatedRuntimeIn lets a restart fixture keep its private state after the
+// current runtime has joined and its isolated endpoint has been released.
+func gatedRuntimeIn(t *testing.T, state string, adjust func(*runtimeFlags)) runtimeFlags {
+	t.Helper()
 	if !statusTransportProvesProgram(t) {
 		t.Skip("Program proof unavailable on this transport")
 	}
-	state := filepath.Join(privatetest.Dir(t), "private")
+	if state == "" {
+		// The folder's resolved path: engine check refuses a state path
+		// through a link, such as macOS /var.
+		owned, err := fileid.Resolve(context.Background(), fileid.Self, privatetest.Dir(t), fileid.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		state = filepath.Join(owned.Path(), "private")
+	}
 	if err := layout.Ensure(state, state); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +160,7 @@ func probeBinary(t *testing.T) string {
 	built := false
 	probeImage.once.Do(func() {
 		built = true
-		if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".").CombinedOutput(); err != nil {
 			probeImage.err = fmt.Errorf("build %s: %w\n%s", probeClientName, err, out)
 			return
 		}
@@ -612,7 +631,7 @@ func TestFirstUseBookReplaysThePendingQuestionAndTheAnswerWritesTheRule(t *testi
 	// An application asks under question.ask, and never with the runtime's key.
 	ctx, cancel := context.WithTimeout(context.Background(), runtimeWait)
 	defer cancel()
-	app, err := client.NewVerified(options.endpoint, runtimeExpectation(t)).ResolveAsks(ctx, local)
+	app, err := client.NewVerified(options.endpoint, runtimeExpectation(t)).ResolveAsksApplication(ctx, local)
 	if err != nil {
 		t.Fatal(err)
 	}

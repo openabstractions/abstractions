@@ -39,13 +39,13 @@ func hubCache(t *testing.T, plan ModelPlan, payload []byte) (home, snap string) 
 // for home: Find by entry digest, and for same-size candidates with no
 // digest, the source's Verify on each id, which hashes it on demand (LS-13).
 // The fake waits for that hash, so the next lookup sees its result.
-func inventoryFind(t *testing.T, home string) func(context.Context, ModelPlan) (StepLookup, error) {
+func inventoryFind(t *testing.T, home string) func(context.Context, ModelPlan, *StepLocal) (StepLookup, error) {
 	t.Helper()
 	env := localsource.Env{GOOS: "test", Home: home, Getenv: func(string) string { return "" }, Digests: localsource.NewDigests("")}
 	adapters := []localsource.Adapter{huggingface.New()}
 	src := service.New(func() snapshot.Result { return snapshot.Take(env, adapters) })
 	src.Hash = env.Digests.Request
-	return func(_ context.Context, plan ModelPlan) (StepLookup, error) {
+	return func(_ context.Context, plan ModelPlan, _ *StepLocal) (StepLookup, error) {
 		page := snapshot.Take(env, adapters).Page
 		var found []content.ManifestHolders
 		for _, item := range page.Manifests {
@@ -97,7 +97,7 @@ func TestStepAdoptsThePinnedFileTheInventoryLists(t *testing.T) {
 	if err != nil || outcome != stepSetUp {
 		t.Fatalf("run = %q, %v", outcome, err)
 	}
-	if q := w.questions[0]; q.Instruction != "Nothing to download." || !strings.HasPrefix(q.Details, "OpenCode gets Qwen3.6 35B, which is already on this computer. ") ||
+	if q := w.questions[0]; q.Instruction != "Nothing to download." || !strings.HasPrefix(q.Details, "Licence: Apache-2.0. ") ||
 		!strings.Contains(q.Details, "uses the copy already on this computer") {
 		t.Fatalf("question = %+v", q)
 	}
@@ -159,7 +159,7 @@ func TestStepAdoptsALinkedSnapshot(t *testing.T) {
 	if err := os.Symlink(filepath.Join("..", "..", "blobs", w.plan.Assets[0].Download.SHA256), file); err != nil {
 		t.Skipf("no symbolic links here: %v", err)
 	}
-	lookup, err := inventoryFind(t, home)(context.Background(), w.plan)
+	lookup, err := inventoryFind(t, home)(context.Background(), w.plan, nil)
 	if err != nil || lookup.Local == nil {
 		t.Fatalf("linked snapshot = %+v, %v", lookup, err)
 	}
@@ -203,7 +203,7 @@ func TestStepWaitsForACandidateStillBeingHashed(t *testing.T) {
 			w := newStepWorld(t)
 			s := w.step()
 			asked := 0
-			s.Owners.Local = func(context.Context, ModelPlan) (StepLookup, error) {
+			s.Owners.Local = func(context.Context, ModelPlan, *StepLocal) (StepLookup, error) {
 				answer := c.answers[min(asked, len(c.answers)-1)]
 				asked++
 				return answer, nil
@@ -234,7 +234,9 @@ func TestStepWaitsForACandidateStillBeingHashed(t *testing.T) {
 	s := w.step()
 	clock := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
 	s.Owners.Now = func() time.Time { return clock }
-	s.Owners.Local = func(context.Context, ModelPlan) (StepLookup, error) { return StepLookup{Hashing: true}, nil }
+	s.Owners.Local = func(context.Context, ModelPlan, *StepLocal) (StepLookup, error) {
+		return StepLookup{Hashing: true}, nil
+	}
 	waits := 0
 	s.Owners.Wait = func(context.Context) error {
 		waits++
@@ -259,7 +261,9 @@ func TestStepWaitsForACandidateStillBeingHashed(t *testing.T) {
 func TestStepDownloadsWhenTheCopyIsWritableByOthers(t *testing.T) {
 	w := newStepWorld(t)
 	s := w.step()
-	s.Owners.Local = func(context.Context, ModelPlan) (StepLookup, error) { return StepLookup{Untrusted: true}, nil }
+	s.Owners.Local = func(context.Context, ModelPlan, *StepLocal) (StepLookup, error) {
+		return StepLookup{Untrusted: true}, nil
+	}
 	s.Owners.Adopt = func(context.Context, StepLocal, StepHosting) error {
 		t.Fatal("an untrusted copy was adopted")
 		return nil

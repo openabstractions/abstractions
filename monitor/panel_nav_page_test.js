@@ -99,7 +99,9 @@ assert.deepStrictEqual(lit(items), ['work'], 'a hashchange on a page with no has
 
 // 6. navSearchScript: the search field filters page labels and section
 //    titles from the navigation table, Enter opens the first match, Escape
-//    clears, and the Permissions badge reads /panel/nav.json.
+//    clears, and the Permissions badge follows /panel/badge.json: the first
+//    request counts at once, and each later one passes the returned cursor
+//    and waits on the server.
 (async () => {
  const searchMarker = 'const navSearchScript = `';
  const searchStart = go.indexOf(searchMarker) + searchMarker.length;
@@ -121,7 +123,7 @@ assert.deepStrictEqual(lit(items), ['work'], 'a hashchange on a page with no has
   '.oa-nav .oa-nav-item': navItems, '.oa-nav .oa-nav-hit': hits, '.oa-nav .oa-nav-sep': [sep], '.oa-nav .oa-nav-hits': [hitBox],
   '.oa-nav .oa-nav-nohits': [none], '.oa-nav .oa-nav-item, .oa-nav .oa-nav-hit': navItems.concat(hits), '.oa-nav [data-badge="rights"]': [badge],
  };
- let fetched = '';
+ const fetched = [];
  const context = {
   document: {
    getElementById: (id) => { assert.strictEqual(id, 'oa-nav-search'); return input },
@@ -130,8 +132,14 @@ assert.deepStrictEqual(lit(items), ['work'], 'a hashchange on a page with no has
   },
   location: { search: '?k=secret', pathname: '/card', href: '' },
   URLSearchParams,
-  fetch: (url) => { fetched = url; return Promise.resolve({ ok: true, json: () => Promise.resolve({ items: [{ id: 'status' }, { id: 'rights', badge: 2 }], selected: 'status' }) }) },
-  setInterval: () => 0,
+  fetch: (url, options) => {
+   assert.strictEqual(options.headers['X-Panel-Key'], 'secret');
+   fetched.push(url);
+   // The second request is the long wait; it stays open for this test.
+   if (fetched.length > 1) return new Promise(() => {});
+   return Promise.resolve({ ok: true, json: () => Promise.resolve({ id: 'rights', badge: 2, cursor: 'c1' }) });
+  },
+  setInterval: () => { throw new Error('the badge follows changes; it sets no timer') },
  };
  vm.createContext(context);
  vm.runInContext(searchScript, context);
@@ -160,7 +168,7 @@ assert.deepStrictEqual(lit(items), ['work'], 'a hashchange on a page with no has
  assert(!sep.hidden && hitBox.hidden && none.hidden && hits.every((h) => h.hidden));
 
  await new Promise((r) => setImmediate(r));
- assert.strictEqual(fetched, '/panel/nav.json?k=secret&path=%2Fcard', 'the poll names this page, so nav.json reads no landing state');
+ assert.deepStrictEqual(fetched.filter((u) => u.startsWith('/panel/badge.json')), ['/panel/badge.json', '/panel/badge.json?cursor=c1&wait_ms=25000'], 'the badge counts once, then waits with the returned cursor');
  assert(!badge.hidden && badge.textContent === '2', 'the badge shows the waiting count');
  console.log('panel_nav_page_test: ok');
 })().catch((e) => { console.error(e); process.exit(1) });

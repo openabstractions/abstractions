@@ -21,9 +21,21 @@ import (
 
 type permissionFailureKey struct{}
 type permissionRetryKey struct{}
+type claudeBackgroundWatchKey struct{}
+
+const ToolClaudeBackgroundWatch = "oa_claude_watch_background"
+
+// WithClaudeBackgroundWatch is used only by the Claude stdio host adapter
+// after its current native helper, Mod key and chat occurrence have matched.
+func WithClaudeBackgroundWatch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, claudeBackgroundWatchKey{}, true)
+}
+
 type permissionFailure struct {
 	reason    string
 	questions []string
+	accepted  bool
+	chat3     bool
 }
 
 const permissionMetaKey = "org.openabstractions/permission"
@@ -100,6 +112,12 @@ func permissionErrorReason(err error) string {
 }
 
 func pendingToolQuestions(result *mcp.CallToolResult, failure *permissionFailure) []string {
+	if failure.accepted {
+		return nil
+	}
+	if failure.chat3 {
+		return failure.questions
+	}
 	if len(failure.questions) != 0 {
 		return failure.questions
 	}
@@ -147,13 +165,24 @@ func permissionToolMiddleware(backend Backend, slots chan struct{}) mcp.Middlewa
 			// A waiting tool's budget follows its wait_ms (wait.go); every
 			// other call has two minutes.
 			budget := 2 * time.Minute
+			var chat *completionCall
+			var parked bool
 			if params, ok := request.GetParams().(*mcp.CallToolParamsRaw); ok && params != nil {
-				if waiting, ok := waitingBudget(params.Name, params.Arguments); ok {
+				admitted, _ := ctx.Value(claudeBackgroundWatchKey{}).(bool)
+				parked = params.Name == ToolClaudeBackgroundWatch && admitted
+				if params.Name == ToolComplete {
+					chat = &completionCall{}
+				} else if waiting, ok := waitingBudget(params.Name, params.Arguments); ok {
 					budget = waiting
 				}
 			}
-			ctx, cancel := context.WithTimeout(ctx, budget)
-			defer cancel()
+			if chat != nil {
+				ctx = context.WithValue(ctx, completionCallKey{}, chat)
+			} else if !parked {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, budget)
+				defer cancel()
+			}
 			// The one permitted retry runs as the same call: it keeps what the
 			// first attempt chose, such as its request key.
 			ctx = context.WithValue(ctx, callScopeKey{}, &callScope{})
@@ -176,7 +205,13 @@ func permissionToolMiddleware(backend Backend, slots chan struct{}) mcp.Middlewa
 			}
 			verdict := "waiting"
 			if waiter, ok := backend.(PermissionQuestionBackend); ok && !fromCheck(request) {
-				verdict, err = waiter.AwaitPermissionQuestions(ctx, ids)
+				questionCtx := ctx
+				if chat != nil {
+					var end context.CancelFunc
+					questionCtx, end = context.WithTimeout(ctx, callStartRoom)
+					defer end()
+				}
+				verdict, err = waiter.AwaitPermissionQuestions(questionCtx, ids)
 				if err != nil {
 					if errors.Is(err, context.DeadlineExceeded) {
 						return permissionToolResult("waiting", ids), nil

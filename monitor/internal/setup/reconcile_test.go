@@ -134,7 +134,7 @@ func TestReconcilePriorRecordsAFinishedInterruptedInstall(t *testing.T) {
 	}
 }
 
-func TestReconcilePriorRemovesAnUnactivatedUpdateAndKeepsTheInstalledVersion(t *testing.T) {
+func TestReconcilePriorKeepsTheUnactivatedAndInstalledVersions(t *testing.T) {
 	f := newUpdateFixture(t, fixtureComponent, packageEntries(fixtureComponent, "2.0.0"))
 	r := f.runner()
 	for _, phase := range []Phase{Requested, Verified, Staged} {
@@ -150,11 +150,11 @@ func TestReconcilePriorRemovesAnUnactivatedUpdateAndKeepsTheInstalledVersion(t *
 		t.Fatal(err)
 	}
 	effect := status.Components[0].Effect
-	if effect.Phase != Failed || effect.Retained == nil || *effect.Retained != f.v1 || len(effect.Retired) != 0 {
+	if effect.Phase != Failed || effect.Retained == nil || *effect.Retained != f.v1 || len(effect.Retired) != 1 || effect.Retired[0] != f.v2 {
 		t.Fatalf("reconciliation did not keep the installed version active: %+v", effect)
 	}
-	if _, err := os.Lstat(f.root2); !os.IsNotExist(err) {
-		t.Fatalf("the unactivated version remains: %v", err)
+	if !f.installed(f.v2, f.root2) {
+		t.Fatal("the unactivated version was changed")
 	}
 	if !f.installed(f.v1, f.root1) {
 		t.Fatal("reconciliation touched the installed version")
@@ -163,7 +163,7 @@ func TestReconcilePriorRemovesAnUnactivatedUpdateAndKeepsTheInstalledVersion(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next := state.Effects[f.component]; next.Phase != Pending || next.Retained == nil || *next.Retained != f.v1 {
+	if next := state.Effects[f.component]; next.Phase != Pending || next.Retained == nil || *next.Retained != f.v1 || len(next.Retired) != 1 || next.Retired[0] != f.v2 {
 		t.Fatalf("the next update does not start from the installed version: %+v", next)
 	}
 }

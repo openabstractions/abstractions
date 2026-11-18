@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,12 +133,17 @@ func agent1478Attach(t *testing.T, run *selfRegisteredRun) {
 	run.d.operator = run.f.a.rights.isOperator
 	run.d.agentExcluded = func(context.Context, string, string) (bool, error) { return false, nil }
 	run.d.agentImage = func(ctx context.Context, program, binding string) (applicationAgentImage, error) {
-		h, err := fileid.Open(ctx, fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks})
+		h, err := fileid.Open(ctx, fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks, Read: true})
 		if err != nil {
 			return applicationAgentImage{}, err
 		}
 		defer h.Close()
-		return applicationAgentImage{Program: program, Key: h.FileID().Key(), Binding: binding, Publisher: asks.Publisher{}}, nil
+		// The bytes hash, as the macOS and Linux reader records it.
+		sum := sha256.New()
+		if _, err := io.Copy(sum, h.File()); err != nil {
+			return applicationAgentImage{}, err
+		}
+		return applicationAgentImage{Program: program, Key: h.FileID().Key(), Binding: binding, Publisher: asks.Publisher{}, Hash: hex.EncodeToString(sum.Sum(nil))}, nil
 	}
 }
 func agent1478Register(t *testing.T, run *selfRegisteredRun, name, program string) {
@@ -587,5 +595,19 @@ func TestApplicationAgentEnrollmentHasOneOwnerPerRightsSubject(t *testing.T) {
 	b := agent1478Set(t, run, "agent-b", "", true)
 	if b.State != applications.AgentEnrollmentStatePending || b.Revision == a.Revision {
 		t.Fatal("new owner reused approval", b)
+	}
+}
+
+// ASK-O18 (ruling 49.7): a reader that observed the person's answer reads its
+// effect on its first read, whether or not the question's follower has
+// applied it yet.
+func TestApplicationAgentEnrollmentReadAppliesTheRecordedAnswer(t *testing.T) {
+	run := agent1478Fixture(t)
+	agent1478Register(t, run, "agent", run.f.answerer.Program)
+	agent1478Set(t, run, "agent", "", true)
+	q := agent1478Question(t, run, "agent")
+	answer(t, run.f, q.ID, "keep")
+	if got := run.d.readAgentEnrollment(run.ctx, run.f.panel, "agent"); got.Enrollment == nil || got.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
+		t.Fatal("the first read after the answer", got)
 	}
 }

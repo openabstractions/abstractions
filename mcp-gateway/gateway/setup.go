@@ -83,9 +83,12 @@ func (o *OA) SetupFit(ctx context.Context, in SetupFitInput) (SetupFitOutput, er
 // that fits or is served.
 func setupFitFrom(result model.FitResult) SetupFitOutput {
 	out := SetupFitOutput{Outcome: result.Outcome.String(), CatalogVersion: result.CatalogVersion, PoolBytes: result.PoolBytes, Entries: []SetupFitEntry{}}
-	// The one pick rule the setup step and the runtime use: a paired
-	// machine's entry is never this computer's pick.
-	pick, _ := model.LocalPick(result)
+	// The catalogue marks the pick (FitResult.pick); a paired machine's entry
+	// is never this computer's pick.
+	pick := -1
+	if result.Pick != nil && *result.Pick >= 0 && *result.Pick < int64(len(result.Entries)) {
+		pick = int(*result.Pick)
+	}
 	for i, e := range result.Entries {
 		out.Entries = append(out.Entries, SetupFitEntry{Title: e.Title, Family: e.Family, Fit: string(e.Fit), Ready: e.Availability == model.AvailabilityServed,
 			Machine: e.Machine, DownloadBytes: e.DownloadBytes, NeedBytes: e.NeedBytes, Context: e.Context, License: e.License, Pick: i == pick})

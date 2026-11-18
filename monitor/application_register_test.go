@@ -119,15 +119,16 @@ func applicationPanel(t *testing.T, apps setupApplications, manifest string) (*s
 	if err != nil || page != "register-application" {
 		t.Fatalf("start: %q %v", page, err)
 	}
-	p := &servicePanel{comfyApps: apps, appReadRules: &applicationReadFake{}, appRequests: applicationRequestsFor(t, nil)}
+	p := &servicePanel{setupApps: apps, appReadRules: &applicationReadFake{}, appRequests: applicationRequestsFor(t, nil)}
 	p.recordApplicationRequest(request)
 	return p, p.handler(applicationTestKey)
 }
 
 func applicationCall(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(method, path+"?k="+applicationTestKey, strings.NewReader(body))
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Host = "127.0.0.1"
+	req.Header.Set("X-Panel-Key", applicationTestKey)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
@@ -231,7 +232,7 @@ func TestAnInstallersRecordWaitsAndARegisteredNameDoesNot(t *testing.T) {
 	program := applicationTestProgram(t)
 	manifest := writeApplicationManifest(t, manifestText(program, "Example"))
 	apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}}
-	p := &servicePanel{comfyApps: apps, appReadRules: &applicationReadFake{}, appRequests: applicationRequestsFor(t, map[string]string{"example": manifest, "other": manifest})}
+	p := &servicePanel{setupApps: apps, appReadRules: &applicationReadFake{}, appRequests: applicationRequestsFor(t, map[string]string{"example": manifest, "other": manifest})}
 	p.appRequests.appFolder = func(string) string { return applicationTestDir(t) }
 	h := p.handler(applicationTestKey)
 	rows := pendingRows(t, h)
@@ -289,7 +290,7 @@ func TestAnInstallersRecordWaitsOnlyUnderSetupsTrustRule(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			logs.Reset()
 			apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}}
-			p := &servicePanel{comfyApps: apps, appReadRules: &applicationReadFake{}, appRequests: applicationRequestsFor(t, map[string]string{"example": test.manifest})}
+			p := &servicePanel{setupApps: apps, appReadRules: &applicationReadFake{}, appRequests: applicationRequestsFor(t, map[string]string{"example": test.manifest})}
 			p.appRequests.appFolder = func(name string) string {
 				if name != "example" {
 					t.Errorf("folder asked for %q", name)

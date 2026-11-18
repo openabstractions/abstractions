@@ -1,4 +1,4 @@
-#include <abstraction/facade/credentials.hpp>
+#include <abstraction/facade/client.hpp>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -9,7 +9,7 @@ int main(int argc,char**argv){try{
  if(argc!=4)return 2;
  const std::string mode=argv[2];
  abstraction::facade::ResolutionClient resolver(argv[1],10000);
- auto holder=abstraction::facade::resolve_credentials(resolver,{},abstraction::facade::Scope::Local);
+ auto holder=abstraction::facade::resolve_credentials_holder(resolver,{},abstraction::facade::Scope::Local);
  auto applier=abstraction::facade::resolve_credentials_applier(resolver,{},abstraction::facade::Scope::Local);
  auto page=holder.list("",64);
  api::Use usage;usage.subject.account=argv[3];usage.subject.program=argv[0];usage.consumer="abstraction.download/http-execution@1";usage.name="hf";usage.target="huggingface.co";

@@ -17,99 +17,131 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// The decision on noted input: the newest press that could have clicked the
-// button decides; real counts once, injected never, a press before the
-// answers armed never, and no press means a message or UI Automation.
+// The decision on noted input: the hook events at the time of the message
+// being handled that could have clicked the button decide. Real counts once,
+// injected never, a press before the answers armed never, a message sent from
+// another thread never, and no press means a message or UI Automation.
 func TestRealInputDecision(t *testing.T) {
 	dialog, button := uintptr(0x1000), uintptr(0x2000)
 	target := realInputTarget{dialog: dialog, button: button, focused: true, label: "Allow"}
-	click := func(injected, lowerIL bool) realInputEvent {
-		return realInputEvent{at: time.Now(), mouse: true, target: button, root: dialog, injected: injected, lowerIL: lowerIL}
+	click := func(at uint32, injected, lowerIL bool) realInputEvent {
+		return realInputEvent{time: at, mouse: true, target: button, root: dialog, injected: injected, lowerIL: lowerIL}
 	}
+	const at = uint32(50_000)
 
 	g := &realInputGuard{kind: "rights.first_use"}
-	g.record(click(false, false))
+	g.record(click(at, false, false))
 	g.arm()
-	if ok, _ := g.decide(target); ok {
+	if ok, _ := g.decide(target, at, false); ok {
 		t.Fatal("a click made before the answers armed answered")
 	}
 
 	g = &realInputGuard{kind: "rights.first_use"}
 	g.arm()
-	if ok, source := g.decide(target); ok || source != noRealInputSource {
+	if ok, source := g.decide(target, at, false); ok || source != noRealInputSource {
 		t.Fatalf("a click with no input answered: %t %q", ok, source)
 	}
-	g.record(click(true, false))
-	if ok, source := g.decide(target); ok || source != "injected mouse input" {
+	g.record(click(at, true, false))
+	if ok, source := g.decide(target, at, false); ok || source != "injected mouse input" {
 		t.Fatalf("an injected click answered: %t %q", ok, source)
 	}
-	g.record(click(true, true))
-	if ok, source := g.decide(target); ok || source != "injected mouse input from a lower-integrity program" {
+	g.record(click(at+16, true, true))
+	if ok, source := g.decide(target, at+16, false); ok || source != "injected mouse input from a lower-integrity program" {
 		t.Fatalf("a lower-integrity click answered: %t %q", ok, source)
 	}
-	g.record(click(false, false))
-	if ok, _ := g.decide(target); !ok {
+	g.record(click(at+32, false, false))
+	if ok, source := g.decide(target, at+32, true); ok || source != noRealInputSource {
+		t.Fatalf("a click sent from another thread during a person's release answered: %t %q", ok, source)
+	}
+	if ok, _ := g.decide(target, at+32, false); !ok {
 		t.Fatal("a person's click did not answer")
 	}
-	if ok, _ := g.decide(target); ok {
+	if ok, _ := g.decide(target, at+32, false); ok {
 		t.Fatal("one click answered twice")
 	}
-	elsewhere := click(false, false)
+
+	// The case a time window got wrong: a person's release over the button
+	// that clicked nothing, then a program's click.
+	g.record(click(at+48, false, false))
+	g.record(click(at+64, true, false))
+	if ok, source := g.decide(target, at+64, false); ok || source != "injected mouse input" {
+		t.Fatalf("an injected click after a person's release answered: %t %q", ok, source)
+	}
+	if ok, source := g.decide(target, at+80, false); ok || source != noRealInputSource {
+		t.Fatalf("a posted click after a person's release answered: %t %q", ok, source)
+	}
+	g.record(click(at+96, false, false))
+	g.record(click(at+96, true, false))
+	if ok, _ := g.decide(target, at+96, false); ok {
+		t.Fatal("a click answered while an injected press shared its message time")
+	}
+
+	elsewhere := click(at+112, false, false)
 	elsewhere.target = 0x3000
 	g.record(elsewhere)
-	if ok, _ := g.decide(target); ok {
+	if ok, _ := g.decide(target, at+112, false); ok {
 		t.Fatal("a click on another control answered this button")
 	}
-	other := click(false, false)
+	other := click(at+128, false, false)
 	other.root = 0x4000
 	g.record(other)
-	if ok, _ := g.decide(target); ok {
+	if ok, _ := g.decide(target, at+128, false); ok {
 		t.Fatal("a click in another window answered")
 	}
 
-	key := func(vk uint32, injected bool) realInputEvent {
-		return realInputEvent{at: time.Now(), vk: vk, root: dialog, injected: injected}
+	next := at + 1000
+	key := func(vk uint32, injected bool) (realInputEvent, uint32) {
+		next += 16
+		return realInputEvent{time: next, vk: vk, root: dialog, injected: injected}, next
 	}
-	g.record(key(vkReturn, true))
-	if ok, source := g.decide(target); ok || source != "injected keyboard input" {
+	press := func(vk uint32, injected bool, on realInputTarget) (bool, string) {
+		e, at := key(vk, injected)
+		g.record(e)
+		return g.decide(on, at, false)
+	}
+	if ok, source := press(vkReturn, true, target); ok || source != "injected keyboard input" {
 		t.Fatalf("an injected Enter answered: %t %q", ok, source)
 	}
-	g.record(key(vkSpace, false))
-	if ok, _ := g.decide(target); !ok {
+	if ok, _ := press(vkSpace, false, target); !ok {
 		t.Fatal("Space on the focused button did not answer")
 	}
 	unfocused := target
 	unfocused.focused = false
-	g.record(key(vkSpace, false))
-	if ok, _ := g.decide(unfocused); ok {
+	if ok, _ := press(vkSpace, false, unfocused); ok {
 		t.Fatal("Space answered a button without the focus")
 	}
-	g.record(key(vkReturn, false))
-	if ok, _ := g.decide(unfocused); ok {
+	if ok, _ := press(vkReturn, false, unfocused); ok {
 		t.Fatal("Enter answered a button that is neither default nor focused")
 	}
 	unfocused.isDefault = true
-	g.record(key(vkReturn, false))
-	if ok, _ := g.decide(unfocused); !ok {
+	if ok, _ := press(vkReturn, false, unfocused); !ok {
 		t.Fatal("Enter did not answer the default button")
 	}
 	labelled := unfocused
 	labelled.isDefault, labelled.label = false, "&Allow"
-	g.record(key('A', false))
-	if ok, _ := g.decide(labelled); !ok {
+	if ok, _ := press('A', false, labelled); !ok {
 		t.Fatal("the access key did not answer its button")
 	}
-	g.record(key('B', false))
-	if ok, _ := g.decide(labelled); ok {
+	if ok, _ := press('B', false, labelled); ok {
 		t.Fatal("another letter answered")
 	}
 
-	stale := click(false, false)
-	stale.at = time.Now().Add(-realInputWindow - time.Second)
+	// A flood of input drops the oldest noted events; a message at or before
+	// a dropped event's time answers nothing, and later input still does.
 	g = &realInputGuard{}
-	g.record(stale)
-	if ok, _ := g.decide(target); ok {
-		t.Fatal("a click older than the window answered")
+	g.record(click(at, false, false))
+	for i := uint32(1); i <= realInputHeld; i++ {
+		g.record(click(at+i, true, false))
+	}
+	if ok, _ := g.decide(target, at, false); ok {
+		t.Fatal("a message whose event was dropped answered")
+	}
+	g.record(click(at+realInputHeld+16, false, false))
+	if ok, _ := g.decide(target, at+realInputHeld+16, false); !ok {
+		t.Fatal("a person's click after a flood did not answer")
+	}
+	if len(g.pending) > realInputHeld {
+		t.Fatalf("held %d events, bound %d", len(g.pending), realInputHeld)
 	}
 }
 
@@ -143,11 +175,14 @@ func TestRealInputHooksNoteFlags(t *testing.T) {
 	g := &realInputGuard{kind: "rights.first_use"}
 	activeRealInput.Store(g)
 	t.Cleanup(func() { activeRealInput.CompareAndSwap(g, nil) })
+	stamp := uint32(0) // each event's own time stamp, 16 ms apart
 	mouse := func(msg uintptr, flags uint32) {
-		dispatchNativeHook(t, inputMouseHook, msg, msllHookStruct{X: 1, Y: 1, Flags: flags})
+		stamp += 16
+		dispatchNativeHook(t, inputMouseHook, msg, msllHookStruct{X: 1, Y: 1, Flags: flags, Time: stamp})
 	}
 	key := func(msg uintptr, vk, flags uint32) {
-		dispatchNativeHook(t, inputKeyHook, msg, kbdllHookStruct{VK: vk, Flags: flags})
+		stamp += 16
+		dispatchNativeHook(t, inputKeyHook, msg, kbdllHookStruct{VK: vk, Flags: flags, Time: stamp})
 	}
 	mouse(0x0201, 0)                  // WM_LBUTTONDOWN: not noted
 	mouse(0x0200, 0)                  // WM_MOUSEMOVE: not noted
@@ -160,17 +195,18 @@ func TestRealInputHooksNoteFlags(t *testing.T) {
 	key(wmSysKeyDown, 'A', llkhfAltDown)    // a person's Alt+A
 	mouse(wmLButtonUp, 0)                   // a person's click
 	mouse(wmRButtonUp, 0)                   // a person's click with swapped buttons
-	if g.next != 7 {
-		t.Fatalf("noted %d events, want 7", g.next)
+	if len(g.pending) != 7 {
+		t.Fatalf("noted %d events, want 7", len(g.pending))
 	}
 	want := []struct {
 		mouse             bool
 		vk                uint32
 		injected, lowerIL bool
-	}{{true, 0, true, false}, {true, 0, true, true}, {false, vkReturn, true, false}, {false, vkSpace, false, false}, {false, 'A', false, false}, {true, 0, false, false}, {true, 0, false, false}}
+		time              uint32
+	}{{true, 0, true, false, 80}, {true, 0, true, true, 96}, {false, vkReturn, true, false, 112}, {false, vkSpace, false, false, 128}, {false, 'A', false, false, 144}, {true, 0, false, false, 160}, {true, 0, false, false, 176}}
 	for i, w := range want {
-		e := g.events[i]
-		if e.mouse != w.mouse || e.vk != w.vk || e.injected != w.injected || e.lowerIL != w.lowerIL {
+		e := g.pending[i]
+		if e.mouse != w.mouse || e.vk != w.vk || e.injected != w.injected || e.lowerIL != w.lowerIL || e.time != w.time {
 			t.Errorf("event %d = %+v, want %+v", i, e, w)
 		}
 	}
@@ -409,16 +445,42 @@ func (p openPrompt) button(id int) uintptr {
 	return h
 }
 
+// fedTime is the time stamp of the input a test hands the hooks, and
+// earlierTime one clock tick before it. fedTime lies an hour ahead of the
+// clock: the hooks also note the person's real input while a test prompt
+// shows, and that input stays older than every fed event.
+var fedTime, earlierTime uint32
+
+// atFedTime makes a prompt read fedTime as the time of every message it
+// handles. A hardware input message carries its hook event's time stamp; a
+// message a test posts carries the moment it was posted, which the test
+// cannot hand the hooks beforehand.
+func atFedTime(t *testing.T) {
+	previous := inputMessageTime
+	now, _, _ := kernel32.NewProc("GetTickCount").Call()
+	fedTime = uint32(now) + 3_600_000
+	earlierTime = fedTime - 16
+	inputMessageTime = func() uint32 { return fedTime }
+	t.Cleanup(func() { inputMessageTime = previous })
+}
+
+// postClick delivers a click to button through the prompt's own message
+// queue, as the release of a mouse button there does.
+func postClick(button uintptr) {
+	postMessage.Call(button, bmClick, 0, 0)
+}
+
 // feedMouse hands the production mouse hook a left-button release at the
-// centre of button, as Windows would for a click there, with flags.
-func feedMouse(t *testing.T, button uintptr, flags uint32) {
+// centre of button, as Windows would for a click there, with flags and time
+// stamp at.
+func feedMouse(t *testing.T, button uintptr, flags, at uint32) {
 	if permissionThreadDPI.Find() == nil { // physical coordinates, as the hook receives them
 		previous, _, _ := permissionThreadDPI.Call(^uintptr(3))
 		defer permissionThreadDPI.Call(previous)
 	}
 	var r rect
 	getWindowRect.Call(button, uintptr(unsafe.Pointer(&r)))
-	info := msllHookStruct{X: (r.Left + r.Right) / 2, Y: (r.Top + r.Bottom) / 2, Flags: flags}
+	info := msllHookStruct{X: (r.Left + r.Right) / 2, Y: (r.Top + r.Bottom) / 2, Flags: flags, Time: at}
 	dispatchNativeHook(t, inputMouseHook, wmLButtonUp, info)
 }
 
@@ -429,7 +491,7 @@ func feedKey(t *testing.T, dialog uintptr, vk uint32, flags uint32) {
 	previous := inputForeground
 	inputForeground = func() uintptr { return dialog }
 	defer func() { inputForeground = previous }()
-	info := kbdllHookStruct{VK: vk, Flags: flags}
+	info := kbdllHookStruct{VK: vk, Flags: flags, Time: fedTime}
 	dispatchNativeHook(t, inputKeyHook, wmKeyDown, info)
 }
 
@@ -449,8 +511,9 @@ const bmClick = 0x00F5
 
 // Every way a program on the person's desktop could answer an
 // authority-granting prompt without the person: SendInput clicks and keys
-// (their hook events carry the injected flag), BM_CLICK, a WM_COMMAND from
-// another program, a posted Enter, and UI Automation Invoke. The prompt
+// (their hook events carry the injected flag), BM_CLICK sent or posted, a
+// WM_COMMAND from another program, a posted Enter, UI Automation Invoke, and
+// a program's click after a person's release that clicked nothing. The prompt
 // stays open after each, and each is logged once. The same prompt without
 // RealInputOnly answers to every one of them, so each attack is live.
 func TestRealInputIgnoresProgrammaticAnswers(t *testing.T) {
@@ -458,6 +521,7 @@ func TestRealInputIgnoresProgrammaticAnswers(t *testing.T) {
 		t.Skip("needs the Windows 11 renderer")
 	}
 	countPermissionChimes(t)
+	atFedTime(t)
 	desktop := newRenderDesktop(t)
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
@@ -470,11 +534,24 @@ func TestRealInputIgnoresProgrammaticAnswers(t *testing.T) {
 		run    func(p openPrompt)
 	}{
 		{"SendInput click", "injected mouse input", "allow", func(p openPrompt) {
-			feedMouse(t, p.button(allow), llmhfInjected)
-			sendMessage.Call(p.button(allow), bmClick, 0, 0)
+			feedMouse(t, p.button(allow), llmhfInjected, fedTime)
+			postClick(p.button(allow))
 		}},
 		{"SendInput click from a lower-integrity program", "injected mouse input from a lower-integrity program", "allow", func(p openPrompt) {
-			feedMouse(t, p.button(allow), llmhfInjected|llmhfLowerILInject)
+			feedMouse(t, p.button(allow), llmhfInjected|llmhfLowerILInject, fedTime)
+			postClick(p.button(allow))
+		}},
+		{"a person's release, then a SendInput click", "injected mouse input", "allow", func(p openPrompt) {
+			feedMouse(t, p.button(allow), 0, earlierTime)
+			feedMouse(t, p.button(allow), llmhfInjected, fedTime)
+			postClick(p.button(allow))
+		}},
+		{"a person's release, then a posted click", noRealInputSource, "allow", func(p openPrompt) {
+			feedMouse(t, p.button(allow), 0, earlierTime)
+			postClick(p.button(allow))
+		}},
+		{"BM_CLICK sent during a person's release", noRealInputSource, "allow", func(p openPrompt) {
+			feedMouse(t, p.button(allow), 0, fedTime)
 			sendMessage.Call(p.button(allow), bmClick, 0, 0)
 		}},
 		{"SendInput Enter", "injected keyboard input", "allow", func(p openPrompt) {
@@ -489,6 +566,9 @@ func TestRealInputIgnoresProgrammaticAnswers(t *testing.T) {
 		}},
 		{"BM_CLICK", noRealInputSource, "allow", func(p openPrompt) {
 			sendMessage.Call(p.button(allow), bmClick, 0, 0)
+		}},
+		{"posted BM_CLICK", noRealInputSource, "allow", func(p openPrompt) {
+			postClick(p.button(allow))
 		}},
 		{"WM_COMMAND", noRealInputSource, "allow", func(p openPrompt) {
 			postMessage.Call(p.hwnd, wmCommand, uintptr(allow), p.button(allow))
@@ -531,6 +611,7 @@ func TestRealInputAnswersFromThePerson(t *testing.T) {
 		t.Skip("needs the Windows 11 renderer")
 	}
 	countPermissionChimes(t)
+	atFedTime(t)
 	desktop := newRenderDesktop(t)
 	allow := firstQuestionButton
 	for _, person := range []struct {
@@ -538,8 +619,8 @@ func TestRealInputAnswersFromThePerson(t *testing.T) {
 		run          func(p openPrompt)
 	}{
 		{"click Allow", "allow", func(p openPrompt) {
-			feedMouse(t, p.button(allow), 0)
-			sendMessage.Call(p.button(allow), bmClick, 0, 0)
+			feedMouse(t, p.button(allow), 0, fedTime)
+			postClick(p.button(allow))
 		}},
 		{"Tab to Allow, Enter", "allow", func(p openPrompt) {
 			focusButton(p.hwnd, p.button(allow))
@@ -572,6 +653,7 @@ func TestRealInputAnswersFromThePerson(t *testing.T) {
 // click answers.
 func TestRealInputTaskDialog(t *testing.T) {
 	countPermissionChimes(t)
+	atFedTime(t)
 	desktop := newRenderDesktop(t)
 	// comctl32 binds once per process: version 6, which has TaskDialog, only
 	// when its first load happens under the Panel's manifest. Another test
@@ -653,8 +735,8 @@ func TestRealInputTaskDialog(t *testing.T) {
 		{"BM_CLICK", func(hwnd uintptr) { sendMessage.Call(findTaskDialogButton(hwnd, "Allow"), bmClick, 0, 0) }},
 		{"SendInput click", func(hwnd uintptr) {
 			b := findTaskDialogButton(hwnd, "Allow")
-			feedMouse(t, b, llmhfInjected)
-			sendMessage.Call(b, bmClick, 0, 0)
+			feedMouse(t, b, llmhfInjected, fedTime)
+			postClick(b)
 		}},
 	} {
 		hwnd, answer := show(guardedFixture(true))
@@ -666,8 +748,8 @@ func TestRealInputTaskDialog(t *testing.T) {
 	hwnd, answer = show(guardedFixture(true))
 	button := allowButton(hwnd)
 	<-onPromptDesktop(t, desktop, func() {
-		feedMouse(t, button, 0)
-		sendMessage.Call(button, bmClick, 0, 0)
+		feedMouse(t, button, 0, fedTime)
+		postClick(button)
 	})
 	if option, answered := wait(hwnd, answer); !answered || option != "allow" {
 		t.Fatalf("a person's click on the TaskDialog answered %q (%t)", option, answered)

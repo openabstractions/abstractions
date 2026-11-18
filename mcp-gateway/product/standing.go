@@ -22,13 +22,16 @@ import (
 // process could drop into a folder never gains standing from the folder.
 
 // InstallFolders are the folders whose programs have product standing by
-// path: the per-machine installation on Windows, which only an administrator
-// writes. Every other platform has none. The folder comes from the
-// ProgramFiles known folder (layout.ProgramFiles). The ProgramFiles variable
-// is the starting program's choice and moves nothing here.
+// path, because only an administrator writes them. On Windows it is the
+// per-machine installation, named by the ProgramFiles known folder
+// (layout.ProgramFiles); the ProgramFiles variable is the starting program's
+// choice and moves nothing here. On Linux and macOS it is the running
+// program's own folder when root alone can change it and every folder above
+// it (programfiles.RootOnly): an installation root placed by root. A per-user
+// installation under the person's home has none.
 func InstallFolders() []string {
 	if runtime.GOOS != "windows" {
-		return nil
+		return rootInstallFolders()
 	}
 	if dir, err := layout.ProgramFiles(); err == nil {
 		return []string{filepath.Join(dir, "OpenAbstractions", "tools")}

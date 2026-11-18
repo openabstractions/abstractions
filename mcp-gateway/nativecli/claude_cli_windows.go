@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"unsafe"
@@ -17,8 +16,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"golang.org/x/sys/windows"
 )
-
-var claudeVersionLine = regexp.MustCompile(`^([1-9][0-9]{0,3}\.[0-9]{1,4}\.[0-9]{1,6}) \(Claude Code\)\r?\n?$`)
 
 var errOtherClaudeImage = errors.New("native image is outside this product selection")
 var errProductProcessEnded = errors.New("native product process ended")
@@ -32,13 +29,6 @@ type ClaudeCLI struct {
 	processes  []claudeProcessImage
 	management bool
 	closed     bool
-}
-
-type nativeProductImage interface {
-	Program() string
-	FileKey() string
-	Check(context.Context) error
-	Close() error
 }
 
 func (c *ClaudeCLI) Program() string { return c.image.Program() }

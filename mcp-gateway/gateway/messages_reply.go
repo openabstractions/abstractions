@@ -7,7 +7,7 @@ import (
 )
 
 type MessagesReplyInput struct {
-	MessageID string `json:"message_id" jsonschema:"Message ID of an open question addressed to this chat."`
+	MessageID string `json:"message_id" jsonschema:"Message ID of a question or note addressed to this chat."`
 	Body      string `json:"body" jsonschema:"Your reply text. Reuse exactly the same text to reconcile an uncertain reply."`
 }
 type MessagesReplyBackend interface {
@@ -35,7 +35,7 @@ func addMessageReplyTool(s *mcp.Server, b MessagesBackend, bounded func(context.
 	if !ok {
 		return
 	}
-	mcp.AddTool(s, &mcp.Tool{Name: ToolMessagesReply, Description: "Answer a question addressed to this chat with its message_id and body.", Annotations: &mcp.ToolAnnotations{IdempotentHint: true, OpenWorldHint: boolp(true)}, InputSchema: map[string]any{"type": "object", "properties": map[string]any{"message_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 128}, "body": map[string]any{"type": "string", "maxLength": 8192}}, "required": []string{"message_id", "body"}, "additionalProperties": false}}, func(ctx context.Context, _ *mcp.CallToolRequest, in MessagesReplyInput) (r *mcp.CallToolResult, _ any, err error) {
+	mcp.AddTool(s, &mcp.Tool{Name: ToolMessagesReply, Description: "Answer a question or note addressed to this chat with its message_id and body.", Annotations: &mcp.ToolAnnotations{IdempotentHint: true, OpenWorldHint: boolp(true)}, InputSchema: map[string]any{"type": "object", "properties": map[string]any{"message_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 128}, "body": map[string]any{"type": "string", "maxLength": 8192}}, "required": []string{"message_id", "body"}, "additionalProperties": false}}, func(ctx context.Context, _ *mcp.CallToolRequest, in MessagesReplyInput) (r *mcp.CallToolResult, _ any, err error) {
 		err = bounded(ctx, func(ctx context.Context) error {
 			var out wire.SendResult
 			var e error

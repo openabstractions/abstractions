@@ -1,0 +1,28 @@
+pub use abstraction_inference_api as wire
+pub const INFERENCE_CHAT_CONTRACT: &str
+pub const INFERENCE_CHAT_V2_CONTRACT: &str
+pub const INFERENCE_CHAT_V3_CONTRACT: &str
+pub const INFERENCE_PRELOAD_CONTRACT: &str
+pub const INFERENCE_EMBED_CONTRACT: &str
+pub const INFERENCE_TRANSCRIPTION_CONTRACT: &str
+pub const INFERENCE_SPEECH_CONTRACT: &str
+pub const INFERENCE_LIVE_CONTRACT: &str
+pub const INFERENCE_IMAGE_CONTRACT: &str
+pub const INFERENCE_IMAGE_V2_CONTRACT: &str
+pub const INFERENCE_VIDEO_CONTRACT: &str
+pub const INFERENCE_OPERATOR_CONTRACT: &str
+pub const INFERENCE_SELECTION_OPERATOR_V2_CONTRACT: &str
+pub trait InferenceMachine<C: abstraction_facade_service::Connector>
+  fn resolve_inference_chat(
+  fn resolve_inference_chat_v2(
+  fn resolve_inference_chat_v3(
+  fn resolve_inference_preload(
+  fn resolve_inference_embed(
+  fn resolve_inference_transcription(
+  fn resolve_inference_speech(
+  fn resolve_inference_live(
+  fn resolve_inference_image(
+  fn resolve_inference_image_v2(
+  fn resolve_inference_video(
+  fn resolve_inference_operator(
+  fn resolve_inference_selection_operator_v2(

@@ -18,6 +18,7 @@ type agentCompanionFixture struct {
 	fail              bool
 	changed           string
 	backupUnavailable bool
+	successorFails    bool
 }
 
 func (p *agentCompanionFixture) Read(_ context.Context, program, key string) ([]byte, error) {
@@ -60,7 +61,21 @@ func TestAgentMaintenanceRevocationBeforeReadyWins(t *testing.T) {
 	}
 }
 func (p *agentCompanionFixture) Successor(ctx context.Context, _ []byte, program, key string) ([]byte, error) {
+	if p.successorFails {
+		return nil, errors.New("injected successor derivation failure")
+	}
 	return p.Read(ctx, program, key)
+}
+
+// A successor companion declaration that cannot be derived answers
+// unavailable; the maintenance update never turns into a question.
+func TestAgentMaintenanceSuccessorFailureIsUnavailable(t *testing.T) {
+	run, request := agentMaintenanceFixture(t)
+	run.d.agentCompanionProducer.(*agentCompanionFixture).successorFails = true
+	got := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
+	if got.Outcome != applications.OutcomeUnavailable || got.Reason != "registration" || got.Question != "" || got.Intent != "" {
+		t.Fatal("a failed successor derivation became a question", got)
+	}
 }
 func (p *agentCompanionFixture) Rebind(ctx context.Context, _ []byte, program, key string) ([]byte, error) {
 	return p.Read(ctx, program, key)

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,11 +139,19 @@ func TestLocalPackageFolderPinsTheCatalogue(t *testing.T) {
 		}
 		return false
 	}
-	// Without the linked SHA-256, or with another, the document is ignored.
+	// Without a linked SHA-256 the build projects no document. With another
+	// SHA-256 the document pins nothing and every plan refuses with the cause.
 	for _, digest := range []string{"", strings.Repeat("0", 64)} {
 		LocalPackageAssetsSHA256 = digest
 		if pinned() {
 			t.Fatalf("document used with linked SHA-256 %q", digest)
+		}
+		err := catalogForTarget("windows", "amd64").Validate()
+		if digest == "" && err != nil {
+			t.Fatalf("a build without a linked document refused its catalogue: %v", err)
+		}
+		if digest != "" && (err == nil || !strings.Contains(err.Error(), "linked "+strings.Repeat("0", 64))) {
+			t.Fatalf("a document of other bytes was not refused with its cause: %v", err)
 		}
 	}
 	sum := sha256.Sum256(document)
@@ -155,10 +164,6 @@ func TestLocalPackageFolderPinsTheCatalogue(t *testing.T) {
 	if a := artifacts["comfyui-app"]; a != nil {
 		t.Fatalf("an earlier preview's ComfyUI row pinned the OA build: %+v", a)
 	}
-	if e := catalog.LegacyConnectorPin; e == nil || e.File != "comfyui-0.8.0.msi" || e.Bytes != 4096 ||
-		e.URL != "https://github.com/openabstractions/redist/releases/download/v0.8.0/comfyui-0.8.0.msi" {
-		t.Fatalf("the ComfyUI integration is not pinned from the folder: %+v", e)
-	}
 	if a := artifacts["pytorch-engine"]; a == nil || a.InstallIdentity != "pt" || a.Bytes != 100 {
 		t.Fatalf("PyTorch is not pinned from the folder: %+v", a)
 	}
@@ -168,7 +173,24 @@ func TestLocalPackageFolderPinsTheCatalogue(t *testing.T) {
 	}
 	sum = sha256.Sum256(refused)
 	LocalPackageAssetsSHA256 = hex.EncodeToString(sum[:])
-	if pinned() || catalogForTarget("windows", "amd64").LegacyConnectorPin != nil {
+	if pinned() {
 		t.Fatal("a refused folder document pinned a package")
+	}
+	if _, err := catalogForTarget("windows", "amd64").Plan([]AppID{ComfyUI}); err == nil || !strings.Contains(err.Error(), "package folder is refused") {
+		t.Fatalf("a plan used a catalogue whose linked document is invalid: %v", err)
+	}
+	// A linked document that is missing refuses with its cause.
+	if err := os.Remove(filepath.Join(folder, localPackageAssetsName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalogForTarget("windows", "amd64").Validate(); err == nil || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a missing linked document was not refused with its cause: %v", err)
+	}
+	// An oversized linked document refuses.
+	if err := os.WriteFile(filepath.Join(folder, localPackageAssetsName), make([]byte, 1<<20+1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalogForTarget("windows", "amd64").Validate(); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("an oversized linked document was not refused: %v", err)
 	}
 }

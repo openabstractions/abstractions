@@ -9,7 +9,7 @@ import (
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
 
 // One runtime owns a state directory (serve CONTRACT RUN-R11). The claim is an
@@ -83,7 +83,7 @@ func composeCollision(prefix string, err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, listen.ErrTaken) || errors.Is(err, logging.ErrRetentionOwner) {
+	if errors.Is(err, listen.ErrTaken) || errors.Is(err, logstore.ErrRetentionOwner) {
 		return fmt.Errorf("%s %w", prefix, err)
 	}
 	complain(prefix, err)

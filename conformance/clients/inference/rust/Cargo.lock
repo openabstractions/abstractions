@@ -34,10 +34,26 @@ name = "abstraction-inference-api"
 version = "0.0.0"
 dependencies = [
  "abstraction-frame",
+ "abstraction-job-api",
+ "abstraction-rights-api",
 ]
 
 [[package]]
 name = "abstraction-ipc"
+version = "0.0.0"
+dependencies = [
+ "abstraction-frame",
+]
+
+[[package]]
+name = "abstraction-job-api"
+version = "0.0.0"
+dependencies = [
+ "abstraction-frame",
+]
+
+[[package]]
+name = "abstraction-rights-api"
 version = "0.0.0"
 dependencies = [
  "abstraction-frame",

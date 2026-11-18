@@ -1,4 +1,4 @@
-//go:build windows || darwin
+//go:build windows || darwin || linux
 
 package setup
 
@@ -30,7 +30,7 @@ func pinAgentImage(ctx context.Context, image *AgentImage) (agentImagePin, error
 	defer admitted.Close()
 	pin.ID = admitted.FileID()
 	if pin.ID.Key() != image.FileKey() || pin.ID.Links() != 1 || pin.ID.IsDir() {
-		return pin, errors.New("integration image changed")
+		return pin, AgentStop(ErrAgentStopCheck, errors.New("integration image changed"))
 	}
 	stat, err := image.file.Stat()
 	if err != nil {
@@ -43,7 +43,7 @@ func pinAgentImage(ctx context.Context, image *AgentImage) (agentImagePin, error
 	h := sha256.New()
 	n, err := io.Copy(h, &agentImageReader{ctx: ctx, reader: io.NewSectionReader(image.file, 0, pin.Bytes+1)})
 	if err != nil || n != pin.Bytes {
-		return pin, errors.Join(err, errors.New("integration image changed during read"))
+		return pin, errors.Join(err, AgentStop(ErrAgentStopCheck, errors.New("integration image changed during read")))
 	}
 	copy(pin.Hash[:], h.Sum(nil))
 	return pin, image.Check(ctx)

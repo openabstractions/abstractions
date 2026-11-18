@@ -106,19 +106,6 @@ func qualificationTransfer(machine *client.Machine, catalog Catalog, mirrors []Q
 		return PublicTransfer{}, errors.New("qualification needs a verified local runtime, finite mirror set and expiry within thirty minutes")
 	}
 	allowed := map[qualificationPin]bool{}
-	for _, component := range catalog.Components {
-		if component.Artifact == nil || component.Artifact.NativeResources == nil {
-			continue
-		}
-		a := *component.Artifact
-		for i := 0; i <= len(a.NativeResources.Backend.Archive.Parts); i++ {
-			pin, err := nativeResourceDownload(a, i)
-			if err != nil || pin.validate() != nil {
-				return PublicTransfer{}, errors.New("compiled native qualification pin is invalid")
-			}
-			allowed[qualificationPin{pin.URL, pin.SHA256, pin.Bytes}] = true
-		}
-	}
 	if catalog.DesktopIntegration != nil {
 		pin := catalog.DesktopIntegration.downloadPin()
 		if err := pin.validate(); err != nil {

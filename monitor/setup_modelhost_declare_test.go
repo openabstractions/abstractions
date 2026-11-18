@@ -149,3 +149,63 @@ type failingModelHostRegistry struct{ *fakeModelHostRegistry }
 func (f *failingModelHostRegistry) Withdraw(context.Context, string, string) (fwire.DeclarationChange, error) {
 	return fwire.DeclarationChange{Outcome: fwire.DeclarationEditOutcomeForbidden}, nil
 }
+
+// Architect ruling R1 of 2026-11-24: the Panel declares model residency in
+// the model host's plans, ahead of modelhost, and withdraws it with the last
+// engine provider. Its program must be the table's residencyd in this
+// Panel's own folder.
+func TestModelHostDeclareWritesResidencyFromThePanelsFolderOnly(t *testing.T) {
+	root := t.TempDir()
+	tools := filepath.Join(root, "OA", "tools")
+	exe := func(stem string) string {
+		if runtime.GOOS == "windows" {
+			return stem + ".exe"
+		}
+		return stem
+	}
+	pinned := func(name, program string) string {
+		raw := fwire.EncodePinnedDeclaration(&fwire.PinnedDeclaration{Declaration: fwire.Declaration{Name: name, Program: program,
+			Arguments: []string{"serve", "--endpoint", "residency"}, Endpoint: name, Transport: fwire.DeclarationTransportNative,
+			Contracts: []string{"abstraction.storage/loan@1"}, Resources: []string{}, Models: []string{}, Activation: fwire.ActivationOnDemand}})
+		return strings.TrimSuffix(string(raw), "\n")
+	}
+	savedFolder, saved := modelHostPlanFolder, modelHostPanelRegistry
+	t.Cleanup(func() { modelHostPlanFolder, modelHostPanelRegistry = savedFolder, saved })
+	modelHostPlanFolder = func() string { return tools }
+	registry := &fakeModelHostRegistry{}
+	modelHostPanelRegistry = func(context.Context) (modelHostRegistry, error) { return registry, nil }
+	p := newTestPanel(t)
+	run := func(steps ...modelHostPlanStep) error {
+		plan, err := json.Marshal(modelHostPlan{Steps: steps})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.modelHostOA = func(context.Context, ...string) ([]byte, error) { return plan, nil }
+		return p.modelHostDeclare(context.Background(), "models", "host", "store/object")
+	}
+
+	if err := run(modelHostPlanStep{Op: "declare", Revision: "read-1", Pinned: pinned("residency", filepath.Join(tools, exe("residencyd")))},
+		modelHostPlanStep{Op: "declare", Revision: "ignored", Pinned: pinned("modelhost", filepath.Join(tools, exe("modelhostd")))}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"declare:residency@read-1", "declare:modelhost@declare:residency-done"}; !slices.Equal(registry.edits, want) {
+		t.Fatalf("the Panel wrote %v, want %v", registry.edits, want)
+	}
+	registry.edits = nil
+	if err := run(modelHostPlanStep{Op: "withdraw", Revision: "read-2", Name: "residency"},
+		modelHostPlanStep{Op: "withdraw", Revision: "ignored", Name: "modelhost"}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"withdraw:residency@read-2", "withdraw:modelhost@withdraw:residency-done"}; !slices.Equal(registry.edits, want) {
+		t.Fatalf("the Panel withdrew %v, want %v", registry.edits, want)
+	}
+
+	// residency for a program outside the Panel's folder, or for another
+	// shipped program, writes nothing.
+	for _, program := range []string{filepath.Join(root, "Elsewhere", exe("residencyd")), filepath.Join(tools, exe("modelhostd"))} {
+		registry.edits = nil
+		if err := run(modelHostPlanStep{Op: "declare", Revision: "r", Pinned: pinned("residency", program)}); err == nil || len(registry.edits) != 0 {
+			t.Fatalf("a plan naming residency for %s: %v, wrote %v", program, err, registry.edits)
+		}
+	}
+}

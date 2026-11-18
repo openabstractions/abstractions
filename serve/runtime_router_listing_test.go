@@ -56,7 +56,7 @@ func TestProviderCallerHostListingNeverAsksOrReadsSavedSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored := holder.Store(cwire.Subject{Account: rights.owner, Program: rights.operators[0]}, "", cwire.Registration{Name: "deepseek", Kind: "bearer", Scope: cwire.Scope{Targets: []string{"127.0.0.1"}, Consumers: []string{router.CredentialConsumer}}, Secret: []byte("synthetic-only")})
+	stored := holder.Store(cwire.Subject{Account: rights.owner, Program: rights.operators[0]}, "", cwire.Registration{Name: "deepseek", Kind: "bearer", Scope: cwire.Scope{Targets: []string{"127.0.0.1"}, Consumers: []string{router.CredentialConsumer, inference.Contract}}, Secret: []byte("synthetic-only")})
 	if stored.Outcome != cwire.StoreOutcomeStored {
 		t.Fatal(stored)
 	}
@@ -101,13 +101,83 @@ func TestProviderCallerHostListingNeverAsksOrReadsSavedSecret(t *testing.T) {
 	go func() { done <- h.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
 	for range 2 {
-		view, err := routerclient.New(endpoint).Hosts(true)
-		if err != nil || len(view.Hosts) != 1 || view.Hosts[0].Servable || view.Hosts[0].AvailabilityCause == nil || string(*view.Hosts[0].AvailabilityCause) != "credential" {
+		view, err := routerclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint}).Hosts(true)
+		if err != nil || len(view.Hosts) != 1 || view.Hosts[0].Servable || view.Hosts[0].AvailabilityCause == nil || string(*view.Hosts[0].AvailabilityCause) != "rights" {
 			t.Fatal(view, err)
 		}
 	}
 	if reached.Load() != 2 || questions.Load() != 0 || backend.reads.Load() != 0 {
 		t.Fatal("read-only listing effects", reached.Load(), questions.Load(), backend.reads.Load())
+	}
+}
+
+func TestProviderCallerHostedChatListingRequiresLiveInvocationBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name, binding string
+		host, use     string
+		want          router.AvailabilityCause
+	}{
+		{"host and credential Ask", "live", "", "", router.AvailabilityRights},
+		{"credential Ask", "live", "allow", "", router.AvailabilityRights},
+		{"ready", "live", "allow", "allow", ""},
+		{"host Block", "live", "block", "", router.AvailabilityOther},
+		{"credential Block", "live", "", "block", router.AvailabilityCredential},
+		{"missing with host Ask", "missing", "", "", router.AvailabilityCredential},
+		{"revoked with host Ask", "revoked", "", "allow", router.AvailabilityCredential},
+		{"wrong target with host Ask", "wrong target", "", "allow", router.AvailabilityCredential},
+		{"survey only despite permits", "survey only", "allow", "allow", router.AvailabilityCredential},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := testRights(t, t.TempDir())
+			if err := r.install([]string{inference.ActionComplete, credentials.ActionApply}, nil); err != nil {
+				t.Fatal(err)
+			}
+			definitions, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{Credentials: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.policy.Definitions = definitions
+			backend := &providerListingMemory{privateReleaseMemory: &privateReleaseMemory{values: map[string][]byte{}}}
+			holder, err := credentials.Open(credentials.Config{Backend: backend, Namespace: "host-live-binding-fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			bound := rwire.Subject{Account: r.owner, Program: appProgram("host-listing-caller")}
+			if tc.host != "" {
+				if err := r.policy.Set(bound, inference.ActionComplete, inference.ResourceHost("deepseek"), tc.host == "allow"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.use != "" {
+				if err := r.policy.Set(bound, credentials.ActionApply, credentials.ResourceFor("deepseek"), tc.use == "allow"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.binding != "missing" {
+				manager := cwire.Subject{Account: r.owner, Program: r.operators[0]}
+				scope := cwire.Scope{Targets: []string{"api.deepseek.com"}, Consumers: []string{router.CredentialConsumer, inference.Contract}}
+				if tc.binding == "survey only" {
+					scope.Consumers = []string{router.CredentialConsumer}
+				}
+				if tc.binding == "wrong target" {
+					scope.Targets = []string{"other.example"}
+				}
+				stored := holder.Store(manager, "", cwire.Registration{Name: "deepseek", Kind: "bearer", Scope: scope, Secret: []byte("synthetic-only")})
+				if stored.Outcome != cwire.StoreOutcomeStored {
+					t.Fatal(stored.Outcome)
+				}
+				if tc.binding == "revoked" {
+					if result := holder.Revoke(manager, stored.Revision, "deepseek"); result.Outcome != cwire.RevokeOutcomeRevoked {
+						t.Fatal(result.Outcome)
+					}
+				}
+			}
+			c := &runtimeCredentials{runtimeRights: r, holder: holder}
+			host := router.HostState{Host: "deepseek", Base: "https://api.deepseek.com/v1", Credential: "deepseek", Hosted: true, Profiles: []string{router.ProfileChat}, Servable: true}
+			if got := c.subjectHostAvailability(t.Context(), inference.Subject{Account: bound.Account, Program: bound.Program}, host, nil); got != tc.want || backend.reads.Load() != 0 {
+				t.Fatalf("availability=%q want %q, backend reads=%d", got, tc.want, backend.reads.Load())
+			}
+		})
 	}
 }
 

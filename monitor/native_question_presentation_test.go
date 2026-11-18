@@ -28,7 +28,7 @@ func setupRouteWordingFixtures(t *testing.T) []setupRouteWordingFixture {
 	if err := json.Unmarshal(raw, &fixtures); err != nil {
 		t.Fatal(err)
 	}
-	if len(fixtures) != 10 {
+	if len(fixtures) != 6 {
 		t.Fatalf("wording cases=%d", len(fixtures))
 	}
 	return fixtures
@@ -43,7 +43,8 @@ func setupRouteWordingView(t *testing.T, f setupRouteWordingFixture) trayQuestio
 func catalogueNativeQuestionFixture(t *testing.T, question asks.Question) trayQuestionPresentation {
 	t.Helper()
 	if question.Key == asks.ProgramReviewKey {
-		return programReviewNativeFixture(t, "shipped:unrecorded", true)
+		record, retained := unsignedReviewFixture(t)
+		return trayQuestionViewForContent(record, trayPublisher{}, nil, "", retained)
 	}
 	if question.Key == asks.SetupModelsKey {
 		return setupRouteWordingView(t, setupRouteWordingFixtures(t)[0])
@@ -57,7 +58,12 @@ func catalogueNativeQuestionFixture(t *testing.T, question asks.Question) trayQu
 
 func programReviewNativeFixture(t *testing.T, cause string, supported bool) trayQuestionPresentation {
 	t.Helper()
-	slots, err := asks.ProgramReviewSlots(asks.ProgramReviewFacts{Targets: []asks.ProgramReviewTarget{{Program: `C:\fixture\provider.exe`, Revision: "current", FileKey: "fixture-native-file", Image: strings.Repeat("a", 64), Spec: strings.Repeat("b", 64), Cause: cause, Supported: supported}}})
+	return programReviewNativeView(t, asks.ProgramReviewTarget{Program: `C:\fixture\provider.exe`, Revision: "current", FileKey: "fixture-native-file", Image: strings.Repeat("a", 64), Spec: strings.Repeat("b", 64), Cause: cause, Supported: supported})
+}
+
+func programReviewNativeView(t *testing.T, targets ...asks.ProgramReviewTarget) trayQuestionPresentation {
+	t.Helper()
+	slots, err := asks.ProgramReviewSlots(asks.ProgramReviewFacts{Targets: targets})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +75,33 @@ func programReviewNativeFixture(t *testing.T, cause string, supported bool) tray
 	return trayQuestionViewForContent(record, trayPublisher{}, nil, "", &askclient.CatalogueContent{Slots: slots})
 }
 
-func TestProgramReviewNativeOptionsAndFiles(t *testing.T) {
+func TestProgramReviewNamedToolsKeepNativeRoute(t *testing.T) {
+	lemonade := asks.ProgramReviewTarget{Program: `C:\fixture\lemonaded.exe`, Revision: "one", FileKey: "first-file",
+		Image: strings.Repeat("a", 64), Spec: strings.Repeat("b", 64), Cause: "identity:unavailable", Supported: true, Title: "Lemonade"}
+	diffusers := lemonade
+	diffusers.Program, diffusers.Revision, diffusers.FileKey, diffusers.Title = `C:\fixture\pytorchd.exe`, "two", "second-file", "Diffusers"
+	view := programReviewNativeView(t, lemonade, diffusers)
+	selection, err := selectNativeQuestionPresentation(view)
+	if err != nil || !selection.consent || view.panelOnly || view.Default != "not_now" || view.Dismiss != "not_now" ||
+		len(view.Choices) != 2 || view.Choices[0] != (trayQuestionChoice{Option: "keep", Label: "Use them"}) ||
+		view.Choices[1] != (trayQuestionChoice{Option: "not_now", Label: "Not now"}) {
+		t.Fatalf("named tools lost native consent: %+v %v", view, err)
+	}
+	for _, text := range []string{"Lemonade (lemonaded.exe)", "Diffusers (pytorchd.exe)", "provide services to OpenAbstractions?"} {
+		if !strings.Contains(view.Instruction, text) {
+			t.Errorf("native question %q missing %q", view.Instruction, text)
+		}
+	}
+	if !strings.Contains(view.Details, "couldn't be checked") || strings.Contains(view.Instruction, `C:\fixture`) {
+		t.Fatal("technical facts escaped the disclosure", view)
+	}
+	single := programReviewNativeView(t, diffusers)
+	if single.panelOnly || single.Choices[0] != (trayQuestionChoice{Option: "keep", Label: "Use it"}) {
+		t.Fatal("a named Diffusers review lost its single-program native choice", single)
+	}
+}
+
+func TestProgramReviewUnnamedOptionsAndFiles(t *testing.T) {
 	for _, test := range []struct {
 		cause     string
 		supported bool
@@ -83,9 +115,16 @@ func TestProgramReviewNativeOptionsAndFiles(t *testing.T) {
 				t.Fatal(choice)
 			}
 		}
-		if strings.Join(options, ",") != test.options || view.Default != "not_now" || view.Title != "OpenAbstractions" || view.Instruction != "Use these changed programs?" ||
-			view.Content != "Use them only if you updated them yourself." || !strings.Contains(view.Details, `C:\fixture\provider.exe`) {
+		want := "provider.exe changed after an update."
+		if test.supported {
+			want += " Keep allowing it to provide services to OpenAbstractions?"
+		}
+		if strings.Join(options, ",") != test.options || view.Default != "not_now" || !view.panelOnly || view.Instruction != want ||
+			view.Content != "" || !strings.Contains(view.Details, `C:\fixture\provider.exe`) {
 			t.Fatal(view)
+		}
+		if _, err := selectNativeQuestionPresentation(view); err == nil {
+			t.Fatal("an unnamed review took the native route")
 		}
 	}
 }

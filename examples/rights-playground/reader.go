@@ -25,7 +25,7 @@ func readSecret(ctx context.Context, c connection, label string, out io.Writer) 
 	if err != nil {
 		return err
 	}
-	reader, err := m.ResolveCredentialReader(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	reader, err := m.ResolveCredentialsReader(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return errors.New("Read unavailable: required reader@1 route did not resolve")
 	}

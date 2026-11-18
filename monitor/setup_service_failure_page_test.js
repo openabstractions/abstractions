@@ -19,17 +19,18 @@ const text = node => node ? (node.textContent || '') + (node.children || []).map
     if (path === '/setup/catalog') return catalog;
     if (path === '/setup/overview') return over;
     if (path === '/setup/state') return h.ownerState({catalog, outcomes: outcome ? {[step]: outcome} : {}});
-    if (path === '/setup/other-copies') return {copies: []};
     if (path === '/setup/modelhost/coding') return {status: {plan: over.coding_model, assets: []}};
     if (path === '/setup/modelhost/chat') return {available: true, feature: {installed: true}, engine: {staged: true}, pin: {}};
     if (path === '/setup/install') return {current_catalog: true, approved: false, install: {}};
   });
-  for (const [failure, detail, expected] of [
-    [raw, raw, twice],
-    ['service resolution: runtime_unavailable: abstraction.job/acceptance@1 (capability abstraction.job) at the installed runtime: dial: refused', 'service resolution: runtime_unavailable: dial: refused', down],
-    [twice, raw, twice],
+  // The caption comes from the outcome's cause word; the chain's text
+  // decides nothing.
+  for (const [failure, detail, cause, expected] of [
+    [raw, raw, 'runtime_twice', twice],
+    ['service resolution: runtime_unavailable: abstraction.job/acceptance@1 (capability abstraction.job) at the installed runtime: dial: refused', 'service resolution: runtime_unavailable: dial: refused', 'runtime_unavailable', down],
+    [twice, raw, 'runtime_twice', twice],
   ]) {
-    outcome = {step_id: 'step-1', kind: 'repair', ended_at: '2026-11-22T13:44:00Z', failure, detail};
+    outcome = {step_id: 'step-1', kind: 'repair', ended_at: '2026-11-22T13:44:00Z', failure, detail, cause};
     await p.context.setupReload();
     const row = p.parts('opencode');
     assert.strictEqual(row.line, expected);
@@ -41,6 +42,7 @@ const text = node => node ? (node.textContent || '') + (node.children || []).map
     assert(technical.includes('runtime_unavailable') || technical.includes('multiple runtime installations'), 'the raw chain is in Technical details: ' + technical);
     assert(!row.line.includes('runtime_unavailable') && !row.line.includes('abstraction.job'), 'identifiers stay out of the caption');
   }
-  assert.strictEqual(p.context.setupReason(raw), twice);
+  assert.strictEqual(p.context.setupReason(raw, 'runtime_twice'), twice);
+  assert.notStrictEqual(p.context.setupReason(raw), twice, 'text alone carries no cause');
   console.log('setup service failure page: ok');
 })().catch(error => { console.error(error); process.exitCode = 1; });

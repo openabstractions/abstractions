@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -864,9 +865,20 @@ func genCpp(s *Definition) string {
 	if s.NoIPC {
 		return genInterfaceOnly(s, "cpp")
 	}
-	s = serviceTypes(s, !s.SuppressIntrinsicEndpoint)
+	s = serviceTypes(s, usesIntrinsicEndpoint(s, "cpp"))
 	var b strings.Builder
-	b.WriteString(cppHeader)
+	header := cppHeader
+	if hasCrashHook(s) {
+		header = strings.Replace(header, "#include <vector>\n", "#include <vector>\n"+cppCrashHookIncludes, 1)
+	}
+	if len(s.Services) > 0 && hasReplies(s) {
+		header = strings.Replace(header, "#include <cstddef>\n", "#include <atomic>\n#include <chrono>\n#include <cstddef>\n", 1)
+		header = strings.Replace(header, "\nnamespace rec {\n", "\nnamespace abstraction { namespace ipc { namespace detail { struct GeneratedFrameCall; } } }\n\nnamespace rec {\n", 1)
+	}
+	if receiverIn(s) != nil {
+		header = strings.Replace(header, "\nnamespace rec {\n", cHandleOps+"\nnamespace rec {\n", 1)
+	}
+	b.WriteString(header)
 	b.WriteString(enumImportPrelude(s, "cpp"))
 	cppVocabulary(&b, s)
 	carriers := rsCarriers(s)
@@ -960,6 +972,7 @@ func genCpp(s *Definition) string {
 	cppProtocol(&b, s)
 	cppService(&b, s)
 	configCatalogueCpp(&b, s)
+	cppReceiver(&b, s)
 	b.WriteString("\n}  // namespace rec\n")
 	return b.String()
 }
@@ -1273,6 +1286,7 @@ func cppDocumentDecoder(b *strings.Builder, s *Definition) {
 	fmt.Fprintf(b, "\ninline %s decode(std::string_view data) {\n    detail::Reader r{data};\n    r.skip_ws();\n", s.Document)
 	fmt.Fprintf(b, "    %s v = detail::decode_%s(r);\n    r.skip_ws();\n", s.Document, cppFn(s.Document))
 	b.WriteString("    if (r.pos < r.buf.size()) r.refuse(\"trailing_bytes\");\n")
+	b.WriteString(membersOneCheck(s, "cpp"))
 	if s.Vocab != nil {
 		b.WriteString("    detail::derive(r, v);\n")
 	}
@@ -1348,3 +1362,21 @@ func cppClosedEnumList(f Field) bool {
 }
 
 func cppWireLocal(f Field) string { return "wire_" + strings.TrimSuffix(f.Ident("cpp"), "_") }
+
+// cppWindowsMacroWords are identifiers a Windows SDK header defines as macros
+// (<objbase.h> defines interface as struct). A generated header that spells
+// one undefines it after its includes and restores it at its end, so a member
+// named interface compiles beside <windows.h>.
+var cppWindowsMacroWords = regexp.MustCompile(`\binterface\b`)
+
+func cppGuardMacros(body string) string {
+	if !cppWindowsMacroWords.MatchString(body) {
+		return body
+	}
+	at := strings.LastIndex(body, "\n#include ")
+	if at < 0 {
+		return body
+	}
+	end := strings.Index(body[at+1:], "\n") + at + 2
+	return body[:end] + "#pragma push_macro(\"interface\")\n#undef interface\n" + body[end:] + "#pragma pop_macro(\"interface\")\n"
+}

@@ -15,14 +15,12 @@ Trust domain: one account on one machine. The Panel is an operator program
 of the runtime on its account (RUN-A1) and reaches that runtime over the
 native transport as itself. Its developer page on loopback HTTP admits any
 local process that holds the per-run key. The key bounds that page's powers
-and proves no caller.
+and proves no caller. The Linux desktop Panel binds browser requests to this
+account through the kernel's loopback socket-owner evidence.
 
 ## Reading this page
 
-The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
-"SHOULD NOT", "RECOMMENDED", "MAY" and "OPTIONAL" in this page are to be
-interpreted as described in RFC 2119 and RFC 8174, when, and only when, they
-appear in all capitals, as shown here.
+Key words follow idl/CONVENTIONS.md.
 
 A rule id such as `PANEL-S1` is declared once, in bold brackets before its
 title, at the head of the rule it names; tests cite it the same way. A
@@ -81,32 +79,51 @@ affected pages.
 
 ## Admission
 
-**[PANEL-A1] The window binds no listener.** The installed Panel window MUST
-answer its pages, data and actions inside the Panel process and open no
-network listener. Requests from any origin other than the window's own page
-are refused. Held by: `monitor/desktop_windows_test.go`
+**[PANEL-A1] The native window binds no listener.** The Windows and macOS
+Panel windows MUST answer their pages, data and actions inside the Panel
+process and open no network listener. Requests from any origin other than
+the window's own page are refused. Held by: `monitor/desktop_windows_test.go`
 (`TestNativePanelWithoutWebView2BindsNothing`) and
 `monitor/native_panel_bridge_test.go` (`TestNativePanelRefusesOtherOrigins`).
 
 **[PANEL-A2] The developer page is keyed.** The developer mode
-(`-native=false`) serves the Panel on loopback HTTP. Every action MUST carry
-the per-run key in a header; the key is minted per run and never written to
-disk. Every request MUST carry a loopback `Host` and a same-origin `Origin`.
+(`-native=false`) serves the Panel on loopback HTTP. Every API request MUST
+carry the per-run key in a header. A GET document navigation can carry the
+key in its URL, and a document route refuses every other method. The key is
+minted per run and never written to disk. Every request MUST carry a loopback
+`Host` and a same-origin `Origin`.
 A saved operation that names another endpoint, owner or history epoch is
 refused. Held by: `monitor/application_register_test.go`
 (`TestApplicationRoutesNeedTheKey`), `monitor/start_page_test.go`
 (`TestLandingNeedsThePanelKey`) and `monitor/panel_resource_test.go`
 (`TestPanelResourceRefusesOtherOrigins`).
 
+The installed Linux desktop Panel opens `xdg-open` on a 256-bit `?t=` link
+that expires after five minutes and is accepted once. It holds both loopback
+addresses under ruling 43. When IPv6 loopback is unavailable, the recorded
+fallback names the held IPv4 address directly. Redemption and the browser
+session require the exact origin and the account's live kernel-proven peer.
+Redemption stores the private session credential in the tab under the exact
+origin and sends the browser to the ordinary page URL. The ordinary browser
+document fetches its content with the session in an authorization header.
+A browser action also keeps the same-origin header check. Only the Linux
+desktop session opens this path.
+Its Questions page explains the account-level input limit in Details. Held
+by: `monitor/panel_desktop_browser_test.go` (`TestDesktopPanelTicketAndSession`,
+`TestDesktopPanelTicketExpiresAndHasOneWinner`).
+
 ## Start pages
 
 **[PANEL-P1] A closed set of start pages.** `-page` MUST accept only these
 names, and never a path or URL: `overview`, `questions`,
-`permission-review`, `credentials`, `connect-deepseek`, `setup`,
-`activity`, `register-application` and `remove-application`. Any other name
+`permission-review`, `credentials`, `setup`, `activity`,
+`register-application`, `remove-application` and `agent:<app>`. `<app>` is a
+registered application's name (`ascii_name`), resolved through the
+directory; an unknown app is refused before the Panel binds. Any other name
 is refused before the Panel binds anything. Held by:
 `monitor/start_page_test.go` (`TestPanelStartPagesAreClosedAndKeyed`,
-`TestInvalidPanelStartPageDoesNotBind`).
+`TestInvalidPanelStartPageDoesNotBind`,
+`TestAgentStartPageRefusesAnUnknownApplicationBeforeBinding`).
 
 **[PANEL-P2] Landing.** `/start` MUST land on Get started while a setup
 component the person chose is unfinished; otherwise on Apps, a fresh install
@@ -117,7 +134,7 @@ included (P-J1a). Held by: `monitor/start_page_test.go`
 
 ## The shell contract
 
-**[PANEL-S1] Navigation.** `GET /panel/nav.json?k=<key>` MUST return
+**[PANEL-S1] Navigation.** `GET /panel/nav.json` with `X-Panel-Key` MUST return
 `{"items":[{"id","label","path","group","glyph":{"segoe","sf"},"badge"}],"selected":"<id>"}`
 in sidebar order. `group` is `main` or `more`; `badge` is an integer or
 absent; `segoe` is a Segoe Fluent Icons codepoint and `sf` an SF Symbol name.
@@ -256,14 +273,10 @@ Activity; any other entry stays and the refusal is logged. Held by:
 - The Panel's non-test files import the config, credentials, inference,
   logging, resource and router service packages and a provider's setup
   package (`PANEL-O1`).
-- `monitor/README.md` lists three start pages and its Limits section says the
-  window is Windows only; the `-page` flag's help and its error name five
-  pages (`PANEL-P1`). A macOS window exists.
 - The marker blocks of the class and attribute lists that
   `monitor/panel_selector_contract_test.go` reads are in the private research
   page `research/panel-redesign/SPEC.md` §6; that test reads them from this
   page once it next changes (`PANEL-S5`).
-- `connect-deepseek` is a retired start page that W1-12 removes.
 
 ## Not built
 

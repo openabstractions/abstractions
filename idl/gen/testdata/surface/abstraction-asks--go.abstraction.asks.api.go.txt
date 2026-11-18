@@ -96,6 +96,39 @@ func (Answerer) UnmarshalJSON(data []byte) error
 func AnswererValues() []Answerer
 func (Answerer) IsKnown() bool
 func (Answerer) Known() bool
+type OccurrenceState uint32
+const OccurrenceStatePending
+const OccurrenceStateAnswered
+const OccurrenceStateEnforced
+const OccurrenceStateWithdrawn
+const OccurrenceStateExpired
+func (OccurrenceState) String() string
+func (OccurrenceState) WireName() (string, bool)
+func ParseOccurrenceState(word string) (OccurrenceState, bool)
+func (OccurrenceState) MarshalText() ([]byte, error)
+func (OccurrenceState) UnmarshalText(text []byte) error
+func (OccurrenceState) MarshalJSON() ([]byte, error)
+func (OccurrenceState) UnmarshalJSON(data []byte) error
+func OccurrenceStateValues() []OccurrenceState
+func (OccurrenceState) IsKnown() bool
+func (OccurrenceState) Known() bool
+type OccurrenceKind uint32
+const OccurrenceKindQuestion
+const OccurrenceKindPermission
+const OccurrenceKindChoice
+const OccurrenceKindNotification
+const OccurrenceKindTerms
+const OccurrenceKindLink
+func (OccurrenceKind) String() string
+func (OccurrenceKind) WireName() (string, bool)
+func ParseOccurrenceKind(word string) (OccurrenceKind, bool)
+func (OccurrenceKind) MarshalText() ([]byte, error)
+func (OccurrenceKind) UnmarshalText(text []byte) error
+func (OccurrenceKind) MarshalJSON() ([]byte, error)
+func (OccurrenceKind) UnmarshalJSON(data []byte) error
+func OccurrenceKindValues() []OccurrenceKind
+func (OccurrenceKind) IsKnown() bool
+func (OccurrenceKind) Known() bool
 type ChoiceState uint32
 const ChoiceStatePending
 const ChoiceStateAnswered
@@ -332,6 +365,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode
 func (ServiceErrorCode) IsKnown() bool
 func (ServiceErrorCode) Known() bool
@@ -503,6 +537,14 @@ type CatalogueContent struct
 type QuestionContent struct
   Question QuestionAsker
   Content *CatalogueContent
+type OccurrenceChange struct
+  ID string
+  Kind OccurrenceKind
+  State OccurrenceState
+type OccurrenceChangePage struct
+  Outcome OperatorPageOutcome
+  Changes []OccurrenceChange
+  Next string
 type RequestRef struct
   Key string
   ReplayUntilMs int64
@@ -693,6 +735,11 @@ type NotifierPage struct
   Notifiers []NotifierCount
   Next string
   Complete bool
+type NotificationChangePage struct
+  Outcome OperatorPageOutcome
+  Records []NotificationRecord
+  Removed []string
+  Next string
 type EndpointRefusalDetail struct
   Source EndpointRefusalSource
   Decision EndpointRefusalDecision
@@ -738,6 +785,8 @@ type FrameWriter interface
   WriteFrame(frame []byte) error
 type DispatchError string
 func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 func ServiceName(frame []byte) (string, error)
 func ServiceMethod(frame []byte) (service string, method string, err error)
 type FrameExchanger interface
@@ -757,6 +806,7 @@ type ServedService interface
   ServiceContract() string
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
 type QuestionApplication interface
@@ -768,6 +818,8 @@ type QuestionApplicationClient struct
 func NewQuestionApplicationClient(t QuestionApplicationTransport) *QuestionApplicationClient
 type QuestionApplicationDispatcher struct
   Handler QuestionApplication
+  HandlerFor func(ctx context.Context) QuestionApplication
+func (QuestionApplicationClient) WithContext(ctx context.Context) *QuestionApplicationClient
 func (QuestionApplicationDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (QuestionApplicationClient) Ask(question ApplicationQuestion) (result QuestionObservation, err error)
 func (QuestionApplicationClient) Observe(requestKey string, waitMs int64) (result QuestionObservation, err error)
@@ -777,6 +829,7 @@ func (QuestionApplicationDispatcher) ServiceContract() string
 func (QuestionApplicationDispatcher) DescribeServiceDefinitionHash() string
 func (QuestionApplicationDispatcher) WriteFrame(frame []byte) error
 func (QuestionApplicationDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (QuestionApplicationDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type QuestionOperator interface
   ReadQuestionContent(id string) (QuestionContent, error)
   ListAnswerContents(cursor string, limit int64) (AnswerContentPage, error)
@@ -792,12 +845,15 @@ type QuestionOperator interface
   ReadQuestionAsker(id string) (QuestionAsker, error)
   AnswerQuestionIfPending(id, option string) (OperatorDecision, error)
   ListAnswers(cursor string, limit int64) (AnswerEntryPage, error)
+  Observe(cursor string, waitMs int64) (OccurrenceChangePage, error)
 type QuestionOperatorTransport interface
   FrameExchanger
 type QuestionOperatorClient struct
 func NewQuestionOperatorClient(t QuestionOperatorTransport) *QuestionOperatorClient
 type QuestionOperatorDispatcher struct
   Handler QuestionOperator
+  HandlerFor func(ctx context.Context) QuestionOperator
+func (QuestionOperatorClient) WithContext(ctx context.Context) *QuestionOperatorClient
 func (QuestionOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (QuestionOperatorClient) ReadQuestionContent(id string) (result QuestionContent, err error)
 func (QuestionOperatorClient) ListAnswerContents(cursor string, limit int64) (result AnswerContentPage, err error)
@@ -813,12 +869,15 @@ func (QuestionOperatorClient) ReadChoiceDetails(id string) (result ChoiceDetails
 func (QuestionOperatorClient) ReadQuestionAsker(id string) (result QuestionAsker, err error)
 func (QuestionOperatorClient) AnswerQuestionIfPending(id, option string) (result OperatorDecision, err error)
 func (QuestionOperatorClient) ListAnswers(cursor string, limit int64) (result AnswerEntryPage, err error)
+func (QuestionOperatorClient) Observe(cursor string, waitMs int64) (result OccurrenceChangePage, err error)
+func (QuestionOperatorClient) ObservePages(cursor string, waitMs int64) func(func(OccurrenceChangePage, error) bool)
 func (QuestionOperatorDispatcher) DescribeService() (contract string, ready bool, why string)
 func (QuestionOperatorDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (QuestionOperatorDispatcher) ServiceContract() string
 func (QuestionOperatorDispatcher) DescribeServiceDefinitionHash() string
 func (QuestionOperatorDispatcher) WriteFrame(frame []byte) error
 func (QuestionOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (QuestionOperatorDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type ChoiceApplication interface
   Ask(request ChoiceRequest) (ChoiceObservation, error)
   Observe(requestRef RequestRef, waitMs int64) (ChoiceObservation, error)
@@ -832,6 +891,8 @@ type ChoiceApplicationClient struct
 func NewChoiceApplicationClient(t ChoiceApplicationTransport) *ChoiceApplicationClient
 type ChoiceApplicationDispatcher struct
   Handler ChoiceApplication
+  HandlerFor func(ctx context.Context) ChoiceApplication
+func (ChoiceApplicationClient) WithContext(ctx context.Context) *ChoiceApplicationClient
 func (ChoiceApplicationDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ChoiceApplicationClient) Ask(request ChoiceRequest) (result ChoiceObservation, err error)
 func (ChoiceApplicationClient) Observe(requestRef RequestRef, waitMs int64) (result ChoiceObservation, err error)
@@ -845,6 +906,7 @@ func (ChoiceApplicationDispatcher) ServiceContract() string
 func (ChoiceApplicationDispatcher) DescribeServiceDefinitionHash() string
 func (ChoiceApplicationDispatcher) WriteFrame(frame []byte) error
 func (ChoiceApplicationDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ChoiceApplicationDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type QuestionResponder interface
   ListAnswerable(cursor string, limit int64) (OperatorPage, error)
   Answer(id, option string) (ResponderDecision, error)
@@ -857,6 +919,8 @@ type QuestionResponderClient struct
 func NewQuestionResponderClient(t QuestionResponderTransport) *QuestionResponderClient
 type QuestionResponderDispatcher struct
   Handler QuestionResponder
+  HandlerFor func(ctx context.Context) QuestionResponder
+func (QuestionResponderClient) WithContext(ctx context.Context) *QuestionResponderClient
 func (QuestionResponderDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (QuestionResponderClient) ListAnswerable(cursor string, limit int64) (result OperatorPage, err error)
 func (QuestionResponderClient) Answer(id, option string) (result ResponderDecision, err error)
@@ -869,6 +933,7 @@ func (QuestionResponderDispatcher) ServiceContract() string
 func (QuestionResponderDispatcher) DescribeServiceDefinitionHash() string
 func (QuestionResponderDispatcher) WriteFrame(frame []byte) error
 func (QuestionResponderDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (QuestionResponderDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type PermissionApplication interface
   Request(request PermissionIntent) (PermissionObservation, error)
   Observe(requestKey string, waitMs int64) (PermissionObservation, error)
@@ -879,6 +944,8 @@ type PermissionApplicationClient struct
 func NewPermissionApplicationClient(t PermissionApplicationTransport) *PermissionApplicationClient
 type PermissionApplicationDispatcher struct
   Handler PermissionApplication
+  HandlerFor func(ctx context.Context) PermissionApplication
+func (PermissionApplicationClient) WithContext(ctx context.Context) *PermissionApplicationClient
 func (PermissionApplicationDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (PermissionApplicationClient) Request(request PermissionIntent) (result PermissionObservation, err error)
 func (PermissionApplicationClient) Observe(requestKey string, waitMs int64) (result PermissionObservation, err error)
@@ -889,6 +956,7 @@ func (PermissionApplicationDispatcher) ServiceContract() string
 func (PermissionApplicationDispatcher) DescribeServiceDefinitionHash() string
 func (PermissionApplicationDispatcher) WriteFrame(frame []byte) error
 func (PermissionApplicationDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (PermissionApplicationDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type PermissionOperator interface
   ListPermissions(cursor string, limit int64) (OperatorPage, error)
   ReadPermissionDetails(id string) (TypedPermissionDetails, error)
@@ -899,6 +967,8 @@ type PermissionOperatorClient struct
 func NewPermissionOperatorClient(t PermissionOperatorTransport) *PermissionOperatorClient
 type PermissionOperatorDispatcher struct
   Handler PermissionOperator
+  HandlerFor func(ctx context.Context) PermissionOperator
+func (PermissionOperatorClient) WithContext(ctx context.Context) *PermissionOperatorClient
 func (PermissionOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (PermissionOperatorClient) ListPermissions(cursor string, limit int64) (result OperatorPage, err error)
 func (PermissionOperatorClient) ReadPermissionDetails(id string) (result TypedPermissionDetails, err error)
@@ -909,6 +979,7 @@ func (PermissionOperatorDispatcher) ServiceContract() string
 func (PermissionOperatorDispatcher) DescribeServiceDefinitionHash() string
 func (PermissionOperatorDispatcher) WriteFrame(frame []byte) error
 func (PermissionOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (PermissionOperatorDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type NotificationApplication interface
   Post(request NotificationRequest) (NotificationObservation, error)
   Observe(requestRef RequestRef, waitMs int64) (NotificationObservation, error)
@@ -920,6 +991,8 @@ type NotificationApplicationClient struct
 func NewNotificationApplicationClient(t NotificationApplicationTransport) *NotificationApplicationClient
 type NotificationApplicationDispatcher struct
   Handler NotificationApplication
+  HandlerFor func(ctx context.Context) NotificationApplication
+func (NotificationApplicationClient) WithContext(ctx context.Context) *NotificationApplicationClient
 func (NotificationApplicationDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (NotificationApplicationClient) Post(request NotificationRequest) (result NotificationObservation, err error)
 func (NotificationApplicationClient) Observe(requestRef RequestRef, waitMs int64) (result NotificationObservation, err error)
@@ -931,6 +1004,7 @@ func (NotificationApplicationDispatcher) ServiceContract() string
 func (NotificationApplicationDispatcher) DescribeServiceDefinitionHash() string
 func (NotificationApplicationDispatcher) WriteFrame(frame []byte) error
 func (NotificationApplicationDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (NotificationApplicationDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type NotificationOperator interface
   ListNotifications(cursor string, limit int64) (NotificationPage, error)
   ReadNotification(id string) (NotificationRead, error)
@@ -938,12 +1012,15 @@ type NotificationOperator interface
   Dismiss(id string) (NotificationDecision, error)
   WithdrawProgram(program string) (NotificationDecision, error)
   ListNotifiers(cursor string, limit int64) (NotifierPage, error)
+  Observe(cursor string, waitMs int64) (NotificationChangePage, error)
 type NotificationOperatorTransport interface
   FrameExchanger
 type NotificationOperatorClient struct
 func NewNotificationOperatorClient(t NotificationOperatorTransport) *NotificationOperatorClient
 type NotificationOperatorDispatcher struct
   Handler NotificationOperator
+  HandlerFor func(ctx context.Context) NotificationOperator
+func (NotificationOperatorClient) WithContext(ctx context.Context) *NotificationOperatorClient
 func (NotificationOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (NotificationOperatorClient) ListNotifications(cursor string, limit int64) (result NotificationPage, err error)
 func (NotificationOperatorClient) ReadNotification(id string) (result NotificationRead, err error)
@@ -951,12 +1028,16 @@ func (NotificationOperatorClient) Act(id, action, presentation string) (result N
 func (NotificationOperatorClient) Dismiss(id string) (result NotificationDecision, err error)
 func (NotificationOperatorClient) WithdrawProgram(program string) (result NotificationDecision, err error)
 func (NotificationOperatorClient) ListNotifiers(cursor string, limit int64) (result NotifierPage, err error)
+func (NotificationOperatorClient) Observe(cursor string, waitMs int64) (result NotificationChangePage, err error)
+func (NotificationOperatorClient) ObservePages(cursor string, waitMs int64) func(func(NotificationChangePage, error) bool)
 func (NotificationOperatorDispatcher) DescribeService() (contract string, ready bool, why string)
 func (NotificationOperatorDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (NotificationOperatorDispatcher) ServiceContract() string
 func (NotificationOperatorDispatcher) DescribeServiceDefinitionHash() string
 func (NotificationOperatorDispatcher) WriteFrame(frame []byte) error
 func (NotificationOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (NotificationOperatorDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+func NewIdempotencyKey() (string, error)
 func DecodeQuestionAt(in []byte, depth, limit int) (*Question, int, error)
 func EncodeQuestionAt(v *Question, depth int) []byte
 func EncodeQuestion(v *Question) []byte
@@ -1029,6 +1110,14 @@ func DecodeQuestionContentAt(in []byte, depth, limit int) (*QuestionContent, int
 func EncodeQuestionContentAt(v *QuestionContent, depth int) []byte
 func EncodeQuestionContent(v *QuestionContent) []byte
 func DecodeQuestionContent(in []byte) (*QuestionContent, error)
+func DecodeOccurrenceChangeAt(in []byte, depth, limit int) (*OccurrenceChange, int, error)
+func EncodeOccurrenceChangeAt(v *OccurrenceChange, depth int) []byte
+func EncodeOccurrenceChange(v *OccurrenceChange) []byte
+func DecodeOccurrenceChange(in []byte) (*OccurrenceChange, error)
+func DecodeOccurrenceChangePageAt(in []byte, depth, limit int) (*OccurrenceChangePage, int, error)
+func EncodeOccurrenceChangePageAt(v *OccurrenceChangePage, depth int) []byte
+func EncodeOccurrenceChangePage(v *OccurrenceChangePage) []byte
+func DecodeOccurrenceChangePage(in []byte) (*OccurrenceChangePage, error)
 func DecodeRequestRefAt(in []byte, depth, limit int) (*RequestRef, int, error)
 func EncodeRequestRefAt(v *RequestRef, depth int) []byte
 func EncodeRequestRef(v *RequestRef) []byte
@@ -1169,3 +1258,7 @@ func DecodeNotifierPageAt(in []byte, depth, limit int) (*NotifierPage, int, erro
 func EncodeNotifierPageAt(v *NotifierPage, depth int) []byte
 func EncodeNotifierPage(v *NotifierPage) []byte
 func DecodeNotifierPage(in []byte) (*NotifierPage, error)
+func DecodeNotificationChangePageAt(in []byte, depth, limit int) (*NotificationChangePage, int, error)
+func EncodeNotificationChangePageAt(v *NotificationChangePage, depth int) []byte
+func EncodeNotificationChangePage(v *NotificationChangePage) []byte
+func DecodeNotificationChangePage(in []byte) (*NotificationChangePage, error)

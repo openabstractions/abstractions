@@ -4,17 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+
 	cas "github.com/openabstractions/abstraction-cas/go"
 	identity "github.com/openabstractions/abstraction-identity"
-	"path/filepath"
+	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
 )
 
-// ErrAgentUpdateRestartRequired is the Panel's word for an approved update
-// that waits for its apps to close. Windows publication goes ahead over a
-// running helper. A sharing violation there is another program's handle on a
-// connector file; its error keeps the native status, which the Panel words as
-// "in use by another program".
-var ErrAgentUpdateRestartRequired = errors.New("active connection image requires restart")
+// Windows publication goes ahead over a running helper
+// (ErrAgentUpdateRestartRequired). A sharing violation there is another
+// program's handle on a connector file; its error keeps the native status,
+// which the Panel words as "in use by another program".
 var ErrAgentUpdateDirectoriesDiffer = errors.New("connection update batch directories differ")
 var ErrAgentUpdateResumeProofRequired = errors.New("staged image requires service-owned resume proof")
 
@@ -98,11 +98,14 @@ func PublishAgentUpdates(ctx context.Context, stages []*StagedAgentUpdate) error
 	if err := errors.Join(failures...); err != nil {
 		return err
 	}
-	// Every member is published. Earlier stages and backups of these
-	// connectors are stale; this update's backup stays for its Undo.
+	// OpenCode keeps earlier stages and backups for installer recovery.
+	// For other connectors, this update's exact backup stays for its Undo.
+	opencode := nativecli.AgentApplicationForParty(string(AgentOpenCode))
 	for _, s := range stages {
+		if nativecli.AgentApplicationBase(s.Old.application) == opencode {
+			continue
+		}
 		removeStaleAgentImageCopies(ctx, root, s.Old.Program(), s.Image.Program(), s.Image.Program()+".previous")
 	}
-	removeSetAsideAgentImages(ctx, root, nil)
 	return nil
 }

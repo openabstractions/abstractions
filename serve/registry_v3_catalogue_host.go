@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -13,9 +14,10 @@ import (
 const catalogueHostSource = "operator_catalogue"
 
 type catalogueHostRecord struct {
-	Reference string              `json:"reference"`
-	Source    string              `json:"source"`
-	Image     applicationV3Source `json:"image"`
+	Reference    string              `json:"reference"`
+	Source       string              `json:"source"`
+	Image        applicationV3Source `json:"image"`
+	PublisherKey string              `json:"publisher_key,omitempty"`
 }
 
 func validCatalogueHosts(hosts map[string]catalogueHostRecord) bool {
@@ -24,12 +26,27 @@ func validCatalogueHosts(hosts map[string]catalogueHostRecord) bool {
 	}
 	for name, record := range hosts {
 		official, ok := product.OfficialAgentProgram(name)
-		if !ok || record.Source != catalogueHostSource || !agentHex(record.Reference, 24) ||
-			!record.Image.valid() || !record.Image.signed() || record.Image.Code.Subject != official.Signer {
+		if !ok || record.Source != catalogueHostSource || !agentHex(record.Reference, 24) || !record.Image.valid() || !record.Image.signed() {
+			return false
+		}
+		if record.PublisherKey == "" {
+			if record.Image.Code.Subject != official.Signer {
+				return false
+			}
+		} else if !validCataloguePublisherKey(record.PublisherKey) || record.Image.Code.Catalog {
 			return false
 		}
 	}
 	return true
+}
+
+func validCataloguePublisherKey(value string) bool {
+	digest, ok := strings.CutPrefix(value, "authenticode-dn-sha256:")
+	return ok && agentHex(digest, 32)
+}
+
+func sameCatalogueHost(existing, current catalogueHostRecord) bool {
+	return existing.Image == current.Image && (existing.PublisherKey == "" || existing.PublisherKey == current.PublisherKey)
 }
 
 // holdCatalogueHost resolves the program through the compiled catalogue in
@@ -55,7 +72,7 @@ func holdCatalogueHost(ctx context.Context, peer fileid.Peer, name, localData st
 // publishing or repairing registration. The caller supplies the reference
 // from a current native enrollment capture and owns Close.
 func holdKeptCatalogueHost(ctx context.Context, peer fileid.Peer, name, localData, reference string, record catalogueHostRecord, open func(context.Context, fileid.Peer, string) (*heldApplicationManifest, error)) (*heldApplicationManifest, error) {
-	if reference == "" || reference != record.Reference || record.Source != catalogueHostSource {
+	if reference == "" || reference != record.Reference || record.Source != catalogueHostSource || record.PublisherKey != "" {
 		return nil, errors.New("applications: kept catalogue host reference changed")
 	}
 	held, image, err := holdCatalogueHost(ctx, peer, name, localData, open)

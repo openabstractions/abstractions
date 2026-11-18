@@ -18,7 +18,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// The supervised owned-launch test (FAC-P5, backlog/APP-LAUNCH-JOB.md) runs
+// The supervised owned-launch test (FAC-P5, done/APP-LAUNCH-JOB.md) runs
 // this test binary in two more TestMain modes (host_windows_test.go):
 //
 //	serve runtime --supervised owned-launch-child <dir>

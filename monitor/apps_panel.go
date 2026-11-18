@@ -26,6 +26,9 @@ type appsRegistration struct {
 	State       string                  `json:"state"`
 	Provider    *fwire.DeclarationState `json:"provider,omitempty"`
 	Application *fwire.ApplicationEntry `json:"application,omitempty"`
+	// ProcessStatus is a local observation of the registered executable when
+	// no runtime instance was announced. It carries no process identity.
+	ProcessStatus string `json:"process_status,omitempty"`
 	// Title is the entry's one name (appEntryTitle), "(added itself)"
 	// included while it awaits the person's Keep; SelfRegistered offers the
 	// row's Confirm… action.
@@ -87,7 +90,7 @@ func (p *servicePanel) appsRegistrations(w http.ResponseWriter, r *http.Request)
 		registry, resolveErr := machine.ResolveRegistry(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 		if resolveErr != nil {
 			view.Error = resolveErr.Error()
-		} else if snapshot, readErr := registry.Observe(ctx, cursor, time.Duration(wait)*time.Millisecond); readErr != nil {
+		} else if snapshot, readErr := registry.WithContext(ctx).Observe(cursor, wait); readErr != nil {
 			view.Error = readErr.Error()
 		} else {
 			view.Outcome, view.Cursor = snapshot.Outcome.String(), snapshot.Cursor
@@ -106,10 +109,10 @@ func (p *servicePanel) appsRegistrations(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	} else {
-		applications, resolveErr := machine.ResolveApplications(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+		applications, resolveErr := machine.ResolveApplicationsV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 		if resolveErr != nil {
 			view.Error = resolveErr.Error()
-		} else if snapshot, readErr := applications.Observe(ctx, cursor, wait); readErr != nil {
+		} else if snapshot, readErr := applications.WithContext(ctx).Observe(cursor, wait); readErr != nil {
 			view.Error = readErr.Error()
 		} else {
 			view.Outcome, view.Cursor = snapshot.Outcome.String(), snapshot.Cursor
@@ -124,6 +127,9 @@ func (p *servicePanel) appsRegistrations(w http.ResponseWriter, r *http.Request)
 				}
 			}
 		}
+	}
+	if source == "applications" && r.URL.Query().Get("process") == "true" {
+		addAppsProcessStatus(ctx, account, view.Entries)
 	}
 	if source == "applications" && r.URL.Query().Get("selection") == "true" && (view.Outcome == "page" || view.Outcome == "stale") {
 		var rows []registrationwire.Registration
@@ -144,10 +150,10 @@ func (p *servicePanel) appsRegistrations(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		if readErr == nil {
-			directory, err := machine.ResolveApplications(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+			directory, err := machine.ResolveApplicationsV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 			if err != nil {
 				readErr = err
-			} else if fresh, err := directory.Observe(ctx, "", 0); err != nil || fresh.Outcome != fwire.ApplicationOutcomePage || fresh.Cursor != view.Cursor {
+			} else if fresh, err := directory.WithContext(ctx).Observe("", 0); err != nil || fresh.Outcome != fwire.ApplicationOutcomePage || fresh.Cursor != view.Cursor {
 				readErr = fmt.Errorf("registration snapshot changed")
 			}
 		}

@@ -19,7 +19,7 @@ import abstraction.credentials.api as credentials
 
 endpoint, account, secrets = sys.argv[1], sys.argv[2], sys.argv[3:]
 machine = Machine(endpoint, timeout=10.0)
-holder = machine.resolve_credentials(scope=Scope.LOCAL)
+holder = machine.resolve_credentials_holder(scope=Scope.LOCAL)
 applier = machine.resolve_credentials_applier(scope=Scope.LOCAL)
 page = holder.list(cursor="", limit=64)
 assert page.outcome == credentials.PageOutcome.FORBIDDEN and not page.records, page

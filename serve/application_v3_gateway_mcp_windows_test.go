@@ -138,7 +138,7 @@ func (b *applicationV3MCPBackend) ApplicationsCall(_ context.Context, q appmodel
 	return b.c.Call(b.key, q)
 }
 func (b *applicationV3MCPBackend) ApplicationsOpen(_ context.Context, q applications.OpenRequest) (applications.OpenResult, error) {
-	key, err := applications.NewRequestKey()
+	key, err := applications.NewIdempotencyKey()
 	if err != nil {
 		return applications.OpenResult{}, err
 	}
@@ -165,12 +165,12 @@ func TestApplicationV3GatewayMCPNativeComposition(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cs.Close()
-	tools, err := cs.ListTools(t.Context(), nil)
+	tools, err := gateway.DiscloseAll(t.Context(), cs)
 	if err != nil {
 		t.Fatal(err)
 	}
 	names := []string{}
-	for _, tool := range tools.Tools {
+	for _, tool := range tools {
 		names = append(names, tool.Name)
 	}
 	for _, name := range appmodel.GatewayTools {

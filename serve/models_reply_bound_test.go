@@ -102,7 +102,7 @@ func TestModelsReplyFitsManyStoresAndEngineFacts(t *testing.T) {
 
 func checkModelsReplyBounds(t *testing.T, routes *router.Router) {
 	t.Helper()
-	endpoint := listen.Endpoint(fmt.Sprintf("models-reply-bound-%d-%d", os.Getpid(), endpointSeq.Add(1)))
+	endpoint := fixtureEndpoint("router-v1", fmt.Sprintf("models-reply-bound-%d-%d", os.Getpid(), endpointSeq.Add(1)))
 	if err := listen.CanEver(endpoint, router.Bound); err != nil {
 		t.Skipf("native Router proof unavailable: %v", err)
 	}
@@ -118,7 +118,7 @@ func checkModelsReplyBounds(t *testing.T, routes *router.Router) {
 	go func() { done <- h.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
 
-	client := routerclient.New(endpoint)
+	client := routerclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	for _, fresh := range []bool{false, true} {
 		models, err := client.Models(fresh)
 		if err != nil {

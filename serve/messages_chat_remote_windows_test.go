@@ -15,7 +15,7 @@ func pairedChatSource(t *testing.T, f *remoteMessagesFixture) (string, *messages
 	t.Helper()
 	n := f.nodes[0]
 	call, _ := messages1608Call(t)
-	b := &messagesReceiver{host: n.reader.host, call: call, ctx: n.run.ctx}
+	b := &messagesReceiver{host: n.reader.host, call: call, ctx: n.reader.ctx}
 	bi, route := messagesTypedChatAt(t, n, b, "native-agent", "canonical-chat", "Paired chat", "source-b")
 	return bi, b, bi, messagesStateClient(b), route
 }

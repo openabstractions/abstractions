@@ -115,7 +115,7 @@ func TestRemoteAdmission(t *testing.T){
  c:=NewQueryClient(transport(func(b []byte)([]byte,error){return ServeEndpointRemote(b,"p","v",allow,d)}))
  if v,e:=c.Read();e!=nil||v.Value!="ok"{t.Fatal(v,e)};admitted=false;if _,e:=c.Call();e!=nil{t.Fatal(e)};if calls!=2||h.calls!=2{t.Fatal(calls,h.calls)}
  denied:=NewQueryClient(transport(func(b []byte)([]byte,error){return ServeEndpointRemote(b,"p","v",func(string,string,string)error{return &ServiceError{Code:"denied",Message:"no"}},d)}));_,deniedError:=denied.Read();errorCode(t,deniedError,"denied","no");if h.calls!=2{t.Fatal("denied client reached handler")}
- for _,tc:=range []struct{name,code,message string;admit func(string,string,string)error}{{"Read","forbidden","remote admission required",nil},{"Local","unsupported","remote:local_only",allow},{"Person","forbidden","remote:person_only",allow},{"Missing","unsupported","remote:local_only",allow},{"Read","denied","no",func(string,string,string)error{return &ServiceError{Code:"denied",Message:"no"}}},{"Read","handler_error","handler failed",func(string,string,string)error{panic("private")}}}{
+ for _,tc:=range []struct{name,code,message string;admit func(string,string,string)error}{{"Read","forbidden","remote admission required",nil},{"Local","unsupported","remote:local_only",allow},{"Person","forbidden","remote:person_only",allow},{"Missing","unsupported","remote:local_only",allow},{"Read","denied","no",func(string,string,string)error{return &ServiceError{Code:"denied",Message:"no"}}},{"Read","internal","handler failed",func(string,string,string)error{panic("private")}}}{
   before:=h.calls;b,e:=ServeEndpointRemote(serviceRequest("test/query@1",tc.name,Raw("{}")),"p","v",tc.admit,d);if e!=nil{t.Fatal(e)};_,e=serviceResponse(b,"test/query@1",tc.name);errorCode(t,e,tc.code,tc.message);if h.calls!=before{t.Fatal("refused handler called")}
  }
  before:=h.calls
@@ -281,7 +281,13 @@ func TestServiceParse(t *testing.T) {
 		{"oneway void delete()", "colliding method"},
 		{"oneway void Ping(1:string value(cpp.name=\"delete\"))", "invalid C++ service argument"},
 		{"oneway i64 Ping()", "oneway methods require void"},
-		{"oneway void Ping(1: optional string text)", "optional service"},
+		{`oneway void Ping(1: optional string text)`, "does not say whether"},
+		{`Record Read(1: optional string text(omit="zero"))`, "must use omit"},
+		{`Record Read(1: optional string text(omit="absent"),2: bool required_after)`, "follows an optional service argument"},
+		{`Record Read(1: optional list<string> text(omit="absent"))`, "cannot be an absent collection"},
+		{`Record Read(1: string old,2: optional string text(omit="absent"),3: optional bool valid(omit="absent"))`, "only one trailing optional service argument"},
+		{`oneway void Ping(1: optional string text(omit="absent"))`, "requires an ordinary request-response method"},
+		{`Record Read(1: optional Record payload(omit="absent"))(client="queued")`, "requires an ordinary request-response method"},
 		{"oneway void Ping(1: string x,1: string y)", "duplicate argument"},
 		{"oneway void Ping() oneway void Ping()", "colliding method"},
 		{"oneway void Ping() (docs=\"typo\")", "unknown method annotation"},
@@ -308,6 +314,397 @@ func TestServiceParse(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestTrailingOptionalServiceArgumentFrames(t *testing.T) {
+	const before = `struct Record {1:required string value}(document="true",unknown_fields="refuse")
+service Lookup { Record Read(1:string key) }(wire_name="test/lookup@1")`
+	const after = `struct Record {1:required string value}(document="true",unknown_fields="refuse")
+service Lookup { Record Read(1:string key,2:optional string proof(omit="absent")) }(wire_name="test/lookup@1")`
+	legacy, current := mustParse(t, head+before), mustParse(t, head+after)
+	for _, language := range []string{"go", "cpp", "python", "rust", "javascript", "docs"} {
+		if err := validateServiceBackend(current, language); err != nil {
+			t.Fatalf("%s: %v", language, err)
+		}
+	}
+	javascript := genJS(current)
+	types, err := genJSTypes(current, javascript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []struct{ name, output, want string }{
+		{"C++", genCpp(current), `virtual Record read(const std::string& key)=0;`},
+		{"Python", genPy(current), `def read(self, key: str) -> Record:`},
+		{"Rust", genRust(current), `fn read(&self, key: ::std::string::String)`},
+		{"JavaScript", javascript, `async read(key) {`},
+		{"TypeScript", types, `read(key: string): Promise<Record>;`},
+		{"Documentation", genDocs(current), `Argument 2:`},
+	} {
+		if !strings.Contains(target.output, target.want) {
+			t.Errorf("%s did not generate %q", target.name, target.want)
+		}
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "legacy"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{
+		"go.mod":        "module optional.test\n\ngo 1.22\n",
+		"rec.go":        genGo(current),
+		"legacy/rec.go": genGo(legacy),
+		"rec_test.go":   optionalServiceGoTest,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command := exec.Command("go", "test", ".")
+	command.Dir = dir
+	command.Env = append(os.Environ(), "GOWORK=off")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	t.Run("Python", func(t *testing.T) {
+		python := servicePython(t)
+		writeNamespaceFile(t, dir, "rec.py", genPy(current))
+		writeNamespaceFile(t, dir, "legacy_rec.py", genPy(legacy))
+		writeNamespaceFile(t, dir, "probe.py", optionalServicePythonTest)
+		runOptionalServiceProbe(t, dir, python, "-B", "probe.py")
+	})
+	t.Run("JavaScript", func(t *testing.T) {
+		node, err := exec.LookPath("node")
+		if err != nil {
+			t.Skip("Node unavailable")
+		}
+		writeNamespaceFile(t, dir, "rec.mjs", javascript)
+		writeNamespaceFile(t, dir, "legacy_rec.mjs", genJS(legacy))
+		writeNamespaceFile(t, dir, "probe.mjs", optionalServiceJSTest)
+		runOptionalServiceProbe(t, dir, node, "probe.mjs")
+	})
+	t.Run("C++", func(t *testing.T) {
+		cxx := os.Getenv("CXX")
+		if cxx == "" {
+			cxx, _ = exec.LookPath("g++")
+		}
+		if cxx == "" {
+			t.Skip("C++ requires CXX or g++")
+		}
+		writeNamespaceFile(t, dir, "rec.h", genCpp(current))
+		writeNamespaceFile(t, dir, "probe.cpp", optionalServiceCPPTest)
+		exe := filepath.Join(dir, "probe-cpp.exe")
+		args := []string{"-std=c++17", "-o", exe, "probe.cpp"}
+		if name := strings.ToLower(filepath.Base(cxx)); name == "cl" || name == "cl.exe" {
+			args = []string{"/nologo", "/std:c++17", "/EHsc", "/Fe:" + exe, "probe.cpp"}
+		}
+		runOptionalServiceProbe(t, dir, cxx, args...)
+		runOptionalServiceProbe(t, dir, exe)
+	})
+	t.Run("Rust", func(t *testing.T) {
+		rust := rustServiceCompiler(t)
+		writeNamespaceFile(t, dir, "rec.rs", genRust(current)+optionalServiceRustDescription)
+		writeNamespaceFile(t, dir, "probe.rs", optionalServiceRustTest)
+		exe := filepath.Join(dir, "probe-rust.exe")
+		runOptionalServiceProbe(t, dir, rust, "--edition=2021", "-o", exe, "probe.rs")
+		runOptionalServiceProbe(t, dir, exe)
+	})
+}
+
+func TestOptionalServiceJSONJavaScriptKeepsAbsentSeparate(t *testing.T) {
+	def := mustParse(t, head+`struct Record {1:required string value}(document="true",unknown_fields="refuse")
+service Lookup { Record Read(1:string key,2:optional json detail(omit="absent")) }(wire_name="test/lookup@1")`)
+	code := genJS(def)
+	if !strings.Contains(code, `if (omit === "absent" && type === "json" && item === "") continue;`) ||
+		!strings.Contains(code, `async read(key) {`) {
+		t.Fatal("the old client signature and its absent JSON default must both be kept")
+	}
+}
+
+func runOptionalServiceProbe(t *testing.T, dir, program string, args ...string) {
+	t.Helper()
+	command := exec.Command(program, args...)
+	command.Dir = dir
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+}
+
+const optionalServicePythonTest = `import json
+import rec
+import legacy_rec as old
+
+class Current:
+    def __init__(self):
+        self.proofs = []
+
+    def read(self, key):
+        raise AssertionError("extended handler was skipped")
+
+    def read_with_proof(self, key, proof):
+        self.proofs.append(proof)
+        return rec.Record(value=key + (proof or ""))
+
+class OldSource:
+    def read(self, key):
+        return rec.Record(value=key)
+
+class Legacy:
+    def read(self, key):
+        return old.Record(value=key)
+
+class Transport:
+    def __init__(self, dispatcher):
+        self.dispatcher = dispatcher
+        self.frames = []
+
+    def exchange_frame(self, frame):
+        self.frames.append(frame)
+        return self.dispatcher.exchange_frame(frame)
+
+current = Current()
+latest = Transport(rec.LookupDispatcher(current))
+legacy = Transport(old.LookupDispatcher(Legacy()))
+assert old.LookupClient(latest).read("sample").value == "sample"
+assert rec.LookupClient(legacy).read("sample").value == "sample"
+assert latest.frames[0] == legacy.frames[0]
+frame = json.loads(latest.frames[0])
+frame["arguments"]["proof"] = " observed"
+addition = json.dumps(frame).encode()
+assert json.loads(latest.exchange_frame(addition))["payload"]["value"]["value"] == "sample observed"
+assert current.proofs == [None, " observed"]
+assert json.loads(rec.LookupDispatcher(OldSource()).exchange_frame(addition))["payload"]["value"]["value"] == "sample"
+assert json.loads(legacy.exchange_frame(addition))["payload"]["code"] == "unknown_field"
+
+base = rec.LookupClient(latest)
+try:
+    base.read_with_proof("sample", " observed")
+except rec.DispatchError as error:
+    assert str(error) == "unknown_field"
+else:
+    raise AssertionError("extension accepted without a retained description")
+assert len(latest.frames) == 2
+service = rec.EndpointServiceState(service="test/lookup@1", readiness="ready", capabilities={"Read.proof": "true"})
+description = rec.EndpointDescription(outcome="described", services=[service])
+session = base.with_description(description)
+service.capabilities.clear()
+assert session.read_with_proof("sample", " observed").value == "sample observed"
+assert str(json.loads(latest.frames[-1])["arguments"]["proof"]) == " observed"
+session._transport = legacy
+try:
+    session.read_with_proof("sample", " observed")
+except rec.DispatchError:
+    pass
+else:
+    raise AssertionError("the previous description followed a replacement transport")
+assert len(legacy.frames) == 2
+`
+
+const optionalServiceJSTest = `import assert from 'node:assert/strict';
+import {LookupClient as Current} from './rec.mjs';
+import {LookupClient as Legacy} from './legacy_rec.mjs';
+const frames = [];
+const transport = {exchangeFrame: async bytes => {
+  frames.push(bytes);
+  const {arguments: args} = JSON.parse(new TextDecoder().decode(bytes));
+  const value = {value: args.key + (args.proof ?? '')};
+  return new TextEncoder().encode(JSON.stringify({version: 1, service: 'test/lookup@1', method: 'Read', ok: true, payload: {value}}));
+}};
+assert.equal((await new Legacy(transport).read('sample')).value, 'sample');
+const client = new Current(transport);
+assert.equal((await client.read('sample')).value, 'sample');
+assert.deepEqual(frames[0], frames[1]);
+assert.equal(client.read.length, 1);
+assert.equal(frames.length, 2);
+await assert.rejects(client.readWithProof('sample', ' observed'), /unknown_field/);
+assert.equal(frames.length, 2);
+const capabilities = {'Read.proof':'true'};
+const description = {outcome:'described', services:[{service:'test/lookup@1', readiness:'ready', capabilities}]};
+const session = client.withDescription(description);
+delete capabilities['Read.proof'];
+assert.equal((await session.readWithProof('sample',' observed')).value, 'sample observed');
+session._transport = {exchangeFrame() { assert.fail('proof followed a replacement transport'); }};
+await assert.rejects(session.readWithProof('sample',' observed'), /unknown_field/);
+assert.equal(frames.length, 3);
+`
+
+const optionalServiceCPPTest = `#include "rec.h"
+struct Legacy : rec::Lookup {
+  rec::Record read(const std::string& key) override { return rec::Record{key}; }
+};
+struct Current : Legacy {
+  int absent = 0;
+  int present = 0;
+  rec::Record read_with_proof(const std::string& key, const std::optional<std::string>& proof) override {
+    if (proof) ++present; else ++absent;
+    return rec::Record{key + proof.value_or("")};
+  }
+};
+struct Transport {
+  rec::LookupDispatcher& dispatcher;
+  int calls = 0;
+  std::string last;
+  std::string exchange_frame(std::string_view frame) {
+    ++calls;
+    last = frame;
+    return dispatcher.exchange_frame(frame);
+  }
+};
+int main() {
+  Legacy legacy;
+  Current handler;
+  rec::LookupDispatcher old_source(legacy), current(handler);
+  Transport transport{current};
+  rec::LookupClient<Transport> client(transport);
+  if (client.read("sample").value != "sample" || handler.absent != 1 || transport.last.find("proof") != std::string::npos) return 1;
+  const std::string addition = R"({"version":1,"service":"test/lookup@1","method":"Read","arguments":{"key":"sample","proof":" observed"}})";
+  if (current.exchange_frame(addition).find("sample observed") == std::string::npos || handler.present != 1) return 2;
+  if (old_source.exchange_frame(addition).find("sample") == std::string::npos) return 3;
+  try { client.read_with_proof("sample", std::string(" observed")); return 4; }
+  catch (const rec::DispatchError& error) { if (std::string(error.what()) != "unknown_field") return 5; }
+  if (transport.calls != 1) return 6;
+  rec::EndpointDescription description{};
+  description.outcome = rec::EndpointDescriptionOutcome::Described;
+  rec::EndpointServiceState service{};
+  service.service = "test/lookup@1";
+  service.readiness = rec::EndpointServiceReadiness::Ready;
+  service.capabilities["Read.proof"] = "true";
+  description.services.push_back(service);
+  auto selected = client.with_description(description);
+  description.services.clear();
+  if (selected.read_with_proof("sample", std::string(" observed")).value != "sample observed") return 7;
+  return transport.calls == 2 && handler.present == 2 ? 0 : 8;
+}
+`
+
+const optionalServiceRustDescription = `
+pub fn fixture_session_description() -> EndpointDescription {
+    let data = br#"{"outcome":"described","program":"fixture","version":"","services":[{"service":"test/lookup@1","readiness":"ready","reason":"","guarantees":[],"capabilities":{"Read.proof":"true"},"definition_hash":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}],"reason":""}"#;
+    service_decode(data, decode_endpoint_description).unwrap()
+}
+`
+
+const optionalServiceRustTest = `mod rec;
+use rec::{CallError, FrameTransport, Lookup, LookupClient, Record};
+use std::cell::Cell;
+
+struct Legacy;
+impl Lookup for Legacy {
+    type Error = ();
+    fn read(&self, key: String) -> Result<Record, ()> { Ok(Record { value: key }) }
+}
+struct Transport(Cell<usize>);
+impl FrameTransport for Transport {
+    type Error = ();
+    fn write_frame(&self, _: &[u8]) -> Result<(), ()> { panic!("a read is not oneway") }
+    fn exchange_frame(&self, frame: &[u8]) -> Result<Vec<u8>, ()> {
+        self.0.set(self.0.get() + 1);
+        let frame = std::str::from_utf8(frame).unwrap();
+        assert!(frame.contains("sample"));
+        assert_eq!(frame.contains("proof"), self.0.get() == 2);
+        Ok(br#"{"version":1,"service":"test/lookup@1","method":"Read","ok":true,"payload":{"value":{"value":"sample"}}}"#.to_vec())
+    }
+}
+fn main() {
+    let client = LookupClient::new(Transport(Cell::new(0)));
+    assert_eq!(client.read("sample".into()).unwrap().value, "sample");
+    assert_eq!(Legacy.read_with_proof("sample".into(), Some(" observed".into())).unwrap().value, "sample");
+    assert!(matches!(client.read_with_proof("sample".into(), Some(" observed".into())), Err(CallError::Dispatch("unknown_field"))));
+    assert_eq!(client.transport().0.get(), 1);
+    let mut description = rec::fixture_session_description();
+    let session = client.with_description(&description);
+    description.services.clear();
+    assert_eq!(session.read_with_proof("sample".into(), Some(" observed".into())).unwrap().value, "sample");
+    assert_eq!(session.transport().0.get(), 2);
+}
+`
+
+const optionalServiceGoTest = `package rec
+import (
+ "bytes"
+ "context"
+ "testing"
+ old "optional.test/legacy"
+)
+
+type transport func([]byte) ([]byte, error)
+func (t transport) ExchangeFrame(b []byte) ([]byte, error) { return t(b) }
+func (t transport) WriteFrame([]byte) error { return DispatchError("wrong_mode") }
+
+type currentHandler struct{ calls int }
+func (h *currentHandler) Read(key string) (Record, error) { panic("extended handler was skipped") }
+func (h *currentHandler) ReadWithProof(key string, proof *string) (Record, error) {
+ h.calls++
+ if proof != nil { key += *proof }
+ return Record{Value: key}, nil
+}
+
+type oldSourceHandler struct{ calls int }
+func (h *oldSourceHandler) Read(key string) (Record, error) { h.calls++; return Record{Value: key}, nil }
+var _ Lookup = (*oldSourceHandler)(nil)
+var _ func(*LookupClient,string)(Record,error) = (*LookupClient).Read
+
+type legacyHandler struct{ calls int }
+func (h *legacyHandler) Read(key string) (old.Record, error) {
+ h.calls++
+ return old.Record{Value: key}, nil
+}
+
+func TestOptionalArgument(t *testing.T) {
+ h := &currentHandler{}
+ current := &LookupDispatcher{Handler: h}
+ oldHandler := &legacyHandler{}
+ legacy := &old.LookupDispatcher{Handler: oldHandler}
+ var oldFrame []byte
+ oldClient := old.NewLookupClient(transport(func(frame []byte) ([]byte, error) {
+  oldFrame = append([]byte(nil), frame...)
+  return current.ExchangeFrame(frame)
+ }))
+ if result, err := oldClient.Read("sample"); err != nil || result.Value != "sample" { t.Fatal(result, err) }
+ client := NewLookupClient(transport(func(frame []byte) ([]byte, error) {
+  if !bytes.Equal(frame, oldFrame) { t.Fatalf("an omitted optional changed the frame: %q and %q", frame, oldFrame) }
+  return legacy.ExchangeFrame(frame)
+ }))
+ if result, err := client.Read("sample"); err != nil || result.Value != "sample" { t.Fatal(result, err) }
+ addition := []byte("{\"version\":1,\"service\":\"test/lookup@1\",\"method\":\"Read\",\"arguments\":{\"key\":\"sample\",\"proof\":\" observed\"}}")
+ check := func(reply []byte, err error, want string) {
+  t.Helper()
+  if err != nil { t.Fatal(err) }
+  payload, err := serviceResponse(reply, "test/lookup@1", "Read")
+  if err != nil || !bytes.Contains([]byte(payload), []byte(want)) { t.Fatal(payload,err) }
+ }
+ reply, err := current.ExchangeFrame(addition)
+ check(reply,err,"sample observed")
+ oldSource := &oldSourceHandler{}
+ reply, err = (&LookupDispatcher{HandlerFor:func(context.Context) Lookup { return oldSource }}).ExchangeFrame(addition)
+ check(reply,err,"sample")
+ if oldSource.calls != 1 { t.Fatal(oldSource.calls) }
+ reply, err = legacy.ExchangeFrame(addition)
+ if err != nil { t.Fatal(err) }
+ if _, err := serviceResponse(reply, "test/lookup@1", "Read"); err == nil || err.Error() != "unknown_field" || oldHandler.calls != 1 { t.Fatal(err, oldHandler.calls) }
+ request := []byte("{\"version\":1,\"service\":\"test/lookup@1\",\"method\":\"Read\",\"arguments\":{\"key\":\"sample\",\"proof\":17}}")
+ reply, err = current.ExchangeFrame(request)
+ if err != nil { t.Fatal(err) }
+ if _, err := serviceResponse(reply, "test/lookup@1", "Read"); err == nil || err.Error() != "wrong_type" { t.Fatal(err) }
+ if h.calls != 2 { t.Fatal(h.calls) }
+ sent := 0
+ var lastFrame []byte
+ base := NewLookupClient(transport(func(frame []byte)([]byte,error) {
+  sent++
+  lastFrame = append([]byte(nil), frame...)
+  return current.ExchangeFrame(frame)
+ }))
+ proof := " observed"
+ if _, err := base.ReadWithProof("sample",&proof); err != DispatchError("unknown_field") || sent != 0 { t.Fatal(err,sent) }
+ scope := EndpointServiceState{Service:"test/lookup@1", Readiness:EndpointServiceReadinessReady, Capabilities:map[string]string{"Read.proof":"true"}}
+ description := EndpointDescription{Outcome:EndpointDescriptionOutcomeDescribed,Services:[]EndpointServiceState{scope,scope}}
+ if _, err := base.WithDescription(description).ReadWithProof("sample",&proof); err != DispatchError("unknown_field") || sent != 0 { t.Fatal(err,sent) }
+ description.Services = description.Services[:1]
+ session := base.WithDescription(description)
+ delete(scope.Capabilities,"Read.proof")
+ got, err := session.WithContext(context.Background()).ReadWithProof("sample",&proof)
+ if err != nil || sent != 1 || got.Value != "sample observed" { t.Fatal(got,err,sent) }
+ got, err = session.ReadWithProof("sample",nil)
+ if err != nil || sent != 2 || got.Value != "sample" || !bytes.Equal(lastFrame, oldFrame) { t.Fatal(got,err,sent,string(lastFrame),string(oldFrame)) }
+}`
+
 func TestGeneratedServiceGo(t *testing.T) {
 	s, e := parse(head + serviceFixture)
 	if e != nil {
@@ -395,7 +792,7 @@ func TestReplyDocsAndSelection(t *testing.T) {
 		t.Fatal(e)
 	}
 	out := genDocs(s)
-	for _, word := range []string{"request-response", "ExchangeFrame", "ServiceError", "handler_error", "invalid_result", "payload", "Record"} {
+	for _, word := range []string{"request-response", "ExchangeFrame", "ServiceError", "internal", "invalid_result", "payload", "Record"} {
 		if !strings.Contains(out, word) {
 			t.Fatal("missing reply documentation", word)
 		}
@@ -434,6 +831,75 @@ func TestGeneratedReplyGo(t *testing.T) {
 	}
 }
 
+// TestGeneratedCallContextEndsAtTimeout holds abstraction-ipc IPC-A1 and
+// IPC-D2 for Go: a generated client carries its remaining time on a transport
+// that builds timed frames, and the dispatcher's HandlerFor handler runs under
+// a context that ends at that time or with the transport's call context.
+func TestGeneratedCallContextEndsAtTimeout(t *testing.T) {
+	s, e := parse(head + replyFixture)
+	if e != nil {
+		t.Fatal(e)
+	}
+	dir := t.TempDir()
+	for n, b := range map[string]string{"go.mod": "module reply.test\n\ngo 1.22\n", "rec.go": genGo(s), "rec_test.go": callContextGoTest} {
+		if e = os.WriteFile(filepath.Join(dir, n), []byte(b), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	c := exec.Command("go", "test", ".")
+	c.Dir = dir
+	c.Env = append(os.Environ(), "GOWORK=off")
+	if out, e := c.CombinedOutput(); e != nil {
+		t.Fatalf("%v\n%s", e, out)
+	}
+}
+
+const callContextGoTest = `package rec
+import("context";"testing";"time")
+type handler struct{ctx context.Context}
+func(h *handler)Echo(r Record,text string,enabled bool,count int64)(Record,error){return r,nil}
+func(h *handler)Opaque(p Raw)(Raw,error){return p,nil}
+func(h *handler)Reset()error{<-h.ctx.Done();return nil}
+func(h *handler)Notify()error{return nil}
+func(h *handler)Fail(kind string)(string,error){return "",nil}
+type timed struct{d *QueryDispatcher;ms int64;parent context.Context;sent *oaServiceFrame}
+func(t *timed)WriteFrame(b []byte)error{return t.d.WriteFrame(b)}
+func(t *timed)ExchangeFrame(b []byte)([]byte,error){return t.d.ExchangeFrameContext(t.parent,b)}
+func(t *timed)ExchangeFrameTimed(b []byte,build func(int64)([]byte,error))([]byte,error){f,e:=build(t.ms);if e!=nil{return nil,e};if t.sent,e=servicePayload(f);e!=nil{return nil,e};return t.d.ExchangeFrameContext(t.parent,f)}
+func TestHandlerContextEndsAtTheCallersTimeout(t *testing.T){
+ d:=&QueryDispatcher{HandlerFor:func(ctx context.Context)Query{return &handler{ctx:ctx}}}
+ tr:=&timed{d:d,ms:300,parent:context.Background()}
+ start:=time.Now()
+ if e:=NewQueryClient(tr).Reset();e!=nil{t.Fatal(e)}
+ if tr.sent==nil||tr.sent.TimeoutMs==nil||*tr.sent.TimeoutMs!=300{t.Fatalf("the frame carried %+v",tr.sent)}
+ if took:=time.Since(start);took<300*time.Millisecond||took>5*time.Second{t.Fatalf("the handler's context ended after %s, want the caller's 300 ms",took)}
+}
+func TestHandlerContextEndsWithTheTransportCall(t *testing.T){
+ parent,cancel:=context.WithCancel(context.Background())
+ d:=&QueryDispatcher{HandlerFor:func(ctx context.Context)Query{cancel();return &handler{ctx:ctx}}}
+ if e:=NewQueryClient(&timed{d:d,ms:60000,parent:parent}).Reset();e!=nil{t.Fatal(e)}
+}
+func TestCallContextReadsTheEnvelope(t *testing.T){
+ zero:=int64(0);negative:=int64(-5);hour:=int64(3600000);ages:=maxTimeoutMs+1
+ for _,tc:=range []struct{ms *int64;done bool}{{nil,false},{&zero,true},{&negative,true},{&hour,false},{&ages,false}}{
+  v:=oaServiceFrame{Version:1,Service:"example.query/query@1",Method:"Reset",Arguments:Raw("{}"),TimeoutMs:tc.ms}
+  ctx,cancel:=CallContext(context.Background(),encOAServiceFrame(nil,&v,0))
+  if done:=ctx.Err()!=nil;done!=tc.done{t.Fatalf("timeout %v: done %v",tc.ms,done)}
+  if _,has:=ctx.Deadline();has!=(tc.ms!=nil&&*tc.ms<=maxTimeoutMs){t.Fatalf("timeout %v: deadline %v",tc.ms,has)}
+  cancel()
+ }
+ // A relay sends the remainder to a peer that reads it and nothing to one
+ // that does not (IPC-D2).
+ plainFrame:=encOAServiceFrame(nil,&oaServiceFrame{Version:1,Service:"example.query/query@1",Method:"Reset",Arguments:Raw("{}"),TimeoutMs:&hour},0)
+ stripped,err:=RetimedFrame(plainFrame,nil);if err!=nil{t.Fatal(err)}
+ if v,err:=servicePayload(stripped);err!=nil||v.TimeoutMs!=nil{t.Fatalf("a stripped frame kept %+v, %v",v,err)}
+ remainder:=int64(1200);retimed,err:=RetimedFrame(stripped,&remainder);if err!=nil{t.Fatal(err)}
+ if v,err:=servicePayload(retimed);err!=nil||v.TimeoutMs==nil||*v.TimeoutMs!=1200{t.Fatalf("a retimed frame read %+v, %v",v,err)}
+ plain:=&QueryDispatcher{Handler:&handler{ctx:context.Background()}}
+ if _,e:=NewQueryClient(plain).Echo(Record{Value:"x"},"",false,0);e!=nil{t.Fatal(e)}
+}
+`
+
 const replyGoTest = `package rec
 import("encoding/json";"errors";"testing";"strings")
 type handler struct{calls int}
@@ -441,7 +907,7 @@ func(h *handler)Echo(r Record,text string,enabled bool,count int64)(Record,error
 func(h *handler)Opaque(p Raw)(Raw,error){h.calls++;return p,nil}
 func(h *handler)Reset()error{h.calls++;return nil}
 func(h *handler)Notify()error{h.calls++;return nil}
-func(h *handler)Fail(kind string)(string,error){h.calls++;switch kind{case "panic":panic("secret panic");case "invalid":return string([]byte{255}),nil;case "diagnostic":return "",&ServiceError{Code:"denied",Message:string([]byte{255})};case "ordinary":return "",errors.New("secret error");default:return "",&ServiceError{Code:ServiceErrorCode(kind)}}}
+func(h *handler)Fail(kind string)(string,error){h.calls++;switch kind{case "panic":panic("secret panic");case "invalid":return string([]byte{255}),nil;case "diagnostic":return "",&ServiceError{Code:"denied",Message:string([]byte{255})};case "ordinary":return "",errors.New("secret error");case "missing_code":return "",&ServiceError{Message:"secret error"};default:return "",&ServiceError{Code:ServiceErrorCode(kind)}}}
 type fake struct{frame []byte;response []byte;err error}
 func(f *fake)WriteFrame(b []byte)error{f.frame=b;return f.err}
 func(f *fake)ExchangeFrame(b []byte)([]byte,error){f.frame=b;return f.response,f.err}
@@ -449,7 +915,8 @@ func TestRoundtrip(t *testing.T){h:=&handler{};d:=&QueryDispatcher{Handler:h};c:
  r,e:=c.Echo(Record{Value:"\u96ea<&"},"",false,0);if e!=nil||r.Value!="\u96ea<&"{t.Fatal(r,e)}
  raw:=Raw("{ \"a\" : [1,\n false] }");v,e:=c.Opaque(raw);if e!=nil||v!=raw{t.Fatal(v,e)}
  if e=c.Reset();e!=nil{t.Fatal(e)};if e=c.Notify();e!=nil{t.Fatal(e)}
- for _,tc:=range []struct{kind,code,message string}{{"future_code","future_code",""},{"panic","handler_error","handler failed"},{"ordinary","handler_error","handler failed"},{"invalid","invalid_result",""}}{_,e=c.Fail(tc.kind);var se *ServiceError;if !errors.As(e,&se)||string(se.Code)!=tc.code||se.Message!=tc.message{t.Fatalf("%s: %#v",tc.kind,e)}}
+ if ServiceErrorCodeHandlerError!="handler_error"||ServiceErrorCodeInternal!="internal"{t.Fatal("service error vocabulary changed")}
+ for _,tc:=range []struct{kind,code,message string}{{"future_code","future_code",""},{"handler_error","handler_error",""},{"panic","internal","handler failed"},{"ordinary","internal","handler failed"},{"missing_code","internal","handler failed"},{"invalid","invalid_result",""}}{_,e=c.Fail(tc.kind);var se *ServiceError;if !errors.As(e,&se)||string(se.Code)!=tc.code||se.Message!=tc.message{t.Fatalf("%s: %#v",tc.kind,e)}}
  if _,e=c.Fail("diagnostic");e==nil{t.Fatal("invalid diagnostic")}
 }
 func TestRefusals(t *testing.T){h:=&handler{};d:=&QueryDispatcher{Handler:h};f:=&fake{err:errors.New("offline")};c:=NewQueryClient(f)
@@ -518,7 +985,7 @@ func TestReplyCppGoExchange(t *testing.T) {
 	if out, e := c.CombinedOutput(); e != nil {
 		t.Fatalf("C++ compile: %v\n%s", e, out)
 	}
-	c = exec.Command("go", "build", "-o", goexe, "main.go")
+	c = exec.Command("go", "build", "-buildvcs=false", "-o", goexe, "main.go")
 	c.Dir = dir
 	c.Env = append(os.Environ(), "GOWORK=off")
 	if out, e := c.CombinedOutput(); e != nil {
@@ -546,6 +1013,19 @@ func TestReplyCppGoExchange(t *testing.T) {
 		bad := strings.Replace(string(response), "\"method\": \""+method+"\"", "\"method\": \"Other\"", 1)
 		run(cpp, "reject", method, []byte(bad))
 	}
+	for _, kind := range []string{"fallback", "missing_code", "handler_error"} {
+		request := run(goexe, "emit", kind, nil)
+		response := run(goexe, "serve", "Fail", request)
+		if got := run(cpp, "serve", "Fail", request); !bytes.Equal(got, response) {
+			t.Fatalf("%s reply differs: C++ %q, Go %q", kind, got, response)
+		}
+		run(cpp, "check", kind, response)
+	}
+	plain := run(cpp, "emit", "Opaque", nil)
+	want := run(goexe, "retime", "Opaque", plain)
+	if got := run(cpp, "retime", "Opaque", nil); !bytes.Equal(got, want) {
+		t.Fatalf("generated C++ retimed request differs\nC++ %q\nwant %q", got, want)
+	}
 }
 
 const replyExchangeGo = `package main
@@ -555,11 +1035,11 @@ func(handler)Echo(v r.Record,s string,b bool,n int64)(r.Record,error){if s!=""||
 func(handler)Opaque(v r.Raw)(r.Raw,error){return v,nil}
 func(handler)Reset()error{return nil}
 func(handler)Notify()error{return nil}
-func(handler)Fail(string)(string,error){return "",&r.ServiceError{Code:"future_code"}}
+func(handler)Fail(kind string)(string,error){switch kind{case "fallback":return "",fmt.Errorf("private detail");case "missing_code":return "",&r.ServiceError{Message:"private detail"};case "handler_error":return "",&r.ServiceError{Code:r.ServiceErrorCodeHandlerError,Message:"legacy detail"};default:return "",&r.ServiceError{Code:r.ServiceErrorCode(kind)}}}
 type capture struct{}
 func(capture)WriteFrame(b []byte)error{_,e:=os.Stdout.Write(b);return e}
 func(capture)ExchangeFrame(b []byte)([]byte,error){os.Stdout.Write(b);return nil,fmt.Errorf("captured")}
-func main(){if os.Args[1]=="emit"{c:=r.NewQueryClient(capture{});switch os.Args[2]{case "Echo":c.Echo(r.Record{Value:"\u96ea<&"},"",false,0);case "Opaque":c.Opaque(r.Raw("{ \"a\" : [1,\n false] }"));case "Reset":c.Reset();case "Fail":c.Fail("future_code")};return};b,e:=io.ReadAll(os.Stdin);if e!=nil{panic(e)};d:=r.QueryDispatcher{Handler:handler{}};v,e:=d.ExchangeFrame(b);if e!=nil{panic(e)};os.Stdout.Write(v)}
+func main(){if os.Args[1]=="emit"{c:=r.NewQueryClient(capture{});switch os.Args[2]{case "Echo":c.Echo(r.Record{Value:"\u96ea<&"},"",false,0);case "Opaque":c.Opaque(r.Raw("{ \"a\" : [1,\n false] }"));case "Reset":c.Reset();case "Fail":c.Fail("future_code");case "fallback","missing_code","handler_error":c.Fail(os.Args[2])};return};b,e:=io.ReadAll(os.Stdin);if e!=nil{panic(e)};if os.Args[1]=="retime"{ms:=int64(17);v,e:=r.RetimedFrame(b,&ms);if e!=nil{panic(e)};os.Stdout.Write(v);return};d:=r.QueryDispatcher{Handler:handler{}};v,e:=d.ExchangeFrame(b);if e!=nil{panic(e)};os.Stdout.Write(v)}
 `
 const replyExchangeCpp = `#include "rec.h"
 #include <iostream>
@@ -592,16 +1072,60 @@ struct Transport{
  void write_frame(std::string_view){}
  std::string exchange_frame(std::string_view frame){if(mode=="emit"){writeFrame(frame);throw Captured{};}return readFrame();}
 };
+struct TimedTransport : Transport {};
+namespace abstraction::ipc::detail {
+struct GeneratedFrameCall {
+ template<class Build>
+ static std::string exchange(TimedTransport&,std::string_view plain,Build build){
+  const auto original=rec::detail::service_payload(plain);
+  std::string first, second, third;
+  build(41,first);
+  build(29,second);
+  build(17,third);
+  const auto written=rec::detail::service_payload(first);
+  const auto repeated=rec::detail::service_payload(second);
+  const auto final=rec::detail::service_payload(third);
+  if(original.timeout_ms||written.timeout_ms!=41||repeated.timeout_ms!=29||final.timeout_ms!=17||
+     written.arguments!=original.arguments||repeated.arguments!=original.arguments||final.arguments!=original.arguments)
+   throw std::runtime_error("generated retime changed the request");
+  writeFrame(third);
+  throw Captured{};
+ }
+};
+}
+struct Handler : rec::Query {
+ rec::Record echo(const rec::Record& r,const std::string&,const bool&,const std::int64_t&) override {return r;}
+ rec::Raw opaque(const rec::Raw& r) override {return r;}
+ void reset() override {}
+ void notify() override {}
+ std::string fail(const std::string& kind) override {
+  if(kind=="fallback")throw std::runtime_error("private detail");
+  if(kind=="missing_code")throw rec::ServiceError("","private detail");
+  throw rec::ServiceError(kind,"legacy detail");
+ }
+};
 int main(int argc,char**argv){
 Transport t{argv[1]};rec::QueryClient c(t);std::string method=argv[2];bool reject=t.mode=="reject";
+ if(t.mode=="serve"){Handler h;rec::QueryDispatcher d(h);writeFrame(d.exchange_frame(readFrame()));return 0;}
+ if(t.mode=="retime"){
+  TimedTransport timed{{"retime"}};rec::QueryClient client(timed);
+  try{client.opaque("{ \"a\" : [1,\n false] }");}catch(const Captured&){return 0;}
+  return 10;
+ }
  try{if(method=="Echo"){rec::Record v;v.value="\xE9\x9B\xAA<&";auto result=c.echo(v,"",false,0);if(result.value!=v.value)return 2;}
  else if(method=="Opaque"){std::string raw="{ \"a\" : [1,\n false] }";if(c.opaque(raw)!=raw)return 3;}
  else if(method=="Reset"){c.reset();}
  else if(method=="Fail"){c.fail("future_code");return 4;}
+ else if(method=="fallback"||method=="missing_code"||method=="handler_error"){c.fail(method);return 4;}
  return reject?5:0;
  }catch(const Captured&){return t.mode=="emit"?0:6;}
  catch(const rec::DispatchError& e){return reject&&std::string(e.what())=="mismatched_response"?0:7;}
- catch(const rec::ServiceError&e){return !reject&&method=="Fail"&&e.code=="future_code"&&e.message.empty()?0:8;}
+ catch(const rec::ServiceError&e){
+  if(reject)return 8;
+  if(method=="Fail")return e.code=="future_code"&&e.message.empty()?0:8;
+  if(method=="handler_error")return e.code=="handler_error"&&e.message=="legacy detail"?0:8;
+  return e.code=="internal"&&e.message=="handler failed"?0:8;
+ }
  catch(const std::exception&e){std::cerr<<e.what();return 9;}
 }
 `

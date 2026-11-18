@@ -49,7 +49,7 @@ func TestWindowsStagePublicationWaitsForNonDeletingMember(t *testing.T) {
 		}
 	})
 	calls := 0
-	err = publishWindowsArchiveDirectory(context.Background(), stage, destination, original, func(file *os.File, parent fileid.Handle, name string) error {
+	err = publishWindowsArchiveDirectory(t.Context(), stage, destination, original, func(file *os.File, parent fileid.Handle, name string) error {
 		calls++
 		err := renameReplacementNoReplace(file, parent, name)
 		if calls == 1 {

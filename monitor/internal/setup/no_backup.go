@@ -17,7 +17,7 @@ var noBackupClasses = [][]string{{"OpenAbstractions", "engines"}, {"OA", "e"}, {
 func markNoBackupClass(home Home, path string) error {
 	for _, class := range noBackupClasses {
 		root := filepath.Join(append([]string{home.Data}, class...)...)
-		if path == root || withinPath(root, path) {
+		if path == root || insidePath(root, path) {
 			return layout.EnsureNoBackup(root)
 		}
 	}

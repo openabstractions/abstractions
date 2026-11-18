@@ -107,7 +107,11 @@ func TestSetupTransportPerInstanceStillNeedsConfirmation(t *testing.T) {
 	journal := setup.Journal{Path: filepath.Join(root, "plan.json")}
 	machine := client.New("unserved-exact-fixture-runtime")
 	transfer := &setup.PublicTransfer{Machine: machine, LocalOnly: true}
-	panel, server, listener, _, err := bindPanelPageWithSetupTransfer("127.0.0.1:0", "setup", transfer)
+	run, err := newPanelRun(t.Context(), "setup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	panel, server, listener, _, err := run.bindPage("127.0.0.1:0", transfer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,17 +122,17 @@ func TestSetupTransportPerInstanceStillNeedsConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := runner.Transfer.(setup.PublicTransfer); got.Machine != machine || !got.LocalOnly {
-		t.Fatal("per-instance explicit runtime lost")
+	if got, ok := runner.Transfer.(*setup.PublicTransfer); !ok || got != transfer || got.Machine != machine || !got.LocalOnly {
+		t.Fatalf("per-instance explicit runtime lost: got %T", runner.Transfer)
 	}
 	ordinary, _, err := (&servicePanel{setupJournal: &journal}).setupRunnerForPanel()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ordinary.Transfer.(setup.PublicTransfer).Machine != nil {
-		t.Fatal("qualification selection leaked to default Panel")
+	if got, ok := ordinary.Transfer.(setup.PublicTransfer); !ok || got.Machine != nil {
+		t.Fatalf("default Panel did not keep its unbound transfer value: got %T", ordinary.Transfer)
 	}
-	defaultRun, err := newPanelRun("setup")
+	defaultRun, err := newPanelRun(t.Context(), "setup")
 	if err != nil || defaultRun.panel.setupTransfer != nil {
 		t.Fatal("default/native construction acquired qualification transport")
 	}

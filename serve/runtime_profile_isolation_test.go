@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -108,8 +109,8 @@ func TestIsolatedRuntimeConfigDoesNotReadOrWriteRealProfile(t *testing.T) {
 		}
 	}()
 
-	reader := configclient.New(options.configEndpoint)
-	snapshot, err := reader.Read()
+	reader := configclient.NewWithTransport(listen.FrameClient{Endpoint: options.configEndpoint})
+	snapshot, err := reader.Read(configclient.RunOverrides{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +121,7 @@ func TestIsolatedRuntimeConfigDoesNotReadOrWriteRealProfile(t *testing.T) {
 		t.Fatalf("isolated runtime's config reader answered with an unexpected setting: %+v", snapshot)
 	}
 
-	editor := configclient.NewEditor(options.configEndpoint)
+	editor := configclient.NewEditorWithTransport(listen.FrameClient{Endpoint: options.configEndpoint})
 	user, err := editor.ReadUser()
 	if err != nil {
 		t.Fatal(err)

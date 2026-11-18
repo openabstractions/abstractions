@@ -88,7 +88,7 @@ func TestRuntimePermissionObservationLegacyAndPairedCurrentRevision(t *testing.T
 					t.Error("host did not drain")
 				}
 			})
-			client := askclient.NewPermission(endpoint)
+			client := askclient.NewPermissionWithTransport(listen.FrameClient{Endpoint: endpoint})
 			target := []byte(test.resource)
 			request, err := client.RequestContext(t.Context(), askswire.PermissionIntent{RequestKey: "native-first-use", Selection: &rwire.PermissionSelection{Permission: rwire.PermissionKey{Action: test.action, ResourceProfile: rights.LegacyExactResourceProfile}, Selector: rwire.ResourceSelector{Kind: rwire.ResourceSelectorKindOne, Target: target}}})
 			if err != nil || request.Outcome != askswire.PermissionOutcomePending || request.Answer == nil {

@@ -95,7 +95,7 @@ func TestInstallRecordWithoutBuildIsInterrupted(t *testing.T) {
 func TestStepPendingOnlyForItsBuild(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "step.json")
-	if err := os.WriteFile(path, []byte(`{"phase":"approved","use":"code","build":"r17"}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"phase":"approved","use":"code","build":"r17","approval_occurrence":"fixture-answer"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	step := SetupStep{JournalPath: path}

@@ -43,6 +43,7 @@ const hostList = {Outcome:'page', Revision:'hosts-v1:a', Hosts:[
  // set: every one of those three cells must read as a stated absence, never
  // an empty cell that looks broken (task 2026-09-23 finding 3).
  {Entry:{Name:'ollama',Hosted:false,Kind:'ollama',Base:'http://127.0.0.1:11434',Credential:'',Profiles:['chat'],DeclaredBy:'installation'},Up:true,Why:'',Spend:null},
+ {Entry:{Name:'lmstudio',Hosted:false,Kind:'lmstudio',Base:'http://127.0.0.1:1234',Credential:'',Profiles:['chat'],DeclaredBy:'operator'},Up:false,Why:'engine:unverified:lmstudio',Spend:null},
 ]};
 const replies = {
  '/inference/models': [
@@ -67,6 +68,19 @@ const replies = {
   // must keep it off the visible line.
   { __fail: 'service resolution: unavailable: abstraction.inference/keys@1 could not be resolved at the installed runtime at \\\\.\\pipe\\openabstractions-user-S-1-5-21-1001' }],
  '/inference/gateway': [{Outcome:'page', Revision:'gateway-v1:a', Open:false, Address:'', Listening:false, ListeningAddress:'', Why:''}, {Outcome:'applied', Revision:'gateway-v1:b', Reason:''}, {Outcome:'page', Revision:'gateway-v1:b', Open:true, Address:'127.0.0.1:8793', Listening:true, ListeningAddress:'127.0.0.1:8793', Why:''}, {Outcome:'forbidden', Revision:'', Reason:''}],
+ // The Ollama surface (inference ruling 39): the arrival read with the port
+ // free, the switch turned on, a web address refused, an extension added,
+ // and a reading where another program took the port with the switch off.
+ '/inference/standard-port': [
+  {Outcome:'page', Revision:'ollama-v1:a', StandardPort:false, PortFree:true, Listening:false, ExtensionOrigins:[], Why:''},
+  {Outcome:'applied', Revision:'ollama-v1:b', Reason:''},
+  {Outcome:'page', Revision:'ollama-v1:b', StandardPort:true, PortFree:false, Listening:true, ExtensionOrigins:[], Why:''},
+  {Outcome:'invalid', Revision:'', Reason:'extension_origins'},
+  {Outcome:'page', Revision:'ollama-v1:b', StandardPort:true, PortFree:false, Listening:true, ExtensionOrigins:[], Why:''},
+  {Outcome:'applied', Revision:'ollama-v1:c', Reason:''},
+  {Outcome:'page', Revision:'ollama-v1:c', StandardPort:true, PortFree:false, Listening:true, ExtensionOrigins:['chrome-extension://jfgfiigpkhlkbnfnbobbkinehhfdhndo'], Why:''},
+  {Outcome:'page', Revision:'ollama-v1:d', StandardPort:false, PortFree:false, Listening:false, ExtensionOrigins:['chrome-extension://jfgfiigpkhlkbnfnbobbkinehhfdhndo'], Why:''},
+ ],
  '/inference/audit': [{Outcome:'gap', Entries:[], Next:5, AtEnd:false}, {Outcome:'page', Entries:[
   {Sequence:5,UnixMs:0,Route:'window',Rung:'tcp-loopback/linux user=kernel process=bound path=bound',Program:'/usr/bin/python3',Host:'ollama',Model:'m',Credential:'key-name-only',Outcome:'completed',Reason:'',Operation:'op-completed',Modality:'chat',TokensIn:6,TokensOut:4,WallMs:18},
   {Sequence:6,UnixMs:0,Route:'window',Rung:'tcp-loopback/linux user=kernel process=bound path=bound',Program:'/usr/bin/opencode',Host:'ollama',Model:'m',Credential:'',Outcome:'cancelled',Reason:'cancel',Operation:'op-cancelled',Profile:'transcription',AudioSeconds:7,Characters:14,Images:2,Ceiling:'tokens 6/100'},
@@ -80,7 +94,8 @@ const replies = {
 // graphics card's running holders are never offered.
 const cardTableReply = {resources:[{resource:'card:0', holders:[{program:'C:\\Windows\\System32\\csrss.exe'},{program:'C:\\Windows\\System32\\dwm.exe'}]}]};
 const registeredApps = {outcome:'page', entries:[{program:'C:\\lms\\llama-server.exe', name:'', role:'application'}]};
-const context = {URLSearchParams, document:{getElementById:element,createElement:tag=>Object.assign(node(),{tagName:tag})}, location:{search:'?k=test'}, console, Date, navigator:{clipboard:{writeText:async()=>{}}},
+let platform = 'windows';
+const context = {URLSearchParams, document:{documentElement:{getAttribute:()=>platform},getElementById:element,createElement:tag=>Object.assign(node(),{tagName:tag})}, location:{search:'?k=test'}, console, Date, navigator:{clipboard:{writeText:async t=>{context.copied=t}}},
  fetch:async(path,opts)=>{
   assert.strictEqual(opts.headers['X-Panel-Key'], 'test');
   if (path === '/card/table') return {ok:true, json:async()=>cardTableReply};
@@ -117,6 +132,8 @@ const cells = row => row.children.map(td => td.textContent);
  // A host with no credential, no spend yet and no ceiling reads as a stated
  // absence, never a blank.
  assert.deepStrictEqual(hostText(element('hosts').children[1])[2], 'Available · No key selected · Today: nothing spent · No daily limit');
+ assert(hostText(element('hosts').children[2])[2].startsWith('Let the server register with OpenAbstractions.'));
+ assert.strictEqual(element('hosts').children[2].parts.c2.title, 'engine:unverified:lmstudio');
  assert(!hostText(element('hosts').children[0]).join(' ').includes('https://'),'a long server address cannot widen the visible row');
  // The configuration revision is kept for the conditional edit, but is no
  // longer printed as a sentence; it moves to a title attribute instead.
@@ -180,12 +197,52 @@ const cells = row => row.children.map(td => td.textContent);
  element('gateway-switch').checked = true; element('gateway-switch').onchange(); await settle(); await settle();
  assert.deepStrictEqual(calls.filter(c => c.path === '/inference/gateway').map(c => c.body), [null, {revision:'gateway-v1:a', open:true, address:'127.0.0.1:8793'}, null]);
  assert.strictEqual(text('gateway-status'), 'On. OpenAI apps use http://127.0.0.1:8793/v1 and Anthropic apps use http://127.0.0.1:8793.');
+ // The listening gateway's base URL has its own row with Copy (ZERO-CODE-OPENAI-ENDPOINT).
+ assert.strictEqual(element('gateway-url-row').hidden, false);
+ assert.strictEqual(text('gateway-url'), 'http://127.0.0.1:8793/v1');
+ await element('gateway-url-copy').onclick();
+ assert.strictEqual(context.copied, 'http://127.0.0.1:8793/v1');
+ assert.strictEqual(text('gateway-url-status'), 'Copied the address.');
  assert.strictEqual(element('gateway-address').value, '127.0.0.1:8793', 'the address field shows the setting in effect');
  assert.strictEqual(element('gateway-status').title, 'Setting revision gateway-v1:b');
  assert.strictEqual(element('gateway-switch').checked, true, 'the switch follows the gateway');
  element('gateway-switch').checked = false; element('gateway-switch').onchange(); await settle();
  assert.deepStrictEqual(calls.at(-1).body, {revision:'gateway-v1:b', open:false, address:''});
  assert.match(text('gateway-status'), /not permit/);
+ // The Ollama switch is offered while port 11434 is free, carries the
+ // ruled caption, and turning it on sends the setting at its revision.
+ assert.strictEqual(element('standard-port-row').hidden, false, 'a free port offers the switch');
+ assert(registryGo.includes('const standardPortSwitchLabel = "Answer apps that look for Ollama (port 11434)"'), 'the switch carries the ruled caption');
+ assert.strictEqual(element('standard-port-switch').checked, false);
+ assert.strictEqual(element('extension-origins-row').hidden, true, 'no extension listed, no empty table');
+ element('standard-port-switch').checked = true; element('standard-port-switch').onchange(); await settle(); await settle();
+ assert.deepStrictEqual(calls.filter(c => c.path === '/inference/standard-port').map(c => c.body), [null, {revision:'ollama-v1:a', standard_port:true, extension_origins:[]}, null]);
+ assert.strictEqual(text('standard-port-status'), 'On. Apps that look for Ollama reach your models at http://127.0.0.1:11434.');
+ assert.strictEqual(element('standard-port-row').hidden, false, 'OA holding the port keeps the switch offered');
+ assert.strictEqual(element('standard-port-switch').checked, true);
+ // A web address is refused by the runtime, and the page says which
+ // addresses it takes.
+ element('extension-origin').value = 'https://example.com'; element('extension-origin-add').onsubmit({preventDefault(){}}); await settle(); await settle();
+ assert.deepStrictEqual(calls.filter(c => c.path === '/inference/standard-port' && c.body).at(-1).body, {revision:'ollama-v1:b', standard_port:true, extension_origins:['https://example.com']});
+ assert.match(text('extension-origins-status'), /Web addresses are never accepted/);
+ // An extension address is added beside the switch's state, and listed.
+ // The field opens from its button; the page shows no empty field on
+ // arrival.
+ assert(registryGo.includes('<form id="extension-origin-add" hidden>'), 'the address field waits for its button');
+ element('extension-origin-open').onclick();
+ assert.strictEqual(element('extension-origin-add').hidden, false);
+ element('extension-origin').value = 'chrome-extension://jfgfiigpkhlkbnfnbobbkinehhfdhndo/'; element('extension-origin-add').onsubmit({preventDefault(){}}); for (let i = 0; i < 6; i++) await settle();
+ assert.deepStrictEqual(calls.filter(c => c.path === '/inference/standard-port' && c.body).at(-1).body, {revision:'ollama-v1:b', standard_port:true, extension_origins:['chrome-extension://jfgfiigpkhlkbnfnbobbkinehhfdhndo']});
+ assert.strictEqual(element('extension-origins-row').hidden, false);
+ assert.deepStrictEqual(cells(element('extension-origins').children[0])[0], 'chrome-extension://jfgfiigpkhlkbnfnbobbkinehhfdhndo');
+ assert.strictEqual(element('extension-origin').value, '', 'an added address clears the field');
+ assert.strictEqual(text('extension-origins-status'), 'Added. Its first request asks you.');
+ assert.strictEqual(element('extension-origin-add').hidden, true, 'an added address closes the field');
+ // With the switch off and another program on the port, the switch is
+ // no longer offered; the extensions stay listed.
+ context.serversRefresh.standardPort(); await settle();
+ assert.strictEqual(element('standard-port-row').hidden, true, 'a port another program holds offers no switch');
+ assert.strictEqual(element('extension-origins-row').hidden, false);
  // Issue key with the required program path left blank used to depend on
  // the browser's own validation UI alone: with no keys listed yet, a click
  // showed no row, no error and no field (task 2026-09-23, fifth first-time
@@ -280,6 +337,13 @@ const cells = row => row.children.map(td => td.textContent);
   row: () => element('hosts').children[1], status: () => element('hosts-status'), label: 'Providers, model servers',
  });
  assert.match(hostText(betaRow)[2],/^Not reachable/,'the row updated in place');
+ for(const [name,label] of [['macos','macOS'],['linux','Linux']]){
+  platform = name;
+  replies['/inference/hosts'].push({Outcome:'page',Revision:name+'-local-host',Hosts:[hostList.Hosts[2]]});
+  await context.serversRefresh.hosts(); await settle();
+  assert(hostText(element('hosts').children[0])[2].startsWith("Local inference servers on "+label+" can't be checked yet."));
+ }
+ platform = 'windows';
  const realNow = Date.now; Date.now = () => realNow() + 61000; await context.serversTick(); await settle(); Date.now = realNow;
  assert.strictEqual(element('key-shown').textContent, '', 'the key is cleared on the first tick after a minute');
  await modelsPage();
@@ -339,6 +403,7 @@ async function modelsPage() {
    {Family: 'maximum.gguf', Names: ['maximum'], Servers: ['native-runtime', 'local-http'], Context: 0, ContextSource: 'unknown'},
    {Family: 'sha256-0123456789abcdef0123456789abcdef', Names: ['x'], Servers: ['local-http'], Context: 0, ContextSource: 'none'}],
   image: [{Family: 'flux2-klein-4b', Names: ['flux2-klein-4b'], Servers: ['thenoise'], Context: 0, ContextSource: 'none'}],
+  video: [{Family: 'ltx-2.5', Names: ['ltx-2.5'], Title: 'LTX-2.5 (video with sound)', Servers: ['modelhost']}],
   speech: []};
  const hosts = {Outcome: 'page', Revision: 'h1', Hosts: [
   {Entry: {Name: 'cloud', Hosted: true, Credential: 'cloudcred'}, Up: true},
@@ -372,16 +437,16 @@ async function modelsPage() {
  const calls = [];
  let holdRead = null, unhostReply = null;
  function load(options = {}) {
-  const dom = fakeDOM(); dom.root = {dataset: {}};
+  const dom = fakeDOM(); dom.root = {dataset: {}};dom.warnings=[];
   dom.element('models-profile').value = 'chat';
   dom.element('add-model-folder').hidden = true;
-  const context = {URLSearchParams, document: {getElementById: dom.element, createElement: dom.createElement, documentElement: dom.root}, location: {search: '?k=test'}, console, Date,
+  const context = {URLSearchParams, document: {getElementById: dom.element, createElement: dom.createElement, documentElement: dom.root}, location: {search: '?k=test'}, console:{...console,warn:message=>dom.warnings.push(message)}, Date,
    fetch: async (path, opts) => {
     assert.strictEqual(opts.headers['X-Panel-Key'], 'test');
     const body = opts.body ? JSON.parse(opts.body) : null;
     calls.push({path, body});
     const ok = value => ({ok: true, json: async () => value});
-    if (path.startsWith('/apps/registrations?')) return ok(apps);
+    if (path.startsWith('/apps/registrations?')) return ok(options.appsReply||apps);
     if(path==='/inference/modalities'){if(options.modalitiesFail)return{ok:false,text:async()=>options.modalitiesFail};return ok({modalities:options.modalities||['chat','image','embed','transcription','speech','live','video','example/custom@1']})}
     if (path.startsWith('/inference/models?profile=')) {
      const use = decodeURIComponent(path.split('=')[1]);
@@ -392,12 +457,16 @@ async function modelsPage() {
     if (path === '/registry/view') { if (options.viewFail) return {ok: false, text: async () => options.viewFail}; return ok(options.view || view) }
     if (path === '/inference/folder') return ok(options.picker || {available:false});
     if (path.startsWith('/inference/audit')) throw Error('the Models page reads no model calls');
-    if (path === '/setup/modelhost/chat') return ok(JSON.parse(JSON.stringify(options.local || localReply)));
+    if (path === '/setup/modelhost/chat') {
+     if(options.localFail)return {ok:false,text:async()=>options.localFail};
+     return ok(JSON.parse(JSON.stringify(options.local || localReply)));
+    }
     if (path === '/setup/modelhost/root/preview') return ok({root: {path: body.path}, approval: 'Read ' + body.path + ' in place', approval_digest: 'pd'});
     if (path === '/setup/modelhost/root') return ok({registered: true});
     if (path === '/settings/typed?action=user') return ok({snapshot: {revision: 's1', entries: [{key: 'model_context', value: {text_map: {'qwen3.6-demo': '65536'}}}]}});
     if (path === '/settings/typed') return ok({outcome: 'applied'});
     if (path === '/inference/library') { if (options.libraryFail) return {ok: false, text: async () => options.libraryFail}; return ok(JSON.parse(JSON.stringify(options.library || libraryReply))) }
+    if (path === '/inference/offer-download') return ok({outcome:'started',size:42});
     if (path === '/setup/step') return ok(body ? {message: 'Setup opened its question.'} : {label: 'Coding model and pictures for apps', model: 'Not set up yet', sign_in: 'Starts when an app is set up', chat_default: 'Apps choose their own model', action: 'Set up'});
     if (path === '/setup/modelhost/unhost') { if (unhostReply) return unhostReply(); return ok({unhosted: true}) }
     assert.strictEqual(path, '/registry/selection');
@@ -459,7 +528,8 @@ async function modelsPage() {
  assert(pageGo.includes('libraryReadingStatus("models-local-status", "Reading model folders…")'), 'On this computer arrives saying it reads the model folders, never as an empty list');
  assert.strictEqual(dom.root.dataset.ready, '1', 'the page says it is ready once its first reads finish');
  assert.strictEqual(element('models-profile').value, 'chat');
- const groups = d => kids(d.element('models-local-rows')).map(g => [g.children[0].textContent, kids(g.children[1]).map(r => rowText(r)[0])]);
+ const groups = d => kids(d.element('models-local-rows')).map(g => [g.children[0].textContent,
+  kids(g.children[1]).map(r => [r.parts.label.textContent,r.parts.caption.textContent].filter(Boolean).join(' | '))]);
  assert.deepStrictEqual(groups(dom), [
   // A model reads in words and names its engine by upstream name
   // (architect ruling 2026-11-09, second block).
@@ -468,15 +538,23 @@ async function modelsPage() {
   ['Chat', ['Qwen3.6 demo | 21 GB · Runs on llama.cpp · Loaded now', 'Maximum | 4 GB · Ready']],
   ['Pictures', ['FLUX.2 klein 4B | 8 GB · Runs on TheNoise · Ready']],
   ['Other uses', ['Nomic embed | Ready']],
-  ['Not set up yet', ['FLUX.1 dev | 23.8 GB · No engine runs it yet', 'Qwen3-8B-Q4 | 5 GB · No engine runs it yet']]]);
+  ['', ['FLUX.1 dev | 23.8 GB · No engine runs it yet', 'Qwen3-8B-Q4 | 5 GB · No engine runs it yet']]]);
+ const ungrouped=kids(element('models-local-rows')).find(g=>!g.children[0].textContent);
+ assert(ungrouped.children[0].hidden, 'the unready files use no visible group heading');
+ assert(!pageGo.includes('models-local-tech'), 'the model file list has no separate Technical details card');
  // A row is found by its label or by the model's own name.
  const modelRow = (d, name) => kids(d.element('models-local-rows')).flatMap(g => kids(g.children[1])).find(r => r.parts.label.textContent === name || (r.model && (r.model.name === name || r.model.key === name || (r.model.names || []).includes(name))));
  const actions = (d, name) => kids(modelRow(d, name).parts.control).filter(b => b.tagName === 'BUTTON').map(b => b.textContent);
  assert.deepStrictEqual(['qwen3.6-demo', 'maximum', 'flux2-klein-4b', 'nomic-embed', 'flux1-dev', 'Qwen3-8B-Q4'].map(n => actions(dom, n)),
   [['Use for chat', 'Remove'], ['Use for chat'], ['Use for pictures'], [], [], []], 'each row offers what the person can do');
  assert.strictEqual(modelRow(dom, 'qwen3.6-demo').parts.caption.title, oaFolderTitle(), 'the folder path sits on the title, never the text');
- assert.match(text('models-local-guide'), /^Qwen3\.6 demo\n  /, 'the engine guide sits behind the group Technical details');
- assert(text('models-local-guide').includes('  in ' + oaFolderTitle()), 'the folders sit behind Technical details too');
+ const qwenRow=modelRow(dom,'qwen3.6-demo');
+ assert.strictEqual(qwenRow.parts.details.children[0].textContent,'Technical details');
+ assert(qwenRow.parts.detailText.textContent.includes('in '+oaFolderTitle()),'the folder sits behind its row disclosure');
+ const withGuide={...qwenRow.model,engine_guide:['modelhost / llama.cpp']};
+ dom.context.libraryModelDetails(qwenRow,withGuide);
+ assert(qwenRow.parts.detailText.textContent.includes('modelhost / llama.cpp'),'the engine guide stays with that model');
+ assert(qwenRow.parts.downloadAlternates.hidden,'the installed row has no alternate downloads');
  // Context is a chooser in the row's controls, before its buttons.
  const qwenControls = kids(modelRow(dom, 'qwen3.6-demo').parts.control);
  assert.deepStrictEqual(qwenControls.map(c => c.tagName), ['SELECT', 'BUTTON', 'BUTTON']);
@@ -487,7 +565,6 @@ async function modelsPage() {
  qwenControls[0].value = '32768'; await qwenControls[0].onchange(); await settle();
  assert.deepStrictEqual(calls.filter(c => c.path === '/settings/typed').at(-1).body, {revision: 's1', changes: [{key: 'model_context', set: {kind: 'text_map', text_map: {'qwen3.6-demo': '32768'}}}]});
  assert.strictEqual(modelRow(dom, 'qwen3.6-demo').parts.status.textContent, 'The new size applies to the next conversation.');
- assert.strictEqual(element('models-local-tech').hidden, false);
  function oaFolderTitle() { return 'C:\\Users\\p\\AppData\\Local\\Programs\\OpenAbstractions\\models' }
  assert.strictEqual(text('models-local-status'), '', 'the rows say it; the status line waits for an error');
  assert.deepStrictEqual(kids(element('models-running-rows')).map(r => rowText(r)[0]), ['Qwen3.6 demo | llama.cpp · 21.4 GB of graphics memory'], 'Loaded now names the loaded model, its engine and its graphics memory');
@@ -608,6 +685,43 @@ async function modelsPage() {
  assert.strictEqual(element('selection-apps').children.length, 0, 'a use without per-app rows renders nothing');
  assert.strictEqual(element('selection-fallback').hidden, true, 'no fallback order without a policy');
 
+ // A served video set and Setup's stored policy appear on the Models page.
+ {
+  const offer = offers.video[0];
+  const videoModel = {key: offer.Family, title: offer.Title, names: offer.Names,
+   uses: ['video'], ready: true, engines: offer.Servers, places: [], objects: []};
+  policies.set('account|oa-video-default', {rev: 'video-setup', candidates: [{Model: offer.Family, Placement: 'local'}]});
+  const video = load({library: {...libraryReply, models: [...libraryReply.models, videoModel]}});
+  await settle();
+  const use = video.element('models-profile');
+  use.value = 'video'; use.onchange(); await settle();
+  const defaultRow = video.element('selection-defaults').children[0];
+  assert(defaultRow, 'Video has an account chooser even when no app declares a video policy');
+  assert.strictEqual(defaultRow.parts.label.textContent, 'All apps');
+  assert.strictEqual(defaultRow.parts.select.value, 'ltx-2.5');
+  assert.deepStrictEqual(kids(defaultRow.parts.select).map(o => o.textContent), ['No default', offer.Title]);
+  assert.strictEqual(video.element('selection-apps').children.length, 0, 'legacy app registrations do not imply video support');
+  const row = modelRow(video, 'ltx-2.5');
+  assert(groups(video).some(([group, models]) => group === 'Video' && models.some(m => m.startsWith(offer.Title))));
+  assert.match(row.parts.caption.textContent, /Video model for your apps$/);
+  assert.deepStrictEqual(actions(video, 'ltx-2.5'), []);
+
+  const stored = policies.get('account|oa-video-default');
+  defaultRow.parts.select.value = ''; await defaultRow.parts.select.onchange(); await settle();
+  assert.deepStrictEqual(calls.findLast(c => c.body && c.body.edit === 'delete').body,
+   {account_default: true, edit: 'delete', name: 'oa-video-default', revision: stored.rev});
+  video.context.modelsLive(); await settle();
+  assert.deepStrictEqual(actions(video, 'ltx-2.5'), ['Use for video']);
+  await row.parts.control.children[0].onclick(); await settle();
+  assert.deepStrictEqual(lastPut(), {account_default: true, edit: 'put', name: 'oa-video-default', revision: '',
+   candidates: [{model: 'ltx-2.5', placement: 'local', credential: '', provider: 'modelhost'}]});
+  assert.strictEqual(defaultRow.parts.select.value, 'ltx-2.5');
+  assert.match(row.parts.caption.textContent, /Video model for your apps$/);
+  assert.strictEqual(row.parts.status.textContent, offer.Title + ' is now the video model for your apps.');
+  rules(video);
+  policies.delete('account|oa-video-default');
+ }
+
  // Model rows expose choices and removal; Setup stays in its established row.
  const localRows = () => kids(element('add-model-rows'));
  assert.deepStrictEqual(localRows().map(r => rowText(r)[0]), ['Model folder | gguf folder · 2 models, read in place']);
@@ -652,14 +766,17 @@ async function modelsPage() {
  assert.strictEqual(other.element('add-model-tech').hidden, false, 'its reason sits under the group\'s Technical details');
  assert.strictEqual(other.element('add-model-reason').textContent, 'ModelHost Setup requires the installed runtime\'s user state');
  rules(other);
- // A platform refusal, an isolated home and a read error each have their
- // own caption; the reason stays under Technical details.
- for (const [unavailable, caption] of [['platform', 'Not supported on this computer.'], ['installation', 'Available in the installed OpenAbstractions.'], ['isolated', 'Not available in this test home.'], ['', 'Cannot be read now.']]) {
+ // A known limitation has a caption and a technical reason.
+ for (const [unavailable, caption] of [['platform', 'Not supported on this computer.'], ['installation', 'Available in the installed OpenAbstractions.'], ['isolated', 'Not available in this test home.']]) {
   const page = load({local: {available: false, unavailable, reason: 'reason ' + unavailable}}); await settle();
   assert.strictEqual(rowText(page.element('add-model-rows').children[0])[0], 'Local models | ' + caption, unavailable || 'read error');
   assert.strictEqual(page.element('add-model-reason').textContent, 'reason ' + unavailable);
   assert.strictEqual(page.element('add-model-tech').hidden, false);
  }
+ const noLocalRead=load({local:{available:false,reason:'Unreadable state'}});await settle();
+ assert.strictEqual(noLocalRead.element('add-model-rows').children.length,0);
+ assert(noLocalRead.element('add-model-tech').hidden);
+ assert(noLocalRead.warnings.includes('Models could not determine the local engine package status'));
  // A native engine's caption follows its provider readiness: holding a
  // model, ready and idle, or unable to start with the reason behind
  // Technical details.
@@ -675,6 +792,26 @@ async function modelsPage() {
  assert.strictEqual(byName('broken-engine').parts.details.hidden, false);
  assert.strictEqual(byName('broken-engine').parts.details.children[1].textContent, 'program C:\missing.exe not found');
  assert(!byName('comfy-image-1828').parts.details, 'a startable engine has no Technical details');
+ const declared = load({view: {...readinessView, engine_packages: {
+  modelhost: [
+   {ID:'llamacpp', Name:'llama.cpp', Version:'b10825', Binding:'oa-ipc'},
+   {ID:'llamacpp', Name:'Duplicate chat package'},
+   {ID:'sdcpp', Name:'stable-diffusion.cpp', Version:'843'},
+  ],
+  'comfy-image-1828': [{ID:'llamacpp', Name:'Image package', Version:'3.0'}],
+  'cloud-only': [{ID:'hosted', Name:'Unrelated host package'}],
+ }}, local: {available:true, plan_id:'', feature:{installed:true}, engine:{staged:false, bundled:{available:true}}}});
+ await settle();
+ const packages = kids(declared.element('models-engine-rows')).filter(r => r.parts.label.title === 'modelhost');
+ assert.deepStrictEqual(packages.map(r => r.parts.label.textContent), ['llama.cpp', 'stable-diffusion.cpp']);
+ assert(packages.every(r => r.parts.caption.textContent === 'On this computer'), 'a loaded model on a shared provider cannot identify a package');
+ assert.strictEqual(packages[0].parts.details.children[1].textContent, 'Version b10825\noa-ipc');
+ const ownedLabels = kids(declared.element('models-engine-rows')).map(r => r.parts.label.textContent);
+ assert(ownedLabels.includes('Image package'), 'equal package IDs under different declaring hosts keep separate rows');
+ assert(!ownedLabels.includes('Unrelated host package'), 'a package without a matching native declaration stays out of this group');
+ assert.strictEqual(declared.element('add-model-rows').children[0].parts.caption.textContent,'');
+ assert(declared.warnings.includes('Models could not determine the local engine package status'));
+ rules(declared);
  // A failed /registry/view read is one row with its reason, never "No
  // engines yet." and never a silent drop.
  for (const options of [{viewFail: 'registry forbidden'}, {viewFail: 'registry forbidden', hostsOutcome: 'unavailable'}, {view: {providers: {}, providers_error: 'registry forbidden'}}]) {
@@ -692,15 +829,37 @@ async function modelsPage() {
  assert.strictEqual(other.element('models-running-status').textContent, 'This Panel may not see which models are loaded.');
  assert.strictEqual(other.element('models-local-rows').children.length, 0, 'a refusal is no empty list');
  assert.strictEqual(other.element('models-running-rows').children.length, 0);
- assert.strictEqual(other.element('selection-status').attrs['data-state'], 'error');
+ assert.strictEqual(other.element('selection-status').attrs['data-state'], 'idle');
+ assert(other.warnings.includes('Panel could not read models on offer for defaults'));
  assert.strictEqual(other.root.dataset.ready, '1', 'a page whose reads failed is still ready');
- const engine = load({local: {available: true, plan_id: 'p', feature: {installed: true}, engine: {staged: false, bundled: {available: true, approval: 'Stage from C:\\x (SHA-256 0123456789abcdef0123)', approval_digest: 'ad'}}}});
+ const engineOptions={local: {available: true, plan_id: 'p', feature: {installed: true}, engine: {staged: false, bundled: {available: true, approval: 'Stage from C:\\x (SHA-256 0123456789abcdef0123)', approval_digest: 'ad'}}}, view: readinessView};
+ const engine = load(engineOptions);
  await settle();
  const engineRow = engine.element('add-model-rows').children[0];
- assert.strictEqual(rowText(engineRow)[0], 'llama.cpp | Ready to prepare.', 'the engine reads by its upstream name');
+ assert.strictEqual(rowText(engineRow)[0], 'Local engine setup | Needs setting up before first use.');
+ assert.strictEqual(engineRow.children[1].children[0].textContent, 'Set up');
+ assert.strictEqual(engineRow.children[1].children[0].hidden, false);
  assert.strictEqual(engineRow.children[1].children[1].href, '/setup?k=test#setup-modelhost', 'the pinned ZIP recovery stays in Setup');
  assert.strictEqual(engineRow.children[1].children[1].textContent, 'Open Catalog');
+ for (const [plan_id, approval_digest] of [['', 'ad'], ['p', '']]) {
+  const setupUnknown = load({local: {available: true, plan_id, feature: {installed: true}, engine: {staged: false, bundled: {available: true, approval_digest}}}, view: readinessView});
+  await settle();
+  const setup = setupUnknown.element('add-model-rows').children[0];
+  const live = kids(setupUnknown.element('models-engine-rows')).find(r => r.parts.label.title === 'modelhost');
+  assert.strictEqual(live.parts.caption.textContent, 'On this computer · Loaded now');
+  assert.strictEqual(setup.parts.caption.textContent,'');
+  const prepare = setup.children[1].children[0];
+  assert.strictEqual(prepare.hidden, true);
+  const before = calls.length;
+  await prepare.onclick();
+  assert(!calls.slice(before).some(c => c.path === '/setup/modelhost/engine/bundled'));
+ }
  rules(engine);
+ engineOptions.localFail='Service unavailable';await engine.context.modelsLive();await settle();
+ assert.strictEqual(engine.element('add-model-rows').children.length,0);
+ assert(engine.warnings.includes('Models could not determine the local engine package status'));
+ const beforeStale=calls.length;await engineRow.parts.prepare.onclick();
+ assert(!calls.slice(beforeStale).some(c=>c.path==='/setup/modelhost/engine/bundled'),'a failed reread discards the prior approval');
  // Two declared policies for one native program keep independent CAS state
  // and fallback selection; both use the existing authority endpoint.
  apps.entries=[{program:'C:\\Apps\\chat.exe',name:'editor',choosers_status:'declared',choosers:{Entries:[{Name:'first',Modality:'chat'},{Name:'second',Modality:'chat'}]},application:{Descriptor:{Title:'Editor'}}}];
@@ -755,6 +914,16 @@ async function modelsPage() {
  const uncertain=load({defaultReadOutcome:'unavailable'});await settle();
  assert(uncertain.element('selection-apps').children[0].parts.select.disabled,'default uncertainty cannot imply inheritance or app choice');
  assert.strictEqual(uncertain.element('selection-apps').children[0].parts.select.children[0].textContent,'Account default unavailable');
+ const unknownDefault=uncertain.element('selection-defaults').children[0];
+ assert(unknownDefault.parts.select.disabled);
+ assert.strictEqual(unknownDefault.parts.select.children[0].textContent,'Choice unavailable');
+ assert.strictEqual(unknownDefault.parts.status.textContent,'');
+ assert(uncertain.warnings.includes('Panel could not read an account model default'));
+ const badDirectory=load({appsReply:{Outcome:'page'}});await settle();
+ assert(badDirectory.warnings.includes('Panel could not read apps for model defaults'));
+ assert.strictEqual(badDirectory.element('selection-status').attrs['data-state'],'idle');
+ assert.strictEqual(badDirectory.element('selection-apps').children.length,0);
+ assert(!badDirectory.element('selection-defaults').children[0].parts.select.disabled,'the account default is independent from the app directory');
  policies.set('C:\\Apps\\chat.exe|oa-chat-default',{rev:'explicit',candidates:[{Model:'qwen/tiny',Placement:'local'}]});
  const override=load({defaultReadOutcome:'forbidden'});await settle();
  assert(!override.element('selection-apps').children[0].parts.select.disabled,'proven app override remains readable despite refused account default');
@@ -823,7 +992,8 @@ async function modelsPage() {
   assert.strictEqual(followingApp.parts.select.children[0].textContent, 'Recommended — Qwen3.6 demo');
   assert.strictEqual(followingApp.parts.caption.textContent, 'Follows the chat model Setup chose.');
   rules(afterSetup);
-  assert.deepStrictEqual(calls.filter(c => c.body && c.body.edit === 'effective').map(c => c.body).slice(-2).sort((a, b) => a.name < b.name ? -1 : 1), [{edit: 'effective', name: 'oa-chat-default'}, {edit: 'effective', name: 'oa-image-default'}]);
+  assert.deepStrictEqual(calls.filter(c => c.body && c.body.edit === 'effective').map(c => c.body.name).slice(-3).sort(),
+   ['oa-chat-default', 'oa-image-default', 'oa-video-default']);
   policies.delete('account|chat');
   // Found: Use for chat makes the model the account default apps follow,
   // with the same write as the chooser; the row then says so.
@@ -914,5 +1084,45 @@ async function modelsPage() {
   assert(modelRow(titledPage,'Friendly / model'),'catalogue titles retain their slash');
   assert.strictEqual(titledPage.element('models-running-rows').children[0].parts.label.textContent,'Running / title');
   assert(kids(titledPage.element('selection-apps').children[0].parts.select).some(o=>o.textContent==='Qwen / Chat'),'chat chooser shows Offer.Title without filename shortening');
+
+  const portable = {host:'lemonade-image',model:'user.Z-Image-Turbo',engine:'sdcpp',size:42};
+  const standalone = {host:'modelhost',model:'z-image-turbo',engine:'sdcpp',size:43};
+  const picture = {key:'z-image-turbo',title:'Z-Image Turbo',names:['z-image-turbo'],uses:[],ready:false,
+   offers:[standalone,portable],preferred_offer:portable};
+  const pictureLibrary = {...libraryReply,models:[picture],running:[]};
+  const downloads = load({library:pictureLibrary}); await settle();
+  const pictureRow = modelRow(downloads,'z-image-turbo');
+  assert.deepStrictEqual(actions(downloads,'z-image-turbo'), ['Download']);
+  assert.strictEqual(pictureRow.parts.details.children[0].textContent,'Technical details');
+  assert.deepStrictEqual(kids(pictureRow.parts.downloadAlternates).map(b=>b.textContent),['Download for stable-diffusion.cpp']);
+  const initialDownload = pictureRow.parts.control.children[0];
+  downloads.context.oaEngineTitles.sdcpp = 'Renderer display name';
+  await downloads.context.libraryRead();
+  assert.strictEqual(pictureRow.parts.control.children[0],initialDownload,'a display rename keeps the main Download and its target');
+  await initialDownload.onclick();
+  await pictureRow.parts.downloadAlternates.children[0].onclick();
+  const requests = () => calls.filter(c=>c.path==='/inference/offer-download');
+  assert.deepStrictEqual(requests().slice(-2).map(c=>c.body),[
+   {host:portable.host,model:portable.model,engine:portable.engine},
+   {host:standalone.host,model:standalone.model,engine:standalone.engine}]);
+
+  const updated = {...portable,model:'user.Z-Image-Turbo-local'};
+  picture.offers = [updated,standalone];
+  picture.preferred_offer = updated;
+  await downloads.context.libraryRead();
+  assert.strictEqual(modelRow(downloads,'z-image-turbo'),pictureRow);
+  const before = requests().length;
+  await initialDownload.onclick();
+  assert.strictEqual(requests().length,before,'a prior primary button cannot send a stale tuple');
+  await pictureRow.parts.control.children[0].onclick();
+  assert.deepStrictEqual(requests().at(-1).body,{host:updated.host,model:updated.model,engine:updated.engine});
+
+  delete picture.preferred_offer;
+  await downloads.context.libraryRead();
+  assert.deepStrictEqual(actions(downloads,'z-image-turbo'),[]);
+  assert.strictEqual(pictureRow.parts.details.hidden,false);
+  assert.strictEqual(pictureRow.parts.downloadAlternates.children.length,2,'available alternatives stay discoverable without a chosen engine');
+  await pictureRow.parts.downloadAlternates.children[1].onclick();
+  assert.deepStrictEqual(requests().at(-1).body,{host:standalone.host,model:standalone.model,engine:standalone.engine});
  }
 }

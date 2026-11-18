@@ -127,7 +127,7 @@ func runPowerShell(t *testing.T, script string) string {
 //	go build -ldflags="-H windowsgui" -o "Abstraction Panel.exe" .
 func buildPanelExecutableAt(t *testing.T, target string) {
 	t.Helper()
-	cmd := exec.Command("go", "build", "-ldflags=-H windowsgui", "-o", target, ".")
+	cmd := exec.Command("go", "build", "-buildvcs=false", "-ldflags=-H windowsgui", "-o", target, ".")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build %s: %v\n%s", target, err, out)
 	}

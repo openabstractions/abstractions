@@ -21,6 +21,8 @@ import (
 // Each is one row with Undo; the Panel window applies the Undo directly.
 
 const rightsChangeActivityEvent = "rights.change.applied"
+const hostRetirementActivityEvent = "rights.host.retired"
+const hostBindingMismatchActivityEvent = "host_binding_mismatch"
 
 // rightsChangeUndo is the runtime's recorded Undo: the changes that reverse
 // the line, and the exact rule state the change left.
@@ -65,6 +67,61 @@ func rightsChangeActivityLine(record logwire.Record, names *programTitler) (acti
 	return event, true
 }
 
+// hostRetirementActivityLine shows the runtime's one recorded retirement per app.
+func hostRetirementActivityLine(record logwire.Record, names *programTitler) (activityEvent, bool) {
+	program, host := record.Attrs["program"], record.Attrs["host"]
+	if record.Attrs["oa_event"] != hostRetirementActivityEvent || !rightsText(program, 4096) || !registryProviderName.MatchString(host) {
+		return activityEvent{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, record.Time)
+	if err != nil {
+		return activityEvent{}, false
+	}
+	app := names.name(program)
+	return activityEvent{At: at.UnixMilli(), App: app, Program: program,
+		What: app + " can no longer use " + host + ", because " + host + " was removed."}, true
+}
+
+// The runtime's saved-permission lines (serve runtime_rights_integrity.go).
+// They name no app: OA can't tell which program changed the files.
+const (
+	rightsIntegrityActivityEvent   = "rights.integrity.mismatch"
+	rightsUnavailableActivityEvent = "rights.state.unavailable"
+)
+
+func rightsStateActivityLine(record logwire.Record) (activityEvent, bool) {
+	var what, result string
+	switch record.Attrs["oa_event"] {
+	case rightsIntegrityActivityEvent:
+		what, result = "Permissions changed unexpectedly", "Check the Permissions page"
+	case rightsUnavailableActivityEvent:
+		what, result = "Saved permissions are unavailable", "Apps are refused until the permissions file is restored"
+	default:
+		return activityEvent{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, record.Time)
+	if err != nil {
+		return activityEvent{}, false
+	}
+	return activityEvent{At: at.UnixMilli(), App: "OpenAbstractions", What: what, Result: result}, true
+}
+
+func hostBindingMismatchActivityLine(record logwire.Record, names *programTitler) (activityEvent, bool) {
+	program, host := record.Attrs["program"], record.Attrs["host"]
+	if record.Msg != "rights decision" || record.Attrs["oa_event"] != hostBindingMismatchActivityEvent ||
+		record.Attrs["outcome"] != rwire.DecisionOutcomeNotGranted.String() ||
+		!rightsText(program, 4096) || !registryProviderName.MatchString(host) {
+		return activityEvent{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, record.Time)
+	if err != nil {
+		return activityEvent{}, false
+	}
+	app := names.name(program)
+	return activityEvent{At: at.UnixMilli(), App: app, Program: program,
+		What: app + " needs permission to use " + host + " again.", Result: "The model server changed"}, true
+}
+
 // recordedUndo is a rights change record's stored Undo, when it carries a
 // line id and an Undo this Panel reads.
 func recordedUndo(record logwire.Record) (rightsChangeUndo, bool) {
@@ -88,7 +145,7 @@ func findRecordedUndo(ctx context.Context, at int64, line string) (rightsChangeU
 	}
 	cursor := ""
 	for range elevatedActivityPages {
-		page, err := reader.ReadContext(ctx, target, cursor, 64, 65536)
+		page, err := reader.Read(target, cursor, 64, 65536)
 		if err != nil {
 			return rightsChangeUndo{}, false, err
 		}

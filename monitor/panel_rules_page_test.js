@@ -86,22 +86,22 @@ assert.deepStrictEqual(RULES, ['raw-value', 'empty-input', 'button-status', 'cap
  const bad = node('MAIN', {},
   node('H3', { textContent: 'lemonade-image' }), node('H3', { textContent: 'inventoryd (not registered)' }),
   row('local-stores', 'Managed process · Ready'),
-  row('Resource hold', 'awake · Until removed'),
-  row('Storage inventory provide', 'store:comfyui · Until removed'),
+  row('Resource hold', 'awake'),
+  row('Storage inventory provide', 'store:comfyui'),
   row('Keep temporary objects for this long.', 'Default', select('0', '864000000 ms')),
   row('Keep cached objects up to this size.', 'Default', select('0', 'Default', '4 GB')),
   row('Questions waiting', 'No questions waiting'),
   row('Questions', '3 questions'),
   row('Version', 'Version'));
  assert.deepStrictEqual(only('raw-value', bad), ['number "864000000" in "864000000 ms"']);
- assert.deepStrictEqual(only('raw-name', bad), ['h3 "lemonade-image"', 'h3 "inventoryd (not registered)"', 'span "local-stores"', 'caption part "awake" in "awake · Until removed"', 'caption part "store:comfyui" in "store:comfyui · Until removed"']);
+ assert.deepStrictEqual(only('raw-name', bad), ['h3 "lemonade-image"', 'h3 "inventoryd (not registered)"', 'span "local-stores"', 'caption part "awake" in "awake"', 'caption part "store:comfyui" in "store:comfyui"']);
  assert.deepStrictEqual(only('label-period', bad), ['"Keep temporary objects for this long."', '"Keep cached objects up to this size."']);
  assert.deepStrictEqual(only('caption-repeat', bad), ['"Keep cached objects up to this size." / "Default"', '"Questions waiting" / "No questions waiting"', '"Questions" / "3 questions"', '"Version" / "Version"']);
  const good = node('MAIN', {},
   node('H3', { textContent: 'OpenAbstractions' }), node('H3', { textContent: 'Notes (not registered)' }),
   row('Version', 'OpenAbstractions 0.8.0-dev.20261109'),
   row('Lemonade', 'Pictures, speech and transcription · Starts when needed'),
-  row('Hold a device resource', 'Keeping this device awake · Until removed'),
+  row('Hold a device resource', 'Keeping this device awake'),
   row('Keep temporary data for', null, select('0', 'Default (10 days)', '1 day', '30 days')),
   row('Log size limit', '10% of the drive, at most 4 GB', select('0', 'Default', '4 GB')),
   row('Remove…', 'Custom location…'), row('Questions', 'No questions waiting'), row('Port', 'Listening on 8080'),
@@ -206,6 +206,11 @@ assert.deepStrictEqual(RULES, ['raw-value', 'empty-input', 'button-status', 'cap
   if (marker['data-oa-technical'] === '') tree.children[0].hasAttribute = (k) => k === 'data-oa-technical';
   assert.deepStrictEqual(kinds(tree), ['empty-input: input id="raw"'], 'a Technical details body is spared from raw-value only: ' + JSON.stringify(marker));
  }
+ // A log record's own text (data-oa-record, the Logs page) is recorded
+ // data: spared from raw-value only.
+ const record = node('DIV', { className: 'oa-row-text', 'data-oa-record': '' }, node('SPAN', { textContent: 'Faulting module C:\\Windows\\app.exe' }), node('INPUT', { type: 'text', value: '', id: 'r' }));
+ record.hasAttribute = (k) => k === 'data-oa-record';
+ assert.deepStrictEqual(kinds(record), ['empty-input: input id="r"'], 'the text of a record is spared from raw-value only');
  // A Technical details summary is still visible text.
  const summaryTree = node('DETAILS', { className: 'oa-error-details' }, node('SUMMARY', { textContent: 'C:\\Users\\me' }));
  assert.deepStrictEqual(kinds(summaryTree), ['raw-value: path "C:\\\\"']);

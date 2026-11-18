@@ -2,21 +2,20 @@ package setup
 
 import (
 	"bytes"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
-// install_pins.json is the append-only record of every exact app package pin
+// The product catalog owns the append-only record of every exact app package pin
 // a Setup build has carried. A release that changes a package pin appends
 // the new pin here; every other recorded pin for this platform becomes a
 // PreviousInstallPins entry, so installed trees of earlier pins stay
 // recognizable without a hand-written carry-forward list.
-//
-//go:embed install_pins.json
-var installPinsJSON []byte
+var installPinsJSON = product.SetupInstallPins()
 
 type installPinRecord struct {
 	Schema int               `json:"schema"`

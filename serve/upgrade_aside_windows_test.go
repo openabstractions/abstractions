@@ -3,7 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"io"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,8 +18,8 @@ import (
 
 const upgradeAsideHelper = "OA_TEST_UPGRADE_ASIDE_HELPER"
 
-// TestUpgradeAsideHelperProcess is the running installed image of
-// TestUpgradeAsideLetsANewFileReplaceARunningImage.
+// TestUpgradeAsideHelperProcess gives the library recovery fixture a real
+// process occurrence that it can prove has or has not exited.
 func TestUpgradeAsideHelperProcess(t *testing.T) {
 	if os.Getenv(upgradeAsideHelper) != "1" {
 		t.Skip("helper process only")
@@ -37,7 +37,7 @@ func moveFixtureUpgradeImagesAside(env exclusionEnv, scope string, folders []str
 	if record != nil {
 		caller, _ = env.admittedUpgradeInstaller(path, record)
 	}
-	return moveUpgradeImagesAsideFor(env, scope, folders, tools, caller)
+	return moveUpgradeImagesAsideFor(env, scope, folders, tools, caller, nil)
 }
 
 func settleUpgradeAside(env exclusionEnv, scope string, rollback bool) []string {
@@ -91,70 +91,57 @@ func readAsideFile(t *testing.T, path string) string {
 // tools\openabstractions.exe when Windows Installer reached it. A running
 // image refuses a new file at its name until begin-upgrade moves it aside.
 func TestUpgradeAsideLetsANewFileReplaceARunningImage(t *testing.T) {
-	folder := t.TempDir()
-	installed := filepath.Join(folder, "tools", "openabstractions.exe")
-	self, err := os.Executable()
+	tools, record, ledger := testUpgradeProgramAside(t)
+	const name = "openabstractions.exe"
+	installed := filepath.Join(tools.Name(), name)
+	copyTestImage(t, installed)
+	image, original, err := openUpgradeProgramImage(tools, name, "user", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	source, err := os.Open(self)
-	if err != nil {
+	if err := image.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Dir(installed), 0o755); err != nil {
+	fixtureState := t.TempDir()
+	child := startOwnedUpgradePresenter(t, installed, fixtureState, "fallback", "running")
+	awaitUpgradePresenterMarker(t, fixtureState, "running.ready")
+	origins := upgradeProgramOrigins{name: {original.Digest: {}}}
+	if err := stageUpgradeProgram(tools, name, record, holderFor(42), ledger, origins, testAdmitUpgradeProgram); err != nil {
 		t.Fatal(err)
 	}
-	target, err := os.Create(installed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, copyErr := io.Copy(target, source)
-	source.Close()
-	if err := target.Close(); copyErr != nil || err != nil {
-		t.Fatal(copyErr, err)
-	}
-	helper := exec.Command(installed, "-test.run=^TestUpgradeAsideHelperProcess$")
-	helper.Env = append(os.Environ(), upgradeAsideHelper+"=1")
-	helper.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	if err := helper.Start(); err != nil {
-		t.Fatal(err)
-	}
-	stopped := false
-	stop := func() {
-		if !stopped {
-			stopped = true
-			helper.Process.Kill()
-			helper.Wait()
-		}
-	}
-	defer stop()
-	time.Sleep(200 * time.Millisecond)
-	if err := os.WriteFile(installed, []byte("new"), 0o644); err == nil {
-		t.Fatal("a running image accepted a new file; the test does not reproduce the in-use condition")
-	}
-
-	record := &upgradeExclusion{Installer: holderFor(9), Begun: time.Date(2026, 11, 7, 9, 12, 21, 0, time.UTC)}
-	if notes := moveUpgradeImagesAside([]string{folder}, record, nil, nil); len(notes) != 0 {
-		t.Fatalf("move aside: %q", notes)
-	}
-	if regularFileExists(installed) {
+	if fileExists(installed) {
 		t.Fatal("the running image kept its installed name")
 	}
 	if err := os.WriteFile(installed, []byte("new"), 0o644); err != nil {
 		t.Fatalf("the installer could not write the new image: %v", err)
 	}
-	dir := filepath.Join(upgradeAsideRoot(folder), upgradeAsideName(record))
-	if notes := finishUpgradeAsideDir(folder, dir); len(notes) != 1 || !strings.Contains(notes[0], "delete previous image") {
-		t.Fatalf("a still-running previous image must stay and be reported: %q", notes)
+	nameOfRecord := upgradeAsideName(record)
+	proof, err := ledger.load(nameOfRecord)
+	if err != nil || proof == nil || proof.Programs[name] != original {
+		t.Fatalf("missing exact running-image receipt: %+v, %v", proof, err)
 	}
-	stop()
-	if notes := finishUpgradeAsideDir(folder, dir); len(notes) != 0 {
-		t.Fatalf("finish after exit: %q", notes)
+	if err := settleUpgradeProgramAside(tools, proof, ledger, false, testAdmitUpgradeProgram); err == nil {
+		t.Fatal("reported a running previous image had been deleted")
+	}
+	if err := child.command.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-child.done:
+	case <-testWait(t):
+		t.Fatal("the owned previous program did not exit")
+	}
+	proof, err = ledger.load(nameOfRecord)
+	if err != nil || proof == nil || !proof.Committed {
+		t.Fatalf("missing durable commit after running image refusal: %+v, %v", proof, err)
+	}
+	if err := settleUpgradeProgramAside(tools, proof, ledger, false, testAdmitUpgradeProgram); err != nil {
+		t.Fatalf("finish after exit: %v", err)
 	}
 	if got := readAsideFile(t, installed); got != "new" {
 		t.Fatalf("installed image %q", got)
 	}
-	if _, err := os.Lstat(upgradeAsideRoot(folder)); !os.IsNotExist(err) {
+	if _, err := os.Lstat(filepath.Join(tools.Name(), upgradeProgramAsideFolder)); !os.IsNotExist(err) {
 		t.Fatalf("aside directory left after commit: %v", err)
 	}
 }
@@ -241,10 +228,9 @@ func TestUpgradeAsideMovesOnlyInstalledMappedLibraries(t *testing.T) {
 	}
 	for _, name := range libraries {
 		path := filepath.Join(tools, name)
-		if regularFileExists(path) {
+		if fileExists(path) {
 			t.Fatalf("mapped predecessor kept the installed name: %s", name)
 		}
-		writeAsideFile(t, path, "new")
 		if got := readAsideFile(t, filepath.Join(incoming, "tools", name)); got != "same name in incoming folder" {
 			t.Fatalf("unregistered folder's %s changed: %q", name, got)
 		}
@@ -356,10 +342,9 @@ func TestUpgradeAsideLibraryFailureRetainsSiblingRollback(t *testing.T) {
 	if got := readAsideFile(t, appmodel); got != "old app model" {
 		t.Fatalf("failed sibling move changed the original: %q", got)
 	}
-	if regularFileExists(ipc) {
+	if fileExists(ipc) {
 		t.Fatal("successful first move did not free the replacement name")
 	}
-	writeAsideFile(t, ipc, "new IPC")
 	if notes := settleUpgradeAside(x.env, "machine", true); len(notes) != 0 {
 		t.Fatalf("rollback with failed sibling move: %q", notes)
 	}
@@ -368,55 +353,301 @@ func TestUpgradeAsideLibraryFailureRetainsSiblingRollback(t *testing.T) {
 	}
 }
 
-func TestUpgradeAsideCommitReturnsUnreplacedImagesAndRollbackRestoresAll(t *testing.T) {
+func TestUpgradeAsideLibraryRollbackKeepsBothAtAnOccupiedName(t *testing.T) {
+	x := newUpgradeLibraryExclusion(t)
+	folder := t.TempDir()
+	name := upgradeAsideLibraries[0]
+	installed := filepath.Join(folder, "tools", name)
+	writeAsideFile(t, installed, "earlier library")
+	holder := holderFor(41)
+	x.alive[holder.PID] = true
+	if err := x.env.begin("user", []string{folder}, holder); err != nil {
+		t.Fatal(err)
+	}
+	if notes := moveFixtureUpgradeImagesAside(x.env, "user", []string{folder}, folder, []relatedProduct{{location: folder}}); len(notes) != 0 {
+		t.Fatalf("stage the exact library: %q", notes)
+	}
+	record, _, err := x.env.load("user")
+	if err != nil || record == nil {
+		t.Fatalf("need the active library record: %+v, %v", record, err)
+	}
+	aside := filepath.Join(upgradeAsideRoot(folder), upgradeAsideName(record), name)
+	writeAsideFile(t, installed, "later library")
+	prepare := func(*upgradeExclusion) error {
+		t.Fatal("prepared a runtime start after incomplete library settlement")
+		return nil
+	}
+	if notes, _, err := settleUpgradeAsideBeforeRelease(t.Context(), x.env, "user", true, holder, true, nil, prepare); len(notes) == 0 || err == nil {
+		t.Fatalf("an occupied library name was reported restored: %q, %v", notes, err)
+	}
+	if remaining, _, err := x.env.load("user"); err != nil || remaining == nil {
+		t.Fatalf("incomplete library settlement released the exclusion: %+v, %v", remaining, err)
+	}
+	if readAsideFile(t, installed) != "later library" || readAsideFile(t, aside) != "earlier library" {
+		t.Fatal("incomplete rollback changed one of the held library copies")
+	}
+}
+
+func TestRuntimeRollbackRequiresCompleteLibraryCustodyInEitherScope(t *testing.T) {
+	for _, scope := range []string{"user", "machine"} {
+		for _, mode := range []string{"none", "missing folder", "invalid record", "unrecorded folder", "missing file", "already back", "restore"} {
+			t.Run(scope+"/"+mode, func(t *testing.T) {
+				x := newTestExclusion(t)
+				folder := t.TempDir()
+				tools := filepath.Join(folder, "tools")
+				name := upgradeAsideLibraries[0]
+				installed := filepath.Join(tools, name)
+				const body = "inert original library"
+				if err := os.Mkdir(tools, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				caller := holderFor(41)
+				x.alive[caller.PID] = true
+				if err := x.env.begin(scope, []string{folder}, caller); err != nil {
+					t.Fatal(err)
+				}
+				guard, path, err := x.env.load(scope)
+				if err != nil || guard == nil {
+					t.Fatalf("read the fixture exclusion: %+v, %v", guard, err)
+				}
+				ledger := upgradeLibraryLedger{env: x.env, scope: scope, path: path}
+				record := upgradeAsideName(guard)
+				aside := filepath.Join(upgradeAsideRoot(folder), record)
+				proofPath, err := ledger.proofPath(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch mode {
+				case "invalid record":
+					if err := x.env.write(proofPath, scope, []byte("invalid library record")); err != nil {
+						t.Fatal(err)
+					}
+				case "unrecorded folder":
+					if err := os.MkdirAll(aside, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				case "missing folder", "missing file", "already back":
+					toolsKey, err := fileid.FileKey(tools)
+					if err != nil {
+						t.Fatal(err)
+					}
+					asideKey, fileKey := "fixture absent folder", "fixture absent library"
+					if mode != "missing folder" {
+						if err := os.MkdirAll(aside, 0o700); err != nil {
+							t.Fatal(err)
+						}
+						asideKey, err = fileid.FileKey(aside)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					if mode == "already back" {
+						writeAsideFile(t, installed, body)
+						fileKey, err = fileid.FileKey(installed)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					proof := &upgradeLibraryProof{Version: 1, Scope: scope, Record: record, Installer: caller,
+						Mover: caller, Begun: guard.Begun, Tools: toolsKey, Aside: asideKey, Libraries: map[string]string{name: fileKey}}
+					if err := ledger.store(proof); err != nil {
+						t.Fatal(err)
+					}
+				case "restore":
+					writeAsideFile(t, installed, body)
+					if notes := moveFixtureUpgradeImagesAside(x.env, scope, []string{folder}, folder, []relatedProduct{{location: folder}}); len(notes) != 0 {
+						t.Fatalf("stage the exact library: %q", notes)
+					}
+				}
+				want := mode == "none" || mode == "already back" || mode == "restore"
+				prepared := false
+				prepare := func(*upgradeExclusion) error {
+					prepared = true
+					if mode != "none" && readAsideFile(t, installed) != body {
+						t.Fatal("runtime preparation did not observe the original library")
+					}
+					return nil
+				}
+				_, _, err = settleUpgradeAsideBeforeRelease(t.Context(), x.env, scope, true, caller, true, nil, prepare)
+				if (err == nil) != want || prepared != want {
+					t.Fatalf("wanted prepared=%t, observed prepared=%t err=%v", want, prepared, err)
+				}
+				if remaining, _, err := x.env.load(scope); err != nil || (remaining == nil) != want {
+					t.Fatalf("rollback left the wrong exclusion state: %+v, %v", remaining, err)
+				}
+				if mode == "invalid record" && readAsideFile(t, proofPath) != "invalid library record" {
+					t.Fatal("rollback changed an invalid library record")
+				}
+			})
+		}
+	}
+}
+
+func TestUpgradeRollbackPreparesBeforeReleaseAndNeverWithoutAnExclusion(t *testing.T) {
+	x := newTestExclusion(t)
+	root := t.TempDir()
+	holder := holderFor(41)
+	x.alive[holder.PID] = true
+	if err := x.env.begin("user", []string{root}, holder); err != nil {
+		t.Fatal(err)
+	}
+	locked := false
+	x.env.lock = func(context.Context, string, string) (func(), error) {
+		locked = true
+		return func() { locked = false }, nil
+	}
+	proofErr := errors.New("fixture program authentication refused")
+	prepared := 0
+	prepare := func(record *upgradeExclusion) error {
+		current, _, err := x.env.load("user")
+		if !locked || err != nil || current == nil || current.Installer != record.Installer {
+			t.Fatalf("start proof did not run under the exact exclusion: %+v, %v", current, err)
+		}
+		prepared++
+		return proofErr
+	}
+	if _, _, err := settleUpgradeAsideBeforeRelease(t.Context(), x.env, "user", true, holder, true, nil, prepare); !errors.Is(err, proofErr) || prepared != 1 || locked {
+		t.Fatalf("failed start proof did not settle and release: %v, %d, locked=%v", err, prepared, locked)
+	}
+	if remaining, _, err := x.env.load("user"); err != nil || remaining != nil {
+		t.Fatalf("failed start proof did not release its exclusion: %+v, %v", remaining, err)
+	}
+	if _, _, err := settleUpgradeAsideBeforeRelease(t.Context(), x.env, "user", true, holder, true, nil, prepare); err != nil || prepared != 1 {
+		t.Fatalf("a fallback prepared a start without an exclusion: %v, %d", err, prepared)
+	}
+}
+
+func TestRollbackStartRequiresTheProvedCurrentInstallerWithoutAnyMovedFiles(t *testing.T) {
+	for _, mode := range []string{"unknown birth", "unreadable", "departed during preparation", "aside during preparation", "joined still active", "joined ended"} {
+		t.Run(mode, func(t *testing.T) {
+			x := newTestExclusion(t)
+			caller, joined := holderFor(41), holderFor(42)
+			if mode == "unknown birth" {
+				caller.Created = 0
+			}
+			tools := filepath.Join(t.TempDir(), "tools")
+			if err := os.Mkdir(tools, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			x.alive[caller.PID] = true
+			if err := x.env.begin("machine", []string{filepath.Dir(tools)}, caller); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "joined still active" || mode == "joined ended" {
+				record, path, err := x.env.load("machine")
+				if err != nil || record == nil {
+					t.Fatalf("fixture scope unavailable: %+v %v", record, err)
+				}
+				if err := x.env.storeJoinedUpgrade(t.Context(), path, record, joined); err != nil {
+					t.Fatal(err)
+				}
+				x.env.ended = func(process processIdentity) bool { return process == joined && mode == "joined ended" }
+			}
+			strict := mode != "unreadable"
+			x.env.proveLive = func(process processIdentity) bool { return process == caller && strict }
+			prepared := false
+			prepare := func(record *upgradeExclusion) error {
+				prepared = true
+				if mode == "departed during preparation" {
+					strict = false
+				}
+				if mode == "aside during preparation" {
+					path := filepath.Join(tools, upgradeProgramAsideFolder, upgradeAsideName(record), "other.txt")
+					writeAsideFile(t, path, "unrecorded late fixture")
+				}
+				return nil
+			}
+			_, _, err := settleUpgradeAsideBeforeRelease(t.Context(), x.env, "machine", true, caller, true, nil, prepare)
+			wantRelease := mode == "joined ended"
+			wantPrepare := wantRelease || mode == "departed during preparation" || mode == "aside during preparation"
+			if (err == nil) != wantRelease || prepared != wantPrepare {
+				t.Fatalf("unexpected preparation and release: prepared=%v err=%v", prepared, err)
+			}
+			if guard, _, err := x.env.load("machine"); err != nil || (guard == nil) != wantRelease {
+				t.Fatalf("unexpected retained exclusion: %+v, %v", guard, err)
+			}
+		})
+	}
+}
+
+func TestUpgradeCommitKeepsExclusionOnBothProgramProofRefusals(t *testing.T) {
+	for _, early := range []bool{true, false} {
+		x := newTestExclusion(t)
+		root := t.TempDir()
+		holder := holderFor(41)
+		x.alive[holder.PID] = true
+		if err := x.env.begin("user", []string{root}, holder); err != nil {
+			t.Fatal(err)
+		}
+		refused := errors.New("fixture program proof refused")
+		verify := func(*upgradeExclusion) error {
+			if early {
+				return refused
+			}
+			return nil
+		}
+		finish := func(*upgradeExclusion) error {
+			if early {
+				t.Fatal("an early commit proof refusal reached final program readback")
+			}
+			return refused
+		}
+		if _, _, err := settleUpgradeAsideBeforeRelease(t.Context(), x.env, "user", false, holder, true, verify, finish); !errors.Is(err, refused) {
+			t.Fatalf("commit ignored the program proof refusal: %v", err)
+		}
+		if remaining, _, err := x.env.load("user"); err != nil || remaining == nil {
+			t.Fatalf("failed commit released the excluded folder: %+v, %v", remaining, err)
+		}
+	}
+}
+
+func TestUpgradeCommitReportsWhenThereWasNoExclusionToRelease(t *testing.T) {
 	x := newTestExclusion(t)
 	folder := t.TempDir()
 	holder := holderFor(41)
 	x.alive[holder.PID] = true
-	if err := x.env.begin("machine", []string{folder}, holder); err != nil {
+	if err := x.env.begin("user", []string{folder}, holder); err != nil {
+		t.Fatal(err)
+	}
+	prepared := 0
+	verify := func(*upgradeExclusion) error {
+		prepared++
+		return nil
+	}
+	for i, want := range []string{"user upgrade exclusion released\n", "no user upgrade exclusion was held\n"} {
+		_, notes, err := settleUpgradeAsideBeforeRelease(t.Context(), x.env, "user", false, holder, true, nil, verify)
+		if err != nil || prepared != 1 {
+			t.Fatalf("commit %d: prepared=%d err=%v", i, prepared, err)
+		}
+		var output bytes.Buffer
+		if err := printUpgradeRelease(&output, "user", notes); err != nil || output.String() != want {
+			t.Fatalf("commit %d: output=%q err=%v", i, output.String(), err)
+		}
+	}
+}
+
+func TestUpgradeAsideKeepsProgramsWithNoEarlierPackageProof(t *testing.T) {
+	x := newTestExclusion(t)
+	folder := t.TempDir()
+	holder := holderFor(41)
+	x.alive[holder.PID] = true
+	if err := x.env.begin("user", []string{folder}, holder); err != nil {
 		t.Fatal(err)
 	}
 	tools := filepath.Join(folder, "tools")
 	core := filepath.Join(tools, "openabstractions.exe")
-	inventory := filepath.Join(tools, "inventoryd.exe")
-	unrelated := filepath.Join(tools, "notes.txt")
-	reset := func() {
-		writeAsideFile(t, core, "old core")
-		writeAsideFile(t, inventory, "old inventory")
-		writeAsideFile(t, unrelated, "kept")
+	writeAsideFile(t, core, "unproved core")
+	if notes := moveFixtureUpgradeImagesAside(x.env, "user", []string{folder}, folder, []relatedProduct{{location: folder}}); len(notes) != 0 {
+		t.Fatalf("inspection: %q", notes)
 	}
-
-	reset()
-	if notes := moveFixtureUpgradeImagesAside(x.env, "machine", []string{folder}, folder, nil); len(notes) != 0 {
-		t.Fatalf("move aside: %q", notes)
-	}
-	if regularFileExists(core) || regularFileExists(inventory) || !regularFileExists(unrelated) {
-		t.Fatal("begin moved the wrong files")
-	}
-	writeAsideFile(t, core, "new core")
-	if notes := settleUpgradeAside(x.env, "machine", false); len(notes) != 0 {
-		t.Fatalf("commit: %q", notes)
-	}
-	if readAsideFile(t, core) != "new core" || readAsideFile(t, inventory) != "old inventory" {
-		t.Fatal("commit must keep the new file and return the image the transaction left out")
-	}
-	if _, err := os.Lstat(upgradeAsideRoot(folder)); !os.IsNotExist(err) {
-		t.Fatalf("aside directory left after commit: %v", err)
-	}
-
-	reset()
-	if notes := moveFixtureUpgradeImagesAside(x.env, "machine", []string{folder}, folder, nil); len(notes) != 0 {
-		t.Fatalf("move aside: %q", notes)
-	}
-	writeAsideFile(t, core, "new core")
-	if notes := settleUpgradeAside(x.env, "machine", true); len(notes) != 0 {
+	if notes := settleUpgradeAside(x.env, "user", true); len(notes) != 0 {
 		t.Fatalf("rollback: %q", notes)
 	}
-	if readAsideFile(t, core) != "old core" || readAsideFile(t, inventory) != "old inventory" {
-		t.Fatal("rollback must restore every previous image")
+	if readAsideFile(t, core) != "unproved core" {
+		t.Fatal("the program changed without exact earlier package proof")
 	}
-	if _, err := os.Lstat(upgradeAsideRoot(folder)); !os.IsNotExist(err) {
-		t.Fatalf("aside directory left after rollback: %v", err)
+	if _, err := os.Lstat(filepath.Join(tools, upgradeProgramAsideFolder)); !os.IsNotExist(err) {
+		t.Fatalf("unproved program acquired an aside directory: %v", err)
 	}
 }
 
@@ -434,7 +665,7 @@ func TestUpgradeAsideRetainsFilesOutsideItsExactImageRoles(t *testing.T) {
 		if got := readAsideFile(t, filepath.Join(aside, name)); got != "not owned" {
 			t.Fatalf("%s changed: %q", name, got)
 		}
-		if regularFileExists(filepath.Join(folder, "tools", name)) {
+		if fileExists(filepath.Join(folder, "tools", name)) {
 			t.Fatalf("unowned %s moved into the install", name)
 		}
 	}
@@ -452,9 +683,8 @@ func TestUpgradeAsideUnverifiedInstallerRequiresExactSnapshotLeaf(t *testing.T) 
 	}
 }
 
-// An earlier transaction's leftovers are settled with commit rules and never
-// restored by this transaction's rollback.
-func TestUpgradeAsideSettlesEarlierLeftoversBeforeMoving(t *testing.T) {
+// Old v1 program files have no durable proof. Upgrades leave them alone.
+func TestUpgradeAsideLeavesEarlierV1ProgramsWhereTheyAre(t *testing.T) {
 	x := newTestExclusion(t)
 	folder := t.TempDir()
 	holder := holderFor(42)
@@ -467,21 +697,20 @@ func TestUpgradeAsideSettlesEarlierLeftoversBeforeMoving(t *testing.T) {
 	writeAsideFile(t, filepath.Join(tools, "openabstractions.exe"), "current core")
 	writeAsideFile(t, filepath.Join(stale, "openabstractions.exe"), "stale core")
 	writeAsideFile(t, filepath.Join(stale, "modelhostd.exe"), "only modelhost")
-	if notes := moveFixtureUpgradeImagesAside(x.env, "machine", []string{folder}, folder, nil); len(notes) != 0 {
-		t.Fatalf("move aside: %q", notes)
+	if notes := moveFixtureUpgradeImagesAside(x.env, "machine", []string{folder}, folder, nil); len(notes) != 2 {
+		t.Fatalf("legacy files were not accounted for: %q", notes)
 	}
-	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
-		t.Fatalf("earlier leftovers remain: %v", err)
-	}
-	writeAsideFile(t, filepath.Join(tools, "openabstractions.exe"), "new core")
 	if notes := settleUpgradeAside(x.env, "machine", true); len(notes) != 0 {
 		t.Fatalf("rollback: %q", notes)
 	}
 	if got := readAsideFile(t, filepath.Join(tools, "openabstractions.exe")); got != "current core" {
 		t.Fatalf("rollback restored %q", got)
 	}
-	if got := readAsideFile(t, filepath.Join(tools, "modelhostd.exe")); got != "only modelhost" {
-		t.Fatalf("an image only an earlier transaction held was lost: %q", got)
+	if got := readAsideFile(t, filepath.Join(stale, "openabstractions.exe")); got != "stale core" {
+		t.Fatalf("the unproved earlier core changed: %q", got)
+	}
+	if got := readAsideFile(t, filepath.Join(stale, "modelhostd.exe")); got != "only modelhost" || fileExists(filepath.Join(tools, "modelhostd.exe")) {
+		t.Fatalf("an unproved earlier image was moved or changed: %q", got)
 	}
 }
 
@@ -518,7 +747,7 @@ func TestUpgradeAsideWithoutRecordMovesNothing(t *testing.T) {
 	if notes := moveFixtureUpgradeImagesAside(x.env, "machine", []string{folder}, folder, nil); len(notes) != 1 || !strings.Contains(notes[0], "no exclusion record") {
 		t.Fatalf("notes %q", notes)
 	}
-	if !regularFileExists(core) {
+	if !fileExists(core) {
 		t.Fatal("moved an image without a record for commit and rollback")
 	}
 	if notes := settleUpgradeAside(x.env, "machine", false); len(notes) != 0 {
@@ -815,8 +1044,8 @@ func TestUpgradeAsideSettlementRequiresAdmittedInstaller(t *testing.T) {
 			} else if len(notes) != 0 {
 				t.Fatalf("begin: %q", notes)
 			}
-			if fileExists(exe) {
-				t.Fatal("the legacy EXE was left installed")
+			if !fileExists(exe) {
+				t.Fatal("the unproved EXE moved")
 			}
 			if phase == "unverified legacy user" {
 				if got := readAsideFile(t, dll); got != "original DLL" {
@@ -833,8 +1062,8 @@ func TestUpgradeAsideSettlementRequiresAdmittedInstaller(t *testing.T) {
 					if record, _, err := x.env.load("user"); err != nil || record == nil {
 						t.Fatalf("an old action released the successor's exclusion: %v", err)
 					}
-					if fileExists(exe) || fileExists(dll) {
-						t.Fatal("an old action moved the successor's staged files")
+					if !fileExists(exe) || fileExists(dll) {
+						t.Fatal("an old action changed the successor's file placement")
 					}
 				}
 			}

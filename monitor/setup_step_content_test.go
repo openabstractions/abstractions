@@ -48,8 +48,44 @@ func TestSetupOwnDownloadCarriesPlanContentAndRehostsUnpinnedOnce(t *testing.T) 
 	if writes != 1 {
 		t.Fatalf("already-hosted own download was hosted %d times", writes)
 	}
-	adopted := modelHostHostArgs("external", "adopted", "engine", "provider", plan.EngineArgs, "coding")
-	if slices.Contains(adopted, "--content") {
-		t.Fatalf("adopted copy received an own-download pin: %v", adopted)
+	adopted := modelHostHostArgs("external", "adopted", "engine", "provider", plan.EngineArgs, "coding", want)
+	if pin := slices.Index(adopted, "--content"); pin < 0 || adopted[pin+1] != want {
+		t.Fatalf("adopted copy lost the reviewed content pin: %v", adopted)
+	}
+}
+
+func TestSetupHostedReadbackRequiresCurrentDownloadedContent(t *testing.T) {
+	ctx := context.Background()
+	plan := setup.CodingModelPlan()
+	asset := plan.Assets[0]
+	pin := asset.Download
+	model := modelHostChatModel{ID: "download-result", Name: asset.DigestStageName(), Size: pin.Bytes}
+	p := &servicePanel{
+		stepModelFolder: func(context.Context) (string, []modelHostChatModel, error) {
+			return "owned", []modelHostChatModel{model}, nil
+		},
+		modelHostOA: func(_ context.Context, args ...string) ([]byte, error) {
+			if !slices.Equal(args, []string{"models", "hosts", "--json", "--timeout", "30s"}) {
+				t.Fatalf("observation attempted a model effect: %v", args)
+			}
+			return []byte(`[{"store":"owned","object":"download-result","name":"coding"}]`), nil
+		},
+	}
+	controller := setup.ModelController{Plan: &plan}
+	for _, tc := range []struct {
+		digest string
+		size   int64
+		hosted bool
+	}{
+		{"sha256:" + pin.SHA256, pin.Bytes, true},
+		{"sha256:" + pin.SHA256, pin.Bytes + 1, false},
+		{"sha256:" + strings.Repeat("b", 64), pin.Bytes, false},
+		{"", pin.Bytes, false},
+	} {
+		model.Digest, model.Size = tc.digest, tc.size
+		got, err := p.stepHosting(ctx, controller, setup.StepState{Hosted: true})
+		if err != nil || got != tc.hosted {
+			t.Fatalf("hosted inventory digest %q size %d = %t, %v", tc.digest, tc.size, got, err)
+		}
 	}
 }

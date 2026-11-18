@@ -103,12 +103,12 @@ func TestOpenCodeHelperPerChatMCPBindingAndMissingMetadataRefusal(t *testing.T) 
 	missing := startChaosHelper(t, runtime, queue, 2, "oa-opencode-integration", "")
 	var contexts []string
 	for _, h := range []*chaosHelper{first, second, missing} {
-		listed, err := h.session.ListTools(t.Context(), nil)
+		listed, err := gateway.DiscloseAll(t.Context(), h.session)
 		if err != nil {
 			t.Fatal(err)
 		}
 		names := map[string]int{}
-		for _, tool := range listed.Tools {
+		for _, tool := range listed {
 			names[tool.Name]++
 		}
 		for _, name := range append(gateway.MessagesReceiverToolNames(), gateway.AsksToolNames()...) {

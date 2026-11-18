@@ -37,10 +37,10 @@ checks through the typed Go clients:
 The designated consuming service is the fixture process. Four application
 programs then resolve both contracts through their language's facade: an
 installed C++ consumer (`find_package(abstraction_facade)` and
-`find_package(abstraction_credentials_api)`, `resolve_credentials`), a
+`find_package(abstraction_credentials_api)`, `resolve_credentials_holder`), a
 JavaScript consumer (`Machine.resolveService` with the generated
 `HolderClient` over the test-only pipe connector), a Python consumer
-(`Machine.resolve_credentials` over the shared `abstraction_ipc` library) and a
+(`Machine.resolve_credentials_holder` over the shared `abstraction_ipc` library) and a
 Rust consumer (`CredentialsMachine` over `abstraction-facade-native`). Each reads
 `List` as `forbidden` and `Apply` as `forbidden`; the C++ consumer reads a
 metadata page after a `holder.read` rule for its own program. No reply carries a

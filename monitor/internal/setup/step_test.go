@@ -67,14 +67,12 @@ type stepWorld struct {
 	asked      int
 	questions  []StepQuestion
 	notices    []StepNotice
-	confirmed  []string
 	hosted     int
 	hostedNow  bool
 	hosting    StepHosting // the last hosting record Host or Adopt was given
 	selects    int
 	selected   bool
 	lastFamily string
-	apps       []StepApp
 	waits      int
 	waitErr    func(n int) error
 }
@@ -90,8 +88,7 @@ func newStepWorld(t *testing.T) *stepWorld {
 	encoded, _ := json.Marshal(plan)
 	id := sha256.Sum256(encoded)
 	plan.ID = hex.EncodeToString(id[:])
-	return &stepWorld{root: t.TempDir(), transfer: &stepTransfer{payload: payload, state: "running", operation: "op-first"}, plan: plan, answer: true,
-		apps: []StepApp{{Name: "opencode", Title: "OpenCode", Use: UseCode}}}
+	return &stepWorld{root: t.TempDir(), transfer: &stepTransfer{payload: payload, state: "running", operation: "op-first"}, plan: plan, answer: true}
 }
 
 func (w *stepWorld) controller() ModelController {
@@ -114,21 +111,15 @@ func (w *stepWorld) step() SetupStep {
 			pick := w.pick()
 			return StepFit{Pick: &pick, PoolBytes: 1 << 40}, nil
 		},
-		Apps: func(context.Context) ([]StepApp, error) { return w.apps, nil },
 		Ask: func(_ context.Context, q StepQuestion) (bool, error) {
 			w.asked++
 			w.questions = append(w.questions, q)
 			return w.answer, nil
 		},
-		Notify: func(_ context.Context, n StepNotice) error { w.notices = append(w.notices, n); return nil },
-		Confirm: func(_ context.Context, apps []StepApp) error {
-			for _, a := range apps {
-				w.confirmed = append(w.confirmed, a.Name)
-			}
-			return nil
-		},
-		Model: w.controller(),
-		Host:  func(_ context.Context, h StepHosting) error { w.hosted++; w.hostedNow, w.hosting = true, h; return nil },
+		ApprovalOccurrence: func() string { return fmt.Sprint(w.asked) },
+		Notify:             func(_ context.Context, n StepNotice) error { w.notices = append(w.notices, n); return nil },
+		Model:              w.controller(),
+		Host:               func(_ context.Context, h StepHosting) error { w.hosted++; w.hostedNow, w.hosting = true, h; return nil },
 		Named: func(_ context.Context, state StepState) (bool, error) {
 			return !w.hostedNow || w.hosting.Name == state.Family, nil
 		},
@@ -161,7 +152,6 @@ func (w *stepWorld) last() StepNotice {
 // then downloads, hosts and selects without another one.
 func TestStepAsksOneQuestionThenSetsUp(t *testing.T) {
 	w := newStepWorld(t)
-	w.apps = []StepApp{{Name: "opencode", Title: "OpenCode", Use: UseCode, Unconfirmed: true, Revision: "r7"}}
 	outcome, err := w.step().Run(context.Background())
 	if err != nil || outcome != stepSetUp {
 		t.Fatalf("run = %q, %v", outcome, err)
@@ -170,13 +160,13 @@ func TestStepAsksOneQuestionThenSetsUp(t *testing.T) {
 		t.Fatalf("asked %d questions", w.asked)
 	}
 	q := w.questions[0]
-	if q.Title != "Set up OpenCode?" || q.Instruction != "About 1 GB to download." || !strings.HasPrefix(q.Details, "OpenCode gets Qwen3.6 35B on this computer. 1 GB free needed. Licence: Apache-2.0.") {
+	if q.Title != "Set up the account's default chat model?" || q.Instruction != "About 1 GB to download." || !strings.HasPrefix(q.Details, "1 GB free needed. Licence: Apache-2.0.") {
 		t.Fatalf("question = %+v", q)
 	}
-	if w.transfer.reserves != 1 || w.hosted != 1 || w.selects != 1 || len(w.confirmed) != 1 || w.confirmed[0] != "opencode" {
-		t.Fatalf("reserves %d hosted %d selects %d confirmed %v", w.transfer.reserves, w.hosted, w.selects, w.confirmed)
+	if w.transfer.reserves != 1 || w.hosted != 1 || w.selects != 1 {
+		t.Fatalf("reserves %d hosted %d selects %d", w.transfer.reserves, w.hosted, w.selects)
 	}
-	if n := w.last(); n.Title != "OpenCode is ready" || n.Body != "OpenCode uses Qwen3.6 35B on this computer." {
+	if n := w.last(); n.Title != "Apps are ready" || n.Body != "Apps use Qwen3.6 35B on this computer." {
 		t.Fatalf("last notice = %+v", n)
 	}
 	state, _ := w.step().Load(context.Background())
@@ -190,13 +180,12 @@ func TestStepAsksOneQuestionThenSetsUp(t *testing.T) {
 func TestStepNotNowWritesOnlyTheSetupState(t *testing.T) {
 	w := newStepWorld(t)
 	w.answer = false
-	w.apps = []StepApp{{Name: "opencode", Title: "OpenCode", Use: UseCode, Unconfirmed: true}}
 	outcome, err := w.step().Run(context.Background())
 	if err != nil || outcome != stepAnsweredNotNow {
 		t.Fatalf("run = %q, %v", outcome, err)
 	}
-	if w.transfer.reserves != 0 || len(w.transfer.submits) != 0 || w.hosted != 0 || w.selects != 0 || len(w.confirmed) != 0 {
-		t.Fatalf("Not now caused effects: reserves %d submits %d hosted %d selects %d confirmed %v", w.transfer.reserves, len(w.transfer.submits), w.hosted, w.selects, w.confirmed)
+	if w.transfer.reserves != 0 || len(w.transfer.submits) != 0 || w.hosted != 0 || w.selects != 0 {
+		t.Fatalf("Not now caused effects: reserves %d submits %d hosted %d selects %d", w.transfer.reserves, len(w.transfer.submits), w.hosted, w.selects)
 	}
 	entries, err := os.ReadDir(w.root)
 	if err != nil {
@@ -243,8 +232,8 @@ func TestStepResumesTheSameJobAfterSignOut(t *testing.T) {
 	if err != nil || outcome != stepSetUp {
 		t.Fatalf("resumed run = %q, %v", outcome, err)
 	}
-	if w.asked != 1 {
-		t.Fatalf("resume asked again: %d questions", w.asked)
+	if w.asked != 2 {
+		t.Fatalf("resume did not ask again: %d questions", w.asked)
 	}
 	if w.transfer.reserves != 1 {
 		t.Fatalf("resume reserved a new public job: %d reservations", w.transfer.reserves)
@@ -274,16 +263,15 @@ func TestStepRerunSaysAlreadySetUp(t *testing.T) {
 	if n := w.last(); n.Title != "Already set up" {
 		t.Fatalf("rerun notice = %+v", n)
 	}
-	// A changed chat default is put back by the same answer, with no question.
+	// A changed chat default is put back after a new answer.
 	w.selected = false
-	if outcome, err := w.step().Run(context.Background()); err != nil || outcome != stepSetUp || w.asked != 1 || w.selects != selects+1 || w.transfer.reserves != reserves {
+	if outcome, err := w.step().Run(context.Background()); err != nil || outcome != stepSetUp || w.asked != 2 || w.selects != selects+1 || w.transfer.reserves != reserves {
 		t.Fatalf("repair run = %q, %v asked %d selects %d reserves %d", outcome, err, w.asked, w.selects, w.transfer.reserves)
 	}
 }
 
 // The Models page's Remove from OA unhosts Setup's own model. ModelHost's
-// list decides: the next run does not report it in place, hosts it again
-// without a question, and is then in place again.
+// list decides whether a new answer is needed to host it again.
 func TestStepHostsAgainAModelRemovedFromOA(t *testing.T) {
 	w := newStepWorld(t)
 	if outcome, err := w.step().Run(context.Background()); err != nil || outcome != stepSetUp || w.hosted != 1 {
@@ -291,7 +279,7 @@ func TestStepHostsAgainAModelRemovedFromOA(t *testing.T) {
 	}
 	w.hostedNow = false
 	outcome, err := w.step().Run(context.Background())
-	if err != nil || outcome == stepAlreadySetUp || w.hosted != 2 || !w.hostedNow || w.asked != 1 {
+	if err != nil || outcome == stepAlreadySetUp || w.hosted != 2 || !w.hostedNow || w.asked != 2 {
 		t.Fatalf("run after Remove from OA = %q, %v hosted %d asked %d", outcome, err, w.hosted, w.asked)
 	}
 	if n := w.last(); n.Title == "Already set up" {
@@ -307,7 +295,7 @@ func TestStepHostsAgainAModelRemovedFromOA(t *testing.T) {
 // so the router named the model by the digest. The step hosts the model
 // under the catalogue's family, with the catalogue's context; an install an
 // earlier Setup hosted under the file name is hosted again under the family
-// on the next run, the same copy and no question, and is then in place.
+// after a new answer, using the same verified copy.
 func TestStepHostsTheModelUnderTheCatalogueFamily(t *testing.T) {
 	w := newStepWorld(t)
 	if outcome, err := w.step().Run(context.Background()); err != nil || outcome != stepSetUp || w.hosted != 1 {
@@ -320,7 +308,7 @@ func TestStepHostsTheModelUnderTheCatalogueFamily(t *testing.T) {
 	w.hosting.Name = w.plan.Assets[0].Download.SHA256
 	reserves := w.transfer.reserves
 	outcome, err := w.step().Run(context.Background())
-	if err != nil || outcome != stepSetUp || w.asked != 1 || w.hosted != 2 || w.transfer.reserves != reserves {
+	if err != nil || outcome != stepSetUp || w.asked != 2 || w.hosted != 2 || w.transfer.reserves != reserves {
 		t.Fatalf("run over a digest-named host = %q, %v asked %d hosted %d reserves %d (was %d)", outcome, err, w.asked, w.hosted, w.transfer.reserves, reserves)
 	}
 	if w.hosting.Name != "qwen3.6-35b-a3b" {
@@ -335,7 +323,9 @@ func TestStepHostsTheModelUnderTheCatalogueFamily(t *testing.T) {
 	adopted := []StepLocal{}
 	step := func() SetupStep {
 		s := w2.step()
-		s.Owners.Local = func(context.Context, ModelPlan) (StepLookup, error) { return StepLookup{Local: &copyFound}, nil }
+		s.Owners.Local = func(context.Context, ModelPlan, *StepLocal) (StepLookup, error) {
+			return StepLookup{Local: &copyFound}, nil
+		}
 		s.Owners.Adopt = func(_ context.Context, local StepLocal, h StepHosting) error {
 			adopted = append(adopted, local)
 			w2.hostedNow, w2.hosting = true, h
@@ -347,18 +337,23 @@ func TestStepHostsTheModelUnderTheCatalogueFamily(t *testing.T) {
 		t.Fatalf("adopting run = %q, %v adopted %v", outcome, err, adopted)
 	}
 	w2.hosting.Name = "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL"
-	copyFound = StepLocal{Store: "other", Object: "elsewhere"} // the run must not move to another copy
-	if outcome, err := step().Run(context.Background()); err != nil || outcome != stepSetUp || w2.asked != 1 ||
+	state, err := step().Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Adopted = &StepLocal{Store: "other", Object: "unverified"}
+	writeStepState(t, w2, state)
+	if outcome, err := step().Run(context.Background()); err != nil || outcome != stepSetUp || w2.asked != 2 ||
 		len(adopted) != 2 || adopted[1] != (StepLocal{Store: "hub", Object: "qwen"}) || w2.hosting.Name != "qwen3.6-35b-a3b" {
 		t.Fatalf("adopted rename = %q, %v asked %d adopted %v hosting %+v", outcome, err, w2.asked, adopted, w2.hosting)
 	}
 }
 
 // Owner, 2026-11-01: a model the person removed from OA stays removed until
-// an app's setup asks for it; that request hosts it again with no question,
-// using the copy already on this computer. The inventory lists Setup's own
+// an app's setup asks for it; the person's new answer hosts it again using
+// the copy already on this computer. The inventory lists Setup's own
 // downloaded file, which on main made the request ask again.
-func TestStepAppRequestHostsAgainARemovedModelWithoutAQuestion(t *testing.T) {
+func TestStepAppRequestHostsAgainARemovedModelAfterConsent(t *testing.T) {
 	w := newStepWorld(t)
 	if outcome, err := w.step().Run(context.Background()); err != nil || outcome != stepSetUp || w.hosted != 1 {
 		t.Fatalf("first run = %q, %v hosted %d", outcome, err, w.hosted)
@@ -368,7 +363,9 @@ func TestStepAppRequestHostsAgainARemovedModelWithoutAQuestion(t *testing.T) {
 	request := func() SetupStep {
 		s := w.step()
 		s.Requester = &StepRequester{App: "OpenCode", Use: UseCode}
-		s.Owners.Local = func(context.Context, ModelPlan) (StepLookup, error) { return StepLookup{Local: &setupCopy}, nil }
+		s.Owners.Local = func(context.Context, ModelPlan, *StepLocal) (StepLookup, error) {
+			return StepLookup{Local: &setupCopy}, nil
+		}
 		s.Owners.Adopt = func(_ context.Context, _ StepLocal, h StepHosting) error {
 			adopted++
 			w.hostedNow, w.hosting = true, h
@@ -383,7 +380,7 @@ func TestStepAppRequestHostsAgainARemovedModelWithoutAQuestion(t *testing.T) {
 	}
 	reserves := w.transfer.reserves
 	outcome, err := request().Run(context.Background())
-	if err != nil || outcome != stepSetUp || w.asked != 1 || !w.hostedNow {
+	if err != nil || outcome != stepSetUp || w.asked != 2 || !w.hostedNow {
 		t.Fatalf("request after Remove from OA = %q, %v asked %d hosted now %v", outcome, err, w.asked, w.hostedNow)
 	}
 	// Setup's own verified download is hosted again where Setup stored it.
@@ -400,18 +397,17 @@ func TestStepAppRequestHostsAgainARemovedModelWithoutAQuestion(t *testing.T) {
 	if err := os.Remove(filepath.Join(w.root, "coding-model.json")); err != nil {
 		t.Fatal(err)
 	}
-	if outcome, err := request().Run(context.Background()); err != nil || outcome != stepSetUp || w.asked != 1 || adopted != 1 || w.transfer.reserves != reserves {
+	if outcome, err := request().Run(context.Background()); err != nil || outcome != stepSetUp || w.asked != 3 || adopted != 1 || w.transfer.reserves != reserves {
 		t.Fatalf("request without the download record = %q, %v asked %d adopted %d reserves %d", outcome, err, w.asked, adopted, w.transfer.reserves)
 	}
 	if state, _ := w.step().Load(context.Background()); state.Adopted == nil || *state.Adopted != setupCopy || !state.Ready() {
 		t.Fatalf("journal = %+v", state)
 	}
 
-	// An adopted copy that moved is adopted at its new place, again with no
-	// question.
+	// A moved copy is adopted at its new place after a new answer.
 	w.hostedNow = false
 	setupCopy = StepLocal{Store: "other-models", Object: "coder-moved"}
-	if outcome, err := request().Run(context.Background()); err != nil || outcome != stepSetUp || w.asked != 1 || adopted != 2 {
+	if outcome, err := request().Run(context.Background()); err != nil || outcome != stepSetUp || w.asked != 4 || adopted != 2 {
 		t.Fatalf("request for a moved copy = %q, %v asked %d adopted %d", outcome, err, w.asked, adopted)
 	}
 	if state, _ := w.step().Load(context.Background()); state.Adopted == nil || *state.Adopted != setupCopy {
@@ -441,17 +437,17 @@ func TestStepUpdateFinishLeavesARecordedRemoval(t *testing.T) {
 	if err != nil || !outcome.NothingToSetUp() || !outcome.FinishOpensPanel(err) || w.hosted != 1 || w.hostedNow || w.asked != 1 || len(w.notices) != notices {
 		t.Fatalf("update Finish = %q, %v hosted %d asked %d notices %v", outcome, err, w.hosted, w.asked, w.notices[notices:])
 	}
-	if outcome, err := w.step().Run(context.Background()); err != nil || outcome != stepSetUp || w.hosted != 2 || !w.hostedNow || w.asked != 1 {
+	if outcome, err := w.step().Run(context.Background()); err != nil || outcome != stepSetUp || w.hosted != 2 || !w.hostedNow || w.asked != 2 {
 		t.Fatalf("Settings run = %q, %v hosted %d asked %d", outcome, err, w.hosted, w.asked)
 	}
 	if state, _ := w.step().Load(context.Background()); state.RemovedFromOA {
 		t.Fatalf("hosting again kept the removal record: %+v", state)
 	}
 	w.hostedNow = false
-	if outcome, err := finish.Run(context.Background()); err != nil || outcome != stepStoppedByUpdate || w.hosted != 2 || w.hostedNow || w.asked != 1 {
+	if outcome, err := finish.Run(context.Background()); err != nil || outcome != stepStoppedByUpdate || w.hosted != 2 || w.hostedNow || w.asked != 2 {
 		t.Fatalf("Finish without a recorded removal = %q, %v hosted %d", outcome, err, w.hosted)
 	}
-	if outcome, err := w.step().Run(context.Background()); err != nil || outcome != stepSetUp || w.hosted != 3 || w.asked != 1 {
+	if outcome, err := w.step().Run(context.Background()); err != nil || outcome != stepSetUp || w.hosted != 3 || w.asked != 3 {
 		t.Fatalf("Set up after the stopped Finish = %q, %v hosted %d", outcome, err, w.hosted)
 	}
 	// A model hosted again outside the step clears the record.
@@ -491,7 +487,7 @@ func TestStepExplicitUpdateFinishLeavesAnUnrecordedRemoval(t *testing.T) {
 	if outcome, err := finish.Run(context.Background()); err != nil || outcome != stepStoppedByUpdate || w.hosted != 1 || w.hostedNow || w.asked != 1 {
 		t.Fatalf("plain Finish = %q, %v hosted %d asked %d", outcome, err, w.hosted, w.asked)
 	}
-	if outcome, err := w.step().Run(context.Background()); err != nil || outcome != stepSetUp || w.hosted != 2 || !w.hostedNow || w.asked != 1 {
+	if outcome, err := w.step().Run(context.Background()); err != nil || outcome != stepSetUp || w.hosted != 2 || !w.hostedNow || w.asked != 2 {
 		t.Fatalf("Set up = %q, %v hosted %d asked %d", outcome, err, w.hosted, w.asked)
 	}
 }
@@ -503,7 +499,7 @@ func TestStepAppRequestAsksBeforeDownloadingARemovedModel(t *testing.T) {
 	found := &StepLocal{Store: "other-models", Object: "coder"}
 	step := func() SetupStep {
 		s := w.step()
-		s.Owners.Local = func(context.Context, ModelPlan) (StepLookup, error) { return StepLookup{Local: found}, nil }
+		s.Owners.Local = func(context.Context, ModelPlan, *StepLocal) (StepLookup, error) { return StepLookup{Local: found}, nil }
 		s.Owners.Adopt = func(_ context.Context, _ StepLocal, h StepHosting) error {
 			w.hostedNow, w.hosting = true, h
 			return nil
@@ -583,7 +579,7 @@ func TestStepServedHereDownloadsNothing(t *testing.T) {
 	if outcome, err := s.Run(context.Background()); err != nil || outcome != stepSetUp {
 		t.Fatalf("run = %q, %v", outcome, err)
 	}
-	if q := w.questions[0]; q.Instruction != "Nothing to download." || !strings.HasPrefix(q.Details, "OpenCode gets Qwen3.6 35B, which this computer already runs. ") {
+	if q := w.questions[0]; q.Instruction != "Nothing to download." || !strings.HasPrefix(q.Details, "Choosing Set up makes Qwen3.6 35B the default chat model for apps on this account.") {
 		t.Fatalf("question = %+v", q)
 	}
 	if w.transfer.reserves != 0 || w.hosted != 0 || w.selects != 1 {
@@ -659,7 +655,7 @@ func TestStepNoticesPerDownloadAreBounded(t *testing.T) {
 	if start := w.notices[0]; start.Operation != "op-0123456789" || !strings.HasPrefix(start.Body, "Downloading Qwen3.6 35B") {
 		t.Fatalf("start notice = %+v", start)
 	}
-	if end := w.notices[1]; end.Title != "OpenCode is ready" || end.Operation != "" {
+	if end := w.notices[1]; end.Title != "Apps are ready" || end.Operation != "" {
 		t.Fatalf("end notice = %+v", end)
 	}
 }
@@ -698,7 +694,7 @@ func TestStepReportsFailureThroughOneNotice(t *testing.T) {
 	if _, err := s.RunAndReport(context.Background()); err == nil {
 		t.Fatal("failure reported success")
 	}
-	if len(w.notices) != 1 || w.notices[0].Title != "Couldn't finish setting up OpenCode" ||
+	if len(w.notices) != 1 || w.notices[0].Title != "Couldn't finish setup" ||
 		w.notices[0].Body != "OpenAbstractions cannot tell now which model fits this computer. Open Models and choose Set up." {
 		t.Fatalf("failure notices = %+v", w.notices)
 	}
@@ -719,7 +715,7 @@ func TestStepReportsFailureThroughOneNotice(t *testing.T) {
 	}
 	// An owner's mapping replaces Setup's wording.
 	s.Owners.Failure = func(error, string) (StepNotice, bool) {
-		return StepNotice{Title: "Set up OpenCode from Settings", Body: "mapped"}, true
+		return StepNotice{Title: "Set up from Settings", Body: "mapped"}, true
 	}
 	w.notices = nil
 	if _, err := s.RunAndReport(context.Background()); err == nil || len(w.notices) != 1 || w.notices[0].Body != "mapped" || w.notices[0].Tag != "setup" {
@@ -727,7 +723,7 @@ func TestStepReportsFailureThroughOneNotice(t *testing.T) {
 	}
 }
 
-func TestStepCannotRunAndNoAppAskNothing(t *testing.T) {
+func TestStepCannotRunAsksNothing(t *testing.T) {
 	w := newStepWorld(t)
 	s := w.step()
 	s.Owners.Fit = func(context.Context, string) (StepFit, error) {
@@ -736,47 +732,28 @@ func TestStepCannotRunAndNoAppAskNothing(t *testing.T) {
 	if outcome, err := s.Run(context.Background()); err != nil || outcome != stepCannotRun || w.asked != 0 {
 		t.Fatalf("cannot run = %q, %v asked %d", outcome, err, w.asked)
 	}
-	if n := w.last(); n.Body != "This computer has 4 GB free for models; Qwen3.6 35B needs 24 GB." {
+	if n := w.last(); n.Title != "This computer cannot run a coding model" || n.Body != "This computer has 4 GB free for models; Qwen3.6 35B needs 24 GB." {
 		t.Fatalf("cannot-run notice = %+v", n)
-	}
-	w.apps = nil
-	if outcome, err := w.step().Run(context.Background()); err != nil || outcome != stepNoApp || w.asked != 0 {
-		t.Fatalf("no app = %q, %v asked %d", outcome, err, w.asked)
 	}
 }
 
-// Setup's Finish (owner, 2026-10-31): a first install asks the one
-// question; when everything is in place, or no app has anything to set up,
-// the run posts no notice and reports nothing to set up, so the Panel opens.
-func TestStepFinishAsksWhenThereIsSetupAndOtherwiseOpensThePanel(t *testing.T) {
+// Setup's Finish asks about no app (ruling 2026-11-28 adopters-declared-only
+// 1.7); the person's own run from Models asks about the account's models.
+func TestStepFinishAsksNothingAndOpensThePanel(t *testing.T) {
 	w := newStepWorld(t)
 	s := w.step()
 	s.Finish = true
-	if outcome, err := s.Run(context.Background()); err != nil || outcome != stepSetUp || w.asked != 1 || outcome.NothingToSetUp() {
-		t.Fatalf("first Finish = %q, %v asked %d", outcome, err, w.asked)
+	if outcome, err := s.Run(context.Background()); err != nil || outcome != stepDeferredByFinish || !outcome.FinishOpensPanel(err) || w.asked != 0 || len(w.notices) != 0 {
+		t.Fatalf("Finish = %q, %v asked %d notices %v", outcome, err, w.asked, w.notices)
 	}
-	notices := len(w.notices)
-	if outcome, err := s.Run(context.Background()); err != nil || outcome != stepAlreadySetUp || !outcome.NothingToSetUp() || w.asked != 1 || len(w.notices) != notices {
-		t.Fatalf("set-up Finish = %q, %v asked %d notices %v", outcome, err, w.asked, w.notices[notices:])
-	}
-	fresh := newStepWorld(t)
-	fresh.apps = nil
-	s = fresh.step()
-	s.Finish = true
-	if outcome, err := s.Run(context.Background()); err != nil || outcome != stepNoApp || !outcome.NothingToSetUp() || fresh.asked != 0 || len(fresh.notices) != 0 {
-		t.Fatalf("app-less Finish = %q, %v asked %d notices %v", outcome, err, fresh.asked, fresh.notices)
-	}
-	// Without Finish the same run keeps its notice.
-	if outcome, err := fresh.step().Run(context.Background()); err != nil || outcome != stepNoApp || fresh.last().Title != "Nothing to set up" {
-		t.Fatalf("app-less run = %q, %v notice %+v", outcome, err, fresh.last())
+	if outcome, err := w.step().Run(context.Background()); err != nil || outcome != stepSetUp || w.asked != 1 {
+		t.Fatalf("explicit run = %q, %v asked %d", outcome, err, w.asked)
 	}
 }
 
-// Coordinator policy, 2026-11-01: a Finish the person pressed after an
-// install, change or repair is the person starting Setup. It asks again after
-// a Not now, as the Settings row does. Runtime owns whether an app request is
-// admitted; this Panel fixture exercises each admitted question.
-func TestStepFinishAsksAgainAfterNotNow(t *testing.T) {
+// Runtime owns app-request admission. The core installer's Finish keeps a
+// previous Not now in place, and a later action from Models can ask again.
+func TestStepFinishLeavesAnEarlierDeclineForExplicitSetup(t *testing.T) {
 	w := newStepWorld(t)
 	w.answer = false
 	request := w.step()
@@ -789,12 +766,15 @@ func TestStepFinishAsksAgainAfterNotNow(t *testing.T) {
 	}
 	finish := w.step()
 	finish.Finish = true
-	if outcome, err := finish.Run(context.Background()); err != nil || outcome != stepAnsweredNotNow || w.asked != 3 {
+	if outcome, err := finish.Run(context.Background()); err != nil || outcome != stepDeferredByFinish || !outcome.FinishOpensPanel(err) || w.asked != 2 {
 		t.Fatalf("Finish after a request's Not now = %q, %v asked %d", outcome, err, w.asked)
 	}
+	if state, err := finish.Load(context.Background()); err != nil || !state.Declined() {
+		t.Fatalf("Finish journal = %+v, %v", state, err)
+	}
 	w.answer = true
-	if outcome, err := finish.Run(context.Background()); err != nil || outcome != stepSetUp || w.asked != 4 {
-		t.Fatalf("Finish after a plain Not now = %q, %v asked %d", outcome, err, w.asked)
+	if outcome, err := w.step().Run(context.Background()); err != nil || outcome != stepSetUp || w.asked != 3 {
+		t.Fatalf("explicit setup after Not now = %q, %v asked %d", outcome, err, w.asked)
 	}
 }
 
@@ -907,12 +887,13 @@ func TestStepReadsASliceOneJournal(t *testing.T) {
 	if err != nil || !state.Approved() || state.Announced != "" || state.ModelPlanID != w.plan.ID {
 		t.Fatalf("load = %+v, %v", state, err)
 	}
-	// An earlier build wrote it: sign-in leaves it for the person's Set up.
+	// An earlier build wrote it without target provenance. Sign-in leaves
+	// it for the person, and an explicit run asks before resuming.
 	if pending, err := w.step().Pending(context.Background()); err != nil || pending {
 		t.Fatalf("pending = %v, %v", pending, err)
 	}
 	outcome, err := w.step().Run(context.Background())
-	if err != nil || outcome != stepSetUp || w.asked != 0 {
+	if err != nil || outcome != stepSetUp || w.asked != 1 {
 		t.Fatalf("run = %q, %v asked %d", outcome, err, w.asked)
 	}
 	saved, err := os.ReadFile(path)
@@ -952,4 +933,9 @@ func TestStepAnnouncesAnUnnamedJob(t *testing.T) {
 	if state.Announced != "op-late" {
 		t.Fatalf("announced = %q", state.Announced)
 	}
+}
+
+func (f *stepTransfer) Follow(ctx context.Context, work WorkIdentity, _ string, _ int64) (TransferObservation, string, error) {
+	observation, err := f.Observe(ctx, work)
+	return observation, "next", err
 }

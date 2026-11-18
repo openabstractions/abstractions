@@ -10,9 +10,9 @@
   },
   "oa_delta": {
     "file": "oa-native.patch",
-    "sha256": "92f607d55e42ea3854d53528ee79fe5c31413bd4c3f05af5c90f5b7eb0cc0188",
+    "sha256": "135e1380eeba3e6f5a62d062b43b950983605ac431469bb2de8fe83e9a6c40c8",
     "expected_commit_identity": null,
-    "expected_tree": "45e8c0713b1368067c0e4d000a245ec0c2ec1110",
+    "expected_tree": "e113edb90f068ede58f1eed7a52abac78117c7b8",
     "files_changed": 34,
     "public_source_url": null,
     "scope": "complete OA delta from upstream, including native IPC, packaging, licensing and regression sources",

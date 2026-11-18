@@ -25,7 +25,7 @@ func TestAgentStartRegisteredCodexRetainedChat(t *testing.T) {
 		t.Skip("owned process fixture is Windows-only")
 	}
 	t.Setenv("OA_CODEX_ATTACH_FIXTURE", "1")
-	t.Setenv("OA_CODEX_ATTACH_LOGIN", "Logged in using ChatGPT")
+	t.Setenv("OA_CODEX_ATTACH_ACCOUNT", "chatgpt")
 	startprofiletest.ClearProviderSelectors(t)
 	program, err := os.Executable()
 	if err != nil {
@@ -124,7 +124,7 @@ func TestAgentStartRegisteredCodexRetainedChat(t *testing.T) {
 	}
 	_ = os.Remove(ledger)
 	t.Setenv("OA_CODEX_ATTACH_QUEUE_WARNING", "")
-	t.Setenv("OA_CODEX_ATTACH_LOGIN", "Logged in using an API key")
+	t.Setenv("OA_CODEX_ATTACH_ACCOUNT", "apiKey")
 	if _, _, err := deliver(cold, chat); err == nil || !strings.Contains(err.Error(), "subscription_signin_unavailable") {
 		t.Fatal("API-key sign-in accepted", err)
 	}
@@ -136,7 +136,7 @@ func TestAgentStartRegisteredCodexRetainedChatGoneThread(t *testing.T) {
 		t.Skip("owned process fixture is Windows-only")
 	}
 	t.Setenv("OA_CODEX_ATTACH_FIXTURE", "1")
-	t.Setenv("OA_CODEX_ATTACH_LOGIN", "Logged in using ChatGPT")
+	t.Setenv("OA_CODEX_ATTACH_ACCOUNT", "chatgpt")
 	startprofiletest.ClearProviderSelectors(t)
 	program, err := os.Executable()
 	if err != nil {

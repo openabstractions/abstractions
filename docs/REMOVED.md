@@ -1,6 +1,6 @@
 # Removed entry points
 
-This migration log records retired public entry points, their replacements and
+This migration log records retired entry points, their replacements and
 the reasons for each change. Current applications resolve capabilities through
 the facade and shared runtime. See the
 [capability catalogue](https://openabstractions.org/catalogue.html) for current
@@ -11,22 +11,153 @@ are retained for maintainers tracing the migration.
 
 ## Entries
 
+### 22. 2026-12-04, the legacy first-run and Vault script paths (OA5501)
+
+- **Retired:** `scripts/first-run.sh`, which built `dl` and `jobd` and used
+  their file store, tier discovery and BITS handoff. `scripts/demo.sh` now
+  asks llama.cpp and Ollama about pristine and corrupted copies. Its former
+  Vault CLI comparison is recorded in [DEMO.txt](results/DEMO.txt).
+- **Current checks:** `handover.sh` checks the BITS capability declaration,
+  rejection of an unsuitable delegate and recovery through the Download
+  service. `kill-and-resume.sh` checks the
+  durable checkpoint, resumed HTTP Range and result digest on loopback.
+  `supervisor.sh` checks lease expiry, unattended local adoption and a second
+  sweep with no work. The Panel review examples use a fixture source for
+  download and restart interactions.
+- **Historical scenarios outside the current fixture coverage:**
+  - Legacy clean-home discovery with empty settings and a refusal of foreign
+    tiers. The old walkthrough also listed the interrupted `dl` job and
+    resubmitted the same CLI command against the same file store.
+  - Reusing an exact artifact from a pre-existing Ollama cache by digest,
+    with a digest check and zero requests to the configured source.
+  - Real Windows BITS delegation surviving termination of the submitting
+    application, legacy `jobd` discovery, and the optional NAS execution and
+    delivery paths. See [NAS1.txt](results/NAS1.txt) and
+    [NAS2.txt](results/NAS2.txt) for the recorded NAS runs.
+  - Live Hugging Face model transfer resumed at the proven byte and verified
+    against the publisher's digest, including the legacy file-store supervisor
+    sweep. See [RESUME1.txt](results/RESUME1.txt) and
+    [SUPERVISOR1.txt](results/SUPERVISOR1.txt).
+  - The Vault CLI accepting a pristine artifact stored under its digest, then
+    naming and rejecting a corrupted artifact stored under that same digest.
+    See [DEMO.txt](results/DEMO.txt).
+
+### 21. 2026-11-25, the remaining hand-written client conveniences and logging's Go client (0.9.0, D30)
+
+- **Was:** the raw-endpoint constructors (`New`, `New<Type>` over an
+  endpoint string) and endpoint discovery (`EnvEndpoint`, `DefaultEndpoint`,
+  `Discover`, `default_endpoint`, `ENV_ENDPOINT`) of the asks, config,
+  credentials, inference, model, resource, rights, router and storage
+  clients; config's no-argument `Read`, which copied `ABSTRACTION_*`
+  variables into overrides; `WithTimeout`, `with_deadline` and
+  `with_waiting` copies; the deprecated asks detail readers; resource's
+  result unwrapping (`reply_data`); the storage write helpers
+  (`WriteBytes`, `WriteFile`, `write_bytes`, `write_file`); model's
+  `LocalPick`; rights' selector methods on `client.Client` and C++
+  `rights::TrustedEnforcerClient`; logging's Go `client` package, its root
+  `record.go`, `identity.go`, `native.go`, `slog.go`, `resolved.go` and
+  `client_handler.go`; and the job acceptance decisions in the public
+  acceptance package.
+- **Went because:** each name either has no generator feature and no
+  decision behind it, or decides something a service owns
+  (`decisions/RULINGS-2026-11-24-generated-only.md`, 2;
+  `decisions/RULINGS-2026-11-24-generated-only-2.md`, 5;
+  `decisions/RULINGS-2026-11-24-generated-only-3.md`, 1 to 10). The table
+  is `backlog/SDK-GENERATED-ONLY-DISPOSITIONS.md`.
+- **Replaced by:** the typed resolvers and the generated clients with
+  `WithContext`; `NewWithTransport` with an explicit `listen.FrameClient` for
+  a caller that means an endpoint; catalog@1's `FitResult.pick` and
+  `smallest`; the generated `SelectorAuthorizationClient`; the
+  service-only packages `abstraction-rights/go/service/enforce`,
+  `abstraction-logging/go/service/store`,
+  `abstraction-logging/go/service/diagnostics` and the job acceptance
+  provider, names kept; logging's generated adoption output (`Default`,
+  `NewDefaultHandler`, `Resolve`, `Handler.Check`, `DefaultWithNative`).
+- **Compatibility:** a 0.9.0 break under D30. `idl/compat_removed.tsv` and
+  `docs/releases/0.9.0.md` list every removed or renamed published name.
+
+### 20. 2026-11-24, hand-written typed resolution and its wrappers (0.9.0, D30)
+
+- **Was:** the facade's hand-written typed resolvers in five languages, with
+  irregular names (Go `Machine.ResolveLog`, Python and C++ `resolve_log`, Rust
+  `LoggingMachine::resolve_log`, JavaScript `Machine.resolveRegistry`), their
+  contract constants (`LogContract`), the Go wrappers `Applications`,
+  `MachineControl`, `Registry`, `RegistryV2`, `RegistryV3` and `BoundJobs`, the
+  Python `Rights`, `RightsOperator`, `ConfigObserver`, `LogHistory` and
+  `LogObserver`, the Rust crate-root wrappers and checks, C++
+  `resolve_trusted_rights_enforcer` and `Machine::log()`, `config()` and
+  `router()`, `download_class` and `validate_extensions` in every language,
+  Go `applications.NewRequestKey` and `appmodel.DecodeOne`, and the Go
+  `client` aliases only the removed wrappers reached.
+- **Went because:** client code in every language is generated from the
+  definitions (`decisions/RULINGS-2026-11-24-generated-only.md`, 2;
+  `decisions/RULINGS-2026-11-24-generated-only-2.md`, 1 to 4). A resolver is
+  named from its service's wire name, and a wrapper with no generator feature
+  and no decision behind it is removed.
+- **Replaced by:** one generated resolve call per service in each language
+  (`Machine.ResolveLoggingSink`, `resolve_logging_sink`, `resolveLoggingSink`)
+  with its contract constant, the generated clients with `WithContext` in Go,
+  `NewIdempotencyKey` and its spellings, and the decoders' `member_count` check.
+  The application helpers moved, names kept, to the service-only package
+  `abstraction-facade/go/service/applications`.
+- **Compatibility:** a 0.9.0 break under D30. `idl/compat_removed.tsv` lists
+  every removed or changed published Go client export with its replacement,
+  ruling and the version it last shipped in, and `docs/releases/0.9.0.md`
+  lists every removal and rename under "Removed and renamed".
+
+### 19. 2026-11-24, Go logging's local sink, socket server and client-side store
+
+- **Was:** in `github.com/openabstractions/abstraction-logging/go`: `FileSink`,
+  `OpenFileSink` and the retained and tiered store (`OpenRetainedFileSink`,
+  `OpenTieredFileSink`, `TierPolicy`, `LogsRetention`, `Emitter`,
+  `WithEmitter`, `MemoryQuery` and the rest of the store), `Redact`,
+  `PrivateAttr`, the application-log and caller-log resource helpers,
+  `AboutCaller`, `ServedBy`, `SameCaller`, `FromEnv`, `EnvSink`
+  (`ABSTRACTION_LOG`), `PerUser`, `MultiSink`, `DiscardSink`, `LegacyAuto`,
+  `LegacyDefault`, `ServiceSink`, `NewServiceSink`, `LocalFallbackSink`,
+  `NewLocalFallbackSink`, `EnvService` (`ABSTRACTION_LOG_SERVICE`), the
+  unix-socket `Server`, `PeerOf`, `Separation`, `Separated`, `SeparationOf`,
+  `Attester`, and the methods `Record.Assess` and `Record.Bind` with
+  `Policy`, `Provenance` and `Standing`.
+- **Went because:** client code is generated from `logging.thrift`, and
+  behaviour that decides something lives in the service (architect rulings
+  2026-11-23 C1 and 2026-11-24 G-B, removal under D30).
+- **Replaced by:** `logging.Default` or `logging.Start` for applications. The
+  store, redaction, resource helpers and provenance assessment are the
+  service-only package `abstraction-logging/go/service/store`, with
+  `store.Assess(record, anchor, policy)` and `store.BindStamp(&record, hop,
+  keyID, key)` in place of the two methods.
+
+### 18. 2026-11-23, the Synology package, the jobd NAS images and the NasDownload feature
+
+- **Was:** the Synology DSM package (`research/org-edits/addon-synology/`,
+  `scripts/check-spk.sh`), the Docker image sources `deploy/nas/` with
+  `mkimage` and `scripts/nas-deploy.sh`, the `openabstractions-flat/docker-jobd/`
+  image, their `addon-synology` and `docker-jobd` manifest entries, and the
+  held, hidden installer feature `NasDownload`.
+- **Went because:** ruling B2 of
+  `decisions/RULINGS-2026-11-23-lend-nas-logging.md` keeps one NAS path. None of
+  these pieces was used by the product, the package was never released, and
+  `deploy/nas/` built a command that no longer exists.
+- **Replaced by:** the download archive, a shared-drive folder chosen in
+  Settings. Everything runs on the PC and the NAS stays a plain folder.
+- **Compatibility:** the published `docker-jobd` and `addon-synology`
+  repositories are unchanged until the owner decides on archiving them. The
+  installer keeps removing and stopping the predecessor `jobd` programs of
+  older installs.
+
 ### 16. 2026-10-30, the direct C++ Storage provider (native package 0.2.0)
 
 - **Was:** `ContentStore`, `storage.h`, `abstraction::storage`, the
   `abstraction_storage` CMake package and their separate filesystem state engine.
-- **Went because:** the existing Go content service owns content state and
-  policy for application languages (L489/TD57). The explicit legacy provider
-  remained independently buildable after service adoption became the default.
+- **Went because:** the Go content service owns content state and policy for
+  every application language. The provider's only caller was its own test.
 - **Replaced by:** `abstraction_storage_content` 0.2.0 and
-  `abstraction::storage_client`, using the existing generated content profiles
-  and shared transport. Real service adopters retain their API and authority.
-- **Compatibility:** this is an intentional native C++ source/package minor
-  break from 0.1.0, with SameMinorVersion receiving. Legacy ON configuration
-  fails with a migration diagnostic; OFF remains harmless. Go's planned
-  `go/v0.8.0`, IDL profiles/fields/wire versions and transport ABI are unchanged.
-  Immutable older releases and source remain intact. The retired provider's
-  only tracked direct C++ caller was its own test, retired with the implementation.
+  `abstraction::storage_client` over the generated content profiles and the
+  shared transport.
+- **Compatibility:** a C++ source and package break from 0.1.0. The legacy ON
+  build option fails with a migration diagnostic. Wire versions and the
+  transport ABI are unchanged.
 
 ### 17. 2026-10-30, aggregate C++ CAS and unpublished native migration surface
 
@@ -34,23 +165,14 @@ are retained for maintainers tracing the migration.
   the aggregate mixed-writer expectation; the private Python
   `project_backend_controls` producer; and the unpublished CAS ABI1,
   cancellation/bounds/lock/staged-replacement control API.
-- **Went because:** TD3 targets one Go CAS writer inside services/providers.
-  No C++ product writer was found. Every tracked projector caller was a test;
-  its historical private producer callers select retained older worktrees.
-- **Replaced by:** existing generated domain-service clients. Go CAS behavior,
-  CGO-disabled builds and Go 1.25 remain unchanged. No new CAS service, native
-  runtime prerequisite or public wire change is introduced.
-- **Compatibility:** the standalone `abstraction_cas` CMake/package route and
-  existing C++ shapes remain. Immutable Python/C++ v0.1.0 tags and prior frozen
-  producer sources/artifacts/receipts remain intact. Historical mixed-writer
-  reproduction requires an explicit standalone `CAS_CPP`, outside the root SDK.
-  Aggregate omission applies to the new 0.8 SDK; it does not rewrite old tags.
-  The ABI1/control additions never reached a public tag and have no replacement.
-- **Still held:** Python CAS bytes remain in existing ComfyUI source/archive
-  projections. Their producer, manifest and both interpreter closures must be
-  retired together later; this entry does not claim that payload is removed.
-  Useful FileID held-handle, identity and containment changes remain in their
-  owner, with their read-policy controls received there.
+- **Went because:** one Go CAS writer lives inside the services and providers.
+  No C++ product wrote CAS, and every projector caller was a test.
+- **Replaced by:** the generated domain-service clients. Go CAS and the wire
+  are unchanged.
+- **Compatibility:** the standalone `abstraction_cas` CMake package and its C++
+  shapes remain. The ABI1 and control additions never reached a public tag.
+- **Still held:** the ComfyUI adopter still carries the Python CAS module. It
+  retires together with its producer and manifest.
 
 ### 15. 2026-10-27, the handwritten Python Config provider
 
@@ -58,14 +180,13 @@ are retained for maintainers tracing the migration.
   local file reads, store locator and platform directory watchers.
 - **Went because:** the Go Config service owns settings for every application
   language. The former vendored ComfyUI provider had already moved to IPC.
-- **Replaced by:** `abstraction-config-protocol` from `config/py`, resolved with
-  `Machine.resolve_config()` and `Machine.resolve_config_observer()`. The Go
+- **Replaced by:** `abstraction-config` from `config/py`, resolved with
+  `Machine.resolve_config_reader()` and `Machine.resolve_config_observer()`. The Go
   provider, service, common corpus and stored settings remain.
 - **Consumers retired:** `scripts/live-delegation.sh` used the removed `jobd`
   supervisor and read its old JSON records; the Python watcher probe and
   two-provider comparison runner under `research/conf180` were retired with it.
-  Their dated findings and the old source remain in Git. Entries 4 and 10 below
-  retain their historical consumer descriptions; they are not current promises.
+  Their dated findings and the old source remain in Git.
 - **Boundary:** current source/build/publication selections omit the old Python
   provider. Immutable older tags and archives retain their original contents.
 
@@ -77,11 +198,6 @@ are retained for maintainers tracing the migration.
 - **Went because:** a facade whose answer comes from a store file names its
   binding. The resolved clients answer the same questions from the runtime.
 - **Replaced by:** the parent facade `Discover` and its `Resolve*` clients.
-  Callers moved: monitor lost `--legacy-local` and its delegation, downloads and
-  may-reach screens; `examples/pretend-lemonade` submits through `ResolveJobs`;
-  the Synology `jobui` opens the download provider with `download.Discover`; the
-  `research/facade-linking` Go packages were deleted and their `RESULTS.txt`
-  kept.
 - **In history:** `d41e9184`.
 
 ### 2. 2026-09-15, Go `logging.Auto` and its deprecation reporter
@@ -91,8 +207,7 @@ are retained for maintainers tracing the migration.
   the machine.
 - **Went because:** every in-tree caller had already moved to the explicit
   `LegacyAuto`, which says that it opens the file provider.
-- **Replaced by:** `logging.Default` or the resolved logging client for
-  applications; `logging.LegacyAuto` for a named local file provider.
+- **Replaced by:** `logging.Default` or the resolved logging client.
 - **In history:** `f84dc4b4`.
 
 ### 3. 2026-09-15, unprefixed Go config entry points
@@ -102,10 +217,8 @@ are retained for maintainers tracing the migration.
   file location or a file-backed store to any caller that asked.
 - **Went because:** an application that calls them holds the provider's binding.
   The names carried a typed deprecation warning for one release and then went.
-- **Replaced by:** `facade.Discover().ResolveConfig`, the resolved job service
-  and a resolved config reader for applications. Providers that own the legacy
-  file store call `config.LegacyLoad`, `LegacyJobStore` and `LegacyWatchQuiet`,
-  which report nothing.
+- **Replaced by:** `client.Discover().ResolveConfigReader` and the resolved job
+  service.
 - **In history:** `84c99775`. The deprecation warnings they carried first landed
   in `78d58329`.
 
@@ -114,11 +227,7 @@ are retained for maintainers tracing the migration.
 - **Was:** `abstraction_config.load`, `job_store`, `watch` and
   `LegacyConfigDeprecationWarning`.
 - **Went because:** the same reason as entry 3, in the second language.
-- **Replaced by:** `Machine.resolve_config()` and the resolved job service for
-  applications; `legacy_load`, `legacy_job_store` and `legacy_watch` for
-  providers. `jobctl`, the Python download provider and
-  `research/conf180/watchprobe.py@ead7af2ba` call the `legacy_*` names; the ComfyUI
-  `_vendor` copies were refreshed.
+- **Replaced by:** the resolved config reader and the resolved job service.
 - **In history:** `28160c57`.
 
 ### 5. 2026-09-15, the `services.json` discovery registry
@@ -211,7 +320,6 @@ are retained for maintainers tracing the migration.
   `com.openabstractions.jobd` label. `supervisor.json`, `supervisor.json.tmp` and
   `supervisor.sock` stay reserved sink names. `service-jobd` publishes an
   archive README pointing here; archiving the repository is the owner's action.
-  `docker-jobd` is a separate product and unchanged.
 - **In history:** `6709771d` (source), `a5acedf7` (Linux units and macOS label),
   `6827f846` and `eeb255ac` (Windows payload and workflows). Earlier moves of
   the Windows host out of jobd are `9e87d7e2`, `957dec72`, `195c8985` and
@@ -231,9 +339,7 @@ are retained for maintainers tracing the migration.
 - **Replaced by:** `config.LoadWithOverrides(values)` for a provider that passes
   its run overrides, and `config.WatchInvalidations` followed by a reread for
   change observation, which the config service already used. Applications
-  resolve the config service. Python keeps `legacy_load`, `legacy_watch` and
-  `legacy_job_store`, which the ComfyUI adopter's vendored download provider
-  still calls.
+  resolve the config service.
 - **In history:** `6709771d`.
 
 ### 11. 2026-09-23, `docs/try-it.md`
@@ -283,8 +389,7 @@ are retained for maintainers tracing the migration.
   service. The generated acceptance and request targets remain. The Go store
   and runner remain as the runtime provider's persistence and execution, and
   `spec-conformance.sh`, `behaviour-conformance.sh` and the published suite
-  judge the Go implementation. The ComfyUI adopter still vendors its own copies
-  of the Python libraries.
+  judge the Go implementation.
 - **In history:** `4533290e`. The last published sources are
   `abstraction-job` and `abstraction-download` at their `go/v0.4.4` commits.
 
@@ -311,7 +416,6 @@ are retained for maintainers tracing the migration.
   supplies one backed by asks.
 - **Replaced by:** `openabstractions serve rights`, with the same flags
   (`--endpoint`, `--state`, `--asks`) and usage text.
-- **In history:** the commit that adds this entry.
 
 ### 14. 2026-10-19, the NAS shared-folder store on a share
 
@@ -320,5 +424,5 @@ are retained for maintainers tracing the migration.
 - **Went because:** the channel lost 147 to 149 of 2150 updates across the
   share. CAS now refuses a store on a network share (CAS-L2), and `nas.New`
   refuses it at configuration with `identity.ErrNotLocalPath`.
-- **Replaced by:** the remote-runtime path (plan D31).
+- **Replaced by:** the download archive (entry 18).
 - **In history:** 0.8.0 W0-06(a).

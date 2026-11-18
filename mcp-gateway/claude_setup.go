@@ -35,12 +35,7 @@ const claudeMarkerLimit = 32 << 10
 const claudePayloadLimit = 128 << 10
 
 type claudeSetupOptions struct{ action, project, state, cli, name, registeredProgram, userRoot, companionRequirement string }
-type claudeEntry struct {
-	Type    string            `json:"type"`
-	Command string            `json:"command"`
-	Args    []string          `json:"args"`
-	Env     map[string]string `json:"env"`
-}
+type claudeEntry = cacheproducer.ClaudeMCPEntry
 type claudeSetupMarker struct {
 	Companion json.RawMessage `json:"companion_declaration,omitempty"`
 	Previous  *agentPrevious  `json:"previous,omitempty"`
@@ -196,10 +191,6 @@ func setupIdentity(ctx context.Context, path string, directory bool) (fileid.Han
 	return setupio.Open(ctx, path, directory)
 }
 
-func describeSetupIdentity(h setupIdentityRef, directory bool) (string, error) {
-	return setupio.Describe(h, directory)
-}
-
 func setupIdentitiesCurrent(ctx context.Context, handles []setupIdentityRef) bool {
 	return setupio.Current(ctx, handles)
 }
@@ -230,10 +221,6 @@ func claudeMarkerIdentitiesMatch(ctx context.Context, marker claudeSetupMarker, 
 	// at that configured path preserves ownership. Current image identities
 	// remain held and checked throughout each operation separately.
 	return self.Path() == marker.Entry.Command && (nativecli.SameClaudeCLIInstall(cli.Path(), handles[2].FileID().Path()) || explicitCLI)
-}
-
-func readClaudeProjectEntry(ctx context.Context, project fileid.Handle, name string) (*claudeEntry, error) {
-	return readClaudeNamedEntry(ctx, project, ".mcp.json", name)
 }
 
 func readClaudeNamedEntry(ctx context.Context, project fileid.Handle, filename, name string) (*claudeEntry, error) {
@@ -292,7 +279,7 @@ func decodeClaudeEntry(entryRaw []byte) (claudeEntry, error) {
 	}
 	for key := range entryFields {
 		switch key {
-		case "type", "command", "args", "env":
+		case "type", "command", "args", "env", "timeout":
 		default:
 			return entry, errors.New("unknown selected server field")
 		}
@@ -300,6 +287,12 @@ func decodeClaudeEntry(entryRaw []byte) (claudeEntry, error) {
 	if env, ok := entryFields["env"]; ok {
 		if _, err := claudeConfigObject(env); err != nil {
 			return entry, errors.New("ambiguous selected server environment")
+		}
+	}
+	if raw, ok := entryFields["timeout"]; ok {
+		var timeout int
+		if json.Unmarshal(raw, &timeout) != nil || timeout != cacheproducer.ClaudeMCPToolTimeoutMs {
+			return entry, errors.New("unknown selected server timeout")
 		}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(entryRaw))
@@ -316,6 +309,14 @@ func decodeClaudeEntry(entryRaw []byte) (claudeEntry, error) {
 // Other values stay opaque. Duplicate names make a selected scope ambiguous.
 func claudeConfigObject(raw []byte) (map[string]json.RawMessage, error) {
 	return setupio.ConfigObject(raw)
+}
+
+func claudeAddJSONArguments(scope, name string, entry claudeEntry) ([]string, error) {
+	configuration, err := json.Marshal(entry)
+	if err != nil {
+		return nil, errors.New("selected server configuration encoding failed")
+	}
+	return []string{"mcp", "add-json", name, string(configuration), "--scope", scope}, nil
 }
 
 func applyClaudeSetup(ctx context.Context, options claudeSetupOptions, self string, run claudeSetupRunner, output io.Writer) error {
@@ -374,7 +375,7 @@ func applyClaudeSetup(ctx context.Context, options claudeSetupOptions, self stri
 	}
 	defer state.Close()
 	handles := []setupIdentityRef{project, gateway, cli, state}
-	entry := claudeEntry{Type: "stdio", Command: gateway.FileID().Path(), Args: []string{"--state-dir", state.FileID().Path()}, Env: map[string]string{}}
+	entry := cacheproducer.NewClaudeMCPEntry(gateway.FileID().Path(), state.FileID().Path())
 	if options.registeredProgram != "" {
 		entry.Command = options.registeredProgram
 	}
@@ -397,7 +398,9 @@ func applyClaudeSetup(ctx context.Context, options claudeSetupOptions, self stri
 		if err != nil {
 			return errors.New("setup ownership record is unknown; preserved")
 		}
-		if !claudeMarkerIdentitiesMatch(ctx, marker, handles, explicitCLI) || marker.Scope != expected.Scope || marker.Name != options.name || !reflect.DeepEqual(marker.Entry, entry) {
+		prior := entry
+		prior.Timeout = marker.Entry.Timeout
+		if !claudeMarkerIdentitiesMatch(ctx, marker, handles, explicitCLI) || marker.Scope != expected.Scope || marker.Name != options.name || !reflect.DeepEqual(marker.Entry, prior) {
 			return errors.New("setup ownership belongs to different project, executable, CLI or state; preserved")
 		}
 	}
@@ -416,6 +419,9 @@ func applyClaudeSetup(ctx context.Context, options claudeSetupOptions, self stri
 		expected.Companion = raw
 		expected.Active = base != nil && marker.Active
 		expected.Previous = marker.Previous
+		if expected.Active {
+			expected.Entry = marker.Entry
+		}
 		if !setupIdentitiesCurrent(ctx, handles) {
 			return errors.New("declaration identities changed")
 		}
@@ -432,7 +438,7 @@ func applyClaudeSetup(ctx context.Context, options claudeSetupOptions, self stri
 	if !setupIdentitiesCurrent(ctx, handles) {
 		return errors.New("selected identity changed during preflight; preserved")
 	}
-	if current != nil && (base == nil || !marker.Active || !reflect.DeepEqual(*current, entry)) {
+	if current != nil && (base == nil || !marker.Active || !reflect.DeepEqual(*current, marker.Entry)) {
 		return errors.New("same-name " + scope + " registration is foreign or changed; preserved")
 	}
 	if options.action == "connect" && current != nil {
@@ -450,6 +456,7 @@ func applyClaudeSetup(ctx context.Context, options claudeSetupOptions, self stri
 		if options.registeredProgram != "" {
 			expected.Self = marker.Self
 		}
+		expected.Entry = marker.Entry
 		if current == nil {
 			checkLine(output, "Claude "+scope+" registration: already absent; setup history and OA state retained")
 			return nil
@@ -472,7 +479,10 @@ func applyClaudeSetup(ctx context.Context, options claudeSetupOptions, self stri
 	}
 	var args []string
 	if options.action == "connect" {
-		args = []string{"mcp", "add", "--scope", scope, "--transport", "stdio", options.name, "--", entry.Command, "--state-dir", entry.Args[1]}
+		args, err = claudeAddJSONArguments(scope, options.name, entry)
+		if err != nil {
+			return err
+		}
 	} else {
 		args = []string{"mcp", "remove", "--scope", scope, options.name}
 	}

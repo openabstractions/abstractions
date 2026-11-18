@@ -55,15 +55,6 @@ func TestRuntimeStateHomeHoldsEverySetupLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	inside("installed app", app)
-	comfy := lemonade
-	comfy.InstallIdentity = "comfyui"
-	paths, err := comfyPathsForArtifact(comfy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for what, path := range map[string]string{"ComfyUI install": paths.install, "ComfyUI user data": paths.user, "ComfyUI output": paths.output} {
-		inside(what, path)
-	}
 	if _, err := runLemonadeCLI(t.Context(), "setup-info", "--json"); !errors.Is(err, errIsolatedProvider) {
 		t.Fatalf("a provider verb must be refused for a runtime's own state: %v", err)
 	}

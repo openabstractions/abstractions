@@ -122,19 +122,17 @@ func TestOnlyTheCatalogsOfficialProgramMayLieOutsideTheAppFolder(t *testing.T) {
 	}
 }
 
-// The OpenCode integration's actual manifest, in its own install root, names
-// the official Desktop program outside {app}; the Panel reader accepts it
-// through the real compiled catalog when the file carries the catalog's
-// signer, and refuses it with another signer or none.
+// The OpenCode integration's manifest, in its own install root, names the
+// official Desktop program outside {app}; the Panel reader accepts it through
+// the real compiled catalog when the file carries the catalog's signer, and
+// refuses it with another signer or none. testdata holds a copy of the
+// adopter's manifest, and the adopter's own test keeps the copy equal.
 func TestOpenCodeInstallerManifestThroughActualPanelReader(t *testing.T) {
-	source, err := os.ReadFile(filepath.Join("..", "adopters", "opencode", "installer", "application-manifest.json"))
-	if os.IsNotExist(err) {
-		t.Skip("no OpenCode installer source in this tree")
-	}
+	source, err := os.ReadFile(filepath.Join("testdata", "opencode-application-manifest.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	official, ok := setup.OfficialProgramOf(setup.OpenCode)
+	official, ok := catalogOfficialProgram(setup.OpenCode)
 	if !ok {
 		t.Fatal("the catalog names no official OpenCode program")
 	}
@@ -173,7 +171,7 @@ func TestOpenCodeInstallerManifestThroughActualPanelReader(t *testing.T) {
 // that has one, below local app data, with a signer.
 func TestTheCatalogNamesOfficialProgramsOnlyWithASigner(t *testing.T) {
 	for _, choice := range setup.NewCatalog().Choices {
-		official, ok := setup.OfficialProgramOf(choice.ID)
+		official, ok := catalogOfficialProgram(choice.ID)
 		if !ok {
 			continue
 		}

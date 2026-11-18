@@ -1,0 +1,14 @@
+pub use abstraction_config_api as wire
+pub const CONFIG_READER_CONTRACT: &str
+pub const CONFIG_EDITOR_CONTRACT: &str
+pub const CONFIG_OBSERVER_CONTRACT: &str
+pub const CONFIG_READER_V2_CONTRACT: &str
+pub const CONFIG_EDITOR_V2_CONTRACT: &str
+pub const CONFIG_OBSERVER_V2_CONTRACT: &str
+pub trait ConfigMachine<C: abstraction_facade_service::Connector>
+  fn resolve_config_reader(
+  fn resolve_config_editor(
+  fn resolve_config_observer(
+  fn resolve_config_reader_v2(
+  fn resolve_config_editor_v2(
+  fn resolve_config_observer_v2(

@@ -70,6 +70,12 @@ dataclass AgentUpdateResult
   staged_images: list[AgentUpdateImage]
   phase: AgentUpdatePhase | None
   ready_unix_ms: int | None
+dataclass ApplicationBox
+  outcome: Outcome | None
+  application: str
+  boxed: bool
+  source: BoxSource | str
+  reason: str
 class Applications
   find_agent_update(request: AgentUpdateRequest) -> AgentUpdateResult
   prepare_agent_update(request: AgentUpdateRequest) -> AgentUpdateResult
@@ -84,17 +90,21 @@ class Applications
   remove(request: ChangeRequest) -> Change
   announce(key: str, presence: _dependency_facade.ApplicationPresence) -> _dependency_facade.ApplicationChange
   withdraw(application: str, instance: str) -> _dependency_facade.ApplicationChange
+  hold(application: str, instance: str, wait_ms: int) -> _dependency_facade.ApplicationChange
   observe(query: Query) -> Page
+  observe_own(cursor: str, wait_ms: int) -> OwnRegistrationPage
   activate(key: str, request: ActivateRequest) -> ActivationResult
   describe(query: _dependency_appmodel.ApplicationsQuery) -> DescribeResult
   open(key: str, request: OpenRequest) -> OpenResult
   describe_open(query: _dependency_appmodel.OpenHandleQuery) -> DescribeResult
   commands(query: _dependency_appmodel.CommandsQuery) -> CommandsResult
   call(key: str, call: _dependency_appmodel.GatewayCall) -> CallResult
+  call_with_detail(key: str, call: _dependency_appmodel.GatewayCall) -> CallWithDetailResult
   read_sign_in_start() -> SignInStartResult
   request_setup(use: str) -> SetupResult
   receive_setup_request(after: str) -> SetupRequestRead
   report_setup_step(receipt: SetupPresenterReceipt) -> SetupStepReport
+  declare_local_host(host: LocalHostDeclaration) -> DeclareLocalHostResult
 class ApplicationsClient(Applications)
   __init__(transport)
   find_agent_update(request: AgentUpdateRequest) -> AgentUpdateResult
@@ -110,26 +120,87 @@ class ApplicationsClient(Applications)
   remove(request: ChangeRequest) -> Change
   announce(key: str, presence: _dependency_facade.ApplicationPresence) -> _dependency_facade.ApplicationChange
   withdraw(application: str, instance: str) -> _dependency_facade.ApplicationChange
+  hold(application: str, instance: str, wait_ms: int) -> _dependency_facade.ApplicationChange
   observe(query: Query) -> Page
+  observe_own(cursor: str, wait_ms: int) -> OwnRegistrationPage
   activate(key: str, request: ActivateRequest) -> ActivationResult
   describe(query: _dependency_appmodel.ApplicationsQuery) -> DescribeResult
   open(key: str, request: OpenRequest) -> OpenResult
   describe_open(query: _dependency_appmodel.OpenHandleQuery) -> DescribeResult
   commands(query: _dependency_appmodel.CommandsQuery) -> CommandsResult
   call(key: str, call: _dependency_appmodel.GatewayCall) -> CallResult
+  call_with_detail(key: str, call: _dependency_appmodel.GatewayCall) -> CallWithDetailResult
   read_sign_in_start() -> SignInStartResult
   request_setup(use: str) -> SetupResult
   receive_setup_request(after: str) -> SetupRequestRead
   report_setup_step(receipt: SetupPresenterReceipt) -> SetupStepReport
+  declare_local_host(host: LocalHostDeclaration) -> DeclareLocalHostResult
+class ApplicationsDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class ApplicationsOperator
+  list_model_offers(cursor: str) -> ModelOfferPage
+  read_model_offer(provider: str, model: str, engine: str) -> ModelOfferDownloadPlan
+  reserve_offer_download(plan: str, key: str) -> _dependency_acceptance.SetAcceptance
   expect_connect(expectation: ConnectExpectation) -> _dependency_facade.ApplicationChange
+  read_box(application: str) -> ApplicationBox
+  set_box(application: str, boxed: bool) -> ApplicationBox
+  read_panel(application: str) -> PanelReading
+  read_box_grants(application: str) -> BoxGrants
+  grant_box_folder(application: str, workspace: str, folder: str, read: bool) -> BoxGrants
 class ApplicationsOperatorClient(ApplicationsOperator)
   __init__(transport)
+  list_model_offers(cursor: str) -> ModelOfferPage
+  read_model_offer(provider: str, model: str, engine: str) -> ModelOfferDownloadPlan
+  reserve_offer_download(plan: str, key: str) -> _dependency_acceptance.SetAcceptance
   expect_connect(expectation: ConnectExpectation) -> _dependency_facade.ApplicationChange
+  read_box(application: str) -> ApplicationBox
+  set_box(application: str, boxed: bool) -> ApplicationBox
+  read_panel(application: str) -> PanelReading
+  read_box_grants(application: str) -> BoxGrants
+  grant_box_folder(application: str, workspace: str, folder: str, read: bool) -> BoxGrants
+class ApplicationsOperatorDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
+dataclass BoxGrant
+  folder: str
+  read: bool
+  picked: bool
+dataclass BoxGrants
+  outcome: Outcome | None
+  application: str
+  workspaces: list[BoxWorkspace]
+  omitted: int
+  reason: str
+enum BoxSource
+  NONE = 'none'
+  DECLARATION = 'declaration'
+  PERSON = 'person'
+dataclass BoxWorkspace
+  workspace: str
+  grants: list[BoxGrant]
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
 dataclass CallResult
   outcome: Outcome | None
   answer: _dependency_appmodel.Envelope | None
   reason: str
+dataclass CallWithDetailResult
+  outcome: Outcome | None
+  answer: _dependency_appmodel.Envelope | None
+  reason: str
+  detail: str
 dataclass CapturedAgentApplication
   name: str
   program: str
@@ -150,6 +221,9 @@ dataclass ConnectExpectation
   application: str
   program: str
   sha256: str
+dataclass DeclareLocalHostResult
+  outcome: Outcome | None
+  reason: str
 dataclass DescribeResult
   outcome: Outcome | None
   answer: _dependency_appmodel.ApplicationListing | None
@@ -163,6 +237,27 @@ enum HostActivationOutcome
 dataclass HostActivationResult
   outcome: HostActivationOutcome | None
   reason: str
+dataclass LocalHostDeclaration
+  base: str
+  profiles: list[str]
+  job: int | None
+dataclass ModelOfferDownloadPlan
+  outcome: Outcome | None
+  reason: str
+  offer: _dependency_registration.ModelOffer | None
+  total_size: int | None
+  token: str
+dataclass ModelOfferPage
+  outcome: Outcome | None
+  reason: str
+  cursor: str
+  rows: list[ModelOfferRow]
+dataclass ModelOfferRow
+  provider: str
+  model: str
+  engine: str
+  title: str
+  total_size: int
 dataclass NamedApplicationTarget
   name: str
 dataclass OpenRequest
@@ -181,10 +276,34 @@ enum Outcome
   INVALID = 'invalid'
   FORBIDDEN = 'forbidden'
   UNAVAILABLE = 'unavailable'
+dataclass OwnRegistration
+  name: str
+  revision: str
+  state: OwnRegistrationState | None
+  keep: OwnRegistrationKeep | None
+dataclass OwnRegistrationKeep
+  question: str
+  requested_revision: str
+  committed_revision: str
+dataclass OwnRegistrationPage
+  outcome: Outcome | None
+  cursor: str
+  registrations: list[OwnRegistration]
+  reason: str
+enum OwnRegistrationState
+  PENDING = 'pending'
+  KEPT = 'kept'
+  DISABLED = 'disabled'
 dataclass Page
   outcome: Outcome | None
   cursor: str
   registrations: list[_dependency_registration.Registration]
+  reason: str
+dataclass PanelReading
+  outcome: Outcome | None
+  application: str
+  manifest: _dependency_registration.PanelManifest | None
+  digest: str
   reason: str
 dataclass Query
   application: str
@@ -205,6 +324,7 @@ enum ServiceErrorCode
   UNKNOWN_SERVICE = 'unknown_service'
   UNKNOWN_METHOD = 'unknown_method'
   WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
 enum SetupOutcome
   ASKED = 'asked'
   ALREADY_SET_UP = 'already_set_up'
@@ -244,6 +364,7 @@ dataclass SignInStartResult
   outcome: Outcome | None
   state: SignInStart | None
   reason: str
+def call_context()
 def decode(data)
 def decode_activate_request(data)
 def decode_activation_configuration(data)
@@ -256,18 +377,32 @@ def decode_agent_update_image(data)
 def decode_agent_update_member(data)
 def decode_agent_update_request(data)
 def decode_agent_update_result(data)
+def decode_application_box(data)
+def decode_box_grant(data)
+def decode_box_grants(data)
+def decode_box_workspace(data)
 def decode_call_result(data)
+def decode_call_with_detail_result(data)
 def decode_captured_agent_application(data)
 def decode_change(data)
 def decode_change_request(data)
 def decode_commands_result(data)
 def decode_connect_expectation(data)
+def decode_declare_local_host_result(data)
 def decode_describe_result(data)
 def decode_host_activation_result(data)
+def decode_local_host_declaration(data)
+def decode_model_offer_download_plan(data)
+def decode_model_offer_page(data)
+def decode_model_offer_row(data)
 def decode_named_application_target(data)
 def decode_open_request(data)
 def decode_open_result(data)
+def decode_own_registration(data)
+def decode_own_registration_keep(data)
+def decode_own_registration_page(data)
 def decode_page(data)
+def decode_panel_reading(data)
 def decode_query(data)
 def decode_register_request(data)
 def decode_setup_presenter_receipt(data)
@@ -289,18 +424,32 @@ def encode_agent_update_image(v)
 def encode_agent_update_member(v)
 def encode_agent_update_request(v)
 def encode_agent_update_result(v)
+def encode_application_box(v)
+def encode_box_grant(v)
+def encode_box_grants(v)
+def encode_box_workspace(v)
 def encode_call_result(v)
+def encode_call_with_detail_result(v)
 def encode_captured_agent_application(v)
 def encode_change(v)
 def encode_change_request(v)
 def encode_commands_result(v)
 def encode_connect_expectation(v)
+def encode_declare_local_host_result(v)
 def encode_describe_result(v)
 def encode_host_activation_result(v)
+def encode_local_host_declaration(v)
+def encode_model_offer_download_plan(v)
+def encode_model_offer_page(v)
+def encode_model_offer_row(v)
 def encode_named_application_target(v)
 def encode_open_request(v)
 def encode_open_result(v)
+def encode_own_registration(v)
+def encode_own_registration_keep(v)
+def encode_own_registration_page(v)
 def encode_page(v)
+def encode_panel_reading(v)
 def encode_query(v)
 def encode_register_request(v)
 def encode_setup_presenter_receipt(v)
@@ -311,5 +460,7 @@ def encode_setup_step_report(v)
 def encode_sign_in_start(v)
 def encode_sign_in_start_result(v)
 def from_json(kind, data)
+def new_idempotency_key()
+def serve_endpoint(frame, program, version, *services, closed)
 def service_name(frame)
 def to_json(value)

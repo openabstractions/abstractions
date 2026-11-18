@@ -13,7 +13,7 @@ import (
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/client"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
@@ -284,8 +284,8 @@ func unregisteredProgramName(program string) string {
 }
 
 // reservedTitle reports a title an app may not take; the Facade client owns
-// the rule (client.ReservedApplicationTitle).
-func reservedTitle(title string) bool { return client.ReservedApplicationTitle(title) }
+// the rule (appservice.ReservedApplicationTitle).
+func reservedTitle(title string) bool { return appservice.ReservedApplicationTitle(title) }
 
 // programTitler titles programs against OpenAbstractions' own programs and
 // one read of the registry. The zero value and nil know only the own
@@ -392,7 +392,7 @@ func readProviderStandings(ctx context.Context, machine *facade.Machine) []fwire
 	if err != nil {
 		return nil
 	}
-	list, err := registry.Standings(ctx)
+	list, err := registry.WithContext(ctx).Standings()
 	if err != nil || list.Outcome != fwire.DeclarationListOutcomePage {
 		return nil
 	}
@@ -409,7 +409,7 @@ func readProviderDeclarations(ctx context.Context) []providerState {
 	if err != nil {
 		return nil
 	}
-	list, err := registry.Declarations(readCtx)
+	list, err := registry.WithContext(readCtx).Declarations()
 	if err != nil {
 		return nil
 	}
@@ -454,11 +454,11 @@ func (p *servicePanel) programTitler(ctx context.Context) *programTitler {
 func machineProgramTitler(ctx context.Context) *programTitler {
 	resolveCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	apps, err := panelMachine().ResolveApplications(resolveCtx, facade.Requirements{Scope: facade.ScopeLocal})
+	apps, err := panelMachine().ResolveApplicationsV2(resolveCtx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return loadProgramTitler(ctx, nil, err)
 	}
-	titler := loadProgramTitler(ctx, apps, nil)
+	titler := loadProgramTitler(ctx, contextApplications{apps}, nil)
 	titler.providers = readProviderDeclarations(ctx)
 	return titler
 }
@@ -470,6 +470,18 @@ func (t *programTitler) title(program string) (string, bool) {
 	}
 	if program == "" {
 		return "", false
+	}
+	// A box reads as its app (asks ASK-B1): its registered or catalogue
+	// title, else the app's name. The folder it works in is the question's
+	// own pinned display.
+	if app, _, ok := identity.ParseBoxSubject(program); ok {
+		if title, ok := t.applicationTitle(app); ok {
+			return title, true
+		}
+		if title := product.AgentConnectionTitle(app); title != "" {
+			return title, true
+		}
+		return app, true
 	}
 	if title, ok := t.known[program]; ok {
 		return title, title != ""

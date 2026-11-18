@@ -1,0 +1,30 @@
+{
+  "packages": [
+    {
+      "name": "llama.cpp-oa",
+      "version": "b10825",
+      "publisher": "OpenAbstractions",
+      "manifest_sha256": "f086e4bf67818eef1ca68b926310fe413b4bfb5de3d6113ea116ee7344eb2ba8",
+      "archive": {
+        "name": "llama.cpp-oa-b10825-windows-x64.zip",
+        "url": "https://github.com/openabstractions/redist/releases/download/v0.9.0/llama.cpp-oa-b10825-windows-x64.zip",
+        "size": 77741266,
+        "sha256": "fe2d7176d6985f1af188eec06d988cb48da058219758b6d488248fa58c9cf8d7"
+      },
+      "signature": "unsigned"
+    },
+    {
+      "name": "stable-diffusion.cpp-oa-vulkan",
+      "version": "master-843-462d675-oa.2",
+      "publisher": "OpenAbstractions",
+      "manifest_sha256": "f148e2d3e916a31c8cc51c6f7388cd25cc0385ac505323e759f35033455de844",
+      "archive": {
+        "name": "stable-diffusion.cpp-oa-vulkan-master-843-462d675-oa.2-windows-x64.zip",
+        "url": "https://github.com/openabstractions/redist/releases/download/v0.9.0/stable-diffusion.cpp-oa-vulkan-master-843-462d675-oa.2-windows-x64.zip",
+        "size": 113822232,
+        "sha256": "b5c92cfd708dd648485d8c283e0e367b8ecc91b1b242c6d0506543d6390a3ced"
+      },
+      "signature": "unsigned"
+    }
+  ]
+}

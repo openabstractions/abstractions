@@ -58,7 +58,11 @@ func (p *panelOwnedWindow) routes(key string, next http.Handler) http.Handler {
 			p.sdk.ServeHTTP(w, r)
 			return
 		}
-		guard(key, func(w http.ResponseWriter, r *http.Request) {
+		protect := guard
+		if r.URL.Path == "/native-host/shell" {
+			protect = panelDocumentGuard
+		}
+		protect(key, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			if r.Method != http.MethodGet {
 				w.WriteHeader(http.StatusMethodNotAllowed)

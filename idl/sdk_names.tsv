@@ -1,0 +1,129 @@
+# Names a generated SDK takes from outside the derivation of typed resolution
+# (decisions/RULINGS-2026-11-24-generated-only-2.md, 1). Columns, tab-separated:
+# wire name, language (go python cpp rust javascript), kind, value[, context].
+#
+# name: the base words of a service's resolver and contract constant, here the
+#   storage names frozen STO prose cites.
+# client: how a resolver builds the client callers get today when that client
+#   lives outside the generated package; each G-E stage reads its rows for the
+#   names its generated clients keep.
+#   go          import-path.Constructor taking (listen.FrameClient), or, in the
+#               facade's client package, (Binding, Requirements)
+#   python      module:Name|expression over binding and guarantees
+#   cpp         header|expression|expression with deadline, over ref, request, deadline
+#   rust        Type|expression over self, guarantees, scope, CONTRACT[|ErrorType]
+#   javascript  module:Name|expression over binding
+#   A Go client row adds a fifth column, its context form (rulings 2026-11-24
+#   generated-only-3, 2): first when the type's calls take ctx as their first
+#   argument, suffix when each call has a <Method>Context beside it, and
+#   first,suffix for a type with both. The generator checks the form against
+#   the hand type and refuses a missing or unknown one; each G-E stage
+#   generates the type with that form over the generated client.
+abstraction.storage/content-changes@1	go	name	StorageChanges
+abstraction.storage/content-reader@1	go	name	Storage
+abstraction.storage/content-remover@1	go	name	StorageRemover
+abstraction.storage/content-writer@1	go	name	StorageWriter
+abstraction.storage/inventory-source@1	go	name	StorageRemovalInventory
+abstraction.storage/content-changes@1	python	name	StorageChanges
+abstraction.storage/content-reader@1	python	name	Storage
+abstraction.storage/content-remover@1	python	name	StorageRemover
+abstraction.storage/content-writer@1	python	name	StorageWriter
+abstraction.storage/inventory-source@1	python	name	StorageRemovalInventory
+abstraction.storage/content-changes@1	cpp	name	StorageChanges
+abstraction.storage/content-reader@1	cpp	name	Storage
+abstraction.storage/content-remover@1	cpp	name	StorageRemover
+abstraction.storage/content-writer@1	cpp	name	StorageWriter
+abstraction.storage/inventory-source@1	cpp	name	StorageRemovalInventory
+abstraction.storage/content-changes@1	rust	name	StorageChanges
+abstraction.storage/content-reader@1	rust	name	Storage
+abstraction.storage/content-remover@1	rust	name	StorageRemover
+abstraction.storage/content-writer@1	rust	name	StorageWriter
+abstraction.storage/inventory-source@1	rust	name	StorageRemovalInventory
+abstraction.storage/content-changes@1	javascript	name	StorageChanges
+abstraction.storage/content-reader@1	javascript	name	Storage
+abstraction.storage/content-remover@1	javascript	name	StorageRemover
+abstraction.storage/content-writer@1	javascript	name	StorageWriter
+abstraction.storage/inventory-source@1	javascript	name	StorageRemovalInventory
+abstraction.asks/application@1	go	client	github.com/openabstractions/abstraction-asks/go/client.NewWithTransport	suffix
+abstraction.asks/application@2	go	client	github.com/openabstractions/abstraction-asks/go/client.NewChoiceWithTransport	suffix
+abstraction.asks/notification-operator@1	go	client	github.com/openabstractions/abstraction-asks/go/client.NewNotificationOperatorWithTransport	suffix
+abstraction.asks/notification@1	go	client	github.com/openabstractions/abstraction-asks/go/client.NewNotificationWithTransport	suffix
+abstraction.asks/operator@1	go	client	github.com/openabstractions/abstraction-asks/go/client.NewOperatorWithTransport	suffix
+abstraction.asks/permission-operator@1	go	client	github.com/openabstractions/abstraction-asks/go/client.NewPermissionOperatorWithTransport	suffix
+abstraction.asks/permission@1	go	client	github.com/openabstractions/abstraction-asks/go/client.NewPermissionWithTransport	suffix
+abstraction.asks/responder-wait@1	go	client	github.com/openabstractions/abstraction-asks/go/client.NewResponderWaitWithTransport	suffix
+abstraction.asks/responder@1	go	client	github.com/openabstractions/abstraction-asks/go/client.NewResponderWithTransport	suffix
+abstraction.config/editor@1	go	client	github.com/openabstractions/abstraction-config/go/client.NewEditorWithTransport	suffix
+abstraction.config/observer@1	go	client	github.com/openabstractions/abstraction-config/go/client.NewObserverWithTransport	suffix
+abstraction.config/reader@1	go	client	github.com/openabstractions/abstraction-config/go/client.NewWithTransport	suffix
+abstraction.credentials/applier@1	go	client	github.com/openabstractions/abstraction-credentials/go/client.NewApplierWithTransport	first
+abstraction.credentials/applier@2	go	client	github.com/openabstractions/abstraction-credentials/go/client.NewScopedApplierWithTransport	first
+abstraction.credentials/holder@1	go	client	github.com/openabstractions/abstraction-credentials/go/client.NewHolderWithTransport	first
+abstraction.credentials/holder@2	go	client	github.com/openabstractions/abstraction-credentials/go/client.NewScopedHolderWithTransport	first
+abstraction.credentials/reader@1	go	client	github.com/openabstractions/abstraction-credentials/go/client.NewSecretReaderWithTransport	first
+abstraction.inference/chat@1	go	client	github.com/openabstractions/abstraction-inference/go/client.NewWithTransport	first
+abstraction.inference/chat@2	go	client	github.com/openabstractions/abstraction-inference/go/client.NewChatV2WithTransport	first
+abstraction.inference/chat@3	go	client	github.com/openabstractions/abstraction-inference/go/client.NewChatV3WithTransport	first
+abstraction.inference/embed@1	go	client	github.com/openabstractions/abstraction-inference/go/client.NewEmbeddingsWithTransport	first
+abstraction.inference/image@1	go	client	github.com/openabstractions/abstraction-inference/go/client.NewImageWithTransport	first
+abstraction.inference/image@2	go	client	github.com/openabstractions/abstraction-inference/go/client.NewImageV2WithTransport	first
+abstraction.inference/live@1	go	client	github.com/openabstractions/abstraction-inference/go/client.NewLiveWithTransport	first
+abstraction.inference/operator@1	go	client	github.com/openabstractions/abstraction-inference/go/client.NewOperatorWithTransport	first
+abstraction.inference/selection-operator@2	go	client	github.com/openabstractions/abstraction-inference/go/client.NewSelectionOperatorV2WithTransport	first
+abstraction.inference/speech@1	go	client	github.com/openabstractions/abstraction-inference/go/client.NewSpeechWithTransport	first
+abstraction.inference/transcription@1	go	client	github.com/openabstractions/abstraction-inference/go/client.NewTranscriptionsWithTransport	first
+abstraction.job/acceptance@1	go	client	github.com/openabstractions/abstraction-facade/go/client.resolvedJobs	first
+abstraction.job/inventory@1	go	client	github.com/openabstractions/abstraction-facade/go/client.resolvedJobInventory	first
+abstraction.job/operations@1	go	client	github.com/openabstractions/abstraction-facade/go/client.resolvedJobs	first
+abstraction.job/operator@1	go	client	github.com/openabstractions/abstraction-facade/go/client.resolvedJobOperator	first
+abstraction.model/catalog@1	go	client	github.com/openabstractions/abstraction-model/go/client.NewWithTransport	suffix
+abstraction.model/resolver@1	go	client	github.com/openabstractions/abstraction-model/go/client.NewWithTransport	suffix
+abstraction.resource/leases@1	go	client	github.com/openabstractions/abstraction-resource/go/client.NewWithTransport	first,suffix
+abstraction.resource/table@1	go	client	github.com/openabstractions/abstraction-resource/go/client.NewWithTransport	first,suffix
+abstraction.rights/authorization@1	go	client	github.com/openabstractions/abstraction-rights/go/client.NewWithTransport	suffix
+abstraction.rights/operator@1	go	client	github.com/openabstractions/abstraction-rights/go/client.NewOperatorWithTransport	suffix
+abstraction.rights/operator@2	go	client	github.com/openabstractions/abstraction-rights/go/client.NewSelectorOperatorWithTransport	suffix
+abstraction.router/router@1	go	client	github.com/openabstractions/abstraction-router/go/client.NewWithTransport	suffix
+abstraction.storage/content-changes@1	go	client	github.com/openabstractions/abstraction-storage/go/client.NewChangesWithTransport	first
+abstraction.storage/content-reader@1	go	client	github.com/openabstractions/abstraction-storage/go/client.NewWithTransport	first
+abstraction.storage/content-writer@1	go	client	github.com/openabstractions/abstraction-storage/go/client.NewWriterWithTransport	first
+abstraction.storage/inventory@1	go	client	github.com/openabstractions/abstraction-storage/go/client.NewInventoryWithTransport	first
+abstraction.storage/content-reader@1	python	client	abstraction.storage.content.client:Client|Client(binding)
+abstraction.storage/content-writer@1	python	client	abstraction.storage.content.client:Writer|Writer(binding)
+abstraction.storage/content-changes@1	python	client	abstraction.storage.content.client:Changes|Changes(binding)
+abstraction.inference/chat@1	python	client	abstraction.inference.client:Chat|Chat(binding)
+abstraction.inference/chat@3	python	client	abstraction.inference.client:ChatV3|ChatV3(binding)
+abstraction.job/acceptance@1	python	client	abstraction.facade.jobs:Jobs|Jobs(binding, required_guarantees=tuple(guarantees))
+abstraction.job/operations@1	python	client	abstraction.facade.jobs:Jobs|Jobs(binding, required_guarantees=tuple(guarantees))
+abstraction.job/inventory@1	python	client	abstraction.facade.jobs:Inventory|Inventory(binding, required_guarantees=tuple(guarantees))
+abstraction.logging/sink@1	cpp	client	abstraction/logging/client.hpp|logging::Logger(ref.endpoint)|logging::Logger(ref.endpoint,deadline)
+abstraction.logging/reader@1	cpp	client	abstraction/logging/client.hpp|logging::History(ref.endpoint)|logging::History(ref.endpoint,deadline)
+abstraction.logging/observer@1	cpp	client	abstraction/logging/client.hpp|logging::Observer(ref.endpoint)|logging::Observer(ref.endpoint,deadline)
+abstraction.config/reader@1	cpp	client	abstraction/config/client.hpp|config::Client(ref.endpoint)|config::Client(ref.endpoint,deadline)
+abstraction.config/editor@1	cpp	client	abstraction/config/editor.hpp|config::Editor(ref.endpoint)|config::Editor(ref.endpoint,deadline)
+abstraction.router/router@1	cpp	client	abstraction/router/client.hpp|router::Client(ref.endpoint)|router::Client(ref.endpoint,deadline)
+abstraction.model/resolver@1	cpp	client	abstraction/model/client.hpp|model::Client(ref.endpoint)|model::Client(ref.endpoint,deadline)
+abstraction.asks/application@1	cpp	client	abstraction/asks/client.hpp|asks::Client(ref.endpoint)|asks::Client(ref.endpoint,deadline)
+abstraction.credentials/holder@1	cpp	client	abstraction/credentials/client.hpp|credentials::Holder(ref.endpoint)|credentials::Holder(ref.endpoint,deadline)
+abstraction.credentials/applier@1	cpp	client	abstraction/credentials/client.hpp|credentials::Applier(ref.endpoint)|credentials::Applier(ref.endpoint,deadline)
+abstraction.inference/chat@1	cpp	client	abstraction/inference/client.hpp|inference::Chat(ref.endpoint)|inference::Chat(ref.endpoint).with_deadline(deadline)
+abstraction.inference/operator@1	cpp	client	abstraction/inference/operator.hpp|inference::Operator(ref.endpoint)|inference::Operator(ref.endpoint).with_deadline(deadline)
+abstraction.resource/table@1	cpp	client	abstraction/resource/client.hpp|resource::client::TableClient(ref.endpoint)|resource::client::TableClient(ref.endpoint,deadline)
+abstraction.resource/leases@1	cpp	client	abstraction/resource/client.hpp|resource::client::LeasesClient(ref.endpoint)|resource::client::LeasesClient(ref.endpoint,deadline)
+abstraction.rights/authorization@1	cpp	client	abstraction/rights/client.hpp|rights::Client(ref.endpoint)|rights::Client(ref.endpoint,deadline)
+abstraction.storage/content-reader@1	cpp	client	abstraction/storage/client.hpp|storage::Client(ref.endpoint)|storage::Client(ref.endpoint,deadline)
+abstraction.storage/content-changes@1	cpp	client	abstraction/storage/client.hpp|storage::Changes(ref.endpoint)|storage::Changes(ref.endpoint,deadline)
+abstraction.storage/content-writer@1	cpp	client	abstraction/storage/client.hpp|storage::Writer(ref.endpoint)|storage::Writer(ref.endpoint,deadline)
+abstraction.job/acceptance@1	cpp	client	abstraction/facade/jobs.hpp|JobsClient(ref.endpoint,ipc::kDefaultCallBudgetMs,request.guarantees)|JobsClient(ref.endpoint,deadline,request.guarantees)
+abstraction.job/operations@1	cpp	client	abstraction/facade/jobs.hpp|JobsClient(ref.endpoint,ipc::kDefaultCallBudgetMs,request.guarantees)|JobsClient(ref.endpoint,deadline,request.guarantees)
+abstraction.job/inventory@1	cpp	client	abstraction/facade/inventory.hpp|JobInventoryClient(ref.endpoint)|JobInventoryClient(ref.endpoint,deadline)
+abstraction.logging/reader@1	rust	client	History<abstraction_facade_service::Binding<C>>|Ok(History(logging::HistoryReaderClient::new(self.resolve_service(CONTRACT, guarantees, scope)?)))
+abstraction.logging/observer@1	rust	client	Observer<abstraction_facade_service::Binding<C>>|Ok(Observer(logging::HistoryObserverClient::new(self.resolve_service(CONTRACT, guarantees, scope)?)))
+abstraction.resource/table@1	rust	client	resource::TableClient<abstraction_facade_service::Binding<C>>|Ok(resource::TableClient::new(self.resolve_service(CONTRACT, guarantees, scope)?))
+abstraction.resource/leases@1	rust	client	resource::LeasesClient<abstraction_facade_service::Binding<C>>|Ok(resource::LeasesClient::new(self.resolve_service(CONTRACT, guarantees, scope)?))
+abstraction.job/acceptance@1	rust	client	jobs::Jobs<abstraction_facade_service::Binding<C>>|jobs::bind(self, CONTRACT, guarantees, scope, true)|jobs::MachineError<abstraction_facade_service::TransportError<C>>
+abstraction.job/operations@1	rust	client	jobs::Jobs<abstraction_facade_service::Binding<C>>|jobs::bind(self, CONTRACT, guarantees, scope, true)|jobs::MachineError<abstraction_facade_service::TransportError<C>>
+abstraction.job/inventory@1	rust	client	jobs::Inventory<abstraction_facade_service::Binding<C>>|jobs::bind(self, CONTRACT, guarantees, scope, false).map(jobs::Inventory)|jobs::MachineError<abstraction_facade_service::TransportError<C>>
+abstraction.inference/chat@1	javascript	client	../../../../index.js:Chat|new Chat(binding)
+abstraction.inference/chat@2	javascript	client	../../../../index.js:Chat|new Chat(binding, ChatV2Client)
+abstraction.inference/chat@3	javascript	client	../../../../index.js:ChatV3|new ChatV3(binding)

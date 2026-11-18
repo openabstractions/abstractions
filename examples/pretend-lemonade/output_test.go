@@ -48,7 +48,7 @@ func choicesRuntime(t *testing.T) (*asks.ChoiceClient, *asks.Operator) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := machine().ResolveAsksChoices(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	c, err := machine().ResolveAsksApplicationV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestExistingOutputChoicesPreserveCompletedJob(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	jobs, err := machine().ResolveJobs(ctx, facade.Requirements{})
+	jobs, err := machine().ResolveJobAcceptance(ctx, facade.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}

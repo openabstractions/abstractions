@@ -66,7 +66,8 @@ func TestUnsignedProgramChangedReviewWords(t *testing.T) {
 	record, retained := unsignedReviewFixture(t)
 	view := trayQuestionViewForContent(record, trayPublisher{}, nil, "", retained)
 	// Architect popup ruling 2026-11-10, row 11.
-	if view.Title != "OpenAbstractions" || view.Instruction != "Use the changed ComfyUI?" || view.Content != "Use it only if you updated it yourself." ||
+	if view.Title != "OpenAbstractions" || view.Instruction != "Use the changed program for ComfyUI?" ||
+		view.Content != "Allow OpenAbstractions to use this file if you updated the program yourself." ||
 		!strings.HasPrefix(view.Details, "Program: "+unsignedFixtureProgram+"\nCurrent file SHA-256: ") || choiceLabels(view) != "keep=Use it,not_now=Not now" || view.Default != "not_now" || view.Dismiss != "not_now" {
 		t.Fatalf("%+v", view)
 	}
@@ -75,6 +76,21 @@ func TestUnsignedProgramChangedReviewWords(t *testing.T) {
 	}
 	if _, err := selectNativeQuestionPresentation(view); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRetainedUnsignedProgramReviewKeepsItsChoicesAfterWordingChange(t *testing.T) {
+	record, retained := unsignedReviewFixture(t)
+	record.Text = "Use it only if you updated it yourself."
+	view := trayQuestionViewForContent(record, trayPublisher{}, nil, "", retained)
+	if view.Instruction != "Use the changed program for ComfyUI?" ||
+		view.Content != "Allow OpenAbstractions to use this file if you updated the program yourself." ||
+		choiceLabels(view) != "keep=Use it,not_now=Not now" {
+		t.Fatalf("%+v", view)
+	}
+	record.Text = "Use another file."
+	if view, _ := retainedCatalogueQuestionView(record, trayPublisher{}, retained); len(view.Choices) != 0 {
+		t.Fatalf("a conflicting retained body enabled choices: %+v", view)
 	}
 }
 

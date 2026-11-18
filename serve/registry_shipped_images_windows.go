@@ -8,46 +8,43 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"os"
 	"path/filepath"
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // The returned hold spans the registration CAS. Every authority fact, including
 // the digest and FileKey, belongs to the same write/delete-excluding image.
-func observeShippedRegistrationImage(ctx context.Context, program string, prior *applicationV3Source) (registration.Verification, *applicationV3Source, func() error, func() error) {
-	v, s, r, c, _ := observeShippedRegistrationImageCause(ctx, program, prior)
-	return v, s, r, c
-}
-
-func observeShippedRegistrationImageCause(ctx context.Context, program string, prior *applicationV3Source) (registration.Verification, *applicationV3Source, func() error, func() error, string) {
-	executable, err := os.Executable()
-	if err != nil {
-		return 0, nil, nil, nil, "identity:unavailable"
-	}
-	cause := "identity:unavailable"
-	v, s, r, c := observeShippedRegistrationImageAtCause(ctx, program, prior, executable, shippedProviderImages, &cause)
-	return v, s, r, c, cause
+// standing reports that an installation declaration with product standing
+// names program (runtimeProviders.installedWithStanding).
+func observeShippedRegistrationImageCause(ctx context.Context, program string, prior *applicationV3Source, standing bool) (registration.Verification, *applicationV3Source, func() error, func() error, shippedImageAdmission) {
+	admission := shippedImageAdmission{}
+	v, s, r, c := observeShippedRegistrationImageAtCause(ctx, program, prior, currentImageName, shippedProviderImages, standing, &admission)
+	return v, s, r, c, admission
 }
 
 func observeShippedRegistrationImageAt(ctx context.Context, program string, prior *applicationV3Source, executable, encoded string) (registration.Verification, *applicationV3Source, func() error, func() error) {
-	return observeShippedRegistrationImageAtCause(ctx, program, prior, executable, encoded, nil)
+	return observeShippedRegistrationImageAtCause(ctx, program, prior, func() (string, error) { return executable, nil }, encoded, false, nil)
 }
 
-func observeShippedRegistrationImageAtCause(ctx context.Context, program string, prior *applicationV3Source, executable, encoded string, cause *string) (registration.Verification, *applicationV3Source, func() error, func() error) {
+// A name the embedded roster lists rebinds by its digest. A name the roster
+// lacks, the program an engine MSI builds, rebinds by folder and signer when
+// an installation declaration with product standing names it
+// (RULING-2026-12-06-engine-image-continuity).
+func observeShippedRegistrationImageAtCause(ctx context.Context, program string, prior *applicationV3Source, current func() (string, error), encoded string, standing bool, admission *shippedImageAdmission) (registration.Verification, *applicationV3Source, func() error, func() error) {
 	setCause := func(value string) {
-		if cause != nil {
-			*cause = value
+		if admission != nil {
+			admission.cause = value
 		}
 	}
 	refused := func() (registration.Verification, *applicationV3Source, func() error, func() error) {
 		return 0, nil, nil, nil
 	}
 	setCause("identity:unavailable")
-	runtimeImage, err := openHeldApplicationImage(ctx, fileid.Self, executable)
+	runtimeImage, err := openRunningImage(ctx, current)
 	if err != nil {
 		return refused()
 	}
@@ -82,33 +79,46 @@ func observeShippedRegistrationImageAtCause(ctx context.Context, program string,
 	}
 	setCause("identity:unavailable")
 	record, err := parseShippedProviderImages(encoded)
-	if err != nil || len(record) == 0 || prior == nil {
+	if err != nil || prior == nil {
 		if err == nil {
 			setCause("shipped:unrecorded")
 		}
 		return refused()
 	}
-	expected, ok := record[name]
-	if !ok {
+	expected, rostered := record[name]
+	if !rostered && !standing {
 		setCause("shipped:unrecorded")
 		return refused()
 	}
-	digest, err := registryHeldImageSHA256(ctx, held)
-	if err != nil {
-		return refused()
-	}
-	if digest != expected {
-		if held.Recheck(ctx) == nil {
-			setCause("shipped:hash-mismatch")
+	digest := ""
+	if rostered {
+		if digest, err = registryHeldImageSHA256(ctx, held); err != nil {
+			return refused()
 		}
-		return refused()
+		if digest != expected {
+			if held.Recheck(ctx) == nil {
+				setCause("shipped:hash-mismatch")
+			}
+			return refused()
+		}
 	}
-	code, proof, err := identity.VerifyFile(held.program, nil)
+	code, proof, err := verifyRegistryHeldImage(held.file, nil)
 	if err != nil || !registrationProgramCodeAccepted(code, proof) {
 		return refused()
 	}
-	runtimeCode, runtimeProof, err := identity.VerifyFile(runtimeImage.program, nil)
-	if err != nil || !registrationProgramCodeAccepted(runtimeCode, runtimeProof) || !shippedPublisherContinuous(prior, code, proof, runtimeCode, runtimeProof) {
+	runtimeCode, runtimeProof, err := verifyRegistryHeldImage(runtimeImage.file, nil)
+	if err != nil || !registrationProgramCodeAccepted(runtimeCode, runtimeProof) {
+		return refused()
+	}
+	var ordinary, core bool
+	if rostered {
+		ordinary = !prior.MachineCore && shippedPublisherContinuous(prior, code, proof, runtimeCode, runtimeProof)
+		core = admission != nil && observeMachineCoreImage(ctx, runtimeImage.heldApplicationManifest, held) == nil
+	} else {
+		setCause("shipped:unrecorded")
+		ordinary = engineImageContinuous(ctx, prior, held, code, proof, runtimeImage, runtimeCode, runtimeProof)
+	}
+	if !core && !ordinary {
 		return refused()
 	}
 	if held.Recheck(ctx) != nil || runtimeImage.Recheck(ctx) != nil {
@@ -117,6 +127,13 @@ func observeShippedRegistrationImageAtCause(ctx context.Context, program string,
 	verification := registration.VerificationUnverified
 	if code.Trusted && proof == identity.ProofBound {
 		verification = registration.VerificationVerified
+	}
+	if admission != nil {
+		admission.ordinary = ordinary
+		if core {
+			admission.machineDigest = digest
+			admission.recheckMachine = func() error { return confirmMachineCoreImage(ctx, runtimeImage, held) }
+		}
 	}
 	accepted = true
 	return verification, &applicationV3Source{Program: program, FileKey: held.key, Code: code, Proof: proof}, func() error {
@@ -127,28 +144,30 @@ func observeShippedRegistrationImageAtCause(ctx context.Context, program string,
 	}, func() error { return errors.Join(held.Close(), folder.Close(), runtimeImage.Close()) }
 }
 
+// engineImageContinuous is the signer and folder check for a changed engine
+// image the roster lacks. The image, the prior image and the running runtime
+// are each trusted, ProofBound and share one publisher. In a protected folder
+// the image file also passes the machine owner check.
+func engineImageContinuous(ctx context.Context, prior *applicationV3Source, held *heldApplicationManifest, code identity.Code, proof identity.Proof, runtimeImage *runningImageHold, runtimeCode identity.Code, runtimeProof identity.Proof) bool {
+	if proof != identity.ProofBound || runtimeProof != identity.ProofBound || prior.Proof != identity.ProofBound ||
+		!samePriorPublisher(prior.Code, code) || !sameShippedPublisher(runtimeCode, code) {
+		return false
+	}
+	if product.Protected(filepath.Dir(runtimeImage.program), standingInstallFolders()) {
+		return machineOwnedImage(ctx, held) == nil
+	}
+	return true
+}
+
 // The review owner uses this same native containment proof on its already-held
 // image, both at capture and immediately before consuming a person's answer.
 func registryHeldImageToolsRelative(ctx context.Context, held *heldApplicationManifest) (string, error) {
-	executable, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	return registryHeldImageToolsRelativeAt(ctx, held, executable)
-}
-
-func registryHeldImageToolsRelativeAt(ctx context.Context, held *heldApplicationManifest, executable string) (string, error) {
-	runtimeImage, err := openHeldApplicationImage(ctx, fileid.Self, executable)
+	runtimeImage, err := openRunningImage(ctx, currentImageName)
 	if err != nil {
 		return "", err
 	}
 	defer runtimeImage.Close()
-	folder, err := fileid.Open(ctx, fileid.Self, filepath.Dir(runtimeImage.program), fileid.Options{Links: fileid.RefuseLinks})
-	if err != nil {
-		return "", err
-	}
-	defer folder.Close()
-	name, err := registryHeldImageToolsRelativeTo(ctx, held, folder)
+	name, err := registryHeldImageToolsRelativeAt(ctx, held, runtimeImage)
 	if err != nil {
 		return "", err
 	}
@@ -156,6 +175,15 @@ func registryHeldImageToolsRelativeAt(ctx context.Context, held *heldApplication
 		return "", err
 	}
 	return name, nil
+}
+
+func registryHeldImageToolsRelativeAt(ctx context.Context, held *heldApplicationManifest, runtimeImage *runningImageHold) (string, error) {
+	folder, err := fileid.Open(ctx, fileid.Self, filepath.Dir(runtimeImage.program), fileid.Options{Links: fileid.RefuseLinks})
+	if err != nil {
+		return "", err
+	}
+	defer folder.Close()
+	return registryHeldImageToolsRelativeTo(ctx, held, folder)
 }
 
 func registryHeldImageToolsRelativeTo(ctx context.Context, held *heldApplicationManifest, folder fileid.Handle) (string, error) {
@@ -208,7 +236,7 @@ func registryHeldImageSHA256(ctx context.Context, held *heldApplicationManifest)
 
 // matchesEmbeddedShippedImage recognizes an existing deployment for recipe
 // projection. It does not rebind registrations, permissions or startup state.
-func matchesEmbeddedShippedImage(ctx context.Context, program, fileKey, executable, embedded string) bool {
+func matchesEmbeddedShippedImage(ctx context.Context, program, fileKey string, current func() (string, error), embedded string) bool {
 	record, err := parseShippedProviderImages(embedded)
 	if err != nil || len(record) == 0 {
 		return false
@@ -221,10 +249,15 @@ func matchesEmbeddedShippedImage(ctx context.Context, program, fileKey, executab
 	if held.key != fileKey {
 		return false
 	}
-	name, err := registryHeldImageToolsRelativeAt(ctx, held, executable)
+	runtimeImage, err := openRunningImage(ctx, current)
+	if err != nil {
+		return false
+	}
+	defer runtimeImage.Close()
+	name, err := registryHeldImageToolsRelativeAt(ctx, held, runtimeImage)
 	if err != nil || record[name] == "" {
 		return false
 	}
 	digest, err := registryHeldImageSHA256(ctx, held)
-	return err == nil && digest == record[name]
+	return err == nil && digest == record[name] && runtimeImage.Recheck(ctx) == nil
 }

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 
 	"github.com/openabstractions/abstractions/monitor/win"
@@ -25,7 +26,11 @@ var notificationActivator = windows.GUID{Data1: 0xcc32c67f, Data2: 0x0e49, Data3
 type toastSurface struct{ center *win.ToastCenter }
 
 func (s toastSurface) Show(n shownNotification) error {
-	return s.center.Show(win.Toast{XML: toastDocument(n), Tag: n.ID, Group: n.Group, Expires: n.Expires, Silently: n.Silently})
+	err := s.center.Show(win.Toast{XML: toastDocument(n), Tag: n.ID, Group: n.Group, Expires: n.Expires, Silently: n.Silently})
+	if errors.Is(err, win.ErrToastsDisabled) {
+		return errNotificationSurfaceDisabled
+	}
+	return err
 }
 
 func (s toastSurface) Remove(id, group string) error { return s.center.Remove(id, group) }
@@ -34,7 +39,7 @@ func (s toastSurface) Remove(id, group string) error { return s.center.Remove(id
 // notifications until ctx ends. A person's click reaches the service through
 // the activator even when Windows started this process for it. A close the
 // person makes while this process holds the toast is recorded as a dismissal.
-func startNotifications(ctx context.Context, unlocked func() bool) (stop func(), err error) {
+func startNotifications(ctx context.Context, session notificationSession) func() {
 	// Windows may deliver the click that started this process as soon as the
 	// activator is registered; it waits until the click handler exists.
 	ready := make(chan struct{})
@@ -50,7 +55,9 @@ func startNotifications(ctx context.Context, unlocked func() bool) (stop func(),
 		}
 	})
 	if err != nil {
-		return nil, err
+		// Follow the Book even when Windows cannot register the surface.
+		// Each live notice can then record its unavailable disposition.
+		return followNativeNotifications(ctx, session, nil, func() {})
 	}
 	surface := toastSurface{center: center}
 	clicks = panelNotificationClicks(surface)
@@ -66,14 +73,15 @@ func startNotifications(ctx context.Context, unlocked func() bool) (stop func(),
 			log.Printf("notification %s close: %v", id, err)
 		}
 	}
-	if enabled, err := center.Enabled(); err == nil && !enabled {
-		log.Print("notifications: Windows notifications are off for the OpenAbstractions Panel in Settings")
-	}
-	presenter := newNotificationPresenter(surface)
+	return followNativeNotifications(ctx, session, surface, center.Close)
+}
+
+func followNativeNotifications(ctx context.Context, session notificationSession, surface notificationSurface, closeSurface func()) func() {
+	presenter := newNotificationPresenter(ctx, surface)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		pollNotifications(ctx, presenter, unlocked)
+		observeNotifications(ctx, presenter, session)
 	}()
-	return func() { <-done; center.Close() }, nil
+	return func() { <-done; closeSurface() }
 }

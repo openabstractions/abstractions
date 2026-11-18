@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os/user"
 	"path/filepath"
 	"runtime"
@@ -15,8 +17,9 @@ import (
 	credentials "github.com/openabstractions/abstraction-credentials/go"
 	cwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
 	credclient "github.com/openabstractions/abstraction-credentials/go/client"
-	"github.com/openabstractions/abstraction-facade/go/bootstrap"
+	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
 	"github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-identity/listen"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rights "github.com/openabstractions/abstraction-rights/go/client"
 )
@@ -56,10 +59,11 @@ command can read one back.
 Every command accepts --endpoint, --timeout and --json. The endpoint is --endpoint if given, else ABSTRACTION_RUNTIME_ENDPOINT if set, else the installed runtime.
 
 With --endpoint, --runtime-program PATH verifies that absolute executable under this account.
+For add and rotate, a named endpoint requires --runtime-program PATH.
 
-Exit codes: 0 done, 1 runtime not resolved or transport failure, 2 usage,
-3 typed refusal (conflict, invalid, forbidden, no_secure_store, ...),
-4 unavailable (repeat later).
+Exit codes: 0 done, 1 not now (runtime not resolved, transport failure or
+unavailable: repeat later), 2 misuse, 3 refused (conflict, invalid,
+forbidden, no_secure_store, ...).
 `
 
 func validCredentialName(name string) bool { return credentials.ValidName(name) }
@@ -160,6 +164,13 @@ func trimLineEnd(data []byte) []byte {
 }
 
 func credentialsCommand(args []string, stdin io.Reader, output, diagnostics io.Writer) error {
+	return credentialsCommandWithInstallation(args, stdin, output, diagnostics, credentialInstallation{
+		selectRuntime: bootstrap.SelectInstalled,
+		activate:      bootstrap.ActivateInstalled,
+	})
+}
+
+func credentialsCommandWithInstallation(args []string, stdin io.Reader, output, diagnostics io.Writer, installation credentialInstallation) error {
 	if len(args) > 0 && isHelp(args[0]) {
 		_, err := io.WriteString(output, credentialsUsage)
 		return err
@@ -235,38 +246,87 @@ func credentialsCommand(args []string, stdin io.Reader, output, diagnostics io.W
 		if err != nil {
 			return err
 		}
+		preflight := newWaiting(options.budget)
+		selected, err := installation.bind(preflight.ctx, options, diagnostics, command)
+		if err != nil {
+			preflight.stop()
+			return err
+		}
+		manager, holder, err := selected.storeRoute(command, preflight)
+		if expired := preflight.ctx.Err(); err == nil && expired != nil {
+			err = notResolved(command, selected.source, expired)
+		}
+		preflight.stop()
+		if err != nil {
+			return err
+		}
 		secret, err := secrets.read(diagnostics, command, credentialsUsage)
 		if err != nil {
 			return err
 		}
 		defer clear(secret)
 		reg.Secret = secret
-		holder, w, err := resolveHolder(options, diagnostics, command)
-		if err != nil {
-			return err
-		}
+		w := newWaiting(options.budget)
 		defer w.stop()
-		call, done := w.call()
-		result, err := holder.Store(call, "", reg)
-		done()
-		if err != nil {
-			return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		var write credentialWrite
+		if holder == nil {
+			call, done, wait := w.unlockCall()
+			result, err := cwire.NewManagerClient(manager.WithContext(call)).Store("", reg, wait)
+			done()
+			if err != nil {
+				return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+			}
+			write = credentialWrite{result.Outcome.String(), result.Revision, storeReason(result.AvailabilityCause, result.UnlockPrompt, result.RetryAfterMs), result.Current}
+		} else {
+			call, done := w.call()
+			result, err := holder.Store(call, "", reg)
+			done()
+			if err != nil {
+				return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+			}
+			write = credentialWrite{result.Outcome.String(), result.Revision, "", result.Current}
 		}
-		if result.Outcome != cwire.StoreOutcomeStored {
-			return refusal(command, result.Outcome.String(), "")
+		if write.outcome != "stored" {
+			return refusal(command, write.outcome, write.reason)
 		}
-		for _, p := range programs {
-			if err := setApplyRule(options, w, diagnostics, command, name, p, true); err != nil {
+		if len(programs) != 0 {
+			account, err := user.Current()
+			if err != nil {
+				return &exitError{exitNotResolved, fmt.Errorf("%s: account unavailable: %w", command, err)}
+			}
+			for _, p := range programs {
+				if err := setApplyRuleOn(selected.machine, selected.source, w, command, account.Uid, name, p, true); err != nil {
+					return err
+				}
+			}
+		}
+		return credentialReport(output, options.asJSON, write.current, fmt.Sprintf("stored %s revision %s", name, write.revision))
+	case "rotate", "revoke":
+		var selected credentialWriteRuntime
+		var holder *credclient.Holder
+		var err error
+		w := newWaiting(options.budget)
+		defer w.stop()
+		if args[0] == "rotate" {
+			selected, err = installation.bind(w.ctx, options, diagnostics, command)
+			if err != nil {
+				return err
+			}
+			binding, bindErr := selected.firstBinding(w, client.CredentialsHolderContract)
+			if bindErr != nil {
+				return notResolved(command, selected.source, bindErr)
+			}
+			holder = credclient.NewHolderWithTransport(binding.Transport())
+		} else {
+			machine, source, selectErr := options.machine(diagnostics, command, credentialsUsage)
+			if selectErr != nil {
+				return selectErr
+			}
+			holder, err = resolveCredentialHolder(machine, source, command, w)
+			if err != nil {
 				return err
 			}
 		}
-		return credentialReport(output, options.asJSON, result.Current, fmt.Sprintf("stored %s revision %s", name, result.Revision))
-	case "rotate", "revoke":
-		holder, w, err := resolveHolder(options, diagnostics, command)
-		if err != nil {
-			return err
-		}
-		defer w.stop()
 		current, err := findCredential(w, holder, command, name)
 		if err != nil {
 			return err
@@ -291,22 +351,42 @@ func credentialsCommand(args []string, stdin io.Reader, output, diagnostics io.W
 			}
 			rotation.Expires = cwire.FormatTimestamp(at)
 		}
+		manager, managerErr := selected.binding(w, managerContract)
+		if managerErr != nil && !olderCredentialManager(managerErr) {
+			return notResolved(command, selected.source, managerErr)
+		}
+		if err := w.ctx.Err(); err != nil {
+			return notResolved(command, selected.source, err)
+		}
 		secret, err := secrets.read(diagnostics, command, credentialsUsage)
 		if err != nil {
 			return err
 		}
 		defer clear(secret)
 		rotation.Secret = secret
-		call, done := w.call()
-		result, err := holder.Rotate(call, current.Revision, rotation)
-		done()
-		if err != nil {
-			return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		var write credentialWrite
+		if managerErr == nil {
+			call, done, wait := w.unlockCall()
+			result, err := cwire.NewManagerClient(credentialManagerTransport(manager).WithContext(call)).Rotate(current.Revision, rotation, wait)
+			done()
+			if err != nil {
+				return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+			}
+			write = credentialWrite{result.Outcome.String(), result.Revision, storeReason(result.AvailabilityCause, result.UnlockPrompt, result.RetryAfterMs), result.Current}
+		} else {
+			// A runtime that predates manager@1 serves holder@1.
+			call, done := w.call()
+			result, err := holder.Rotate(call, current.Revision, rotation)
+			done()
+			if err != nil {
+				return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+			}
+			write = credentialWrite{result.Outcome.String(), result.Revision, "", result.Current}
 		}
-		if result.Outcome != cwire.RotateOutcomeRotated {
-			return refusal(command, result.Outcome.String(), "")
+		if write.outcome != "rotated" {
+			return refusal(command, write.outcome, write.reason)
 		}
-		return credentialReport(output, options.asJSON, result.Current, fmt.Sprintf("rotated %s revision %s", name, result.Revision))
+		return credentialReport(output, options.asJSON, write.current, fmt.Sprintf("rotated %s revision %s", name, write.revision))
 	case "allow":
 		programs, err := absolutePrograms(diagnostics, command, credentialsUsage, repeated{*program})
 		if err != nil || *program == "" {
@@ -394,14 +474,192 @@ func resolveHolder(options serviceOptions, diagnostics io.Writer, command string
 		return nil, nil, err
 	}
 	w := newWaiting(options.budget)
-	call, done := w.call()
-	holder, err := machine.ResolveCredentials(call, client.Requirements{})
-	done()
+	holder, err := resolveCredentialHolder(machine, source, command, w)
 	if err != nil {
 		w.stop()
-		return nil, nil, notResolved(command, source, err)
+		return nil, nil, err
 	}
 	return holder, w, nil
+}
+
+func resolveCredentialHolder(machine *client.Machine, source endpointSource, command string, w *waiting) (*credclient.Holder, error) {
+	call, done := w.call()
+	holder, err := machine.ResolveCredentialsHolder(call, client.Requirements{})
+	done()
+	if err != nil {
+		return nil, notResolved(command, source, err)
+	}
+	return holder, nil
+}
+
+// managerContract is the credential manager the CLI's add and rotate call:
+// its Store and Rotate wait for the person to answer the OS unlock prompt of a
+// locked store (CONTRACT.md CRED-B4).
+const managerContract = "abstraction.credentials/manager@1"
+
+// maxUnlockWait is the longest wait_ms manager@1 takes.
+const maxUnlockWait = 120 * time.Second
+
+// The manager transport outlives one call's wait for the unlock prompt.
+func credentialManagerTransport(binding client.Binding) listen.FrameClient {
+	transport := binding.Transport()
+	transport.Timeout = maxUnlockWait + 10*time.Second
+	return transport
+}
+
+type credentialInstallation struct {
+	selectRuntime func(context.Context) (bootstrap.Selection, error)
+	activate      func(context.Context, bootstrap.Selection) error
+}
+
+type credentialWriteRuntime struct {
+	machine  *client.Machine
+	source   endpointSource
+	selected bootstrap.Selection
+	activate func(context.Context, bootstrap.Selection) error
+}
+
+func (i credentialInstallation) bind(ctx context.Context, options serviceOptions, diagnostics io.Writer, command string) (credentialWriteRuntime, error) {
+	endpoint, source := resolveEndpoint(options.endpoint)
+	if source != endpointInstalled {
+		// Freeze the endpoint even if it originally came from the environment.
+		options.endpoint = endpoint
+		machine, _, err := options.verifiedMachine(diagnostics, command, credentialsUsage)
+		return credentialWriteRuntime{machine: machine, source: source}, err
+	}
+	if options.runtimeProgram != "" {
+		return credentialWriteRuntime{}, flagMistake(diagnostics, command, credentialsUsage, "--runtime-program verifies an --endpoint; give both")
+	}
+	selected, err := i.selectRuntime(ctx)
+	if err != nil {
+		return credentialWriteRuntime{}, notResolved(command, source, err)
+	}
+	if selected.EndpointFromEnvironment {
+		return credentialWriteRuntime{}, flagMistake(diagnostics, command, credentialsUsage, "a named endpoint requires --runtime-program")
+	}
+	return credentialWriteRuntime{machine: client.NewVerified(selected.Endpoint, selected.Server), source: source,
+		selected: selected, activate: i.activate}, nil
+}
+
+func (r credentialWriteRuntime) binding(w *waiting, contract string) (client.Binding, error) {
+	call, done := w.call()
+	defer done()
+	return r.resolveBinding(call, contract)
+}
+
+var errCredentialResolutionDeadline = errors.New("credential resolution deadline reached")
+
+func (r credentialWriteRuntime) resolveBinding(call context.Context, contract string) (client.Binding, error) {
+	if err := call.Err(); err != nil {
+		return client.Binding{}, err
+	}
+	// The resolver's minimum allowance can outlive an ordinary deadline.
+	// Use the original deadline as a hard cutoff before acquiring a secret.
+	deadline, _ := call.Deadline()
+	strict, cancel := context.WithDeadlineCause(context.WithoutCancel(call), deadline, errCredentialResolutionDeadline)
+	defer cancel()
+	stop := context.AfterFunc(call, cancel)
+	defer stop()
+	binding, err := r.machine.ResolveService(strict, contract, client.Requirements{})
+	if expired := call.Err(); expired != nil {
+		return client.Binding{}, expired
+	}
+	if expired := strict.Err(); expired != nil {
+		return client.Binding{}, expired
+	}
+	return binding, err
+}
+
+// Only the first resolution can activate an absent selected installation.
+// Every retry and later operation keeps that selection's server expectation.
+func (r credentialWriteRuntime) firstBinding(w *waiting, contract string) (client.Binding, error) {
+	call, done := w.call()
+	defer done()
+	binding, err := r.resolveBinding(call, contract)
+	if expired := call.Err(); expired != nil {
+		return client.Binding{}, expired
+	}
+	var unavailable *client.ResolutionError
+	if r.activate == nil || (runtime.GOOS != "windows" && runtime.GOOS != "linux") ||
+		!errors.As(err, &unavailable) || unavailable.Status != client.RuntimeUnavailable ||
+		!errors.Is(err, fs.ErrNotExist) || errors.Is(err, listen.ErrServerUntrusted) {
+		return binding, err
+	}
+	activationErr := r.activate(call, r.selected)
+	if expired := call.Err(); expired != nil {
+		return client.Binding{}, expired
+	}
+	if activationErr != nil {
+		if errors.Is(activationErr, bootstrap.ErrUpgradeInProgress) {
+			return client.Binding{}, &client.ResolutionError{Status: client.UpgradeInProgress,
+				Capability: "abstraction.credentials", Contract: contract, LookedFor: "the installed runtime at " + r.selected.Endpoint, Err: activationErr}
+		}
+		return client.Binding{}, errors.Join(err, activationErr)
+	}
+	return r.resolveBinding(call, contract)
+}
+
+func (r credentialWriteRuntime) storeRoute(command string, w *waiting) (listen.FrameClient, *credclient.Holder, error) {
+	manager, err := r.firstBinding(w, managerContract)
+	if err == nil {
+		return credentialManagerTransport(manager), nil, nil
+	}
+	if !olderCredentialManager(err) {
+		return listen.FrameClient{}, nil, notResolved(command, r.source, err)
+	}
+	holder, err := r.binding(w, client.CredentialsHolderContract)
+	if err != nil {
+		return listen.FrameClient{}, nil, notResolved(command, r.source, err)
+	}
+	return listen.FrameClient{}, credclient.NewHolderWithTransport(holder.Transport()), nil
+}
+
+// Only an authenticated resolver's incompatible result can select holder@1.
+// A transport, server verification, authority or readiness error ends the call.
+func olderCredentialManager(err error) bool {
+	var result *client.ResolutionError
+	if !errors.As(err, &result) {
+		return false
+	}
+	status, known := result.Refusal()
+	return known && status == client.ResolutionStatusIncompatible
+}
+
+// unlockCall bounds a Store or Rotate that may wait for the person to answer
+// the OS unlock prompt: up to two minutes inside the command's --timeout. It
+// returns the call's context, its end and the wait_ms the call passes, which
+// leaves the runtime five seconds of the call for its answer.
+func (w *waiting) unlockCall() (context.Context, func(), int64) {
+	const reply = 5 * time.Second
+	budget := maxUnlockWait + reply
+	if deadline, ok := w.ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline))
+	}
+	wait := min(max(budget-reply, 0), maxUnlockWait)
+	ctx, cancel := context.WithTimeout(w.ctx, max(budget, time.Millisecond))
+	return ctx, cancel, wait.Milliseconds()
+}
+
+// credentialWrite is the answer of an add or rotate from manager@1, or from
+// holder@1 on a runtime that predates manager@1.
+type credentialWrite struct {
+	outcome, revision, reason string
+	current                   any
+}
+
+// storeReason says why an add or rotate found the credential store
+// unavailable, from the reply's availability members.
+func storeReason(cause *cwire.AvailabilityCause, prompt bool, retryAfterMs *int64) string {
+	if cause == nil || *cause != cwire.AvailabilityCauseLocked {
+		return ""
+	}
+	switch {
+	case prompt:
+		return "the credential store is locked; answer the system's unlock prompt, then run the command again"
+	case retryAfterMs != nil:
+		return fmt.Sprintf("the credential store is locked; run the command again in %d seconds to see the unlock prompt", (*retryAfterMs+999)/1000)
+	}
+	return "the credential store is locked; unlock it and run the command again"
 }
 
 func listCredentials(w *waiting, holder *credclient.Holder, command string) ([]cwire.Metadata, cwire.Limits, error) {
@@ -464,13 +722,17 @@ func setApplyRule(options serviceOptions, w *waiting, diagnostics io.Writer, com
 	if err != nil {
 		return err
 	}
+	return setApplyRuleOn(machine, source, w, command, account.Uid, name, program, permit)
+}
+
+func setApplyRuleOn(machine *client.Machine, source endpointSource, w *waiting, command, account, name, program string, permit bool) error {
 	call, done := w.call()
 	operator, err := machine.ResolveRightsOperator(call, client.Requirements{})
 	done()
 	if err != nil {
 		return notResolved(command, source, err)
 	}
-	rule := rights.PolicyRule{Subject: rights.Subject{Account: account.Uid, Program: program}, Action: credentials.ActionApply, Resource: credentials.ResourceFor(name), Permit: permit}
+	rule := rights.PolicyRule{Subject: rights.Subject{Account: account, Program: program}, Action: credentials.ActionApply, Resource: credentials.ResourceFor(name), Permit: permit}
 	// A rights change from the command line is a request the person confirms
 	// in a popup (rights RIGHTS-O17); it waits as long as a rights grant does.
 	state, err := requestChange(operator, rightswire.PolicyChange{Kind: rightswire.ChangeKindSetRule, Rule: &rule}, defaultChangeWait, timeoutOf(func() (context.Context, context.CancelFunc) {

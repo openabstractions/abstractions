@@ -11,6 +11,7 @@ import (
 
 	casapi "github.com/openabstractions/abstraction-cas/go/api"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
+	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	storageclient "github.com/openabstractions/abstraction-storage/go/client"
@@ -185,7 +186,7 @@ func TestGeneratedOutputReadProvenanceSurvivesRestartAndRevocation(t *testing.T)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		go func() { _ = server.Serve(ctx) }()
-		reader := storageclient.New(restarted.endpoint)
+		reader := storageclient.NewWithTransport(listen.FrameClient{Endpoint: restarted.endpoint})
 		opened, err := reader.Open(ctx, digest)
 		if err != nil || opened.Outcome != storageclient.OpenOutcomeOpened {
 			t.Fatalf("IPC open=%+v %v", opened, err)

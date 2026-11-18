@@ -102,7 +102,7 @@ func TestSystemAccessPromptSaysWindowsAsksNext(t *testing.T) {
 	}
 	forged := systemAccessFixture("0123456789abcdef0123456789abcdef")
 	forged.Key = "download.reach"
-	if view := trayQuestionViewForContent(forged, trayPublisher{}, nil, "", slots); strings.Contains(view.Instruction, "Allow") || strings.Contains(view.Content, "Windows asks") {
+	if view := trayQuestionViewForContent(forged, trayPublisher{}, nil, "", slots); strings.Contains(view.Instruction, "Security log") || strings.Contains(view.Content, "Windows asks") {
 		t.Fatalf("question text selected the administrator view: %+v", view)
 	}
 }

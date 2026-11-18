@@ -12,15 +12,15 @@ import (
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 func TestProbeRightsExitUsesEvaluatedOwner(t *testing.T) {
 	for _, outcome := range []string{"permitted", "denied", "not_granted", "unknown_action", "invalid", "forbidden", "unavailable", "future", ""} {
 		decision, _ := rightswire.ParseDecisionOutcome(outcome)
 		err := probeExit(endpointInstalled, probeResult{Capability: "rights", Operation: "decide", Outcome: outcome})
-		if (err == nil) != rightsclient.Evaluated(decision) {
-			t.Fatalf("outcome %q: evaluated=%v err=%v", outcome, rightsclient.Evaluated(decision), err)
+		if (err == nil) != enforce.Evaluated(decision) {
+			t.Fatalf("outcome %q: evaluated=%v err=%v", outcome, enforce.Evaluated(decision), err)
 		}
 	}
 }
@@ -100,7 +100,7 @@ func TestProbeWithNoRuntimeIsRuntimeUnavailable(t *testing.T) {
 	if msg := exit.Error(); !strings.Contains(msg, "probe all: no runtime listens at "+endpoint) {
 		t.Fatalf("probe all with no runtime says %q", msg)
 	}
-	if !strings.Contains(probeUsage(), "probe all exits 1 when a call\nreached no runtime") {
+	if !strings.Contains(strings.Join(strings.Fields(probeUsage()), " "), "probe all exits 1 when a call reached no runtime") {
 		t.Fatal("probe help no longer states the probe all exit rule")
 	}
 	if len(results) < 8 {

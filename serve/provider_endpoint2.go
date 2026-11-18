@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -92,6 +93,22 @@ func (s *providerSupervisor) registrationDescription(bindingID string) (registra
 }
 
 func (s *providerSupervisor) recordEndpoint(ctx context.Context, services []wire.ServiceState, stores []string, observation *registration.Description) {
+	reading := s.prepareEndpointReading(ctx, services, stores, observation)
+	s.mu.Lock()
+	changed := s.setEndpointReadingLocked(reading)
+	s.mu.Unlock()
+	if changed {
+		s.p.notify()
+	}
+}
+
+type providerEndpointReading struct {
+	described []wire.ServiceState
+	accepted  []string
+	raw       []byte
+}
+
+func (s *providerSupervisor) prepareEndpointReading(ctx context.Context, services []wire.ServiceState, stores []string, observation *registration.Description) providerEndpointReading {
 	var raw []byte
 	if observation != nil {
 		var err error
@@ -100,12 +117,14 @@ func (s *providerSupervisor) recordEndpoint(ctx context.Context, services []wire
 			raw = nil
 		}
 	}
-	accepted := s.acceptStores(ctx, stores)
-	s.mu.Lock()
-	changed := !bytes.Equal(s.endpointDescription, raw) || !slices.Equal(s.accepted, accepted)
-	s.described, s.accepted, s.endpointDescription = slices.Clone(services), accepted, raw
-	s.mu.Unlock()
-	if changed {
-		s.p.notify()
-	}
+	return providerEndpointReading{described: slices.Clone(services), accepted: s.acceptStores(ctx, stores), raw: raw}
+}
+
+func (s *providerSupervisor) setEndpointReadingLocked(reading providerEndpointReading) bool {
+	// A changed engine binding changes the router's engines (provider
+	// engine guide), so it notifies as a changed description does.
+	changed := !bytes.Equal(s.endpointDescription, reading.raw) || !slices.Equal(s.accepted, reading.accepted) ||
+		!maps.Equal(describedEngineBindings(s.described), describedEngineBindings(reading.described))
+	s.described, s.accepted, s.endpointDescription = reading.described, reading.accepted, reading.raw
+	return changed
 }

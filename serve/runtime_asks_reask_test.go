@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	asks "github.com/openabstractions/abstraction-asks/go"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
@@ -94,40 +93,16 @@ func (f *reaskFixture) answered(id string) string {
 	return read.Record.Option
 }
 
-// ASK-R2: a delegated allow whose effect applied its target permit is asked
-// again once that permit no longer holds, after a revoke and after expiry.
-// Walkthrough 2026-10-02 D4.
-func TestFirstUseAsksAgainOnceADelegatedAllowLapses(t *testing.T) {
+// The person's Allow is still asked again once its applied permission is revoked.
+func TestFirstUseAsksAgainOnceThePersonsAllowIsRevoked(t *testing.T) {
 	f := newReaskFixture(t)
-	responder := copyTestBinary(t, "oa-reask-responder")
-	scope, err := asks.FirstUseAnswerResource(f.bin, host.ModelLookupAction, "hf", "allow")
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	first := f.asked("first use", "")
-	delegate(t, f.options, responder, scope, 10*time.Minute)
-	if out := respondAs(t, responder, f.options, "answer", first, "allow"); out.Outcome != "answered" || out.Effect != "applied" {
-		t.Fatalf("delegated allow %+v", out)
-	}
+	answerFirstUse(t, f.options, first, "allow")
 	if got := f.decision(); got != "permitted" {
-		t.Fatalf("decision after the delegated allow %s", got)
+		t.Fatalf("decision after the person's Allow %s", got)
 	}
 	f.removeRule("revoke")
-	second := f.asked("after revoke", first)
-
-	// The delegation ends in a few seconds, so the target permit it writes
-	// ends a second earlier (ASK-R4).
-	delegate(t, f.options, responder, scope, 6*time.Second)
-	if out := respondAs(t, responder, f.options, "answer", second, "allow"); out.Outcome != "answered" || out.Effect != "applied" {
-		t.Fatalf("short delegated allow %+v", out)
-	}
-	for deadline := time.Now().Add(15 * time.Second); f.decision() != "not_granted"; time.Sleep(250 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the short target permit did not expire")
-		}
-	}
-	f.asked("after expiry", second)
+	f.asked("after revoke", first)
 }
 
 // ASK-R2: an allow whose rule did not land keeps its answered record, so the

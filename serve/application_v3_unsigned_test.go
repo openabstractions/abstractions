@@ -78,8 +78,8 @@ func TestUnsignedRegistrationIsSelfOnlyAndPending(t *testing.T) {
 }
 
 // An assistant cannot tell who an unsigned program is: once the program is
-// registered unsigned, its first-use questions go to the person only. A
-// signed program's routine question stays answerable.
+// registered unsigned, its identity is recorded as unsigned. In this preview
+// both signed and unsigned programs' permission questions stay with the person.
 func TestAnAssistantCannotAnswerAnUnsignedProgramsFirstUseQuestion(t *testing.T) {
 	f := newAnswererFixture(t)
 	if edit := f.enroll(t, f.answerer); edit.Outcome != rwire.PolicyEditOutcomeApplied {
@@ -87,9 +87,6 @@ func TestAnAssistantCannotAnswerAnUnsignedProgramsFirstUseQuestion(t *testing.T)
 	}
 	comfy := f.ask(t, f.comfy, host.ModelLookupAction, "hf")
 	lemonade := f.ask(t, f.lemonade, host.ModelLookupAction, "hf")
-	if !f.answerable(f.me(), comfy, "allow") || !f.answerable(f.me(), lemonade, "allow") {
-		t.Fatal("routine questions are not answerable before registration")
-	}
 	d := f.a.rights.applications
 	v, file := unsignedFile(t, "comfyui", f.comfy.Program, "ComfyUI")
 	if out := d.publishApplicationV3(context.Background(), v, file, "self", ""); out.Outcome != wire.ApplicationOutcomeApplied {
@@ -105,7 +102,10 @@ func TestAnAssistantCannotAnswerAnUnsignedProgramsFirstUseQuestion(t *testing.T)
 	if outcome, _ := f.answer(f.me(), comfy.ID, "allow"); outcome != "forbidden" {
 		t.Fatal("an assistant answered an unsigned program's first-use question", outcome)
 	}
-	if !f.answerable(f.me(), lemonade, "allow") {
-		t.Fatal("a signed program's routine question is no longer answerable")
+	if !d.unsignedProgram(t.Context(), f.comfy.Program) || d.unsignedProgram(t.Context(), f.lemonade.Program) {
+		t.Fatal("the directory did not distinguish unsigned and signed registrations")
+	}
+	if f.answerable(f.me(), lemonade, "allow") {
+		t.Fatal("the signed program's permission question left the person")
 	}
 }

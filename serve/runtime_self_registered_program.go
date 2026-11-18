@@ -1,15 +1,32 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"strings"
 
+	asks "github.com/openabstractions/abstraction-asks/go"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/client"
+	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 )
 
 // This private routing handle cannot be an application facet name. It selects
 // the existing PROGRAM custody record; it creates no application projection.
 const selfRegisteredProgramPrefix = "program:"
+
+type programReviewQuestion struct {
+	key, revision      string
+	image              applicationV3Source
+	verification       registration.Verification
+	verificationReason string
+}
+
+func (target programReviewQuestion) matches(record registration.Registration, source applicationV3Source) bool {
+	return record.Key == target.key && record.Revision == target.revision && source == target.image &&
+		record.State == registration.StatePendingApproval && record.Verification == target.verification &&
+		record.VerificationReason == target.verificationReason
+}
 
 func selfRegisteredProgramName(key string) string { return selfRegisteredProgramPrefix + key }
 
@@ -24,13 +41,17 @@ func (k *selfRegisteredQuestions) selfName(name string) string {
 }
 
 func (k *selfRegisteredQuestions) selfEntry(name string) (wire.ApplicationDescriptor, selfMark, bool) {
+	return k.selfEntryForReview(context.Background(), name, nil)
+}
+
+func (k *selfRegisteredQuestions) selfEntryForReview(ctx context.Context, name string, review *programReviewQuestion) (wire.ApplicationDescriptor, selfMark, bool) {
 	name = k.selfName(name)
 	key, program := strings.CutPrefix(name, selfRegisteredProgramPrefix)
 	if !program {
 		return k.d.selfEntry(name)
 	}
-	record, source, mark, ok := k.d.programSelfEntry(key)
-	if !ok {
+	record, source, mark, ok := k.d.programSelfEntryContext(ctx, key)
+	if !ok || review != nil && (!review.matches(record, source) || mark.Removing) {
 		return wire.ApplicationDescriptor{}, selfMark{}, false
 	}
 	// Both display values come from held registration observations: the
@@ -48,7 +69,7 @@ func (k *selfRegisteredQuestions) selfEntry(name string) (wire.ApplicationDescri
 		if title != "" {
 			break
 		}
-		if !client.ReservedApplicationTitle(facet.Manifest.Title) {
+		if !appservice.ReservedApplicationTitle(facet.Manifest.Title) {
 			title = facet.Manifest.Title
 		}
 	}
@@ -89,9 +110,42 @@ func (k *selfRegisteredQuestions) keepOwned(name, program, question string) bool
 	return k.d.keepOwned(k.ctx, name, program, question)
 }
 
-func (k *selfRegisteredQuestions) removeOwned(name, program, question string, block func() error) error {
-	if key, ok := strings.CutPrefix(name, selfRegisteredProgramPrefix); ok {
-		return k.d.removeProgramSelfRegistered(k.ctx, key, program, question, block)
+func (k *selfRegisteredQuestions) removeOwned(name, program string, answer asks.Record, block func() error) error {
+	key, programRemoval := strings.CutPrefix(name, selfRegisteredProgramPrefix)
+	if !programRemoval {
+		return k.d.removeSelfRegistered(k.ctx, name, program, answer.ID, block)
 	}
-	return k.d.removeSelfRegistered(k.ctx, name, program, question, block)
+	if !k.programRemovalReady.Load() {
+		return nil
+	}
+	k.mu.Lock()
+	if k.removing[answer.ID] {
+		k.mu.Unlock()
+		return nil
+	}
+	k.removing[answer.ID] = true
+	k.mu.Unlock()
+	defer func() {
+		k.mu.Lock()
+		delete(k.removing, answer.ID)
+		k.mu.Unlock()
+	}()
+	admit := func(ctx context.Context) error {
+		found, err := k.a.book.WithApplicationRecordContext(ctx, answer.ID, func(current asks.Record, _ string, _ []string) error {
+			if current.ID != answer.ID || current.Key != asks.SelfRegisteredKey || current.Pending() ||
+				current.Option != "remove" || current.AnsweredBy != asks.AnsweredByOperator ||
+				!current.Answered.Equal(answer.Answered) {
+				return errors.New("registration: exact person Remove answer unavailable")
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if !found {
+			return errors.New("registration: exact person Remove answer unavailable")
+		}
+		return nil
+	}
+	return k.d.removeProgramSelfRegistered(k.ctx, key, program, answer.ID, admit, block)
 }

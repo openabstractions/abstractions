@@ -86,27 +86,33 @@ func run(args []string, stdout, stderr io.Writer) int {
 // retained history until that event appears or ctx ends.
 func writeAndReadBack(ctx context.Context, machine *facade.Machine, stdout io.Writer) error {
 	need := facade.Requirements{Scope: facade.ScopeLocal}
-	sink, err := machine.ResolveLog(ctx, need)
+	sink, err := machine.ResolveLoggingSink(ctx, need)
 	if err != nil {
 		return err
 	}
 	eventID := fmt.Sprintf("quickstart-%d-%d", time.Now().UTC().UnixNano(), os.Getpid())
 	message := "worker started"
-	if err := sink.LogContext(ctx, 0, message, map[string]string{
-		"component": "quickstart",
-		"event_id":  eventID,
+	if err := sink.WithContext(ctx).Write(logwire.Record{Schema: 1, Time: logwire.FormatTimestamp(time.Now()), Msg: message,
+		Attrs:    map[string]string{"component": "quickstart", "event_id": eventID},
+		Identity: []logwire.Attestation{{By: "self", UID: -1, GID: -1, PID: -1}},
 	}); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "wrote: %s (%s)\n", message, eventID)
 
-	history, err := machine.ResolveLogReader(ctx, need)
+	// The runtime holds the application's records of every level in memory,
+	// and the application reads its own there with no grant (LOG-P11).
+	if served, err := readBackFromMemory(ctx, machine, eventID, stdout); served {
+		return err
+	}
+	// A runtime without the memory read is read from retained history.
+	history, err := machine.ResolveLoggingReader(ctx, need)
 	if err != nil {
 		return err
 	}
 	cursor := ""
 	for {
-		page, err := history.ReadContext(ctx, cursor, 256, 65536)
+		page, err := history.WithContext(ctx).Read(cursor, 256, 65536)
 		if err != nil {
 			return err
 		}
@@ -127,6 +133,52 @@ func writeAndReadBack(ctx context.Context, machine *facade.Machine, stdout io.Wr
 		case <-ctx.Done():
 			return errors.New("record was not retained before the deadline")
 		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// readBackFromMemory pages the program's own memory ring until the event
+// appears or ctx ends, waiting at the ring's end. served is false when the
+// runtime offers no memory read.
+func readBackFromMemory(ctx context.Context, machine *facade.Machine, eventID string, stdout io.Writer) (served bool, err error) {
+	reader, err := machine.ResolveLoggingReaderV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		return false, nil
+	}
+	program, err := os.Executable()
+	if err != nil {
+		return false, nil
+	}
+	target := logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: identity.NormalizeSubjectProgram(program)}
+	cursor := ""
+	for {
+		wait := int64(30000)
+		if deadline, ok := ctx.Deadline(); ok {
+			wait = min(max(time.Until(deadline)-200*time.Millisecond, 0).Milliseconds(), 30000)
+		}
+		page, err := reader.WithContext(ctx).ReadMemory(target, cursor, 256, 65536, false, wait)
+		if err != nil {
+			var service *logwire.ServiceError
+			if errors.As(err, &service) && service.Code == logwire.ServiceErrorCodeUnknownMethod && cursor == "" {
+				return false, nil
+			}
+			return true, err
+		}
+		if page.Outcome == logwire.HistoryPageOutcomeUnsupported && cursor == "" {
+			return false, nil
+		}
+		if page.Outcome != logwire.HistoryPageOutcomePage {
+			return true, fmt.Errorf("memory read returned %s", page.Outcome)
+		}
+		for _, record := range page.Records {
+			if record.Attrs["event_id"] == eventID {
+				fmt.Fprintf(stdout, "read back: %s (component=%s)\n", record.Msg, record.Attrs["component"])
+				return true, nil
+			}
+		}
+		cursor = page.Next
+		if page.AtEnd && wait == 0 || ctx.Err() != nil {
+			return true, errors.New("record was not held before the deadline")
 		}
 	}
 }

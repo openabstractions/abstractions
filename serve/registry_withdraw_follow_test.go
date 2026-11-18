@@ -174,7 +174,7 @@ func TestRegistryWithdrawDuringRemoveAnswerConflicts(t *testing.T) {
 	p, d, _ := registry3LegacyFixture(t)
 	candidate, question := withdrawFollowPending(t, d, "racing")
 	var during wire.DeclarationChange
-	err := d.removeProgramSelfRegistered(t.Context(), candidate.Key, candidate.Spec.Program, question, func() error {
+	err := d.removeProgramSelfRegistered(t.Context(), candidate.Key, candidate.Spec.Program, question, func(context.Context) error { return nil }, func() error {
 		during = p.removeAdmitted(t.Context(), withdrawFollowRevision(t, p), "racing", nil)
 		return nil
 	})
@@ -205,8 +205,10 @@ func TestRegistryWithdrawPendingSelfRegisteredRefusesLaterKeep(t *testing.T) {
 	}
 }
 
-// A declaration whose program is gone lists why program:missing; one the
-// person turned off lists why operator (facade FAC-R7).
+// A declaration whose program is gone lists why program:missing; one whose
+// registration the person turned off lists why registration:disabled, the
+// holder the Panel's Turn on clears with SetEnabled (facade FAC-R7; ruling AR
+// addendum (a), cee9fb5172).
 func TestRegistryListsWhyADeclarationIsDisabled(t *testing.T) {
 	p, d, program := registry3LegacyFixture(t)
 	gone := registry3LegacyFile("comfy-image-1828", filepath.Join(t.TempDir(), "gone", "pytorchd.exe"))
@@ -221,7 +223,7 @@ func TestRegistryListsWhyADeclarationIsDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"comfy-image-1828": "program:missing", "turned-off": "operator"}
+	want := map[string]string{"comfy-image-1828": "program:missing", "turned-off": registrationDisabledReason}
 	for _, row := range list {
 		if why, ok := want[row.State.Declaration.Name]; ok {
 			if row.State.Readiness != wire.DeclarationReadinessDisabled || row.State.Why != why {

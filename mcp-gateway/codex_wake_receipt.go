@@ -108,6 +108,14 @@ type codexWakeState struct {
 	// Issued reports a Codex ticket this ledger handed to the host for this
 	// thread. A read with it belongs to a turn OA's pointer started.
 	Issued func(context.Context, string) (bool, error)
+	// Pending returns the ticket of this binding's Codex pointer handed to
+	// the host and not yet read with its ticket, past its lease too; empty
+	// when there is none.
+	Pending func(context.Context) (string, error)
+	// Withdrawn releases the slot of a Codex pointer the host deleted from
+	// its queue before any turn took it, and raises the high-water mark to
+	// the wake key the chat's read covered.
+	Withdrawn func(context.Context, string, string) (bool, error)
 }
 
 const codexWakeLease = 30 * time.Minute
@@ -182,18 +190,34 @@ func (b *messagesBackend) publishWakeStatus(ctx context.Context, set func(*messa
 	if b.status == nil {
 		return
 	}
-	call, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	for !b.status.mu.TryLock() {
-		select {
-		case <-call.Done():
-			return
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
+	// The change is recorded at once: mu guards status fields only. The
+	// runtime learns it from an open in the background, or from the next
+	// renewal when that open fails; either sends the recorded status. The
+	// open runs until the end of the admission's lease, the deadline renewal
+	// itself uses, and the wake path never waits for it.
+	b.status.mu.Lock()
 	set(b.status)
 	b.status.mu.Unlock()
+	b.status.wakeOpens.Add(1)
+	go func() {
+		defer b.status.wakeOpens.Done()
+		b.openWakeStatus(ctx)
+	}()
+}
+
+func (b *messagesBackend) openWakeStatus(ctx context.Context) {
+	call, finish, admitted := b.status.admission.begin(ctx)
+	defer finish()
+	if !admitted {
+		return
+	}
+	if a := b.status.admission; a != nil {
+		var cancel context.CancelFunc
+		call, cancel = context.WithDeadline(call, a.budget())
+		defer cancel()
+	}
 	if native, err := b.native(call); err == nil {
+		// A failed open leaves the recorded status for the next renewal.
 		_, _ = b.status.openContext(call, native, b.inboxInstance(), b.contextName, nil)
 	}
 }
@@ -231,6 +255,8 @@ func (b *messagesBackend) useWakeState(state *codexWakeState) {
 	b.wakeConfirm = state.ConfirmChatWake
 	b.wakeHeld = state.Held
 	b.wakeIssued = state.Issued
+	b.wakePending = state.Pending
+	b.wakeWithdrawn = state.Withdrawn
 	b.wakePointer = state.Pointer
 	b.wakeReserve = func(ctx context.Context, wake, ticket string) (string, error) {
 		if ticket != "" {
@@ -455,7 +481,7 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 		if err := current(call); err != nil {
 			return err
 		}
-		err := cas.ChangeLimitContext(call, path, 64<<10, func(raw []byte) ([]byte, error) {
+		return cas.ChangeLimitContext(call, path, 64<<10, func(raw []byte) ([]byte, error) {
 			rows, err := decode(raw)
 			if err != nil {
 				return nil, err
@@ -470,10 +496,6 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 			rows.Outstanding[threadSlot] = held
 			return encode(&rows)
 		})
-		if errors.Is(err, cas.ErrNoValue) {
-			return nil
-		}
-		return err
 	}
 	// heldCodex reports this thread's Codex pointer queued to the host and not
 	// yet read with its ticket: a read now belongs to the turn it starts (S5
@@ -486,7 +508,7 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 			return false, err
 		}
 		raw, err := cas.ReadLimitContext(call, path, 64<<10)
-		if errors.Is(err, cas.ErrNoValue) || errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
 		if err != nil {
@@ -534,9 +556,6 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 			rows.Touched[held.Binding] = max(0, now().UnixMilli())
 			return encode(&rows)
 		})
-		if errors.Is(err, cas.ErrNoValue) {
-			return "", false, nil
-		}
 		if !confirmed || err != nil {
 			return "", false, err
 		}
@@ -596,7 +615,7 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 			return false, err
 		}
 		raw, err := cas.ReadLimitContext(call, path, 64<<10)
-		if errors.Is(err, cas.ErrNoValue) || errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
 		if err != nil {
@@ -611,7 +630,57 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 		}
 		return slices.Contains(rows.Issued[threadSlot], ticket), nil
 	}
-	return &codexWakeState{Load: load, Pointer: pointer, Issued: issued, Reserve: func(ctx context.Context, wake string) (string, error) { return claim(ctx, wake, "") }, Refresh: func(ctx context.Context, ticket, wake string) (string, error) { return claim(ctx, wake, ticket) },
+	pendingCodex := func(call context.Context) (string, error) {
+		if !codex {
+			return "", nil
+		}
+		if err := current(call); err != nil {
+			return "", err
+		}
+		raw, err := cas.ReadLimitContext(call, path, 64<<10)
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		rows, err := decode(raw)
+		if err != nil {
+			return "", err
+		}
+		if held, ok := rows.Outstanding[threadSlot]; ok && held.Binding == binding && held.Prompt != "" {
+			return held.Ticket, nil
+		}
+		return "", nil
+	}
+	withdrawn := func(call context.Context, ticket, readWake string) (bool, error) {
+		if !codex || !validCodexWakeTicket(ticket) {
+			return false, nil
+		}
+		if err := current(call); err != nil {
+			return false, err
+		}
+		released := false
+		err := cas.ChangeLimitContext(call, path, 64<<10, func(raw []byte) ([]byte, error) {
+			rows, err := decode(raw)
+			if err != nil {
+				return nil, err
+			}
+			held, ok := rows.Outstanding[threadSlot]
+			if !ok || held.Binding != binding || held.Ticket != ticket {
+				return raw, nil
+			}
+			delete(rows.Outstanding, threadSlot)
+			if readWake != "" && validMessageWake(readWake) && readWake > rows.Receipts[binding] {
+				rows.Receipts[binding] = readWake
+			}
+			rows.Touched[binding] = max(0, now().UnixMilli())
+			released = true
+			return encode(&rows)
+		})
+		return released && err == nil, err
+	}
+	return &codexWakeState{Load: load, Pointer: pointer, Issued: issued, Pending: pendingCodex, Withdrawn: withdrawn, Reserve: func(ctx context.Context, wake string) (string, error) { return claim(ctx, wake, "") }, Refresh: func(ctx context.Context, ticket, wake string) (string, error) { return claim(ctx, wake, ticket) },
 		UndoUnstarted:   undoUnstarted,
 		AcceptQueued:    acceptQueued,
 		ConfirmWake:     func(ctx context.Context, ticket string) (string, bool, error) { return confirm(ctx, ticket, false) },

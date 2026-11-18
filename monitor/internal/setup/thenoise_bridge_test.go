@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,7 +64,7 @@ func TestTheNoiseArchiveChecksStageAndFinalRootLimit(t *testing.T) {
 	// The final name fits, but the unique same-parent staging name does not.
 	parent := filepath.Join(root, strings.Repeat("p", 78-len(root)-1))
 	destination := filepath.Join(parent, "r")
-	if err := theNoiseEnginePath(filepath.Join(destination, "e")); err != nil {
+	if err := shortBatchFolder(filepath.Join(destination, "e")); err != nil {
 		t.Fatal(err)
 	}
 	if err := InstallArchive(context.Background(), pin, zipPath, destination); err == nil {
@@ -72,7 +73,7 @@ func TestTheNoiseArchiveChecksStageAndFinalRootLimit(t *testing.T) {
 	if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("published after stage refusal: %v", err)
 	}
-	if err := theNoiseEnginePath(filepath.Join(root, strings.Repeat("p", 88))); err == nil {
+	if err := shortBatchFolder(filepath.Join(root, strings.Repeat("p", 88))); err == nil {
 		t.Fatal("overlong final engine accepted")
 	}
 }
@@ -117,6 +118,8 @@ type theNoiseRegistryFake struct {
 	readiness       fwire.DeclarationReadiness
 	why             string
 	declaredBy      string
+	accepted        []string
+	pictureStore    *fwire.DeclarationStateV2
 	withdrawOutcome fwire.DeclarationEditOutcome
 	declareOutcome  fwire.DeclarationEditOutcome
 	declareError    error
@@ -127,7 +130,10 @@ type theNoiseRegistryFake struct {
 func (r *theNoiseRegistryFake) Declarations(context.Context) (fwire.DeclarationListV2, error) {
 	page := fwire.DeclarationListV2{Outcome: fwire.DeclarationListOutcomePage, Revision: "revision"}
 	if r.declaration != nil {
-		page.Declarations = []fwire.DeclarationStateV2{{State: fwire.DeclarationState{Declaration: r.declaration.Declaration, Readiness: r.readiness, Why: r.why, DeclaredBy: r.declaredBy}, SupportedExtensions: r.declaration.SupportedExtensions}}
+		page.Declarations = []fwire.DeclarationStateV2{{State: fwire.DeclarationState{Declaration: r.declaration.Declaration, Readiness: r.readiness, Why: r.why, DeclaredBy: r.declaredBy, Accepted: r.accepted}, SupportedExtensions: r.declaration.SupportedExtensions}}
+	}
+	if r.pictureStore != nil {
+		page.Declarations = append(page.Declarations, *r.pictureStore)
 	}
 	return wirePage(page)
 }
@@ -206,6 +212,55 @@ func TestTheNoiseReadinessTracksCurrentRegistryWithoutEffects(t *testing.T) {
 	}
 }
 
+func TestTheNoiseUnprovedConfigureKeepsBothJournals(t *testing.T) {
+	ctx := t.Context()
+	journal, _, declaration := ownedTheNoiseFixture(t)
+	controller, err := DefaultTheNoiseController(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packageBefore, err := os.ReadFile(journal.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := &theNoiseRegistryFake{}
+	oldRegistry := setupEngineRegistry
+	setupEngineRegistry = func(context.Context) (engineRegistry, error) { return registry, nil }
+	t.Cleanup(func() { setupEngineRegistry = oldRegistry })
+	for _, configuring := range []bool{false, true} {
+		model := ModelState{PlanID: controller.plan().ID, Approved: true, ProviderConfiguring: configuring, Effects: map[string]ModelEffect{}}
+		for _, asset := range controller.plan().Assets {
+			model.Effects[asset.ID] = ModelEffect{Phase: Verified, StagedPath: asset.digestStagePath(controller.StageDir)}
+		}
+		modelBefore, err := json.Marshal(model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(controller.JournalPath, modelBefore, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, action := range []func() (ModelStatus, error){
+			func() (ModelStatus, error) { return controller.Configure(ctx, false, nil) },
+			func() (ModelStatus, error) { return controller.ReconcileProvider(ctx) },
+		} {
+			status, err := action()
+			if err == nil || status.Ready || status.ProviderConfigured {
+				t.Fatalf("unproved registration configured a model: %+v, %v", status, err)
+			}
+			for path, before := range map[string][]byte{journal.Path: packageBefore, controller.JournalPath: modelBefore} {
+				after, err := os.ReadFile(path)
+				if err != nil || !bytes.Equal(before, after) {
+					t.Fatalf("a refused action changed a journal: %v", err)
+				}
+			}
+		}
+	}
+	registry.declaration, registry.readiness = &declaration, fwire.DeclarationReadinessIdle
+	if _, err := (NewRunner(journal, nil)).Advance(ctx, "thenoise-engine"); err != nil || registry.declares != 0 {
+		t.Fatalf("the exact ordinary registration wasn't preserved: %v, %d declares", err, registry.declares)
+	}
+}
+
 func TestTheNoiseConfirmedRegistrationRefusalCannotClaimIdenticalForeignRow(t *testing.T) {
 	for _, reply := range []string{"confirmed-conflict", "lost-reply", "unavailable-after-effect"} {
 		t.Run(reply, func(t *testing.T) {
@@ -246,9 +301,6 @@ func TestTheNoiseConfirmedRegistrationRefusalCannotClaimIdenticalForeignRow(t *t
 			}
 			if err == nil {
 				t.Fatal("confirmed conflict's foreign exact row claimed on retry")
-			}
-			if err := NewRunner(j, nil).RemoveTheNoise(context.Background()); err == nil {
-				t.Fatal("foreign exact row permitted engine removal")
 			}
 			if len(events) != 0 {
 				t.Fatalf("foreign row withdrawn: %v", events)
@@ -310,7 +362,7 @@ func ownedTheNoiseFixture(t *testing.T) (Journal, string, fwire.DeclarationWithE
 	oldRoster := receiptArchiveRoster
 	fixtureSource := ""
 	receiptArchiveRoster = func(ctx context.Context, a Artifact, source string) ([]archiveFileRecord, []string, error) {
-		if source == fixtureSource && a.SHA256 == theNoiseArtifact().SHA256 {
+		if source == fixtureSource && a.SHA256 == checkedEngineArtifact().SHA256 {
 			return expectedArchiveRoster(ctx, pin, source)
 		}
 		return oldRoster(ctx, a, source)
@@ -325,7 +377,7 @@ func ownedTheNoiseFixture(t *testing.T) (Journal, string, fwire.DeclarationWithE
 		t.Fatal(err)
 	}
 	fixtureSource = receipt.ArchivePath
-	a := theNoiseArtifact()
+	a := checkedEngineArtifact()
 	receipt.ArtifactSHA256, receipt.Version = a.SHA256, a.Version
 	raw, _ = json.Marshal(receipt)
 	if err := os.WriteFile(filepath.Join(root, archiveMarker), raw, 0600); err != nil {
@@ -350,83 +402,6 @@ func ownedTheNoiseFixture(t *testing.T) (Journal, string, fwire.DeclarationWithE
 		}
 	}
 	return j, root, d
-}
-
-func TestTheNoiseRemovalWithdrawsBeforeUnlockAndPreservesPersonalData(t *testing.T) {
-	j, root, d := ownedTheNoiseFixture(t)
-	events := []string{}
-	r := &theNoiseRegistryFake{declaration: &d, withdrawOutcome: fwire.DeclarationEditOutcomeApplied, events: &events}
-	oldRegistry, oldCLI := setupEngineRegistry, theNoiseCLI
-	setupEngineRegistry = func(context.Context) (engineRegistry, error) { return r, nil }
-	theNoiseCLI = func(_ context.Context, args ...string) error {
-		events = append(events, "unlock")
-		if len(args) != 6 || args[1] != "unlock" || args[3] != filepath.Join(root, "e") {
-			t.Fatalf("unfixed unlock: %v", args)
-		}
-		if r.declaration != nil {
-			t.Fatal("unlock before synchronous halt")
-		}
-		return nil
-	}
-	t.Cleanup(func() { setupEngineRegistry, theNoiseCLI = oldRegistry, oldCLI })
-	remove := PictureEngineRemoval(TheNoise)
-	if remove == nil {
-		t.Fatal("the reviewed recipe has no engine removal")
-	}
-	if err := remove(NewRunner(j, nil), context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(events, []string{"withdraw/halt", "unlock"}) {
-		t.Fatalf("order: %v", events)
-	}
-	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("owned tree remained: %v", err)
-	}
-	_, state, models, _ := theNoiseFolders()
-	for _, path := range []string{filepath.Join(state, "audit.jsonl"), filepath.Join(state, "content", "personal.png"), filepath.Join(models, "personal.safetensors"), filepath.Join(state, thenoise.EngineFolderName+".manifest"), filepath.Join(state, thenoise.EngineFolderName+".files")} {
-		if _, err := os.Stat(path); err != nil {
-			t.Fatalf("personal data removed: %v", err)
-		}
-	}
-	updated, err := j.Load(context.Background())
-	if err != nil || updated.Effects["thenoise-engine"].Phase != Pending || updated.Configuration["thenoise-model"] || len(updated.EngineDeclarations) != 0 {
-		t.Fatalf("removal journal: %+v %v", updated, err)
-	}
-}
-
-func TestTheNoiseRemovalPreservesUnownedOrRefusedTrees(t *testing.T) {
-	for _, reason := range []string{"unowned", "foreign", "disabled", "withdraw-refused"} {
-		t.Run(reason, func(t *testing.T) {
-			j, root, d := ownedTheNoiseFixture(t)
-			events := []string{}
-			r := &theNoiseRegistryFake{declaration: &d, withdrawOutcome: fwire.DeclarationEditOutcomeApplied, events: &events}
-			switch reason {
-			case "unowned":
-				state, _ := j.Load(context.Background())
-				state.Effects["thenoise-engine"] = Effect{Phase: Pending}
-				raw, _ := json.Marshal(state)
-				if err := os.WriteFile(j.Path, raw, 0600); err != nil {
-					t.Fatal(err)
-				}
-			case "foreign":
-				d.Declaration.Arguments = append(slices.Clone(d.Declaration.Arguments), "foreign")
-			case "disabled":
-				r.readiness = fwire.DeclarationReadinessDisabled
-			case "withdraw-refused":
-				r.withdrawOutcome = fwire.DeclarationEditOutcomeConflict
-			}
-			oldRegistry, oldCLI := setupEngineRegistry, theNoiseCLI
-			setupEngineRegistry = func(context.Context) (engineRegistry, error) { return r, nil }
-			theNoiseCLI = func(context.Context, ...string) error { t.Fatal("refused removal unlocked engine"); return nil }
-			t.Cleanup(func() { setupEngineRegistry, theNoiseCLI = oldRegistry, oldCLI })
-			if err := NewRunner(j, nil).RemoveTheNoise(context.Background()); err == nil {
-				t.Fatal("unowned/refused removal accepted")
-			}
-			if _, err := os.Stat(filepath.Join(root, "e", "engine.bat")); err != nil {
-				t.Fatal("refused tree removed")
-			}
-		})
-	}
 }
 
 func TestTheNoiseDeclarationIdentityPreservesArgumentsAndSamePlanOwnership(t *testing.T) {
@@ -510,9 +485,9 @@ func TestSetupKeepsProductDeclarationWhoseProgramIsMissing(t *testing.T) {
 	}
 }
 
-// Status reads a missing-program row as not ready; removal withdraws it when
-// Setup owns it and preserves it otherwise.
-func TestTheNoiseMissingProgramStatusAndRemoval(t *testing.T) {
+// Status reads a missing-program row as not ready, with or without the
+// record's ownership.
+func TestTheNoiseMissingProgramStatus(t *testing.T) {
 	for _, owned := range []bool{true, false} {
 		t.Run(fmt.Sprint("owned=", owned), func(t *testing.T) {
 			j, root, d := ownedTheNoiseFixture(t)
@@ -537,18 +512,11 @@ func TestTheNoiseMissingProgramStatusAndRemoval(t *testing.T) {
 			if status, err := c.Status(context.Background()); err != nil || status.Ready {
 				t.Fatalf("status of a missing program: %+v %v", status, err)
 			}
-			err = NewRunner(j, nil).RemoveTheNoise(context.Background())
-			if owned {
-				if err != nil || !slices.Equal(events, []string{"withdraw/halt", "unlock"}) {
-					t.Fatalf("owned removal: %v %v", err, events)
-				}
-				return
-			}
-			if err == nil || len(events) != 0 {
-				t.Fatalf("unowned removal: %v %v", err, events)
+			if len(events) != 0 {
+				t.Fatalf("status effected a process: %v", events)
 			}
 			if _, err := os.Stat(filepath.Join(root, "e", "engine.bat")); err != nil {
-				t.Fatal("unowned tree removed")
+				t.Fatal("the engine's files did not stay")
 			}
 		})
 	}

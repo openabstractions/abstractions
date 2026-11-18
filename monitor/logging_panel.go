@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/client"
 	logging "github.com/openabstractions/abstraction-logging/go"
 	wire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
 
 // Page bounds the Panel asks for; the contract allows up to 256 records and
@@ -63,18 +65,24 @@ type logRecordView struct {
 	Hops      []hopView         `json:"hops"`
 	Author    bool              `json:"author"`
 	Disputed  bool              `json:"disputed"`
+	// Memory marks a record the runtime held in memory only.
+	Memory bool `json:"memory,omitempty"`
 }
 
 type logView struct {
-	Mode      string          `json:"mode"`
-	Outcome   string          `json:"outcome"`
-	Cursor    string          `json:"cursor"`
-	Next      string          `json:"next"`
-	AtEnd     bool            `json:"atEnd"`
-	Records   []logRecordView `json:"records"`
-	Hidden    int             `json:"hidden"`
-	Sink      panelSinkState  `json:"sink"`
-	CheckedAt string          `json:"checkedAt"`
+	Mode    string          `json:"mode"`
+	Outcome string          `json:"outcome"`
+	Cursor  string          `json:"cursor"`
+	Next    string          `json:"next"`
+	AtEnd   bool            `json:"atEnd"`
+	Records []logRecordView `json:"records"`
+	Hidden  int             `json:"hidden"`
+	// MemoryNext continues the memory rings' records; Missed says some left
+	// memory before this view read them.
+	MemoryNext string         `json:"memoryNext,omitempty"`
+	Missed     bool           `json:"missed,omitempty"`
+	Sink       panelSinkState `json:"sink"`
+	CheckedAt  string         `json:"checkedAt"`
 }
 
 type logFilter struct {
@@ -112,26 +120,26 @@ func (f logFilter) keep(r logRecordView) bool {
 // every record it accepts (LOG-I6). The Panel authorises no relay, so an earlier
 // hop another receiver asserted stays asserted (LOG-I14).
 func presentRecord(value wire.Record) logRecordView {
-	view := logRecordView{Kind: "record", Time: value.Time, Level: value.Level, LevelName: logging.Level(value.Level).String(),
+	view := logRecordView{Kind: "record", Time: value.Time, Level: value.Level, LevelName: slog.Level(value.Level).String(),
 		Message: value.Msg, Job: value.Job, Attrs: value.Attrs, Hops: []hopView{}}
-	record, err := logging.DecodeRecord(wire.Encode(&value))
+	record, err := logstore.DecodeRecord(wire.Encode(&value))
 	if err != nil {
 		for _, a := range value.Identity {
 			view.Hops = append(view.Hops, hopView{Hop: int(a.Hop), By: a.By, Role: "unreadable", Standing: "claimed", UID: -1, GID: -1, PID: -1})
 		}
 		return view
 	}
-	var anchor *logging.Attestation
-	if n := len(record.Identity); n > 0 && record.Identity[n-1].Verified && record.Identity[n-1].By != logging.BySelf {
+	var anchor *logstore.Attestation
+	if n := len(record.Identity); n > 0 && record.Identity[n-1].Verified && record.Identity[n-1].By != logstore.BySelf {
 		anchor = &record.Identity[n-1]
 	}
-	provenance := record.Assess(anchor, logging.Policy{})
+	provenance := logstore.Assess(record, anchor, logstore.Policy{})
 	for k, a := range record.Identity {
 		role := "relay"
 		switch {
-		case k == 0 && a.By == logging.BySelf:
+		case k == 0 && a.By == logstore.BySelf:
 			role, view.Program = "writer claim", a.Program
-		case k == 0 && a.By == logging.ByUnclaimed:
+		case k == 0 && a.By == logstore.ByUnclaimed:
 			role = "no writer claim"
 		case k == 0:
 			role = "writer"
@@ -147,7 +155,7 @@ func presentRecord(value wire.Record) logRecordView {
 	}
 	_, view.Author = provenance.Author()
 	view.Disputed = provenance.Disputed()
-	if value.Level == int64(logging.LevelWarn) && value.Msg == logging.GapMessage {
+	if value.Level == wire.LevelWarn && value.Msg == logging.GapMessage {
 		dropped, since, until := value.Attrs["dropped"], value.Attrs["since"], value.Attrs["until"]
 		if _, err := strconv.ParseUint(dropped, 10, 64); err == nil && since != "" && until != "" {
 			view.Kind, view.Dropped, view.Since, view.Until = "sink_gap", dropped, since, until
@@ -205,7 +213,9 @@ func panelAbsence(w http.ResponseWriter, err error) {
 }
 
 // logging reads retained history through abstraction.logging/reader@1, or with
-// follow=1 waits for later records through abstraction.logging/observer@1. The
+// follow=1 waits for later records through abstraction.logging/observer@1.
+// Records applications' stores kept in memory only come from reader@2
+// ReadMemory with their own continuation, memory (logging_memory.go). The
 // cursor is the service's opaque continuation; a gap is returned as its outcome
 // and never restarted here. Filters narrow the bounded page after it is read.
 func (p *servicePanel) logging(w http.ResponseWriter, r *http.Request) {
@@ -217,6 +227,11 @@ func (p *servicePanel) logging(w http.ResponseWriter, r *http.Request) {
 	cursor := q.Get("cursor")
 	if len(cursor) > 512 || !utf8.ValidString(cursor) {
 		http.Error(w, "invalid history cursor", 400)
+		return
+	}
+	memoryCursor := q.Get("memory")
+	if len(memoryCursor) > maxPanelMemoryCursor || !utf8.ValidString(memoryCursor) {
+		http.Error(w, "invalid memory cursor", 400)
 		return
 	}
 	filter, err := parseLogFilter(r)
@@ -249,20 +264,23 @@ func (p *servicePanel) logging(w http.ResponseWriter, r *http.Request) {
 	}
 	view := logView{Mode: "read", Cursor: cursor, Records: []logRecordView{}}
 	var page wire.Page
+	half := memoryHalf{next: memoryCursor, atEnd: true}
 	if follow {
 		view.Mode = "follow"
 		ctx, cancel := context.WithTimeout(r.Context(), wait+5*time.Second)
 		defer cancel()
-		observer, err := panelMachine().ResolveLogObserver(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+		observer, err := panelMachine().ResolveLoggingObserver(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 		if err != nil {
 			panelAbsence(w, err)
 			return
 		}
-		if observer, err = observer.WithTimeout(wait + 3*time.Second); err != nil {
-			panelError(w, err)
-			return
+		memory, memoryErr := panelLogMemory(ctx)
+		if memoryErr != nil {
+			memory = nil
 		}
-		page, err = observer.ObserveContext(ctx, cursor, count, logPageBytes, wait.Milliseconds())
+		page, half, err = followPanelLogs(ctx, func(ctx context.Context) (wire.Page, error) {
+			return observer.WithContext(ctx).Observe(cursor, count, logPageBytes, wait.Milliseconds())
+		}, cursor, memory, memoryCursor, count, wait)
 		if err != nil {
 			panelAbsence(w, err)
 			return
@@ -270,18 +288,24 @@ func (p *servicePanel) logging(w http.ResponseWriter, r *http.Request) {
 	} else {
 		ctx, cancel := panelCall(r)
 		defer cancel()
-		reader, err := panelMachine().ResolveLogReader(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+		reader, err := panelMachine().ResolveLoggingReader(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 		if err != nil {
 			panelAbsence(w, err)
 			return
 		}
-		page, err = reader.ReadContext(ctx, cursor, count, logPageBytes)
+		page, err = reader.WithContext(ctx).Read(cursor, count, logPageBytes)
 		if err != nil {
 			panelAbsence(w, err)
 			return
+		}
+		// Memory-only records follow once retained history is read to its end.
+		if page.Outcome == wire.PageOutcomePage && page.AtEnd {
+			if memory, err := panelLogMemory(ctx); err == nil {
+				half = readPanelMemory(ctx, memory, memoryCursor, count, 0)
+			}
 		}
 	}
-	view.Outcome, view.Next, view.AtEnd = page.Outcome.String(), page.Next, page.AtEnd
+	view.Outcome, view.Next, view.AtEnd = page.Outcome.String(), page.Next, page.AtEnd && half.atEnd
 	for _, record := range page.Records {
 		presented := presentRecord(record)
 		if filter.keep(presented) {
@@ -289,6 +313,9 @@ func (p *servicePanel) logging(w http.ResponseWriter, r *http.Request) {
 		} else {
 			view.Hidden++
 		}
+	}
+	if page.Outcome == wire.PageOutcomePage {
+		mergeMemoryRecords(&view, half, filter)
 	}
 	view.Sink = p.log.state()
 	view.CheckedAt = time.Now().Format(time.RFC3339)

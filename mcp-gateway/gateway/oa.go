@@ -26,6 +26,7 @@ import (
 	jobwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/job"
 	inferenceclient "github.com/openabstractions/abstraction-inference/go/client"
 	routerwire "github.com/openabstractions/abstraction-router/go/abstraction/router"
+	"github.com/openabstractions/abstractions/mcp-gateway/internal/chatlifetime"
 )
 
 const (
@@ -46,12 +47,18 @@ type OA struct {
 	state    casapi.BoundedFileStore
 	// picturesAt replaces storage layout's Pictures folder in tests.
 	picturesAt func() (string, error)
+	// pictureEngineMissingAt replaces the installed tools check in tests.
+	pictureEngineMissingAt func(string) bool
 	// videosAt replaces storage layout's Videos folder in tests.
 	videosAt func() (string, error)
 	// statusAt replaces the runtime read of a job's state and result, and
 	// readClipAt the content read of a clip, in tests.
 	statusAt   func(context.Context, JobHandleInput) (JobStatusOutput, *jobwire.JobResult, error)
 	readClipAt func(context.Context, jobwire.Delivery) ([]byte, error)
+	// followAt replaces the runtime's follow read of a job (followRead) in
+	// tests, and runtimeBack the wait for a runtime that stopped answering.
+	followAt    func(ctx context.Context, in JobHandleInput, after string, waitMS int64) (JobStatusOutput, *jobwire.JobResult, string, bool, error)
+	runtimeBack func(context.Context) error
 	// videoWatch is the state of the clips this process saves when their
 	// jobs end (video_watch.go).
 	videoWatch videoWatch
@@ -59,6 +66,8 @@ type OA struct {
 	// writer for a chat image in tests.
 	imageReader func(context.Context) (contentReader, error)
 	imageWriter func(context.Context) (contentWriter, error)
+	// permissionAt replaces the Asks permission service in tests.
+	permissionAt func(context.Context) (permissionQuestionObserver, error)
 }
 
 // NewOA binds all calls to the identity that OA observes for this executable.
@@ -83,6 +92,7 @@ func (o *OA) Models(ctx context.Context, in ModelsInput) (ModelsOutput, error) {
 		return ModelsOutput{}, err
 	}
 	models := modelsFrom(snapshot.Models)
+	o.listModelRoutes(ctx, c.HostsContext, models, snapshot.Models)
 	models = append(models, o.setupNeeded(ctx, models)...)
 	return ModelsOutput{ObservedUnixMS: time.Now().UnixMilli(), Models: models}, nil
 }
@@ -237,8 +247,8 @@ func modelsFrom(families []routerwire.Family) []Model {
 	return out.Models
 }
 
-// Complete runs one bounded text inference attempt. The MCP tool middleware
-// owns waiting for pending first-use questions and the one permitted retry.
+// Complete starts or follows one inference operation. The MCP middleware
+// owns the separate preaccept first-use question and its one permitted retry.
 func (o *OA) Complete(ctx context.Context, in CompleteInput) (CompleteOutput, error) {
 	return o.completeOnce(ctx, in)
 }
@@ -254,6 +264,9 @@ func (o *OA) completeOnce(ctx context.Context, in CompleteInput) (CompleteOutput
 	if resume {
 		if len(in.OperationID) > 256 || in.Cursor == nil || *in.Cursor < 0 || in.Model != "" || in.Prompt != "" || in.Hosting != "" || in.Credential != "" || in.MaxOutput != 0 || in.Conversation != "" {
 			return CompleteOutput{}, errors.New("gateway: resume requires only operation_id and nonnegative cursor")
+		}
+		if chatlifetime.Lookup(ctx, in.OperationID) != nil {
+			return o.completeChat3(ctx, in)
 		}
 		if out, ok, err := o.resumeChat3(ctx, in.OperationID, *in.Cursor); ok {
 			return out, err
@@ -279,15 +292,27 @@ func (o *OA) completeOnce(ctx context.Context, in CompleteInput) (CompleteOutput
 	if in.MaxOutput == 0 {
 		in.MaxOutput = defaultMaxOutput
 	}
-	if in.Conversation != "" {
-		if out, ok, err := o.completeLabelled(ctx, in); ok {
-			return out, err
-		}
-	}
 	scope := facade.ScopeLocal
 	if in.Hosting == "hosted" {
 		scope = facade.ScopeRemote
 	}
+	if call, _ := ctx.Value(completionCallKey{}).(*completionCall); call != nil && call.request != nil {
+		return o.followEphemeralChat3(ctx, call.client, *call.request)
+	}
+	modern, err := o.machine.ResolveInferenceChatV3(ctx, facade.Requirements{Scope: scope})
+	if err == nil {
+		return o.completeWithChat3(ctx, modern, in)
+	}
+	var refusal *facade.ResolutionError
+	if !errors.As(err, &refusal) {
+		return CompleteOutput{}, err
+	}
+	status, known := refusal.Refusal()
+	if !known || status != facade.ResolutionStatusIncompatible {
+		return CompleteOutput{}, err
+	}
+	// An older runtime's definite version refusal occurs before Start. Keep
+	// the legacy one-exchange admission for that compatible fallback.
 	c, err := o.machine.ResolveInferenceChatV2(ctx, facade.Requirements{Scope: scope})
 	if err != nil {
 		return CompleteOutput{}, err
@@ -302,11 +327,7 @@ func (o *OA) completeOnce(ctx context.Context, in CompleteInput) (CompleteOutput
 	if in.MaxOutput > 0 {
 		request.Content.Options = &inferenceclient.Options{MaxOutput: in.MaxOutput}
 	}
-	follow, admission, err := startCompletionAwaitingHost(ctx, in.Hosting == "local", func() (inferenceclient.AdmissionV2, error) {
-		return c.Start(ctx, request)
-	}, func(a inferenceclient.AdmissionV2) bool {
-		return a.Outcome == inferenceclient.StartOutcomeUnavailable && activatingCompletionHost(a.Reason)
-	})
+	admission, err := c.Start(ctx, request)
 	if err != nil {
 		return CompleteOutput{}, err
 	}
@@ -314,7 +335,7 @@ func (o *OA) completeOnce(ctx context.Context, in CompleteInput) (CompleteOutput
 		return CompleteOutput{State: "ended", Outcome: admission.Outcome.String(), Reason: admission.Reason, StopReason: inferenceclient.StopReasonNoStop.String(),
 			Message: o.plainRefusal(ctx, admission.Reason, in.Model, "chat")}, nil
 	}
-	return waitCompletion(follow, c, admission.Operation, 0)
+	return waitCompletion(ctx, c, admission.Operation, 0)
 }
 
 // waitCompletion observes an existing operation under the native caller binding.
@@ -391,7 +412,7 @@ func waitCompletion(ctx context.Context, c *inferenceclient.ChatV2, operation st
 			text.WriteString(part.Text)
 		}
 	}
-	out := CompleteOutput{OperationID: operation, Cursor: cursor, State: "ended", Outcome: reply.Outcome.String(), Reason: reply.Reason, Text: text.String(), Host: reply.Host, Model: reply.Model, StopReason: reply.StopReason.String()}
+	out := CompleteOutput{OperationID: operation, Cursor: cursor, State: "ended", Outcome: reply.Outcome.String(), Reason: reply.Reason, Text: text.String(), Host: reply.Host, Model: reply.Model, StopReason: reply.StopReason.String(), Message: revokedCredentialSentence(reply.Reason)}
 	if pending {
 		line, _, _ := progressLine("Working", 0, 0, "", time.Since(started))
 		out.State, out.Outcome, out.Message, out.StopReason = "working", "pending", line+".", ""
@@ -493,12 +514,29 @@ func randomHandle() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
+// The causes of a handle this gateway holds no readable record of: none was
+// written for it, or its record is not one this gateway reads. A job status
+// answers either as reason handle_gone.
+var (
+	errUnknownHandle       = errors.New("gateway: unknown handle")
+	errInvalidHandleRecord = errors.New("gateway: unsupported or invalid handle record")
+)
+
+// errRecordExceedsBound is readBounded's cause for a record over its bound.
+var errRecordExceedsBound = errors.New("gateway: state record exceeds bound")
+
+// handleGone reports whether err is a cause of a handle with no readable
+// record.
+func handleGone(err error) bool {
+	return errors.Is(err, errUnknownHandle) || errors.Is(err, errInvalidHandleRecord)
+}
+
 func (o *OA) recordPath(handle string) (string, error) {
 	if len(handle) != 32 {
-		return "", errors.New("gateway: unknown handle")
+		return "", errUnknownHandle
 	}
 	if _, err := base64.RawURLEncoding.DecodeString(handle); err != nil {
-		return "", errors.New("gateway: unknown handle")
+		return "", errUnknownHandle
 	}
 	return filepath.Join(o.stateDir, handle+".json"), nil
 }
@@ -548,12 +586,18 @@ func (o *OA) load(handle string) (handleRecord, error) {
 		return handleRecord{}, err
 	}
 	data, err := readBounded(path, maxHandleRecordBytes)
-	if err != nil {
-		return handleRecord{}, errors.New("gateway: unknown handle")
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return handleRecord{}, errUnknownHandle
+	case errors.Is(err, errRecordExceedsBound):
+		return handleRecord{}, errInvalidHandleRecord
+	case err != nil:
+		// The record may be readable later, as after a sharing violation.
+		return handleRecord{}, fmt.Errorf("gateway: the handle record cannot be read: %w", err)
 	}
 	var rec handleRecord
 	if json.Unmarshal(data, &rec) != nil || rec.Version != handleRecordVersion || rec.Schema != jobSchema {
-		return handleRecord{}, errors.New("gateway: unsupported or invalid handle record")
+		return handleRecord{}, errInvalidHandleRecord
 	}
 	return rec, nil
 }
@@ -569,7 +613,7 @@ func readBounded(path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if info.Size() < 0 || info.Size() > limit {
-		return nil, errors.New("gateway: state record exceeds bound")
+		return nil, errRecordExceedsBound
 	}
 	b := make([]byte, info.Size())
 	if _, err := io.ReadFull(f, b); err != nil {
@@ -622,7 +666,7 @@ func (o *OA) submitOnce(ctx context.Context, in JobSubmitInput) (JobSubmitOutput
 
 func (o *OA) firstSubmit(ctx context.Context, requestPath, digest string, in JobSubmitInput) (JobSubmitOutput, error) {
 	need := facade.Requirements{Scope: facade.ScopeLocal, Guarantees: []string{inference.RecoverableUpstreamGuarantee}}
-	jobs, err := o.machine.ResolveJobs(ctx, need)
+	jobs, err := o.machine.ResolveJobAcceptance(ctx, need)
 	if err != nil {
 		return JobSubmitOutput{}, err
 	}
@@ -760,6 +804,7 @@ func (o *OA) submitWith(ctx context.Context, jobs *facade.JobsClient, handle str
 		out.OperationID = accepted.Receipt.OperationID
 		out.Guarantees = slices.Clone(accepted.Receipt.AcceptedGuarantees)
 	}
+	out.Message = o.pictureEngineRefusal(ctx, in, out.Reason)
 	if out.Message == "" {
 		out.Message = o.plainRefusal(ctx, out.Reason, in.Model, in.Profile)
 	}
@@ -861,21 +906,77 @@ func (o *OA) observeJob(ctx context.Context, in JobHandleInput) (observedJob, er
 
 // Status reads a job's state and result by its handle. A finished video is
 // saved in the person's Videos folder once; every later read answers the
-// same path.
+// same path. A handle with no readable record answers outcome unknown with
+// reason handle_gone.
 func (o *OA) Status(ctx context.Context, in JobHandleInput) (JobStatusOutput, error) {
 	read := o.readStatus
 	if o.statusAt != nil {
 		read = o.statusAt
 	}
 	out, result, err := read(ctx, in)
+	if handleGone(err) {
+		log.Printf("gateway: job status: %v", err)
+		return JobStatusOutput{Outcome: "unknown", Reason: JobReasonHandleGone}, nil
+	}
 	if err != nil {
 		return JobStatusOutput{}, err
 	}
 	if result != nil && result.Profile == jobwire.ProfileVideo {
 		reportProgress(ctx, "saving", 0, 0)
-		out.Path, out.Message = o.saveVideo(ctx, in.Handle, result)
+		out.Path, out.Message, out.Reason = o.saveVideo(ctx, in.Handle, result)
 	}
 	return out, nil
+}
+
+// FollowStatus is Status after a cursor: it waits at the runtime at most
+// wait for the job's next change of state, progress, owner or error
+// (FollowWork, JOB-N2) and answers that state with its cursor. An empty
+// cursor answers the present state at once. changed is false when the wait
+// ended with no change; the answer is then empty and the cursor the one given.
+func (o *OA) FollowStatus(ctx context.Context, in JobHandleInput, after string, wait time.Duration) (JobStatusOutput, string, bool, error) {
+	waitMS := min(max(wait.Milliseconds(), 0), 30000)
+	out, result, next, changed, err := o.followRead(ctx, in, after, waitMS)
+	if handleGone(err) {
+		log.Printf("gateway: job follow: %v", err)
+		return JobStatusOutput{Outcome: "unknown", Reason: JobReasonHandleGone}, "", true, nil
+	}
+	if err != nil || !changed {
+		return JobStatusOutput{}, after, false, err
+	}
+	if result != nil && result.Profile == jobwire.ProfileVideo {
+		reportProgress(ctx, "saving", 0, 0)
+		out.Path, out.Message, out.Reason = o.saveVideo(ctx, in.Handle, result)
+	}
+	return out, next, true, nil
+}
+
+// followRead is one FollowWork read of the handle's job and, when it
+// changed, its status and a complete job's result document. A gap, which a
+// runtime restart gives, reads the present state again from an empty cursor.
+// A refusal answers its outcome word with no cursor.
+func (o *OA) followRead(ctx context.Context, in JobHandleInput, after string, waitMS int64) (JobStatusOutput, *jobwire.JobResult, string, bool, error) {
+	if o.followAt != nil {
+		return o.followAt(ctx, in, after, waitMS)
+	}
+	jobs, rec, err := o.restored(ctx, in)
+	if err != nil {
+		return JobStatusOutput{}, nil, "", false, err
+	}
+	page, err := jobs.FollowWork(ctx, rec.Identity, after, waitMS)
+	if err != nil {
+		return JobStatusOutput{}, nil, "", false, err
+	}
+	switch page.Outcome {
+	case facade.WorkObservationOutcomeChanged:
+		observed := facade.ObservationResult{Outcome: facade.ObservationOutcomeObserved, Snapshot: page.Snapshot}
+		out, result, err := o.statusOf(ctx, observedJob{jobs: jobs, identity: rec.Identity, result: observed, localVideo: rec.LocalVideo})
+		return out, result, page.Next, err == nil, err
+	case facade.WorkObservationOutcomeUnchanged:
+		return JobStatusOutput{}, nil, after, false, nil
+	case facade.WorkObservationOutcomeGap:
+		return o.followRead(ctx, in, "", 0)
+	}
+	return JobStatusOutput{Outcome: page.Outcome.String()}, nil, "", true, nil
 }
 
 // readStatus observes the job and reads a complete job's result document.
@@ -884,6 +985,12 @@ func (o *OA) readStatus(ctx context.Context, in JobHandleInput) (JobStatusOutput
 	if err != nil {
 		return JobStatusOutput{}, nil, err
 	}
+	return o.statusOf(ctx, job)
+}
+
+// statusOf is the status of one observation and a complete job's result
+// document.
+func (o *OA) statusOf(ctx context.Context, job observedJob) (JobStatusOutput, *jobwire.JobResult, error) {
 	observed := job.result
 	out := JobStatusOutput{Outcome: observed.Outcome.String()}
 	if observed.Snapshot == nil {

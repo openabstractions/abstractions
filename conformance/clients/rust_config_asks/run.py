@@ -32,7 +32,7 @@ def main():
         raise RuntimeError("native fixture measures Windows/MSVC and Linux only")
     with tempfile.TemporaryDirectory(prefix="oa-rust-config-asks-") as tmp:
         b = Path(tmp); tree = b/"tree"
-        for component, parts in [("identity", ["rust-frame"]), ("facade", ["rust", "rust-config", "rust-asks", "rs"]), ("config", ["rust", "rs"]), ("asks", ["rust", "rs"])]:
+        for component, parts in [("identity", ["rust-frame"]), ("facade", ["rust", "rust-config", "rust-asks", "rs"]), ("config", ["rust", "rs"]), ("asks", ["rust", "rs"]), ("rights", ["rust", "rs"])]:
             for part in parts:
                 rel = Path("openabstractions-flat")/("abstraction-"+component)/part
                 shutil.copytree(ROOT/rel, tree/rel)
@@ -40,7 +40,7 @@ def main():
         for crate in ("rust-config", "rust-asks"):
             run(["cargo", "test", "--offline", "--manifest-path", tree/"openabstractions-flat/abstraction-facade"/crate/"Cargo.toml"], env, tree)
         assert not (tree/"openabstractions-flat/abstraction-identity/rust").exists()
-        for name in ("job", "logging", "storage", "download", "rights"):
+        for name in ("job", "logging", "storage", "download"):
             assert not (tree/("openabstractions-flat/abstraction-"+name)).exists()
         run([a.cmake, "-S", ROOT/"openabstractions-flat/abstraction-identity/cpp", "-B", b/"static-build", "-DBUILD_SHARED_LIBS=OFF", "-DABSTRACTION_IPC_BUILD_TESTS=OFF", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX="+str(b/"static")])
         run([a.cmake, "--build", b/"static-build", "--config", "Release"])

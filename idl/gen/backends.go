@@ -26,11 +26,11 @@ service Probe { oneway void Write(1: Record record) } (wire_name="example.probe/
 	named.NamedCodecs = true
 	binary := backendProbe(`struct Record {1: required binary value} (document="true", unknown_fields="grant")
 `)
-	for _, be := range backends {
+	for _, be := range generatorBackends() {
 		code := be.emitsCode
-		// The jsonschema backend writes record schemas only; a service is the
-		// bindings' business, so its Services cell is no.
-		services := validateServiceBackend(service, be.lang) == nil && be.lang != "jsonschema"
+		// The jsonschema and c backends write records only; a service is the
+		// other bindings' business, so their Services cell is no.
+		services := validateServiceBackend(service, be.lang) == nil && be.lang != "jsonschema" && be.lang != "c"
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", be.lang,
 			backendCell(true, code),
 			backendCell(services, code),

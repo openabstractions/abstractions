@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -45,10 +43,14 @@ var unservedRuntimeEndpoint = listen.Endpoint(fmt.Sprintf("oa-monitor-test-unser
 // The temporary folder lies on a file system that keeps file IDs
 // (durabletemp.Enter): fixtures pin agent programs and folders by stored
 // file ID.
-func TestMain(m *testing.M) {
+func TestMain(m *testing.M) { os.Exit(xpcMain(func() int { return runTests(m) })) }
+
+// runTests is TestMain's body, run inside the XPC job on macOS under the
+// oa_xpctest build.
+func runTests(m *testing.M) int {
 	if err := os.Setenv("ABSTRACTION_RUNTIME_ENDPOINT", unservedRuntimeEndpoint); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
+		return 2
 	}
 	panelMachine = func() *facade.Machine { return facade.New(unservedRuntimeEndpoint) }
 	// The apps this account's Setup packages recorded are the person's own.
@@ -59,27 +61,25 @@ func TestMain(m *testing.M) {
 	setupInstallDisk = func() (string, uint64, error) { return "C:", 400 << 30, nil }
 	// No agent connection is enrolled until a test says so.
 	integrationEnrolledImage = func(context.Context, setup.AgentParty) (claudePanelImage, bool) { return nil, false }
+	// No app declares its official program until a test says so.
+	setupDeclaredHosts = func(context.Context, setup.Catalog) map[setup.AppID]setup.OfficialProgram { return nil }
+	// No registered app declares a model need until a test says so.
+	setupDeclaredNeeds = func(context.Context, string) ([]string, error) { return nil, nil }
 	temp, err := durabletemp.Enter()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
+		return 2
 	}
 	person, err := personfolders.Enter()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
+		return 2
 	}
 	testPerson = person
-	// The Start menu Setup writes shortcuts into lies inside the stand-in.
-	if _, err := startMenuPrograms(); !errors.Is(err, errors.ErrUnsupported) {
-		startMenuPrograms = func() (string, error) {
-			return filepath.Join(person, "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs"), nil
-		}
-	}
 	code := m.Run()
 	personfolders.Leave(person)
 	durabletemp.Leave(temp)
-	os.Exit(code)
+	return code
 }
 
 // testPerson holds the per-user folders of a test without its own stand-in.

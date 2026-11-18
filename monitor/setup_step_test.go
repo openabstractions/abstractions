@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	iclient "github.com/openabstractions/abstraction-inference/go/client"
@@ -18,9 +17,6 @@ import (
 	routerclient "github.com/openabstractions/abstraction-router/go/client"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
-
-// chatSubject is OpenCode registered alone, as the Settings row reads it.
-var chatSubject = setup.StepTitles{Chat: "OpenCode"}
 
 func TestStepTitleFamilyUsesCuratedNeedBesideMainLease(t *testing.T) {
 	models := []libraryModel{{Key: "main", Size: 100, Ready: true, Running: true}, {Key: "a", Size: 30, Ready: true}, {Key: "b", Size: 20, Ready: true}, {Key: "outside", Size: 1, Ready: true}}
@@ -105,9 +101,8 @@ func TestStepTitlePolicyCreatesUnknownOnceAndPreservesFound(t *testing.T) {
 	}
 }
 
-// Remove from OA records the removal only for the object that holds the
-// step's downloaded model: the pinned digest, or the pinned file name
-// before the inventory hashed it.
+// Download hosting can start from the stage name before the inventory
+// hashes it. Observation verifies the current file independently.
 func TestSetupStepDownloadedObjectsMatchThePinnedFile(t *testing.T) {
 	digest := strings.Repeat("a", 64)
 	plan := setup.ModelPlan{Assets: []setup.ModelAsset{{Path: "coder.gguf", Download: setup.PinnedDownload{SHA256: digest}}}}
@@ -145,8 +140,8 @@ func TestSetupStepSettingsRowHasNoEmptyField(t *testing.T) {
 		{"served here", setup.StepState{Progress: "ready", Title: "Qwen3.6 35B", Served: true}, on, nil, false, nil, stepView{Model: "Qwen3.6 35B on this computer", SignIn: "Starts at sign-in", ChatDefault: "Not the chat default for apps", Action: "Make default", Ready: true}},
 	}
 	for _, c := range cases {
-		got := stepViewOf(c.state, chatSubject, c.signIn, c.signInErr, c.selected, c.chatErr)
-		c.want.Label = "Coding model for OpenCode"
+		got := stepViewOf(c.state, c.signIn, c.signInErr, c.selected, c.chatErr)
+		c.want.Label = "Coding model and pictures for apps"
 		if got != c.want {
 			t.Errorf("%s: view = %+v, want %+v", c.name, got, c.want)
 		}
@@ -157,9 +152,6 @@ func TestSetupStepSettingsRowHasNoEmptyField(t *testing.T) {
 	if !strings.Contains(settingsPage, `id="setup-step-caption">Checking…<`) || !strings.Contains(settingsPage, "setupStepLoad();") ||
 		!strings.Contains(settingsPage, `id="setup-step-label">Coding model and pictures for apps<`) {
 		t.Fatal("the Settings page has no setup row that shows state on arrival")
-	}
-	if v := stepViewOf(setup.StepState{}, setup.StepTitles{}, nil, nil, false, nil); v.Label != "Coding model and pictures for apps" {
-		t.Fatalf("unread apps label = %q", v.Label)
 	}
 }
 
@@ -194,14 +186,12 @@ func TestSetupStepResumesAtSignInOnlyWhenPending(t *testing.T) {
 func writeStepPhase(t *testing.T, journal string, phase string) {
 	t.Helper()
 	s := setup.SetupStep{JournalPath: journal, Owners: setup.StepOwners{
-		Apps: func(context.Context) ([]setup.StepApp, error) {
-			return []setup.StepApp{{Name: "opencode", Title: "OpenCode", Use: setup.UseCode}}, nil
-		},
 		Fit: func(context.Context, string) (setup.StepFit, error) {
 			return setup.StepFit{Pick: &setup.StepPick{Title: "Qwen3.6 35B", Family: "f", Served: true}}, nil
 		},
-		Ask:   func(context.Context, setup.StepQuestion) (bool, error) { return phase != "declined", nil },
-		Model: setup.ModelController{Plan: &setup.ModelPlan{ID: "x"}},
+		Ask:                func(context.Context, setup.StepQuestion) (bool, error) { return phase != "declined", nil },
+		ApprovalOccurrence: func() string { return "fixture-answer" },
+		Model:              setup.ModelController{Plan: &setup.ModelPlan{ID: "x"}},
 		Selected: func(context.Context, string) (bool, error) {
 			if phase == "approved" {
 				return false, errors.New("stop before ready")
@@ -238,14 +228,14 @@ func TestSetupStepPicksFromFit(t *testing.T) {
 		{Title: "Big", Family: "big", Fit: model.FitNo, Availability: model.AvailabilityDownload, NeedBytes: 40},
 		{Title: "Served", Family: "served", Fit: model.FitNo, Availability: model.AvailabilityServed, Machine: "desktop", NeedBytes: 30},
 		{Title: "Small", Family: "small", Fit: model.FitFits, Availability: model.AvailabilityDownload, NeedBytes: 5, DownloadBytes: 4, Digest: "sha256:x"},
-	}}
+	}, Pick: fitIndex(2), Smallest: fitIndex(2)}
 	fit, err := stepFitOf(result)
 	// Slice 1: an entry a paired machine serves is no pick; the first entry
 	// this computer fits is.
 	if err != nil || fit.Pick == nil || fit.Pick.Title != "Small" || fit.Pick.Served || fit.Pick.Machine != "" || fit.SmallestTitle != "Small" || fit.SmallestNeed != 5 {
 		t.Fatalf("fit = %+v %+v, %v", fit, fit.Pick, err)
 	}
-	result.Entries = result.Entries[:1]
+	result.Entries, result.Pick, result.Smallest = result.Entries[:1], nil, fitIndex(0)
 	fit, err = stepFitOf(result)
 	if err != nil || fit.Pick != nil || fit.SmallestTitle != "Big" || fit.PoolBytes != 10 {
 		t.Fatalf("nothing fits = %+v, %v", fit, err)
@@ -274,17 +264,6 @@ func TestSetupStepChatPolicyPutsTheLocalModelFirst(t *testing.T) {
 	empty := stepChatPolicy(iclient.SelectionReadV2{Outcome: iwire.SelectionReadOutcomeUnknown}, "f")
 	if len(empty.Candidates) != 1 {
 		t.Fatalf("new policy = %+v", empty)
-	}
-}
-
-func TestSetupStepFindsRegisteredOpenCode(t *testing.T) {
-	page := fwire.ApplicationPage{Applications: []fwire.ApplicationEntry{
-		{Descriptor: fwire.ApplicationDescriptor{Name: "lmstudio", Title: "LM Studio"}},
-		{Descriptor: fwire.ApplicationDescriptor{Name: "opencode", Title: "OpenCode"}, SelfRegistered: true},
-	}}
-	apps := stepApps(page, setup.NewCatalog().StepChoices(), "")
-	if len(apps) != 1 || apps[0] != (setup.StepApp{Name: "opencode", Title: "OpenCode", Unconfirmed: true, Use: setup.UseCode}) {
-		t.Fatalf("apps = %+v", apps)
 	}
 }
 
@@ -329,21 +308,21 @@ func TestSetupStepClickSentencePerState(t *testing.T) {
 		open bool
 		want string
 	}{
-		{"new", stepViewOf(setup.StepState{}, chatSubject, on, nil, false, nil), false, "Answer the question in the window that opened."},
-		{"running", stepViewOf(setup.StepState{Progress: "approved", Title: "Qwen3.6 35B"}, chatSubject, on, nil, false, nil), false, "Continuing…"},
-		{"selected", stepViewOf(ready, chatSubject, on, nil, true, nil), false, "Checking…"},
-		{"not the default", stepViewOf(ready, chatSubject, on, nil, false, nil), false, "Making it the chat default…"},
+		{"new", stepViewOf(setup.StepState{}, on, nil, false, nil), false, "Answer the question in the window that opened."},
+		{"running", stepViewOf(setup.StepState{Progress: "approved", Title: "Qwen3.6 35B"}, on, nil, false, nil), false, "Continuing…"},
+		{"selected", stepViewOf(ready, on, nil, true, nil), false, "Checking…"},
+		{"not the default", stepViewOf(ready, on, nil, false, nil), false, "Making it the chat default…"},
 		// The default cannot be read: the row shows Check, and the click
 		// sentence says Check's sentence.
-		{"default unreadable", stepViewOf(ready, chatSubject, on, nil, false, errors.New("down")), false, "Checking…"},
-		{"open", stepViewOf(ready, chatSubject, on, nil, true, nil), true, "Catalog is already open."},
+		{"default unreadable", stepViewOf(ready, on, nil, false, errors.New("down")), false, "Checking…"},
+		{"open", stepViewOf(ready, on, nil, true, nil), true, "Catalog is already open."},
 	}
 	for _, c := range cases {
 		if got := stepClickSentence(c.view.Action, c.open); got != c.want {
 			t.Errorf("%s (%s): %q, want %q", c.name, c.view.Action, got, c.want)
 		}
 	}
-	if v := stepViewOf(ready, chatSubject, on, nil, false, errors.New("down")); v.Action != "Check" || v.ChatDefault != "The chat default cannot be read now" {
+	if v := stepViewOf(ready, on, nil, false, errors.New("down")); v.Action != "Check" || v.ChatDefault != "The chat default cannot be read now" {
 		t.Fatalf("unreadable default row = %+v", v)
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,6 +41,8 @@ const keptHoldWhy = "integration keep"
 // host app's models load into and the system memory they spill to.
 var keptHoldResources = []string{instrument.Card0, instrument.Memory}
 
+var errKeptHoldReceiptsUnavailable = errors.New("integration holds: automatic permission receipts unavailable")
+
 // keptIntegrationImage reports that the application file f is OA's release
 // pin for the app: a panel_connect or installer_update record for it, of the
 // same program, whose pin is f's image (its unsigned SHA-256, or the file
@@ -63,11 +66,39 @@ func (r *runtimeRights) permitKeptHolds(program string) error {
 	if r == nil || r.policy == nil {
 		return errors.New("integration holds: rights unavailable")
 	}
-	var errs []error
-	for _, resource := range keptHoldResources {
-		errs = append(errs, r.permitRuleWhy(r.self(), program, resourceservice.ActionHold, resource, keptHoldWhy))
+	rules := r.permissionRules(program, keptHoldRules())
+	ctx := context.Background()
+	available, err := r.ensureAutomaticPermissionState(ctx, rules, rights.RuleEdit{By: r.self(), Why: keptHoldWhy}, ctx.Err)
+	if err == nil && !available {
+		return errKeptHoldReceiptsUnavailable
 	}
-	return errors.Join(errs...)
+	return err
+}
+
+func keptHoldRules() []installationRule {
+	rules := make([]installationRule, 0, len(keptHoldResources))
+	for _, resource := range keptHoldResources {
+		rules = append(rules, installationRule{resourceservice.ActionHold, resource})
+	}
+	return rules
+}
+
+func (r *runtimeRights) adoptKeptHoldReceipts(ctx context.Context, program string) {
+	receipts := make([]appliedRule, 0, len(keptHoldResources))
+	for _, resource := range keptHoldResources {
+		receipts = append(receipts, appliedRule{program, resourceservice.ActionHold, resource})
+	}
+	r.rememberAutomaticReceipts(receipts)
+	r.flushAutomaticReceipts(ctx)
+	r.reportAutomaticReceiptFailure()
+}
+
+func (r *runtimeRights) grantKeptHolds(ctx context.Context, program string, authorize func() error) error {
+	rules := r.permissionRules(program, keptHoldRules())
+	done, err := r.policy.EnsureRules(ctx, rules, rights.RuleEdit{By: r.self(), Why: keptHoldWhy}, authorize)
+	r.savePermissionResults(ctx, rules, done, nil)
+	r.reportAutomaticReceiptFailure()
+	return err
 }
 
 // retireKeptHolds removes the hold rules permitKeptHolds wrote for programs
@@ -122,21 +153,21 @@ func (r *runtimeRights) retireKeptHold(ctx context.Context, subject rwire.Subjec
 // Keep of the entry and starts a new registration generation, so the entry's
 // own state, not the generation, is the Keep here. known is false when the
 // list could not be read, so no hold is retired on a failed read.
-func (d *applicationDirectory) keptIntegrations(ctx context.Context) (out []keptIntegration, known bool) {
+func (d *applicationDirectory) keptIntegrations(ctx context.Context) (out []keptIntegration, fence keptHoldFence, known bool) {
 	if d == nil || !d.lock(ctx) {
-		return nil, false
+		return nil, fence, false
 	}
 	defer d.unlock()
 	if d.v3 == nil {
-		return nil, false
+		return nil, fence, false
 	}
 	connected := map[string]connectKept{}
 	raw, err := cas.ReadLimitContext(ctx, filepath.Join(d.dir, connectKeptFile), connectKeptLimit)
 	if errors.Is(err, os.ErrNotExist) || err == nil && raw == nil {
-		return nil, true
+		return nil, fence, true
 	}
 	if err != nil || json.Unmarshal(raw, &connected) != nil {
-		return nil, false
+		return nil, fence, false
 	}
 	err = d.withRegistrationReadLocked(ctx, func(map[string]legacy.ApplicationDescriptor) error {
 		for _, key := range d.v3.programKeys() {
@@ -150,25 +181,109 @@ func (d *applicationDirectory) keptIntegrations(ctx context.Context) (out []kept
 			for name, f := range d.v3.files {
 				e, listed := d.v3.entries[name]
 				kept, recorded := connected[name]
-				if listed && recorded && e.State == "enabled" && e.Source == "self" && f.Source == source && keptIntegrationImage(f, kept) {
-					out = append(out, keptIntegration{Name: name, Program: source.Program, Record: kept})
+				if listed && recorded && e.servesApplication(name) && e.State == "enabled" && e.Source == "self" && f.Source == source && keptIntegrationImage(f, kept) {
+					question := ""
+					if currentKeep := approval.OwnKeep.forRevision(record.Revision); currentKeep != nil {
+						question = currentKeep.Question
+					}
+					out = append(out, keptIntegration{Name: name, Program: source.Program, Record: kept,
+						Key: key, Revision: record.Revision, Question: question,
+						Manifest: e, Payload: d.v3.programFiles[key], Source: source})
 					break
 				}
 			}
 		}
+		fence = keptHoldFence{dir: d.v3.dir, index: bytes.Clone(d.v3.indexRaw),
+			keepPath: filepath.Join(d.dir, connectKeptFile), keep: bytes.Clone(raw)}
 		return nil
 	})
 	if err != nil {
-		return nil, false
+		return nil, fence, false
 	}
-	return out, true
+	return out, fence, true
 }
 
 // keptIntegration is one kept OA integration: its app name, its program and
 // the connect-kept record that makes its image the release pin.
 type keptIntegration struct {
-	Name, Program string
-	Record        connectKept
+	Name, Program           string
+	Record                  connectKept
+	Key, Revision, Question string
+	Manifest                applicationV3Registration
+	Payload                 registrationProgramFile
+	Source                  applicationV3Source
+}
+
+// keptHoldFence binds the registry index and Keep record observed by the
+// registration owner. Its bounded recheck takes no directory or registry lock.
+type keptHoldFence struct {
+	dir, keepPath string
+	index, keep   []byte
+}
+
+func (f keptHoldFence) current(ctx context.Context, kept keptIntegration) error {
+	stale := errors.New("integration holds: the Keep changed before its grants")
+	if len(f.index) == 0 || len(f.keep) == 0 || !registrationFileReferenceValid(kept.Payload) ||
+		!registryRevisionName(kept.Manifest.FileRevision) {
+		return stale
+	}
+	ctx, cancel := context.WithTimeout(ctx, rights.DecisionReadBudget)
+	defer cancel()
+	indexPath := filepath.Join(f.dir, "index.json")
+	index, err := cas.ReadLimitContext(ctx, indexPath, applicationV3IndexLimit)
+	if err != nil || !bytes.Equal(index, f.index) {
+		return stale
+	}
+	keep, err := cas.ReadLimitContext(ctx, f.keepPath, connectKeptLimit)
+	if err != nil || !bytes.Equal(keep, f.keep) {
+		return stale
+	}
+	store := applicationV3Registrations{dir: f.dir}
+	if _, err := store.readProgramFile(ctx, kept.Payload); err != nil {
+		return stale
+	}
+	manifest, err := cas.ReadLimitContext(ctx, store.filePath(kept.Manifest.FileRevision), applicationV3ManifestFileLimit)
+	if err != nil || manifest == nil || applicationV3Hash(manifest) != kept.Manifest.FileHash {
+		return stale
+	}
+	keep, err = cas.ReadLimitContext(ctx, f.keepPath, connectKeptLimit)
+	if err != nil || !bytes.Equal(keep, f.keep) {
+		return stale
+	}
+	index, err = cas.ReadLimitContext(ctx, indexPath, applicationV3IndexLimit)
+	if err != nil || !bytes.Equal(index, f.index) {
+		return stale
+	}
+	return ctx.Err()
+}
+
+func (d *applicationDirectory) grantCurrentKeptHolds(ctx context.Context, kept keptIntegration, fence keptHoldFence) error {
+	unavailable := errors.New("integration holds: current Keep image unavailable")
+	source := kept.Source
+	if source.ImageSHA256 == "" {
+		source.ImageSHA256 = kept.Record.SHA256
+	}
+	open := d.programKeepImage
+	if open == nil {
+		open = recaptureProgramKeepImage
+	}
+	held, err := open(ctx, source)
+	if held == nil {
+		return unavailable
+	}
+	defer held.Close()
+	if err != nil {
+		return unavailable
+	}
+	return d.programHoldGrant(ctx, kept.Program, func() error {
+		if err := fence.current(ctx, kept); err != nil {
+			return err
+		}
+		if err := held.Recheck(ctx); err != nil {
+			return unavailable
+		}
+		return nil
+	})
 }
 
 // writeKeptHolds writes the hold rules of every kept integration once per
@@ -176,10 +291,13 @@ type keptIntegration struct {
 // It runs after a Keep, after the Keep a Connect click records, after a
 // Remove, and at start, which covers a Keep given before these rules
 // existed, a write that failed and an image that changed while OA was
-// stopped. A record whose holds were written is not written again, so the
-// person's Remove of a hold row lasts; a new pin record, or the end of the
-// Keep, starts over. Each failure is reported; the Keep stands.
+// stopped. Prior records contribute their receipts. A pin update preserves
+// those receipts, and retirement keeps them after it removes a permit.
 func (d *applicationDirectory) writeKeptHolds(ctx context.Context) {
+	d.writeKeptHoldsAfterKeep(ctx, nil)
+}
+
+func (d *applicationDirectory) writeKeptHoldsAfterKeep(ctx context.Context, freshlyKept func(keptIntegration) bool) {
 	if d == nil {
 		return
 	}
@@ -189,17 +307,30 @@ func (d *applicationDirectory) writeKeptHolds(ctx context.Context) {
 	if d.programHoldKeep == nil {
 		return
 	}
-	kept, known := d.keptIntegrations(ctx)
+	kept, fence, known := d.keptIntegrations(ctx)
 	programs := make([]string, 0, len(kept))
 	written := map[string]connectKept{}
 	for _, k := range kept {
 		programs = append(programs, k.Program)
+		if freshlyKept != nil && freshlyKept(k) && d.programHoldGrant != nil {
+			err := d.grantCurrentKeptHolds(ctx, k, fence)
+			if err == nil || k.Record.HoldsWritten {
+				written[k.Name] = k.Record
+			}
+			if err != nil && d.programConfigReport != nil {
+				d.programConfigReport(err)
+			}
+			continue
+		}
 		if k.Record.HoldsWritten {
+			if d.programHoldReceipt != nil {
+				d.programHoldReceipt(ctx, k.Program)
+			}
 			written[k.Name] = k.Record
 			continue
 		}
 		if err := d.programHoldKeep(k.Program); err != nil {
-			if d.programConfigReport != nil {
+			if d.programConfigReport != nil && !errors.Is(err, errKeptHoldReceiptsUnavailable) {
 				d.programConfigReport(fmt.Errorf("registration: hold rules for kept integration %s: %w", k.Program, err))
 			}
 			continue

@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -111,7 +112,9 @@ func waitForPermissionQuestion(ctx context.Context, permission permissionQuestio
 // awaitQuestions waits within ctx, less retryReserve, for the person's answer
 // to each question a refusal named. Every question needs an Allow answer or
 // current permitted result. Historical answers retain their meaning unless
-// current policy permits. An earlier runtime without ObserveQuestion reads waiting.
+// current policy permits. An Asks service that cannot be resolved, or an
+// observe that fails, returns its cause; the wait's own deadline reads
+// waiting.
 func (o *OA) awaitQuestions(ctx context.Context, ids []string) (questionVerdict, error) {
 	if len(ids) == 0 {
 		return verdictWaiting, nil
@@ -122,9 +125,21 @@ func (o *OA) awaitQuestions(ctx context.Context, ids []string) (questionVerdict,
 		wait, cancel = context.WithDeadline(ctx, deadline.Add(-retryReserve))
 		defer cancel()
 	}
-	permission, err := o.machine.ResolveAsksPermission(wait, facade.Requirements{Scope: facade.ScopeLocal})
+	resolve := func(ctx context.Context) (permissionQuestionObserver, error) {
+		return o.machine.ResolveAsksPermission(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	}
+	if o.permissionAt != nil {
+		resolve = o.permissionAt
+	}
+	permission, err := resolve(wait)
 	if err != nil {
-		return verdictWaiting, nil
+		if ctx.Err() != nil {
+			return verdictWaiting, ctx.Err()
+		}
+		if wait.Err() != nil {
+			return verdictWaiting, nil
+		}
+		return verdictWaiting, fmt.Errorf("gateway: the Asks service could not be reached to follow the permission question: %w", err)
 	}
 	verdict := verdictAllowed
 	for _, id := range ids {
@@ -133,7 +148,7 @@ func (o *OA) awaitQuestions(ctx context.Context, ids []string) (questionVerdict,
 			if ctx.Err() != nil {
 				return verdictWaiting, ctx.Err()
 			}
-			return verdictWaiting, nil
+			return verdictWaiting, fmt.Errorf("gateway: following permission question %s failed: %w", id, err)
 		}
 		decision := permissionObservationVerdict(out)
 		if decision == verdictBlocked || decision == verdictRefused {

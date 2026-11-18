@@ -1,7 +1,8 @@
 //go:build !presenter
 
 // Command monitor presents service-owned work and configuration.
-// The loopback UI uses a per-run bearer key; it does not claim native caller identity.
+// The developer page uses a per-run bearer key. The Linux desktop browser
+// has separate loopback session admission for the account.
 package main
 
 import (
@@ -20,12 +21,16 @@ import (
 
 func main() {
 	exitDuringUpgrade()
-	if len(os.Args) == 2 {
+	if len(os.Args) == 2 || len(os.Args) == 3 {
+		chain := ""
+		if len(os.Args) == 3 {
+			chain = os.Args[2]
+		}
 		switch os.Args[1] {
 		case "--maintain-desktop-integration=apply":
-			os.Exit(runInstallerDesktopUpgrade(false))
+			os.Exit(runInstallerDesktopUpgrade(false, chain))
 		case "--maintain-desktop-integration=defer":
-			os.Exit(runInstallerDesktopUpgrade(true))
+			os.Exit(runInstallerDesktopUpgrade(true, chain))
 		}
 	}
 	readConnection, connectConnection, prepareConnection := product.InstalledAgentConnectionCLI()
@@ -58,14 +63,16 @@ func main() {
 	ownedHost := flag.Bool("owned-host", false, "serve native Panel requests over its owned private framed channel (internal)")
 	checkWebView2 := flag.Bool("check-webview2", false, "check installed WebView2 runtime availability without opening a window or browser")
 	checkCodexConnection := flag.Bool("check-codex-connection", false, "check installed Codex setup readiness without opening a window or changing registrations")
+	inspectSetup := flag.String("inspect-setup", "", "print an installed Setup qualification view and exit (internal)")
+	inspectEngine := flag.String("inspect-engine", "", "with -inspect-setup=component, select the Catalog engine")
 	background := flag.Bool("background", false, "present pending questions in the unlocked Windows session without opening the Panel")
 	tray := flag.Bool("tray", false, "compatibility alias for -background")
-	setupMode := flag.Bool("setup", false, "run the setup step: one question, then the work it approves, reported through notifications; the installer's finish page, Settings and the background presenter start it")
+	setupMode := flag.Bool("setup", false, "run the setup step: one question, then the work it approves, reported through notifications; Models and the background presenter start it")
 	setupUse := flag.String("setup-use", "", "with -setup: the use an app's setup request named (code, image or video); the background presenter passes it")
 	setupApp := flag.String("setup-app", "", "with -setup: the display name of the app whose setup request started the step; the question names it")
 	setupRequest := flag.String("setup-request", "", "with -setup-use and -setup-app, the runtime-issued request id passed by the presenter")
 	openApp := flag.String("open-app", "", "open the registered application with this `name` through the runtime's owned launch, as its Start menu shortcut does; when it does not open, the Panel opens on its page")
-	finish := flag.Bool("finish", false, "Setup's Finish: run the setup step when it has something to ask or resume, otherwise open the Panel window")
+	finish := flag.Bool("finish", false, "Setup's Finish: open the Panel window and pause unfinished setup work from before the install")
 	update := flag.Bool("update", false, "with -finish, the installer is upgrading OpenAbstractions (internal)")
 	endpoint := flag.String("runtime-endpoint", "", "resolver endpoint of a runtime other than the installed one, such as an isolated `openabstractions serve runtime`; requires -runtime-program. That runtime admits this Panel as its operator when started with --operator-program naming this executable")
 	program := flag.String("runtime-program", "", "absolute path of the executable that runtime must run as, under this account")
@@ -81,6 +88,21 @@ func main() {
 	flag.Parse()
 	var setupFlags []string
 	flag.Visit(func(value *flag.Flag) { setupFlags = append(setupFlags, value.Name) })
+	if read, engine := flagSet("inspect-setup"), flagSet("inspect-engine"); read || engine {
+		if runtime.GOOS != "windows" {
+			log.Fatal("-inspect-setup is for Windows Setup qualification")
+		}
+		if !read || flag.NArg() != 0 || !validSetupInspectionFlags(*inspectSetup, engine, setupFlags) {
+			log.Fatal("-inspect-setup takes only -inspect-engine for a component readback")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), setupInspectionBudget)
+		err := runInstalledSetupInspection(ctx, os.Stdout, *inspectSetup, *inspectEngine)
+		cancel()
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if err := setupFinishFlags(*finish, setupFlags, flag.NArg()); err != nil {
 		fail(*native, err)
 	}
@@ -316,9 +338,6 @@ func main() {
 			fmt.Fprintln(os.Stderr, pending)
 		}
 	}
-	// Connector images an earlier update moved aside while they ran are
-	// deleted once no helper holds them; a held copy waits for the next start.
-	go setup.RemoveSetAsideAgentImages(context.Background())
 	if *background || *tray {
 		if err := runBackground(); err != nil {
 			fail(*native, err)
@@ -339,6 +358,12 @@ func main() {
 		if err != nil {
 			fail(*native, err)
 		}
+	}
+	if runtime.GOOS == "linux" && useDesktopPanel(*open, transportFlags, flag.NArg()) {
+		if err := runLinuxDesktopPanel(startPage); err != nil {
+			fail(false, err)
+		}
+		return
 	}
 	if err := runServicePanelWithSetupTransfer(*addr, *open, *native, startPage, *quiet, request, transport); err != nil {
 		fail(*native, err)

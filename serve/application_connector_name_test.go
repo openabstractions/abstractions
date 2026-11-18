@@ -11,8 +11,9 @@ import (
 )
 
 // A program registering itself may not take an agent connector's name,
-// which the Panel reads as the agent it connects; Setup's operator
-// registration of a connector keeps it.
+// which the Panel reads as the agent it connects. Setup's applications@2
+// registration of a connector keeps it; applications@3 keeps the agent under
+// its declaration name.
 func TestSelfRegistrationRefusesConnectorNames(t *testing.T) {
 	ctx := context.Background()
 	state := t.TempDir()
@@ -43,5 +44,14 @@ func TestSelfRegistrationRefusesConnectorNames(t *testing.T) {
 	if out := v3.publishApplicationV3(ctx, v, f, "self", ""); out.Outcome != wire.ApplicationOutcomeInvalid || out.Reason != "name" {
 		t.Errorf("manifest self-registration under a connector name: %+v", out)
 	}
-	registration1459Publish(t, v3, "oa-claude-integration", registration1459Program("oa-claude-integration.exe"), "Claude integration", "operator", "")
+	// A connector name names no applications@3 entry from any source; an
+	// operator registers the agent under its declaration name (ruling
+	// 2026-12-05 batch-2 7(a)).
+	for _, name := range []string{"oa-claude-integration", "oa-codex-integration", "oa-opencode-integration"} {
+		v, f := registration1459File(t, name, registration1459Program(name+".exe"), "Integration")
+		if out := v3.publishApplicationV3(ctx, v, f, "operator", ""); out.Outcome != wire.ApplicationOutcomeInvalid || out.Reason != "name" {
+			t.Errorf("operator registration under %s: %+v", name, out)
+		}
+	}
+	registration1459Publish(t, v3, "claude", registration1459Program("oa-claude-integration.exe"), "Claude", "operator", "")
 }

@@ -19,13 +19,15 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
-	logging "github.com/openabstractions/abstraction-logging/go"
 	logservice "github.com/openabstractions/abstraction-logging/go/service"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	model "github.com/openabstractions/abstraction-model/go"
 	modelservice "github.com/openabstractions/abstraction-model/go/service"
 	rights "github.com/openabstractions/abstraction-rights/go"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsservice "github.com/openabstractions/abstraction-rights/go/authorization"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	router "github.com/openabstractions/abstraction-router/go"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 	storage "github.com/openabstractions/abstraction-storage/go"
@@ -86,7 +88,7 @@ func TestInstalledJavaScript(t *testing.T) {
 		runVia(t, false, mode, ep, extra...)
 	}
 	t.Run("runtime", func(t *testing.T) {
-		sink, err := logging.OpenFileSink(filepath.Join(dir, "private-records"))
+		sink, err := logstore.OpenFileSink(filepath.Join(dir, "private-records"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -223,7 +225,7 @@ func TestInstalledJavaScriptCapabilities(t *testing.T) {
 		t.Setenv(key, dir)
 	}
 	endpoint := func(name string) string { return fixture.Endpoint(dir, "js-capabilities-"+name) }
-	sink, err := logging.OpenFileSink(filepath.Join(dir, "records"))
+	sink, err := logstore.OpenFileSink(filepath.Join(dir, "records"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +265,7 @@ func TestInstalledJavaScriptCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	rightsEndpoint := endpoint("rights")
-	decisions := rightsclient.New(rightsEndpoint)
+	decisions := newIPCDecider(rightsEndpoint)
 	book, err := asks.LoadApplicationBook(filepath.Join(dir, "questions.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -464,3 +466,28 @@ func (fixtureCredentials) ApplyCredential(_ context.Context, _, name, _ string) 
 // The download fixtures here listen on loopback, which the download service
 // refuses outside tests (download DL-G4).
 func init() { downloadserve.AllowLoopbackForTesting() }
+
+// ipcDecider decides through the IPC decision services: Require with
+// enforce.Require over authorization@1, and the selector checks over the
+// generated authorization@2 client.
+type ipcDecider struct {
+	c *rightsclient.Client
+	s *rwire.SelectorAuthorizationClient
+}
+
+func newIPCDecider(endpoint string) ipcDecider {
+	transport := listen.FrameClient{Endpoint: endpoint}
+	return ipcDecider{rightsclient.NewWithTransport(transport), rwire.NewSelectorAuthorizationClient(transport)}
+}
+
+func (d ipcDecider) Require(ctx context.Context, peer *identity.Peer, action, resource string) error {
+	return enforce.Require(ctx, d.c, peer, action, resource)
+}
+
+func (d ipcDecider) CheckBatchForContext(ctx context.Context, subject rwire.Subject, request rwire.CheckBatchRequest) (rwire.BatchDecision, error) {
+	return d.s.WithContext(ctx).CheckBatchFor(subject, request)
+}
+
+func (d ipcDecider) CheckLegacyOperationForContext(ctx context.Context, subject rwire.Subject, request rwire.LegacyOperationRequest) (rwire.Decision, error) {
+	return d.s.WithContext(ctx).CheckLegacyOperationFor(subject, request)
+}

@@ -35,7 +35,7 @@ func fakeConverter(t *testing.T) []byte {
 		t.Skip("the conversion runs supervised on Windows")
 	}
 	program := filepath.Join(t.TempDir(), sdCLIName())
-	if out, err := exec.Command("go", "build", "-o", program, "./testdata/fakesdcli").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", program, "./testdata/fakesdcli").CombinedOutput(); err != nil {
 		t.Fatalf("build fakesdcli: %v\n%s", err, out)
 	}
 	data, err := os.ReadFile(program)

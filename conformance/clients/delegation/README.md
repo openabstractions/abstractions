@@ -1,7 +1,8 @@
 # C++ downstream recovery requirement
 
-The application links installed `abstraction::facade_jobs` and
-`abstraction::download_request` targets. It submits generated request bytes with
+The application links installed `abstraction::facade_client` and
+`abstraction::download_request` targets and resolves through the generated
+`resolve_job_operations` and `resolve_job_acceptance`. It submits generated request bytes with
 `kDownstreamRecoveryGuarantees[0]` in the existing required-guarantees field.
 It receives only a runtime endpoint and caller-owned receipt identity. The Go
 fixture owns its temporary provider store and downstream adapter configuration.
@@ -23,11 +24,10 @@ the same external ID and reads the result over the network. Requests without the
 credential are refused. Application source and IPC API remain unchanged. This
 controlled backend protocol is a test adapter, with no NAS or installed service.
 
-Use an existing installed prefix containing `abstraction_facade`,
-`abstraction_ipc`, `abstraction_job_acceptance` and
-`abstraction_download_request`. The download package installs the request
-vocabulary alone; facade jobs-only installation uses
-`ABSTRACTION_FACADE_BUILD_AGGREGATE=OFF`. No provider library is linked into C++.
+Use an existing installed prefix containing the aggregate `abstraction_facade`,
+which installs `abstraction_ipc`, `abstraction_job_acceptance`,
+`abstraction_download_request` and the other capability clients the generated
+resolvers return. No provider library is linked into C++.
 
 ```
 python conformance/clients/delegation/run.py --help
@@ -56,6 +56,9 @@ cmake --install .build/cx/facade --config Release --prefix .build/cx/prefix
 cmake -S openabstractions-flat/abstraction-download/cpp -B .build/cx/request
 cmake --install .build/cx/request --config Release --prefix .build/cx/prefix
 ```
+
+The current consumer resolves through the generated facade client: configure
+the facade without the two `ABSTRACTION_FACADE_BUILD_*` options to build it.
 
 The Windows caches use Visual Studio 18 2026, MSVC 19.51.36256.0 and CMake
 4.3.1-msvc1. The request package was refreshed after schema `0321800d`, whose

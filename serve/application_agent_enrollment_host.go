@@ -22,7 +22,7 @@ func (r *applicationsReceiver) SetAgentEnrollment(request applications.AgentEnro
 		}
 		ctx = rights.WithBoundPeer(ctx, peer)
 	}
-	return r.host.directory.setAgentEnrollment(ctx, r.caller(), request), nil
+	return r.host.directory.setAgentEnrollmentChecked(ctx, r.caller(), request, r.call.Recheck), nil
 }
 
 func (r *applicationsReceiver) PrepareAgentUpdate(request applications.AgentUpdateRequest) (applications.AgentUpdateResult, error) {

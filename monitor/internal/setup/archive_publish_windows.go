@@ -6,11 +6,11 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"time"
 	"unsafe"
 
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstraction-identity/go/recordfile"
 	"golang.org/x/sys/windows"
 )
 
@@ -51,8 +51,9 @@ func publishWindowsArchiveDirectory(ctx context.Context, stage, destination, ori
 		return err
 	}
 	defer func() { noteClose(owned.Close()) }()
-	const retries = 4
-	for attempt := 0; ; attempt++ {
+	// A scanner reading a staged member refuses the move for a moment; the
+	// move is tried again within the caller's deadline.
+	err = recordfile.RetryHeld(ctx, destination, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -61,25 +62,30 @@ func publishWindowsArchiveDirectory(ctx context.Context, stage, destination, ori
 		}
 		err := move(owned, parent, filepath.Base(destination))
 		if err == nil {
-			committed = true
 			return nil
 		}
 		var status windows.NTStatus
 		if errors.As(err, &status) {
 			err = status.Errno()
 		}
-		failure := &os.LinkError{Op: "rename", Old: stage, New: destination, Err: err}
-		if attempt == retries || !errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
-			return failure
+		return &os.LinkError{Op: "rename", Old: stage, New: destination, Err: err}
+	})
+	committed = err == nil
+	return err
+}
+
+// renameArchiveOutput moves an extracted tree to its absent destination. A
+// real-time scanner reading a member it has just seen can refuse the
+// directory rename for a moment with access denied or a sharing violation.
+// The move is tried again until it succeeds, the destination appears or ctx,
+// which carries the caller's timeout, ends.
+func renameArchiveOutput(ctx context.Context, output, destination string) error {
+	return recordfile.RetryHeld(ctx, destination, func() error {
+		if err := absent(destination); err != nil {
+			return err
 		}
-		timer := time.NewTimer(50 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
+		return os.Rename(output, destination)
+	})
 }
 
 func openArchiveStage(parent fileid.Handle, name, original string) (*os.File, error) {

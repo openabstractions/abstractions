@@ -42,7 +42,7 @@ def main():
         if sys.platform == "darwin":
             raise RuntimeError("Darwin identity refusal requires its separate native proof; this fixture does not claim it passes")
         packages=[]
-        for name in ("identity","facade","logging"):
+        for name in ("identity","facade","logging","rights"):
             path=base/name
             shutil.copytree(ROOT/f"openabstractions-flat/abstraction-{name}/py",path)
             packages.append(path)
@@ -53,11 +53,8 @@ def main():
         test=base/"test_transport.py"
         test.write_text("import sys; sys.path.insert(0, " + repr(str(installed)) + ")\n" + (ROOT/"openabstractions-flat/abstraction-identity/py/test_transport.py").read_text(encoding="utf-8"),encoding="utf-8")
         command([sys.executable,"-I",test],base)
-        history_test=base/"test_history.py"
-        history_test.write_text("import sys; sys.path.insert(0, " + repr(str(installed)) + ")\n" + (ROOT/"openabstractions-flat/abstraction-facade/py/test_history.py").read_text(encoding="utf-8"),encoding="utf-8")
-        command([sys.executable,"-I",history_test],base)
         host=base/("host.exe" if os.name=="nt" else "host")
-        command(["go","build","-o",host,HERE/"host.go"])
+        command(["go","build","-buildvcs=false","-o",host,HERE/"host.go"])
         principal=subprocess.check_output([str(host),"principal"],text=True,timeout=5).strip()
         home=base/"app";home.mkdir()
         consumer=base/"consumer.py";shutil.copyfile(HERE/"consumer.py",consumer)

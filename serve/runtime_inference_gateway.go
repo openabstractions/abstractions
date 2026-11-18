@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+
 	"net"
 	"os"
 	"sort"
@@ -14,21 +16,25 @@ import (
 	"strings"
 	"sync"
 
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-inference/adapters/go/gateway"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
+	router "github.com/openabstractions/abstraction-router/go"
 )
 
 // gatewayAddress accepts an empty value (the window stays closed) or
-// 127.0.0.1:<port>. The window never listens on another address.
+// 127.0.0.1:<port>. The window listens on that port at 127.0.0.1 and [::1]
+// and on no other address.
 func gatewayAddress(address string) error {
 	if address == "" {
 		return nil
 	}
 	host, port, err := net.SplitHostPort(address)
 	if n, perr := strconv.Atoi(port); err != nil || host != "127.0.0.1" || perr != nil || n < 1 || n > 65535 {
-		return fmt.Errorf("runtime: --gateway %q must be 127.0.0.1:<port>; the inference gateway window listens on IPv4 loopback only", address)
+		return fmt.Errorf("runtime: --gateway %q must be 127.0.0.1:<port>; the inference gateway window listens on loopback only", address)
 	}
 	return nil
 }
@@ -39,11 +45,35 @@ var gatewayQuestionWait = gateway.DefaultQuestionWait
 
 // openGateway opens the window over the composed provider. Keys are verified
 // against the holder, decisions and records are the provider's own, and a
-// window refusal before admission is recorded through record.
-func openGateway(address string, r *runtimeInference, record func(inference.Record), report func(error)) (*gateway.Window, error) {
+// window refusal before admission is recorded through record. apiOnly
+// opens the standard-port window, which answers the /api routes alone. Every
+// window's /api routes admit the extension origins the person added.
+func openGateway(address string, r *runtimeInference, record func(inference.Record), report func(error), apiOnly bool) (*gateway.Window, error) {
+	// An endpoint that cannot attribute callers must stay closed.
+	limits := identity.LoopbackCeiling()
+	if !limits.Bindable {
+		return nil, fmt.Errorf("%w: %s", identity.ErrNoBinding, limits.Binding)
+	}
+	if err := limits.CanEver(gateway.PeerNeed); err != nil {
+		return nil, err
+	}
 	o := r.operator
 	cfg := gateway.Config{Chat: r.provider, Account: o.credentials.owner, Keys: o.verifyKey, StoreContent: r.content.write, ReadContent: r.content.read,
-		Models: o.windowModels, Record: record, OnError: report, QuestionWait: gatewayQuestionWait}
+		Models: o.windowModels, OpenAIModels: o.openAIWindowModels,
+		Record: record, OnError: report, QuestionWait: gatewayQuestionWait,
+		APIOnly: apiOnly, ExtensionOrigins: r.standardPort.extensionOrigins,
+		// A machine without IPv6 loopback is served on 127.0.0.1 alone,
+		// with this one line.
+		Log: func(line string) { runtimeWarning("runtime: " + line) },
+		// Draw gateway summaries from the last published Router readings.
+		Families: func(context.Context) []router.Family {
+			families, _ := o.router.CommittedModels()
+			return families
+		},
+		Hosts: func(context.Context) []router.HostState {
+			hosts, _, _, _, _ := o.router.CommittedResidency()
+			return hosts
+		}}
 	// A chat call refused for want of a first-use answer waits for it
 	// (INF-W10).
 	if rights := o.credentials.runtimeRights; rights != nil && rights.awaitQuestions != nil {
@@ -65,8 +95,11 @@ func openGateway(address string, r *runtimeInference, record func(inference.Reco
 	if err != nil {
 		return nil, err
 	}
-	//unchecked: last diagnostic before returning the opened window; a failed write to stderr has no fallback destination
-	writeHostLogLine(os.Stderr, fmt.Sprintf("runtime: inference gateway window on http://%s/v1 (OpenAI) and http://%s (Anthropic)", window.Addr(), window.Addr()))
+	if apiOnly {
+		runtimeDiagnostic(logstore.LevelInfo, fmt.Sprintf("runtime: Ollama's API on its standard address http://%s and http://localhost:%d", window.Addr(), window.Addr().(*net.TCPAddr).Port))
+		return window, nil
+	}
+	runtimeDiagnostic(logstore.LevelInfo, fmt.Sprintf("runtime: inference gateway window on http://%s/v1 (OpenAI), http://%s (Anthropic) and http://%s (Ollama), and at localhost:%d", window.Addr(), window.Addr(), window.Addr(), window.Addr().(*net.TCPAddr).Port))
 	return window, nil
 }
 
@@ -89,9 +122,9 @@ func (o *inferenceOperator) verifyKey(_ context.Context, subject inference.Subje
 		}
 		return gateway.Grant{Declared: true}, gateway.KeyVerified
 	}
-	o.mu.Lock()
+	o.keysMu.Lock()
 	record, found := o.keys.byName(name)
-	o.mu.Unlock()
+	o.keysMu.Unlock()
 	if !found {
 		return gateway.Grant{}, gateway.KeyUnknown
 	}
@@ -110,16 +143,22 @@ func (o *inferenceOperator) verifyKey(_ context.Context, subject inference.Subje
 	return gateway.Grant{Credential: record.Credential}, gateway.KeyVerified
 }
 
-// windowModels lists every model name a host serves on which subject holds
-// abstraction.inference/complete, from the router's latest reading, and the
-// names of each hosted server that names a credential where complete reads
-// not_granted while first-use questions are asked: a client that fills its
-// model chooser from this list reaches its first call, which asks the
-// person (INF-W10). A listed name grants nothing; complete and
-// abstraction.credentials/apply decide each call.
-func (o *inferenceOperator) windowModels(ctx context.Context, subject inference.Subject) []string {
-	families, _ := o.router.Models(false)
+// openAIWindowModels lists servable names under INF-W5. A quiet decision
+// honors a live Block on the host. Chat decides use and may ask on first use.
+func (o *inferenceOperator) openAIWindowModels(ctx context.Context, subject inference.Subject) []string {
 	rights := o.credentials.runtimeRights
+	caller := rwire.Subject{Account: subject.Account, Program: subject.Program}
+	return o.windowModelNames(ctx, func(host string) bool {
+		decision := rights.decide(ctx, caller, inference.ActionComplete, inference.ResourceHost(host))
+		return enforce.PermittedOrNotGranted(decision.Outcome)
+	})
+}
+
+// windowModels keeps the INF-W12 list for the routes that also expose
+// model facts. It lists granted hosts and askable credential-backed hosts.
+func (o *inferenceOperator) windowModels(ctx context.Context, subject inference.Subject) []string {
+	rights := o.credentials.runtimeRights
+	caller := rwire.Subject{Account: subject.Account, Program: subject.Program}
 	askable := map[string]bool{}
 	if rights.firstUse != nil {
 		for _, h := range o.router.Hosts() {
@@ -128,7 +167,27 @@ func (o *inferenceOperator) windowModels(ctx context.Context, subject inference.
 			}
 		}
 	}
+	return o.windowModelNames(ctx, func(host string) bool {
+		decision := rights.decide(ctx, caller, inference.ActionComplete, inference.ResourceHost(host))
+		return decision.Outcome == rwire.DecisionOutcomePermitted ||
+			askable[host] && enforce.PermittedOrNotGranted(decision.Outcome)
+	})
+}
+
+func (o *inferenceOperator) windowModelNames(ctx context.Context, listHost func(string) bool) []string {
 	permitted := map[string]bool{}
+	for _, h := range o.router.Hosts() {
+		if h.Servable() && listHost(h.Name) {
+			permitted[h.Name] = true
+		}
+	}
+	if len(permitted) == 0 {
+		return nil
+	}
+	families, _, err := o.router.ModelsContext(ctx, false)
+	if err != nil {
+		return nil
+	}
 	seen := map[string]bool{}
 	var names []string
 	for _, family := range families {
@@ -136,14 +195,7 @@ func (o *inferenceOperator) windowModels(ctx context.Context, subject inference.
 			if !alias.Servable || seen[alias.Name] {
 				continue
 			}
-			allowed, asked := permitted[alias.Host]
-			if !asked {
-				decision := rights.decide(ctx, rwire.Subject{Account: subject.Account, Program: subject.Program}, inference.ActionComplete, inference.ResourceHost(alias.Host))
-				allowed = decision.Outcome == rwire.DecisionOutcomePermitted ||
-					decision.Outcome == rwire.DecisionOutcomeNotGranted && askable[alias.Host]
-				permitted[alias.Host] = allowed
-			}
-			if allowed {
+			if permitted[alias.Host] {
 				seen[alias.Name] = true
 				names = append(names, alias.Name)
 			}
@@ -174,14 +226,32 @@ type gatewaySetting struct {
 // gatewayControl opens and closes the window of a running runtime. It owns the
 // window's listener; the runtime stops it when the inference service stops.
 type gatewayControl struct {
-	mu      sync.Mutex
-	path    string
-	open    func(address string) (*gateway.Window, error)
-	report  func(error)
-	window  *gateway.Window
-	served  chan error
-	why     string
-	stopped bool
+	mu       sync.Mutex
+	path     string
+	open     func(address string) (*gateway.Window, error)
+	report   func(error)
+	window   *gatewayWindow
+	why      string
+	changing chan struct{}
+	stopDone chan struct{}
+}
+
+type gatewayWindow struct {
+	instance  *gateway.Window
+	served    chan struct{}
+	serveErr  error // final before served closes
+	listening bool
+	checking  bool
+	checks    sync.WaitGroup
+}
+
+func (w *gatewayWindow) finished() bool {
+	select {
+	case <-w.served:
+		return true
+	default:
+		return false
+	}
 }
 
 // boundAddress reads the existing listener owner; an unopened window has no
@@ -192,10 +262,10 @@ func (g *gatewayControl) boundAddress() string {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.window == nil {
+	if g.window == nil || !g.window.listening || g.window.finished() {
 		return ""
 	}
-	return g.window.Addr().String()
+	return g.window.instance.Addr().String()
 }
 
 // readSetting reads the setting and its revision, the digest of its bytes.
@@ -218,55 +288,126 @@ func (g *gatewayControl) readSetting() (gatewaySetting, string, error) {
 	return setting, revision, nil
 }
 
-// apply brings the window to open at address, or closed. Callers hold g.mu.
-func (g *gatewayControl) apply(open bool, address string) error {
-	if g.window != nil && (!open || g.window.Addr().String() != address) {
+// beginChange admits one settings change or startup and serializes it against
+// other changes. A waiting caller owns no settings work.
+func (g *gatewayControl) beginChange(ctx context.Context) bool {
+	for {
+		g.mu.Lock()
+		if g.stopDone != nil || ctx.Err() != nil {
+			g.mu.Unlock()
+			return false
+		}
+		waiting := g.changing
+		if waiting == nil {
+			g.changing = make(chan struct{})
+			g.mu.Unlock()
+			return true
+		}
+		g.mu.Unlock()
+		select {
+		case <-waiting:
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+func (g *gatewayControl) endChange() {
+	g.mu.Lock()
+	close(g.changing)
+	g.changing = nil
+	g.mu.Unlock()
+}
+
+// apply changes the listener for an admitted settings change or startup.
+func (g *gatewayControl) apply(open bool, address string) (string, error) {
+	g.mu.Lock()
+	current := g.window
+	if current != nil && (!open || current.finished() || current.instance.Addr().String() != address) {
+		g.mu.Unlock()
 		g.closeWindow()
+		g.mu.Lock()
 	}
+	defer g.mu.Unlock()
 	g.why = ""
-	if !open || g.window != nil {
-		return nil
+	if !open {
+		return "", nil
 	}
-	if g.stopped {
-		return errors.New("the inference service has stopped")
+	if g.stopDone != nil {
+		return "", errors.New("the inference service has stopped")
+	}
+	if g.window != nil {
+		return "", nil
 	}
 	window, err := g.open(address)
 	if err != nil {
 		g.why = "listen:" + err.Error()
-		return err
+		return g.why, err
 	}
-	g.window, g.served = window, make(chan error, 1)
-	go func(served chan error) { served <- window.Serve(context.Background()) }(g.served)
-	return nil
+	next := &gatewayWindow{instance: window, served: make(chan struct{}), listening: true, checking: true}
+	g.window = next
+	go func() {
+		next.serveErr = window.Serve(context.Background())
+		close(next.served)
+	}()
+	return "", nil
 }
 
-// closeWindow closes the listener and every window connection, and waits for
-// the window's Serve to return. Callers hold g.mu.
+// closeWindow runs under the exclusive change or stop ownership. It keeps
+// the same window available to rechecks until its handlers have ended, then
+// joins the rechecks admitted on that window before releasing it.
 func (g *gatewayControl) closeWindow() {
-	if g.window == nil {
+	g.mu.Lock()
+	current := g.window
+	g.mu.Unlock()
+	if current == nil {
 		return
 	}
-	if err := g.window.Close(); err != nil {
-		g.report(err)
+	closeErr := current.instance.Close()
+	g.mu.Lock()
+	current.listening = false
+	g.mu.Unlock()
+	<-current.served
+	g.mu.Lock()
+	current.checking = false
+	g.mu.Unlock()
+	current.checks.Wait()
+	g.mu.Lock()
+	if g.window == current {
+		g.window = nil
 	}
-	if err := <-g.served; err != nil {
-		g.report(err)
+	g.mu.Unlock()
+	for _, err := range []error{closeErr, current.serveErr} {
+		if err != nil {
+			g.report(err)
+		}
 	}
-	g.window, g.served = nil, nil
 }
 
 // start opens the window from the --gateway flag, which leaves the setting
 // unchanged and fails composition when it cannot listen, or else from the
-// setting, whose failure is reported and read back through Gateway.
+// setting, whose failure is reported and read back through Gateway. A
+// runtime without the control (engine check's own) opens none.
 func (g *gatewayControl) start(flag string) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	if g == nil {
+		if flag != "" {
+			return errors.New("this runtime opens no gateway window")
+		}
+		return nil
+	}
+	if !g.beginChange(context.Background()) {
+		return errors.New("the inference service has stopped")
+	}
+	defer g.endChange()
 	if flag != "" {
-		return g.apply(true, flag)
+		_, err := g.apply(true, flag)
+		return err
 	}
 	setting, _, err := g.readSetting()
 	if err != nil {
+		g.mu.Lock()
 		g.why = "setting:" + err.Error()
+		g.mu.Unlock()
 		g.report(err)
 		return nil
 	}
@@ -277,18 +418,50 @@ func (g *gatewayControl) start(flag string) error {
 	if address == "" {
 		address = defaultGatewayAddress
 	}
-	if err := g.apply(true, address); err != nil {
+	if _, err := g.apply(true, address); err != nil {
 		g.report(fmt.Errorf("runtime: inference gateway window: %w", err))
 	}
 	return nil
 }
 
+// recheck has the open window check its realtime sessions again and returns
+// once each one that lost its authority has closed (INF-W8).
+func (g *gatewayControl) recheck(ctx context.Context) error {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	current := g.window
+	if current == nil || !current.checking || current.finished() {
+		g.mu.Unlock()
+		return nil
+	}
+	current.checks.Add(1)
+	g.mu.Unlock()
+	defer current.checks.Done()
+	return current.instance.Recheck(ctx)
+}
+
 // stop closes the window for good.
 func (g *gatewayControl) stop() {
+	if g == nil {
+		return
+	}
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.stopped = true
+	if done := g.stopDone; done != nil {
+		g.mu.Unlock()
+		<-done
+		return
+	}
+	done := make(chan struct{})
+	g.stopDone = done
+	changing := g.changing
+	g.mu.Unlock()
+	if changing != nil {
+		<-changing
+	}
 	g.closeWindow()
+	close(done)
 }
 
 // Gateway reads the window setting and whether the window listens.
@@ -297,21 +470,34 @@ func (o *inferenceOperator) Gateway(ctx context.Context, caller inference.Subjec
 	if word := o.gate(ctx, caller, inference.ActionHostManage); word != "" {
 		return refused(inferenceListRefusal(word))
 	}
+	return o.gatewayState()
+}
+
+// gatewayState is Gateway's answer for a permitted caller.
+func (o *inferenceOperator) gatewayState() iwire.GatewayState {
+	refused := func(outcome iwire.ListOutcome) iwire.GatewayState { return iwire.GatewayState{Outcome: outcome} }
 	g := o.gateway
 	if g == nil {
 		return refused(iwire.ListOutcomeUnavailable)
 	}
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	setting, revision, err := g.readSetting()
 	if err != nil {
+		g.mu.Unlock()
 		o.report(err)
 		return refused(iwire.ListOutcomeUnavailable)
 	}
 	state := iwire.GatewayState{Outcome: iwire.ListOutcomePage, Revision: revision, Open: setting.Open, Address: setting.Address, Why: g.why}
-	if g.window != nil {
-		state.Listening, state.ListeningAddress = true, g.window.Addr().String()
+	if current := g.window; current != nil {
+		if current.finished() {
+			if current.serveErr != nil && state.Why == "" {
+				state.Why = "listen:" + current.serveErr.Error()
+			}
+		} else if current.listening {
+			state.Listening, state.ListeningAddress = true, current.instance.Addr().String()
+		}
 	}
+	g.mu.Unlock()
 	return state
 }
 
@@ -328,8 +514,13 @@ func (o *inferenceOperator) SetGateway(ctx context.Context, caller inference.Sub
 	if g == nil {
 		return iwire.GatewayChange{Outcome: iwire.EditOutcomeUnavailable}
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	if !g.beginChange(ctx) {
+		return iwire.GatewayChange{Outcome: iwire.EditOutcomeUnavailable}
+	}
+	defer g.endChange()
+	// Gateway answers differently after a written setting, whether or not
+	// the window then listens.
+	defer o.operatorChanged()
 	// An unreadable setting is replaced at its listed revision.
 	setting, revision, err := g.readSetting()
 	if err != nil {
@@ -352,9 +543,9 @@ func (o *inferenceOperator) SetGateway(ctx context.Context, caller inference.Sub
 		o.report(err)
 		return iwire.GatewayChange{Outcome: iwire.EditOutcomeUnavailable}
 	}
-	if err := g.apply(open, address); err != nil {
+	if why, err := g.apply(open, address); err != nil {
 		o.report(fmt.Errorf("runtime: inference gateway window: %w", err))
-		return iwire.GatewayChange{Outcome: iwire.EditOutcomeUnavailable, Reason: g.why}
+		return iwire.GatewayChange{Outcome: iwire.EditOutcomeUnavailable, Reason: why}
 	}
 	return iwire.GatewayChange{Outcome: iwire.EditOutcomeApplied, Revision: revision}
 }

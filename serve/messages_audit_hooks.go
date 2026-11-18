@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"strings"
 	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
-	logging "github.com/openabstractions/abstraction-logging/go"
 )
 
 // Discovery diagnostics contain only fixed outcome words. They are separate
@@ -30,19 +30,24 @@ func (r *messagesReceiver) recordMessageDiscovery(operation string, outcome msg.
 	if reason == "" {
 		reason = "none"
 	}
-	entry := logging.Record{Schema: logging.SchemaVersion, Time: logging.At(time.Now()), Level: logging.LevelInfo, Msg: "Application message discovery",
+	entry := logstore.Record{Schema: logstore.SchemaVersion, Time: logstore.At(time.Now()), Level: logstore.LevelInfo, Msg: "Application message discovery",
 		Attrs: map[string]string{"operation": operation, "outcome": outcome.String(), "reason": reason}}
 	if err := r.host.messageAudit.sink.Write(entry); err != nil {
 		r.reportMessageError("record discovery", err)
 	}
 }
 
-func (h *applicationsHost) configureMessageAudit(sink logging.Sink) error {
+func (h *applicationsHost) configureMessageAudit(sink logstore.Sink) error {
 	audit, err := newMessageAudit(sink)
 	if err != nil {
 		return err
 	}
-	h.messageAudit, h.messages.audit = audit, audit
+	h.messageAudit = audit
+	// A host without messaging (engine check's runtime) has no store to
+	// audit.
+	if h.messages != nil {
+		h.messages.audit = audit
+	}
 	if h.directory != nil {
 		h.directory.setPresenceLapsed(func(program, application, contextName string, at time.Time) {
 			if err := audit.presenceLapsed(program, application, contextName, at); err != nil && h.report != nil {

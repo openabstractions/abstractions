@@ -33,14 +33,20 @@ type metadataBackend struct {
 	gateway.SetupBackend
 	gateway.SetupPrepareBackend
 	gateway.MessagesAccessBackend
+	gateway.MessagesFullToolsBackend
 	gateway.ModelsConnectBackend
 	gateway.MessagesPrepareBackend
 	gateway.MessagesWatchBackend
+	gateway.PeerFullToolsBackend
 	gateway.AsksWatchBackend
 	gateway.ImageBackend
 }
 
-type agentMetadataBackend struct{ gateway.AgentBackend }
+type agentMetadataBackend struct {
+	gateway.AgentBackend
+	// The native full helper implements this optional Messages schema seam.
+	gateway.PeerFullToolsBackend
+}
 
 func catalogue(ctx context.Context) ([]byte, error) { return surfaceCatalogue(ctx, "messages") }
 
@@ -71,7 +77,15 @@ func serverTools(ctx context.Context, producer *mcp.Server) ([]*mcp.Tool, string
 	if listed.NextCursor != "" {
 		return nil, "", errors.New("metadata catalogue unexpectedly paginated")
 	}
-	return listed.Tools, client.InitializeResult().Instructions, nil
+	tools := listed.Tools
+	// The catalogue holds every public tool: the core and each group
+	// oa_tools_more adds (MCPG-T1).
+	if slices.ContainsFunc(tools, func(tool *mcp.Tool) bool { return tool.Name == gateway.ToolToolsMore }) {
+		if tools, err = gateway.DiscloseAll(ctx, client); err != nil {
+			return nil, "", err
+		}
+	}
+	return tools, client.InitializeResult().Instructions, nil
 }
 
 func surfaceCatalogue(ctx context.Context, surface string) ([]byte, error) {

@@ -45,11 +45,11 @@ Local stdio MCP server. It exposes this fixed tool inventory:
   oa_applications_open       open a kept application through its declared verb
   oa_models_list             read servable model families
   oa_models_connect          ask the person for named model setup and read back readiness
-  oa_asks_request_answering  request this native program's person-approved enrollment
+  oa_asks_request_answering  request this native program's person-approved enrollment; listed only for a helper its agent app started (MCPG-A7)
   oa_asks_list_answerable    read currently answerable routine questions
   oa_asks_list_choices       read shared ordinary choices
-  oa_asks_answer             answer one listed routine question
-  oa_asks_answer_choice      answer one shared ordinary choice
+  oa_asks_answer             answer one listed routine question; listed only for a helper its agent app started (MCPG-A7)
+  oa_asks_answer_choice      answer one shared ordinary choice; listed only for a helper its agent app started (MCPG-A7)
   oa_setup_fit               rank the model catalogue for one use on this computer
   oa_logs_follow             follow bounded application or own-request OA log pages
   oa_setup_prepare           ask OA to set up a use; the person answers OA's question
@@ -62,7 +62,12 @@ Local stdio MCP server. It exposes this fixed tool inventory:
   oa_inference_job_cancel    stop a video job by its handle
   oa_inference_job_diagnose  say why a video job failed, by its handle
   oa_jobs_follow        observe one accepted job with an opaque cursor and bounded wait
+  oa_tools_more              add a tool group to this session's list and return its schemas
 
+A session lists the core first: the Messages tools, oa_models_list,
+oa_inference_complete, oa_applications_describe and oa_tools_more. Each other
+tool joins with its group, the area word of its name, when oa_tools_more adds
+that group for the session. Every tool answers a call by its name.
 oa_image_generate is listed while the person's picture policy names a local
 model when the session starts, and oa_video_generate while the video policy
 names one; listing tools asks nothing.
@@ -109,7 +114,7 @@ func newGatewayServer(backend gateway.Backend, messagesOnly bool, narrow ...bool
 	if err != nil {
 		return nil, err
 	}
-	server.AddReceivingMiddleware(movedImageMiddleware(ownMovedImageSentence))
+	server.AddReceivingMiddleware(movedImageMiddleware(routeMovedImageCall))
 	return server, nil
 }
 
@@ -192,6 +197,7 @@ func main() {
 	}
 	flags, state, check, messagesOnly := commandFlags(os.Stderr, filepath.Join(config, "OpenAbstractions", "mcp-gateway"))
 	replyOnly := messagesReplyOnlyFlag(flags)
+	runtimeOwned := flags.Bool(nativecli.RuntimeOwnedOpenCodeFlag, false, "use the runtime-owned fixed OpenCode helper process; grants no rights")
 	inboxContext := flags.String("inbox-context", "", "explicit recipe routing context; native inbox admission remains required")
 	claudeResume := flags.String("claude-resume-binding", "", "fixed recorded Claude resume correlation; reply-only startup, grants no authority")
 	claudeResumeCwd := flags.String("claude-resume-cwd-key", "", "recorded native cwd identity for fixed Claude resume correlation")
@@ -229,6 +235,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, "openabstractions-mcp: Claude resume requires its native integration")
 		os.Exit(2)
 	}
+	mode := agentStdioOrdinary
+	if *runtimeOwned {
+		if programErr != nil || dedicatedAgentApplication(program) != nativecli.AgentApplicationForParty("opencode") ||
+			*check || *messagesOnly || *replyOnly || *inboxContext != "" ||
+			!validChatBindingID(os.Getenv(openCodeChatEnvironment)) || !messagesAdapterKeyPattern.MatchString(os.Getenv(openCodeAdapterEnvironment)) {
+			fmt.Fprintln(os.Stderr, "openabstractions-mcp: runtime-owned OpenCode mode requires its fixed chat helper")
+			os.Exit(2)
+		}
+		mode = agentStdioRuntimeOwned
+	}
 	if *check {
 		os.Exit(connectionCheck(os.Stdout))
 	}
@@ -264,9 +280,11 @@ func main() {
 		}
 		defer diagnostic.close()
 		ctx = context.WithValue(ctx, agentDiagnosticKey{}, diagnostic)
-		// The helper keeps the host's stdio across a connector update: once
-		// Setup moves this image aside, the published connector takes over.
-		startAgentStdio(ctx, program, startArgs, startEnvironment, backend.ApplicationsEnrollmentRead)
+		recovery := startAgentRuntimeChanges(ctx)
+		ctx = endWithAgentHost(ctx, startAgentStdio(ctx, program, startArgs, startEnvironment, backend.ApplicationsEnrollmentRead, mode, recovery))
+		if nativecli.AgentApplicationBase(application) == "oa-claude-integration" && !*messagesOnly && !*replyOnly && claudeCurrentHelper(ctx, program) {
+			ctx = context.WithValue(ctx, claudeBackgroundHelperKey{}, currentProcessAgentStdio())
+		}
 		sourceContext := *inboxContext
 		if cold != nil {
 			sourceContext = ""
@@ -275,7 +293,7 @@ func main() {
 		if contextErr != nil {
 			err = contextErr
 		} else {
-			status := &messagesInboxStatus{admission: new(agentToolAdmission)}
+			status := &messagesInboxStatus{admission: new(agentToolAdmission), recovery: recovery}
 			var messages gateway.Backend
 			messages, err = newMessagesBackendWithStatus(backend, machine, application, "", contextName, status)
 			if err == nil {

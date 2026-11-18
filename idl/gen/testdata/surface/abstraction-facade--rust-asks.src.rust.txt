@@ -1,0 +1,18 @@
+pub use abstraction_asks_api as wire
+pub const ASKS_APPLICATION_CONTRACT: &str
+pub const ASKS_OPERATOR_CONTRACT: &str
+pub const ASKS_APPLICATION_V2_CONTRACT: &str
+pub const ASKS_RESPONDER_CONTRACT: &str
+pub const ASKS_PERMISSION_CONTRACT: &str
+pub const ASKS_PERMISSION_OPERATOR_CONTRACT: &str
+pub const ASKS_NOTIFICATION_CONTRACT: &str
+pub const ASKS_NOTIFICATION_OPERATOR_CONTRACT: &str
+pub trait AsksMachine<C: abstraction_facade_service::Connector>
+  fn resolve_asks_application(
+  fn resolve_asks_operator(
+  fn resolve_asks_application_v2(
+  fn resolve_asks_responder(
+  fn resolve_asks_permission(
+  fn resolve_asks_permission_operator(
+  fn resolve_asks_notification(
+  fn resolve_asks_notification_operator(

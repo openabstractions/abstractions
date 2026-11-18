@@ -128,7 +128,7 @@ if (!base || !key) throw Error('usage: node testdata/rights_page_handler.js <pan
    element('rights-action').value=typeof capability==='string'?capability:context.selectorActionValue(capability);
    element('rights-action').onchange();
    element('rights-scope').value=scope;element('rights-name').value=name||'';
-   element('rights-permit').value=choice;element('rights-ttl').value='300000';
+   element('rights-permit').value=choice;
    element('rights-why').value='native public page fixture';
    context.markRightsDraft('grant');context.rightsGrantPreview();
   };
@@ -150,6 +150,41 @@ if (!base || !key) throw Error('usage: node testdata/rights_page_handler.js <pan
   if(!originRow)throw Error('native handler returned no retained bundle origin: '+JSON.stringify(writes.map(w=>({request:w.request,outcome:w.reply.Outcome}))));
   context.editBundleOrigin(originRow);
   element('rights-broad-confirm').checked=true;await submit('origin-remove');
+ }
+ if(mode==='exact') {
+  // Ruling 31(b): an Allow saved from the exact permission editor lasts until
+  // it is removed. The Go test seeded a timed Allow for the same app through
+  // the rights operator; the page shows its remaining time, leaves it as it
+  // is, and removes both rules through the editor.
+  const headers={'X-Panel-Key':key},self=(await (await context.fetch('/explore',{headers})).json()).self;
+  const text=n=>[n.textContent||'',...(n.children||[]).map(text)].join('\n');
+  const listed=async()=>(await (await context.fetch('/rights?cursor=',{headers})).json()).Rules.filter(r=>r.Subject.Account===self.account&&r.Subject.Program===self.program);
+  const action=(await listed()).find(r=>r.Resource==='sha256:timed')?.Action;
+  if(!action)throw Error('the seeded timed rule is not listed: '+JSON.stringify(await listed()));
+  const exact={shownBefore:text(element('rights')),removed:[]};
+  context.resetRightsDraft('grant');
+  element('rights-program-select').value='__other__';element('rights-program-select').onchange?.();element('rights-program').value=self.program;
+  element('rights-account-select').value=self.account;element('rights-account-select').onchange?.();element('rights-account').value=self.account;
+  element('rights-action').value=action;element('rights-action').onchange?.();
+  element('rights-resource-select').value='__other__';element('rights-resource-select').onchange?.();element('rights-resource').value='sha256:lasting';
+  element('rights-permit').value='permit';
+  context.markRightsDraft('grant');context.rightsGrantPreview();
+  exact.preview=text(element('rights-preview'));
+  // A watch refresh during the run marks a dirty draft out of date, and the
+  // page then saves nothing until the person reviews it again.
+  const submit=async()=>{const before=writes.length;await element('rights-grant').onsubmit({preventDefault(){}});if(writes.length===before){await context.reviewRightsDraft('grant');await element('rights-grant').onsubmit({preventDefault(){}})}return writes.length>before?writes.at(-1):null};
+  const saved=await submit();
+  exact.request=saved?.request;exact.outcome=saved?.reply.Outcome||'';exact.status=element('rights-status').textContent;
+  exact.rules=(await listed()).map(r=>({resource:r.Resource,permit:r.Permit,expires:r.Expires||''}));
+  exact.shownAfter=text(element('rights'));
+  for(const resource of ['sha256:timed','sha256:lasting']){
+   const rule=(await listed()).find(r=>r.Resource===resource);
+   if(!rule){exact.removed.push(resource+':missing');continue}
+   context.editListedRule(rule,'remove');element('rights-resource').value=rule.Resource;
+   const w=await submit();exact.removed.push(resource+':'+(w?w.request.edit+':'+w.reply.Outcome:'no write: '+element('rights-status').textContent));
+  }
+  exact.writes=writes.map(w=>w.request);
+  report.exact=exact;
  }
  process.stdout.write(JSON.stringify(report));
 })().catch(e => { console.error(e && e.stack || String(e)); process.exitCode = 1 });

@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"runtime"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,11 +34,11 @@ func readIntegrations(t *testing.T, p *servicePanel) map[string]setupIntegration
 	var order []string
 	rows := map[string]setupIntegration{}
 	for _, row := range view.Integrations {
-		order = append(order, row.ID)
+		order = append(order, row.Title)
 		rows[row.ID] = row
 	}
-	if want := []string{"comfyui", "opencode", "claude", "codex"}; len(order) != len(want) || order[0] != want[0] || order[1] != want[1] || order[2] != want[2] || order[3] != want[3] {
-		t.Fatalf("integration order %v, want %v", order, want)
+	if !slices.IsSorted(order) {
+		t.Fatalf("integrations out of title order: %v", order)
 	}
 	return rows
 }
@@ -77,22 +79,23 @@ func stubEnrolled(t *testing.T, enrolled ...setup.AgentParty) {
 }
 
 // Catalog and Apps read every integration from the same list, through the
-// served routes: the picture app from its card, OpenCode from its program
-// and enrollment, Claude and Codex from their enrollment. Each row names
-// the flow its button runs.
+// served routes: the desktop app from the program it declares and its
+// enrollment, Claude and Codex from presence and enrollment. Each row names
+// the flow its button runs. An agent its own installer installs has no row
+// until it is on this computer.
 func TestSetupIntegrationsListEveryIntegrationInEachState(t *testing.T) {
 	stubOverviewMachine(t)
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
 	p := &servicePanel{setupJournal: &journal}
-	stubOfficialComfy(t)
 	stubEnrolled(t)
 
 	rows := readIntegrations(t, p)
+	if row, listed := rows["opencode"]; listed {
+		t.Fatalf("an agent its own installer installs, before it is installed: %+v", row)
+	}
 	for id, want := range map[string]setupIntegration{
-		"comfyui":  {Title: "ComfyUI", State: "get", Page: "/app/comfyui", Download: "https://www.comfy.org/download"},
-		"opencode": {Title: "OpenCode", State: "get", Page: "/connections/opencode", Download: "https://opencode.ai/download"},
-		"claude":   {Title: "Claude", State: "connect", Page: "/connections/claude"},
-		"codex":    {Title: "Codex", State: "connect", Page: "/connections/codex"},
+		"claude": {Title: "Claude Code", State: "get", Page: "/connections/claude", Download: "https://claude.com/download"},
+		"codex":  {Title: "Codex", State: "get", Page: "/connections/codex", Download: "https://chatgpt.com/download/"},
 	} {
 		got := rows[id]
 		if got.Title != want.Title || got.State != want.State || got.Page != want.Page || got.Download != want.Download || got.Caption == "" || got.Connected || got.Open != "" {
@@ -100,19 +103,22 @@ func TestSetupIntegrationsListEveryIntegrationInEachState(t *testing.T) {
 		}
 	}
 
-	stubOfficialComfy(t, setup.ExtensionHost{Kind: setup.ExtensionDesktop, Base: `C:\ComfyUI`})
-	desktopProgramPresent = func(app setup.AppID) bool { return app == setup.OpenCode }
+	declareTestDesktopApp(t, setup.OpenCode)
+	desktopProgramPresent = func(setup.OfficialProgram) bool { return true }
+	integrationAgentPresent = func(_ context.Context, party string) bool { return party == "claude" || party == "codex" }
 	rows = readIntegrations(t, p)
-	if rows["comfyui"].State != "connect" || !rows["comfyui"].Installed || rows["opencode"].State != "connect" || !rows["opencode"].Installed {
-		t.Fatalf("installed, not connected: %+v %+v", rows["comfyui"], rows["opencode"])
+	if rows["opencode"].State != "connect" || !rows["opencode"].Installed {
+		t.Fatalf("installed, not connected: %+v", rows["opencode"])
+	}
+	for _, id := range []string{"claude", "codex"} {
+		if row := rows[id]; row.State != "connect" || !row.Installed || row.Connected {
+			t.Errorf("installed, not connected: %+v", row)
+		}
 	}
 
-	stubOfficialComfy(t, setup.ExtensionHost{Kind: setup.ExtensionDesktop, Base: `C:\ComfyUI`, Connected: true, Program: `C:\ComfyUI.exe`})
+	integrationAgentPresent = func(context.Context, string) bool { return false }
 	stubEnrolled(t, setup.AgentOpenCode, setup.AgentClaude, setup.AgentCodex)
 	rows = readIntegrations(t, p)
-	if got := rows["comfyui"]; got.State != "open" || !got.Connected || got.Open != "/setup/comfy/open" {
-		t.Fatalf("connected ComfyUI: %+v", got)
-	}
 	for _, id := range []string{"opencode", "claude", "codex"} {
 		if got := rows[id]; got.State != "manage" || !got.Installed || !got.Connected {
 			t.Errorf("connected %s: %+v", id, got)
@@ -121,7 +127,7 @@ func TestSetupIntegrationsListEveryIntegrationInEachState(t *testing.T) {
 
 	// The Catalog's overview carries the same list.
 	overview := readOverview(t, p)
-	if len(overview.Integrations) != 4 || overview.Integrations[2].ID != "claude" || overview.Integrations[2].State != "manage" {
+	if len(overview.Integrations) != 3 || overview.Integrations[0].ID != "claude" || overview.Integrations[2].ID != "opencode" || overview.Integrations[2].State != "manage" {
 		t.Fatalf("overview integrations: %+v", overview.Integrations)
 	}
 }
@@ -138,18 +144,17 @@ func TestIntegrationWriterNamesShowEachAppOnce(t *testing.T) {
 	stubOverviewMachine(t)
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
 	p := &servicePanel{setupJournal: &journal}
-	stubOfficialComfy(t, setup.ExtensionHost{Kind: setup.ExtensionDesktop, Base: `C:\ComfyUI`, Connected: true, Program: `C:\ComfyUI.exe`})
 	stubEnrolled(t, setup.AgentOpenCode, setup.AgentClaude, setup.AgentCodex)
-	desktopProgramPresent = func(app setup.AppID) bool { return app == setup.OpenCode }
+	declareTestDesktopApp(t, setup.OpenCode)
+	desktopProgramPresent = func(setup.OfficialProgram) bool { return true }
 	got := installHandlerFor(p.handler("setup-test-key"))("GET", "/setup/integrations", "")
 	if got.Code != http.StatusOK {
 		t.Fatalf("GET /setup/integrations: %d %s", got.Code, got.Body.String())
 	}
-	// The names the writers register: the picture package's registration,
-	// agentConnectionSetup's agentImageApplication for each enrolled
-	// connector, and the installed OpenCode manifest's party name.
-	picture, _ := picturePackageIdentity()
-	registered := []map[string]string{{"name": picture, "title": "ComfyUI"}, {"name": string(installedConnection().party), "title": "OpenCode"}}
+	// The names the writers register: agentConnectionSetup's
+	// agentImageApplication for each enrolled connector, and the installed
+	// OpenCode manifest's party name.
+	registered := []map[string]string{{"name": string(installedConnection().party), "title": "OpenCode"}}
 	for _, party := range []setup.AgentParty{setup.AgentOpenCode, setup.AgentClaude, setup.AgentCodex} {
 		base := nativecli.AgentApplicationForParty(string(party))
 		registered = append(registered, map[string]string{"name": agentImageApplication(integrationFixtureImage{helperProgram(party)}, base), "title": appPageTitleForParty(party)})
@@ -211,4 +216,52 @@ func TestIntegrationRenderFixtures(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// An agent never connected on this account reads Get or Connect with no
+// attention. A failure of OpenAbstractions' own helper still reads Needs
+// attention (preview .7 upgrade from 0.8.1).
+func TestSetupIntegrationsNeverConnectedAgentNeedsNoAttention(t *testing.T) {
+	stubOverviewMachine(t)
+	oldIsolated := agentHomeIsolated
+	agentHomeIsolated = func() bool { return false }
+	old := integrationEnrolledImage
+	t.Cleanup(func() {
+		agentHomeIsolated, integrationEnrolledImage = oldIsolated, old
+		agentReadBlocked.Delete("claude")
+		agentReadBlocked.Delete("codex")
+	})
+	absent := fmt.Errorf("%w: %w", setup.ErrAgentNotConnected, os.ErrNotExist)
+	integrationEnrolledImage = func(ctx context.Context, party setup.AgentParty) (claudePanelImage, bool) {
+		switch party {
+		case setup.AgentClaude:
+			noteIntegrationReadFailure(ctx, party, absent)
+		case setup.AgentCodex:
+			noteIntegrationReadFailure(ctx, party, os.ErrNotExist)
+		}
+		return nil, false
+	}
+	agentReadBlocked.Store("claude", "OpenAbstractions is missing its connection helper.")
+	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
+	rows := readIntegrations(t, &servicePanel{setupJournal: &journal})
+	if row := rows["claude"]; row.Attention != "" || row.State != "get" {
+		t.Fatalf("never connected Claude: %+v", row)
+	}
+	if row := rows["codex"]; row.Attention != "OpenAbstractions is missing its connection helper." {
+		t.Fatalf("missing helper: %+v", row)
+	}
+}
+
+// declareTestDesktopApp has app declare an official program for this test's
+// Setup reads, as its kept Panel manifest's agent_host would.
+func declareTestDesktopApp(t *testing.T, app setup.AppID) setup.OfficialProgram {
+	t.Helper()
+	saved := setupDeclaredHosts
+	t.Cleanup(func() { setupDeclaredHosts = saved })
+	host := setup.OfficialProgram{LocalAppData: "Programs/" + string(app) + "/" + string(app) + ".exe",
+		Signer: "authenticode-dn-sha256:" + strings.Repeat("0", 64), UninstallKey: string(app) + "-uninstall"}
+	setupDeclaredHosts = func(context.Context, setup.Catalog) map[setup.AppID]setup.OfficialProgram {
+		return map[setup.AppID]setup.OfficialProgram{app: host}
+	}
+	return host
 }

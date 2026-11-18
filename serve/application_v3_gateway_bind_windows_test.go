@@ -9,7 +9,7 @@ import (
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 // A real native connection supplies the peer. No request or test constructor
@@ -79,7 +79,7 @@ func applicationV3PendingSession(t *testing.T, peer *identity.Peer) (*ownedAppli
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject, err := rightsclient.SubjectFromPeer(peer)
+	subject, err := enforce.SubjectFromPeer(peer)
 	if err != nil {
 		t.Fatal(err)
 	}

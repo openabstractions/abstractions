@@ -38,7 +38,7 @@ func (f *modelsConnectSchemaFixture) ModelsConnect(context.Context, ModelsConnec
 func TestModelsConnectClosedProviderOnlySchemaRefusesPurposeBeforeBackend(t *testing.T) {
 	f := &modelsConnectSchemaFixture{fixtureBackend: &fixtureBackend{principal: "schema", ledger: &fixtureLedger{owner: map[string]string{}, state: map[string]string{}}}}
 	_, session := connected(t, f, "fixture", "2025-11-25")
-	tools, err := session.ListTools(t.Context(), nil)
+	tools, err := listAllTools(t.Context(), session)
 	if err != nil {
 		t.Fatal(err)
 	}

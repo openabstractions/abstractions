@@ -19,11 +19,13 @@ import (
 	config "github.com/openabstractions/abstraction-config/go"
 	configservice "github.com/openabstractions/abstraction-config/go/service"
 	download "github.com/openabstractions/abstraction-download/go"
+	"github.com/openabstractions/abstraction-facade/go/client"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	logging "github.com/openabstractions/abstraction-logging/go"
 	logservice "github.com/openabstractions/abstraction-logging/go/service"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	model "github.com/openabstractions/abstraction-model/go"
 	modelservice "github.com/openabstractions/abstraction-model/go/service"
 	rights "github.com/openabstractions/abstraction-rights/go"
@@ -47,7 +49,7 @@ func isolate(t *testing.T) string {
 	}
 	return home
 }
-func serve(t *testing.T, sink logging.Sink, configure ...func(*host.Options)) string {
+func serve(t *testing.T, sink logstore.Sink, configure ...func(*host.Options)) string {
 	t.Helper()
 	if runtime.GOOS == "darwin" {
 		t.Skip("native Program proof unavailable; no service success claim")
@@ -79,8 +81,8 @@ func serve(t *testing.T, sink logging.Sink, configure ...func(*host.Options)) st
 func TestLoggingDefaultNeverFallsBackAndKeepsBinding(t *testing.T) {
 	home := isolate(t)
 	legacy := filepath.Join(home, "legacy", "must-not-create.jsonl")
-	t.Setenv(logging.EnvSink, legacy)
-	t.Setenv(logging.EnvService, filepath.Join(home, "absent-legacy.sock"))
+	t.Setenv("ABSTRACTION_LOG", legacy)
+	t.Setenv("ABSTRACTION_LOG_SERVICE", filepath.Join(home, "absent-legacy.sock"))
 	t.Setenv("ABSTRACTION_RUNTIME_ENDPOINT", listen.Endpoint(fmt.Sprintf("absent-%d", time.Now().UnixNano())))
 	missing := logging.Default("default-test")
 	record := slog.NewRecord(time.Now(), slog.LevelInfo, "resolved default", 0)
@@ -95,13 +97,13 @@ func TestLoggingDefaultNeverFallsBackAndKeepsBinding(t *testing.T) {
 	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
 		t.Fatal("logging default created shared file", err)
 	}
-	sink, err := logging.OpenFileSink(filepath.Join(home, "service-owned.jsonl"))
+	sink, err := logstore.OpenFileSink(filepath.Join(home, "service-owned.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sink.Close()
 	endpoint := serve(t, sink)
-	handler := logging.NewResolvedHandler("default-test", endpoint, fixtureServer(t))
+	handler := logging.NewDefaultHandler(&logging.Options{Program: "default-test", Machine: client.NewVerified(endpoint, fixtureServer(t))})
 	if err := handler.Handle(context.Background(), record); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +155,7 @@ func TestPythonConfigUsesServiceAndPreservesRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink, err := logging.OpenFileSink(filepath.Join(fixture, "records"))
+	sink, err := logstore.OpenFileSink(filepath.Join(fixture, "records"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,8 +326,8 @@ func TestPythonConfigUsesServiceAndPreservesRecords(t *testing.T) {
 func TestLoggingDefaultRetainsTypedNotReady(t *testing.T) {
 	isolate(t)
 	endpoint := serve(t, nil)
-	err := logging.NewResolvedHandler("refusal-test", endpoint, fixtureServer(t)).Check(context.Background())
-	var refusal *logging.ResolutionError
+	err := logging.NewDefaultHandler(&logging.Options{Program: "refusal-test", Machine: client.NewVerified(endpoint, fixtureServer(t))}).Check(context.Background())
+	var refusal *client.ResolutionError
 	if !errors.As(err, &refusal) || refusal.Status != "not_ready" {
 		t.Fatalf("typed refusal: %T %v", err, err)
 	}

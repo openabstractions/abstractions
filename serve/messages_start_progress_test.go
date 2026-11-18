@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -66,7 +65,7 @@ func messagesStartProgressFixtureWith(t *testing.T, questionContext, recipe stri
 	run.d.messageStartProfile = func(context.Context, wire.ApplicationDescriptor) (applicationMessageStartRequest, error) {
 		return applicationMessageStartRequest{Session: "fixture", Context: "ctx", ProfileFingerprint: "approved-folder-and-budget", Validate: func(context.Context) error {
 			if !valid {
-				return errors.New("folder or profile revoked")
+				return errMessageStartIneligible
 			}
 			return nil
 		}}, nil
@@ -106,7 +105,12 @@ func messagesStartProgressFixtureWith(t *testing.T, questionContext, recipe stri
 		calls.Add(1)
 		return nil
 	}
-	h := &applicationsHost{directory: run.d, messages: s, messageRights: policy}
+	ctx, cancel := context.WithCancel(run.ctx)
+	h := &applicationsHost{directory: run.d, messages: s, messageRights: policy, ctx: ctx, cancel: cancel}
+	t.Cleanup(func() {
+		cancel()
+		h.personStops.Wait()
+	})
 	return h, key, r, calls, &valid
 }
 

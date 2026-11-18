@@ -15,7 +15,6 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
-	identity "github.com/openabstractions/abstraction-identity"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
@@ -152,82 +151,6 @@ func TestApplicationV3GatewayOpenWithoutRuleRefusesNonAgent(t *testing.T) {
 	}
 }
 
-func TestApplicationV3ComfyStopRequiresTheStarterOfThisInstance(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		starter func(*applicationV3GatewayFixture) string
-		allowed bool
-	}{
-		{"person started", func(*applicationV3GatewayFixture) string { return "" }, false},
-		{"another agent started", func(*applicationV3GatewayFixture) string { return "another-agent" }, false},
-		{"same agent started", func(f *applicationV3GatewayFixture) string { return f.subject.Program }, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, _ := agentOpenFixture(t, appmodel.CommandClassReveal, true)
-			f.s.bindMu.Lock()
-			f.s.binding.application = "comfyui"
-			f.s.starter = tc.starter(f)
-			f.s.bindMu.Unlock()
-			original := f.g.load
-			f.g.load = func(ctx context.Context, caller *identity.Peer, app string) (*applicationV3Kept, error) {
-				if app != "comfyui" {
-					return nil, errApplicationV3NotFound
-				}
-				k, err := original(ctx, caller, "fixture")
-				if err != nil {
-					return nil, err
-				}
-				manifest := *k.manifest
-				manifest.Name = app
-				manifest.Offers.Commands = []appmodel.DeclaredCommand{{Name: ownedBackendStop, Class: appmodel.CommandClassCommit}}
-				k.manifest = &manifest
-				return k, nil
-			}
-			f.description.Kinds = []appmodel.Kind{{Name: "backend", Schema: `{}`, Fields: []appmodel.KindField{}}}
-			f.description.Commands = []appmodel.CommandSpec{{Name: ownedBackendStop, Class: appmodel.CommandClassCommit,
-				Title: "Stop", InputSchema: `{"type":"object","required":["reason"],"properties":{"reason":{"enum":["task_done","next_job"]}},"additionalProperties":false}`,
-				OutputSchema: `{}`, Targets: []string{}}}
-			call := appmodel.GatewayCall{Application: "comfyui", Instance: f.instance, Tool: ownedBackendStop, Arguments: `{"reason":"task_done"}`}
-			stale := call
-			stale.Instance = strings.Repeat("a", 32)
-			staleResult, err := f.c.Call(receiptKey(119, time.Now()), stale)
-			if err != nil || staleResult.Answer == nil || staleResult.Answer.Result == nil ||
-				staleResult.Answer.Result.Outcome != appmodel.CommandOutcomeStale || f.effects.Load() != 0 {
-				t.Fatalf("stale stop reached the connector: %+v %v, delivered %d", staleResult, err, f.effects.Load())
-			}
-			result, err := f.c.Call(receiptKey(120, time.Now()), call)
-			if err != nil || result.Answer == nil || result.Answer.Result == nil {
-				t.Fatalf("stop answer: %+v %v", result, err)
-			}
-			if tc.allowed {
-				if result.Answer.Result.Outcome != appmodel.CommandOutcomeApplied || f.effects.Load() != 1 {
-					t.Fatalf("starter could not stop: %+v, delivered %d", result.Answer.Result, f.effects.Load())
-				}
-			} else if result.Answer.Result.Outcome != appmodel.CommandOutcomeNotPermitted || f.effects.Load() != 0 {
-				t.Fatalf("non-starter reached the connector: %+v, delivered %d", result.Answer.Result, f.effects.Load())
-			}
-		})
-	}
-}
-
-func TestApplicationV3OtherAppsKeepOrdinaryBackendStopRights(t *testing.T) {
-	f := newApplicationV3GatewayFixture(t)
-	f.manifest.Offers.Commands = []appmodel.DeclaredCommand{{Name: ownedBackendStop, Class: appmodel.CommandClassRead}}
-	f.description.Kinds = []appmodel.Kind{{Name: "backend", Schema: `{}`, Fields: []appmodel.KindField{}}}
-	f.description.Commands = []appmodel.CommandSpec{{Name: ownedBackendStop, Class: appmodel.CommandClassRead,
-		Title: "Stop", InputSchema: `{}`, OutputSchema: `{}`, Targets: []string{}}}
-	listed, err := f.c.Commands(appmodel.CommandsQuery{Application: "fixture", Instance: f.instance})
-	if err != nil || listed.Answer == nil || len(listed.Answer.Commands) != 1 || listed.Answer.Commands[0].Name != ownedBackendStop {
-		t.Fatalf("unrelated app's command was filtered: %+v %v", listed, err)
-	}
-	call := appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: ownedBackendStop, Arguments: `{}`}
-	got, err := f.c.Call(receiptKey(121, time.Now()), call)
-	if err != nil || got.Answer == nil || got.Answer.Result == nil ||
-		got.Answer.Result.Outcome != appmodel.CommandOutcomeApplied || f.effects.Load() != 1 {
-		t.Fatalf("ordinary command was refused: %+v %v, delivered %d", got, err, f.effects.Load())
-	}
-}
-
 func TestApplicationV3GatewayAgentOpenRefusesDeniedClassAndPersonOnlyVerb(t *testing.T) {
 	f, permission := agentOpenFixture(t, appmodel.CommandClassReveal, true)
 	if err := permission.a.rights.policy.Set(f.subject, "abstraction.facade/command.reveal", "app:fixture", false); err != nil {
@@ -277,23 +200,40 @@ func openAdmission(f *applicationV3GatewayFixture, permission *answererFixture, 
 }
 
 // beginOpen runs one agent Activate of the stopped fixture and returns its
-// answer channel once the runtime admitted its open question.
+// answer channel once the runtime admitted its open question. Its caller
+// waits as long as the test may.
 func beginOpen(t *testing.T, f *applicationV3GatewayFixture, permission *answererFixture, n int) (<-chan openReceived, asks.Record) {
 	t.Helper()
-	key := receiptKey(n, time.Now())
+	return beginOpenKey(t, f, permission, receiptKey(n, time.Now()), f.client(openTestWait(t)))
+}
+
+// beginOpenKey runs one agent Activate of the stopped fixture under key
+// through caller and returns its answer channel once the runtime admitted
+// its open question. The poll lasts as long as the test may (openTestWait);
+// a call that answers before any question was admitted fails the test at
+// once with its answer.
+func beginOpenKey(t *testing.T, f *applicationV3GatewayFixture, permission *answererFixture, key string, caller *applications.ApplicationsClient) (<-chan openReceived, asks.Record) {
+	t.Helper()
 	done := make(chan openReceived, 1)
 	go func() {
-		result, err := f.c.Activate(key, openRequest)
+		result, err := caller.Activate(key, openRequest)
 		done <- openReceived{result, err}
 	}()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	for deadline := time.Now().Add(openTestWait(t)); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		if record := openAdmission(f, permission, key); record.ID != "" {
 			return done, record
 		}
-		time.Sleep(5 * time.Millisecond)
+		select {
+		case got := <-done:
+			if record := openAdmission(f, permission, key); record.ID != "" {
+				done <- got
+				return done, record
+			}
+			t.Fatalf("open %s answered before it asked: %+v %v", key, got.result, got.err)
+		default:
+		}
 	}
-	t.Fatalf("open %d admitted no question", n)
+	t.Fatalf("open %s admitted no question", key)
 	return nil, asks.Record{}
 }
 
@@ -347,7 +287,7 @@ func TestApplicationV3GatewayAgentOpenStartsNothingBeforeAllow(t *testing.T) {
 			if outcome, _ := permission.answer(permission.me(), question.ID, "once"); outcome != "forbidden" {
 				t.Fatalf("the enrolled assistant answered the open question: %s", outcome)
 			}
-			deadline := time.Now().Add(3 * time.Second)
+			deadline := time.Now().Add(openTestWait(t))
 			for permission.a.book.LiveQuestionWaiters(question.ID) < 2 && time.Now().Before(deadline) {
 				time.Sleep(10 * time.Millisecond)
 			}
@@ -404,11 +344,11 @@ func TestApplicationV3GatewayAgentOpenContextNameRevealsNothing(t *testing.T) {
 		request.Context = name
 		done := make(chan openReceived, 1)
 		go func() {
-			result, err := f.c.Activate(receiptKey(80+n, time.Now()), request)
+			result, err := f.client(openTestWait(t)).Activate(receiptKey(80+n, time.Now()), request)
 			done <- openReceived{result, err}
 		}()
 		var question asks.Record
-		for deadline := time.Now().Add(3 * time.Second); question.ID == "" && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		for deadline := time.Now().Add(openTestWait(t)); question.ID == "" && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 			if pending := pendingApplicationQuestions(t, permission); len(pending) > 0 {
 				question = pending[0]
 			}
@@ -460,11 +400,11 @@ func TestApplicationV3GatewayAgentEditConsentRunsNoBookReadUnderItsLock(t *testi
 	}
 	done := make(chan called, 1)
 	go func() {
-		result, err := f.c.Call(receiptKey(91, time.Now()), call)
+		result, err := f.client(openTestWait(t)).Call(receiptKey(91, time.Now()), call)
 		done <- called{result, err}
 	}()
 	var question asks.Record
-	for deadline := time.Now().Add(3 * time.Second); question.ID == "" && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(openTestWait(t)); question.ID == "" && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		if pending := pendingApplicationQuestions(t, permission); len(pending) > 0 {
 			question = pending[0]
 		}
@@ -480,7 +420,7 @@ func TestApplicationV3GatewayAgentEditConsentRunsNoBookReadUnderItsLock(t *testi
 		if got.err != nil || f.effects.Load() != 0 {
 			t.Fatalf("refused edit: %+v %v effects%d", got.result, got.err, f.effects.Load())
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(openTestWait(t)):
 		t.Fatal("the refused edit call did not finish")
 	}
 }
@@ -554,7 +494,7 @@ func TestApplicationV3GatewayOpenAnswerWaitIsBounded(t *testing.T) {
 	}
 }
 
-// backlog/APP-LAUNCH-JOB.md ruling 2: the Panel holds application.activate
+// done/APP-LAUNCH-JOB.md ruling 2: the Panel holds application.activate
 // and no command rule. Its Open asks nothing: a running app answers ready, a
 // stopped one reaches the start. A stored deny on the verb's class refuses.
 // R20c showed the Panel's own "Access to ComfyUI" Allow on every first Open.

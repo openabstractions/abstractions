@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -22,16 +25,15 @@ import (
 
 // choiceView is what the shared-choice helper process prints for one call.
 type choiceView struct {
-	Outcome string   `json:"outcome"`
-	ID      string   `json:"id,omitempty"`
-	IDs     []string `json:"ids,omitempty"`
-	Options []string `json:"options,omitempty"`
+	Outcome       string   `json:"outcome"`
+	ID            string   `json:"id,omitempty"`
+	IDs           []string `json:"ids,omitempty"`
+	Complete      bool     `json:"complete,omitempty"`
+	ReplayUntilMS int64    `json:"replay_until_ms,omitempty"`
 }
 
 // TestSharedChoiceHelper is the body of a copied test executable: an
-// application that shares a choice ("share"), or a program that lists or
-// answers shared choices through responder@1 ("list", "answer"). It does
-// nothing in a normal test run.
+// application using its own choices, or a program using responder@1.
 func TestSharedChoiceHelper(t *testing.T) {
 	if os.Getenv("OA_CHOICE_HELPER") == "" {
 		return
@@ -55,10 +57,28 @@ func TestSharedChoiceHelper(t *testing.T) {
 		os.Exit(2)
 	}
 	switch args[2] {
-	case "share":
-		choices, err := machine.ResolveAsksChoices(ctx, local)
+	case "share", "own-answer", "own-dismiss":
+		choices, err := machine.ResolveAsksApplicationV2(ctx, local)
 		if err != nil {
 			fail(err)
+		}
+		if args[2] != "share" {
+			replay, err := strconv.ParseInt(args[4], 10, 64)
+			if err != nil {
+				fail(err)
+			}
+			ref := askswire.RequestRef{Key: args[3], ReplayUntilMs: replay}
+			var out askclient.ChoiceDecision
+			if args[2] == "own-answer" {
+				out, err = choices.AnswerContext(ctx, ref, "keep")
+			} else {
+				out, err = choices.DismissContext(ctx, ref)
+			}
+			if err != nil {
+				fail(err)
+			}
+			view.Outcome = out.Outcome.String()
+			break
 		}
 		now := time.Now()
 		q := askswire.ChoiceRequest{RequestRef: askswire.RequestRef{Key: args[3], ReplayUntilMs: now.Add(time.Hour).UnixMilli()}, Title: "The output already exists",
@@ -68,6 +88,17 @@ func TestSharedChoiceHelper(t *testing.T) {
 			fail(err)
 		}
 		view.Outcome, view.ID = out.Outcome.String(), out.ID
+		view.ReplayUntilMS = q.RequestRef.ReplayUntilMs
+	case "waiting":
+		wait, err := machine.ResolveAsksResponderWait(ctx, local)
+		if err != nil {
+			fail(err)
+		}
+		page, err := wait.ListWaitingContext(ctx, "", 16)
+		if err != nil {
+			fail(err)
+		}
+		view.Outcome, view.IDs, view.Complete = page.Outcome.String(), page.IDs, page.Complete
 	case "list", "answer":
 		responder, err := machine.ResolveAsksResponder(ctx, local)
 		if err != nil {
@@ -90,9 +121,6 @@ func TestSharedChoiceHelper(t *testing.T) {
 			view.Outcome = page.Outcome.String()
 			for _, c := range page.Choices {
 				view.IDs = append(view.IDs, c.ID)
-				for _, o := range c.Options {
-					view.Options = append(view.Options, o.ID)
-				}
 			}
 		} else {
 			out, err := responder.AnswerChoiceContext(ctx, args[3], args[4])
@@ -132,12 +160,8 @@ func choiceAs(t *testing.T, program string, options runtimeFlags, args ...string
 	return view
 }
 
-// The ordinary-choice answerer over the runtime's IPC (asks ASK-R9): an
-// application shares a choice; a program never enrolled sees nothing; the
-// requester itself, enrolled, cannot answer its own choice; an enrolled
-// assistant sees only the shared options, answers one, and its answer renews
-// the enrollment and is audited; after Stop it sees nothing.
-func TestAnEnrolledProgramAnswersASharedChoiceOverIPC(t *testing.T) {
+// Question 67: shared-choice decisions stay with the person and requester.
+func TestSharedChoiceResponderIsOffOverIPC(t *testing.T) {
 	options := gatedRuntime(t)
 	requester := copyTestBinary(t, "oa-app")
 	assistant := copyTestBinary(t, "oa-assistant")
@@ -175,56 +199,120 @@ func TestAnEnrolledProgramAnswersASharedChoiceOverIPC(t *testing.T) {
 		t.Fatalf("the requester answered its own choice %+v", view)
 	}
 	set(assistant, asks.AnswerAction, rights.MetaScopeApps, time.Hour)
-	enrollment := func() time.Time {
+	enrollment := func() rightsclient.RuleRead {
 		t.Helper()
 		read, err := operator.ReadRuleContext(ctx, rightsclient.Subject{Account: probeSelf().Account, Program: assistant}, asks.AnswerAction, rights.MetaScopeApps)
 		if err != nil || read.Record == nil {
 			t.Fatalf("enrollment %+v %v", read, err)
 		}
-		expires, err := time.Parse(time.RFC3339Nano, read.Record.Expires)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return expires
-	}
-	before := enrollment()
-	view := choiceAs(t, assistant, options, "list")
-	if view.Outcome != "page" || len(view.IDs) != 1 || view.IDs[0] != shared.ID || len(view.Options) != 2 || view.Options[0] != "keep" || view.Options[1] != "cancel" {
-		t.Fatalf("the enrolled assistant's page %+v", view)
-	}
-	if denied := choiceAs(t, assistant, options, "answer", shared.ID, "replace"); denied.Outcome != "forbidden" {
-		t.Fatalf("a reserved option was answered %+v", denied)
-	}
-	if answered := choiceAs(t, assistant, options, "answer", shared.ID, "keep"); answered.Outcome != "answered" {
-		t.Fatalf("answer %+v", answered)
-	}
-	if after := enrollment(); !after.After(before.Add(24 * time.Hour)) {
-		t.Fatalf("the answer did not renew the enrollment: %v then %v", before, after)
+		return read
 	}
 	asksOperator, err := machine.ResolveAsksOperator(ctx, local)
 	if err != nil {
 		t.Fatal(err)
 	}
-	details, err := asksOperator.ReadChoiceDetailsContext(ctx, shared.ID)
-	if err != nil || details.AnsweredVia == nil || *details.AnsweredVia != askclient.ChoiceRouteResponder || !samePrograms(details.Choice.Record.Answer.AnsweredBy, assistant) || !samePrograms(details.AskerProgram, requester) {
-		t.Fatalf("details %+v %v", details, err)
+	readChoice := func() askclient.ChoiceDetails {
+		t.Helper()
+		details, err := asksOperator.ReadChoiceDetailsContext(ctx, shared.ID)
+		if err != nil || details.Choice.Record == nil || !samePrograms(details.AskerProgram, requester) {
+			t.Fatalf("choice details %+v %v", details, err)
+		}
+		return details
 	}
-	audit, err := asksOperator.ListAnswersContext(ctx, "", 16)
-	if err != nil || len(audit.Answers) != 1 || audit.Answers[0].Label != "Keep" || !samePrograms(audit.Answers[0].Answerer, assistant) {
-		t.Fatalf("audit %+v %v", audit, err)
+	before := enrollment()
+	pending := readChoice()
+	if pending.Choice.Record.State != askclient.ChoiceStatePending {
+		t.Fatalf("shared choice was not pending: %+v", pending)
 	}
-	policy, err := operator.ListPolicyContext(ctx, "", 1)
+	view := choiceAs(t, assistant, options, "list")
+	if view.Outcome != "page" || len(view.IDs) != 0 {
+		t.Fatalf("the enrolled assistant's page %+v", view)
+	}
+	for range 2 {
+		if waiting := choiceAs(t, assistant, options, "waiting"); waiting.Outcome != "page" || !waiting.Complete || len(waiting.IDs) != 0 {
+			t.Fatalf("the enrolled assistant's waiting page %+v", waiting)
+		}
+	}
+	if denied := choiceAs(t, assistant, options, "answer", shared.ID, "replace"); denied.Outcome != "forbidden" {
+		t.Fatalf("a reserved option was answered %+v", denied)
+	}
+	if denied := choiceAs(t, assistant, options, "answer", shared.ID, "keep"); denied.Outcome != "forbidden" {
+		t.Fatalf("a shared option was answered %+v", denied)
+	}
+	if current := readChoice(); !reflect.DeepEqual(current, pending) {
+		t.Fatalf("a refused answer changed the choice: %+v then %+v", pending, current)
+	}
+	if audit, err := asksOperator.ListAnswersContext(ctx, "", 16); err != nil || len(audit.Answers) != 0 {
+		t.Fatalf("a refused answer changed the audit: %+v %v", audit, err)
+	}
+	if answer, err := asksOperator.AnswerChoiceContext(ctx, shared.ID, "keep"); err != nil || answer.Outcome != askclient.ChoiceDecisionOutcomeAnswered {
+		t.Fatalf("the person could not answer: %+v %v", answer, err)
+	}
+	answered := readChoice()
+	if answered.AnsweredVia == nil || *answered.AnsweredVia != askclient.ChoiceRouteOperator {
+		t.Fatalf("the person's answer lost its route: %+v", answered)
+	}
+	if denied := choiceAs(t, assistant, options, "answer", shared.ID, "keep"); denied.Outcome != "forbidden" {
+		t.Fatalf("assistant answered a settled choice: %+v", denied)
+	}
+	if current := readChoice(); !reflect.DeepEqual(current, answered) {
+		t.Fatalf("a refused replay changed the person's answer: %+v", current)
+	}
+	if after := enrollment(); !reflect.DeepEqual(before, after) {
+		t.Fatalf("the refusals changed the assistant's enrollment: %+v then %+v", before, after)
+	}
+	for operation, want := range map[string]string{"own-answer": "answered", "own-dismiss": "dismissed"} {
+		request := choiceAs(t, requester, options, "share", operation)
+		if request.Outcome != "pending" || request.ReplayUntilMS == 0 {
+			t.Fatalf("requester did not share its choice: %+v", request)
+		}
+		result := choiceAs(t, requester, options, operation, operation, strconv.FormatInt(request.ReplayUntilMS, 10))
+		if result.Outcome != want {
+			t.Fatalf("requester's %s: %+v", operation, result)
+		}
+	}
+}
+
+func TestSharedChoiceResponderRefusesRetainedReplay(t *testing.T) {
+	f := newAnswererFixture(t)
+	now := f.clock
+	request := askswire.ChoiceRequest{RequestRef: askswire.RequestRef{Key: "retained-choice", ReplayUntilMs: now.Add(time.Hour).UnixMilli()},
+		Title: "Keep the existing output", Options: []askswire.ChoiceOption{{ID: "keep", Label: "Keep"}}, PendingUntilMs: now.Add(time.Minute).UnixMilli()}
+	pending, err := f.a.book.AskChoiceAs("choice-owner", f.comfy.Program, request, []string{"keep"}, listen.Seen{}, asks.Publisher{}, nil)
+	if err != nil || pending.Outcome != askswire.ChoiceOutcomePending {
+		t.Fatalf("share: %+v %v", pending, err)
+	}
+	// Seed a previously saved answer through the Book's trusted host callback.
+	saved, recorded, err := f.a.book.AnswerSharedChoice(pending.ID, "keep", f.answerer.Program, func(asks.ChoiceCandidate) error { return nil })
+	if err != nil || !recorded || saved.Outcome != askswire.ChoiceDecisionOutcomeAnswered {
+		t.Fatalf("seed retained answer: %+v %t %v", saved, recorded, err)
+	}
+	before, _, revision, err := f.a.book.AuditedAnswers()
+	if err != nil || len(before) != 1 {
+		t.Fatalf("read retained audit: %+v %v", before, err)
+	}
+	savedBook, err := os.ReadFile(f.bookPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stop, err := operator.StopAnswererContext(ctx, policy.Revision, rightsclient.Subject{Account: probeSelf().Account, Program: assistant}, false); err != nil || stop.Outcome.String() != "applied" {
-		t.Fatalf("stop %+v %v", stop, err)
+	_, recorded, err = f.a.book.AnswerSharedChoice(pending.ID, "keep", f.answerer.Program, func(c asks.ChoiceCandidate) error {
+		effect, err := f.a.authorizeChoiceAnswerer(t.Context(), nil, c)
+		if effect != nil {
+			t.Error("refused replay produced an enrollment effect")
+		}
+		return err
+	})
+	if recorded || !errors.Is(err, asks.ErrAnswererForbidden) {
+		t.Fatalf("retained answer replay: recorded=%t err=%v", recorded, err)
 	}
-	next := choiceAs(t, requester, options, "share", "after-stop")
-	if view := choiceAs(t, assistant, options, "list"); view.Outcome != "page" || len(view.IDs) != 0 {
-		t.Fatalf("a stopped assistant was offered %+v", view)
+	kept, found, err := f.a.book.ChoiceAttributed(pending.ID)
+	if err != nil || !found || !reflect.DeepEqual(&kept.Record, saved.Record) {
+		t.Fatalf("retained answer changed: %+v %v", kept, err)
 	}
-	if denied := choiceAs(t, assistant, options, "answer", next.ID, "keep"); denied.Outcome != "forbidden" {
-		t.Fatalf("a stopped assistant answered %+v", denied)
+	if after, _, current, err := f.a.book.AuditedAnswers(); err != nil || current != revision || !reflect.DeepEqual(before, after) {
+		t.Fatalf("retained audit changed: %+v %v", after, err)
+	}
+	if after, err := os.ReadFile(f.bookPath); err != nil || !bytes.Equal(savedBook, after) {
+		t.Fatalf("a refused replay changed the Book bytes: %v", err)
 	}
 }

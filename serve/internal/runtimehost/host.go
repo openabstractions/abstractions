@@ -17,11 +17,24 @@ import (
 var ErrForced = errors.New("runtimehost: graceful shutdown expired; forced termination requested")
 
 type Options struct {
-	Executable                                    string   // Empty selects the exact installed sibling; overrides must be absolute.
-	Args                                          []string // Runtime flags appended to serve runtime --supervised.
+	Executable string    // Empty selects the exact installed sibling; overrides must be absolute.
+	Args       []string  // Runtime flags appended to serve runtime --supervised.
+	Inherit    []uintptr // Further inheritable handles the child receives at the same values.
+	// The caller owns every limit. Zero StartupTimeout leaves readiness to
+	// the Start context; zero ShutdownTimeout terminates at once on Close;
+	// ForceTimeout is required: the process tree's termination needs it.
 	StartupTimeout, ShutdownTimeout, ForceTimeout time.Duration
 	Stderr                                        *os.File
 }
+
+// ExitError is a child's nonzero exit code.
+type ExitError int
+
+func (e ExitError) Error() string { return fmt.Sprintf("runtimehost: child exit code %d", int(e)) }
+
+// ExitCode is the child's exit code.
+func (e ExitError) ExitCode() int { return int(e) }
+
 type process interface {
 	wait() error
 	terminate() error
@@ -51,30 +64,39 @@ func (h *Host) Wait() error {
 func (h *Host) Close() error {
 	h.closeOnce.Do(func() {
 		h.control.Close()
-		timer := time.NewTimer(h.shutdown)
-		defer timer.Stop()
-		select {
-		case <-h.done:
-			h.closeErr = h.exitErr
-			return
-		case <-timer.C:
+		if h.shutdown > 0 {
+			select {
+			case <-h.done:
+				h.closeErr = h.exitErr
+				return
+			case <-time.After(h.shutdown):
+			}
 		}
-		forceDeadline := time.Now().Add(h.force)
+		forced := limit(h.force)
 		h.forced.Store(true)
 		if err := h.child.terminate(); err != nil {
 			h.closeErr = err
 			return
 		}
-		timer.Reset(time.Until(forceDeadline))
 		select {
 		case <-h.done:
 			h.closeErr = errors.Join(ErrForced, h.exitErr)
-		case <-timer.C:
+		case <-forced:
 			h.closeErr = fmt.Errorf("%w: exit not observed within force deadline", ErrForced)
 		}
 	})
 	return h.closeErr
 }
+
+// limit fires after the caller's limit d; zero d never fires, so the wait
+// ends on its events alone.
+func limit(d time.Duration) <-chan time.Time {
+	if d <= 0 {
+		return nil
+	}
+	return time.After(d)
+}
+
 func Start(ctx context.Context, o Options) (*Host, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -84,14 +106,8 @@ func Start(ctx context.Context, o Options) (*Host, error) {
 			return nil, errors.New("runtimehost: negative timeout")
 		}
 	}
-	if o.StartupTimeout == 0 {
-		o.StartupTimeout = 10 * time.Second
-	}
-	if o.ShutdownTimeout == 0 {
-		o.ShutdownTimeout = 5 * time.Second
-	}
 	if o.ForceTimeout == 0 {
-		o.ForceTimeout = 5 * time.Second
+		return nil, errors.New("runtimehost: the caller must set ForceTimeout")
 	}
 	if o.Executable == "" {
 		self, err := os.Executable()
@@ -129,8 +145,7 @@ func Start(ctx context.Context, o Options) (*Host, error) {
 			io.Copy(io.Discard, output)
 		}
 	}()
-	timer := time.NewTimer(o.StartupTimeout)
-	defer timer.Stop()
+	readiness := limit(o.StartupTimeout)
 	select {
 	case err = <-ready:
 		if err != nil {
@@ -142,7 +157,7 @@ func Start(ctx context.Context, o Options) (*Host, error) {
 	case <-ctx.Done():
 		h.Close()
 		return nil, ctx.Err()
-	case <-timer.C:
+	case <-readiness:
 		h.Close()
 		return nil, errors.New("runtimehost: readiness deadline expired")
 	}

@@ -22,7 +22,7 @@ const testPersonVariable = "OA_TEST_PERSON"
 // helpers and every provider the runtime launches inherit it. No journey can
 // read or wake the person's own Claude, Codex or OpenCode setup: their
 // configuration, sessions and plugin caches live under the moved folders
-// (backlog/JOURNEY-SCOPE.md). The layout follows personfolders.under.
+// (done/JOURNEY-SCOPE.md). The layout follows personfolders.under.
 func enterTestHome(work string) (string, error) {
 	person := filepath.Join(work, "home")
 	for _, folder := range []string{filepath.Join("AppData", "Roaming"), filepath.Join("AppData", "Local"), ".config", ".cache",

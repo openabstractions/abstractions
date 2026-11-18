@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/openabstractions/abstraction-identity/go/privatedir/privatetest"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,9 +19,11 @@ import (
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/go/privatedir/privatetest"
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	"github.com/openabstractions/abstraction-provider-kit/go/enginehttp"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelobserver"
 	"github.com/openabstractions/abstraction-provider-modelbridge/go/bridge"
 	router "github.com/openabstractions/abstraction-router/go"
@@ -72,6 +73,7 @@ func externalEngineLentModelNativeJourney(t *testing.T, kind string) {
 		t.Fatal(err)
 	}
 	var available atomic.Bool
+	var chats atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v0/models":
@@ -89,6 +91,7 @@ func externalEngineLentModelNativeJourney(t *testing.T, kind string) {
 		case "/internal/set":
 			io.WriteString(w, `{}`)
 		case "/v1/chat/completions", "/api/v1/chat/completions":
+			chats.Add(1)
 			w.Header().Set("Content-Type", "text/event-stream")
 			io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"fixture answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 		default:
@@ -109,7 +112,11 @@ func externalEngineLentModelNativeJourney(t *testing.T, kind string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The explicit fixture registration names this known native engine image.
+	fixtureProcess, err := identity.SelfProcess()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This test starts the engine listener in its own, independently known process.
 	client := modelobserver.NewClient(func(context.Context, string) (string, error) { return program, nil })
 	client.Timeout = 2 * time.Second
 	providers, err := openFixtureProviders(t, filepath.Join(root, "providers"), false, func(err error) { t.Error(err) })
@@ -152,7 +159,7 @@ func externalEngineLentModelNativeJourney(t *testing.T, kind string) {
 	done := make(chan error, 1)
 	go func() { done <- service.Serve(ctx) }()
 	defer func() { service.Close(); <-done }()
-	script := privateInput(t, "..", "adopters", "opencode", "test", "fixtures", "external-engine-inventory.mjs")
+	script := filepath.Join("testdata", "external-engine-inventory.mjs")
 	routerClient := filepath.Join("abstraction-router", "javascript", "js", "abstraction", "router", "index.mjs")
 	module := filepath.Join("..", "openabstractions-flat", routerClient)
 	if _, err := os.Stat(module); os.IsNotExist(err) {
@@ -194,7 +201,7 @@ func externalEngineLentModelNativeJourney(t *testing.T, kind string) {
 		engine = bridge.Lemonade{Directory: filepath.Join(root, "lent", "lemonade"), Base: upstream.URL, Client: client}
 	}
 	lending := bridge.New(externalJourneySource{weights}, ledger, bridge.OSLinker(), engine)
-	lent := lending.Lend("fixture", "object", kind, false)
+	lent := lending.Lend(context.Background(), "fixture", "object", kind, false)
 	if lent.Outcome != lend.LendOutcomeLent || lent.Lend == nil || lent.Lend.Kind == lend.LinkCopy {
 		t.Fatal(lent)
 	}
@@ -217,20 +224,68 @@ func externalEngineLentModelNativeJourney(t *testing.T, kind string) {
 		t.Fatal(err, diagnostics.String())
 	}
 	records := make(chan inference.Record, 1)
-	provider, err := inference.New(inference.Config{Router: routes, HTTP: client, Record: func(r inference.Record) { records <- r },
+	cfg := inference.Config{Router: routes, HTTP: client, LocalHTTP: providers.localInferenceHTTP,
+		Record: func(r inference.Record) { records <- r },
 		Decide: func(context.Context, inference.Subject, string, string) (string, error) { return "permitted", nil },
 		Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
 			return nil, "applied"
 		},
 		ResolveSelectionV2: func(context.Context, inference.Subject, string) (iwire.SelectionPolicyV2, bool, error) {
 			return iwire.SelectionPolicyV2{Name: "external", Candidates: []iwire.SelectionCandidateV2{{Model: "fixture-model", Placement: iwire.CandidatePlacementLocal}}}, true, nil
-		}})
+		}}
+	subject := inference.Subject{Account: account, Program: program}
+	chat := iwire.RequestV2{Target: iwire.Target{SelectionPolicy: "external"}, Content: iwire.RequestContent{Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "inert request"}}}}, Guarantees: []iwire.RequestGuarantee{}}}
+	operatorOnly, err := inference.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer operatorOnly.Close()
+	if refused := operatorOnly.StartV2(ctx, subject, chat); refused.Outcome != iwire.StartOutcomeNoHost || refused.Reason != "engine:unverified:"+kind || chats.Load() != 0 {
+		t.Fatalf("operator-only route returned %+v with %d upstream chats", refused, chats.Load())
+	}
+	select {
+	case record := <-records:
+		if record.Outcome != "no_host" || record.Reason != "engine:unverified:"+kind || record.Host != kind || record.Model != "fixture-model" {
+			t.Fatalf("operator-only refusal record %+v", record)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	// Explicit native composition brings the fixture's own process evidence.
+	// The operator's endpoint remains a routing declaration.
+	cfg.LocalHTTP = func(ctx context.Context, host *router.Host) (*http.Client, error) {
+		if host == nil || host.Hosted || host.Name != kind || host.Base != upstream.URL ||
+			!providers.currentHostBinding(ctx, host.BindingID, kind, host.Base) {
+			return nil, identity.ErrNotProven
+		}
+		peer, err := enginehttp.InspectListener(ctx, host.Base)
+		if err != nil {
+			return nil, err
+		}
+		observed, err := peer.Process.AtLeast(identity.ProofBound)
+		if err != nil || observed.Recycled || observed.PID != fixtureProcess.PID || !observed.StartTime.Equal(fixtureProcess.StartTime) {
+			return nil, identity.ErrNotProven
+		}
+		observedProgram, err := identity.SubjectProgram(peer, identity.ProofBound)
+		if err != nil || !identity.SameSubjectProgram(observedProgram, program) {
+			return nil, identity.ErrNotProven
+		}
+		user, err := peer.User.AtLeast(identity.ProofBound)
+		if err != nil {
+			return nil, err
+		}
+		if observedAccount, err := user.Account(); err != nil || observedAccount != account {
+			return nil, identity.ErrNotProven
+		}
+		return enginehttp.NewClient(host.Base, fixtureProcess)
+	}
+	provider, err := inference.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer provider.Close()
-	subject := inference.Subject{Account: account, Program: program}
-	admitted := provider.StartV2(ctx, subject, iwire.RequestV2{Target: iwire.Target{SelectionPolicy: "external"}, Content: iwire.RequestContent{Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "inert request"}}}}, Guarantees: []iwire.RequestGuarantee{}}})
+	admitted := provider.StartV2(ctx, subject, chat)
 	if admitted.Outcome != iwire.StartOutcomeAccepted {
 		t.Fatal(admitted)
 	}
@@ -250,6 +305,9 @@ func externalEngineLentModelNativeJourney(t *testing.T, kind string) {
 		if record.Outcome != "completed" || record.Host != kind || record.Model != "fixture-model" || record.Preferred != "fixture-model" || record.PreferredHost != kind || record.Selection != "preferred" {
 			raw, _ := json.Marshal(record)
 			t.Fatal(string(raw))
+		}
+		if chats.Load() != 1 {
+			t.Fatalf("verified route sent %d upstream chats", chats.Load())
 		}
 		t.Logf("host=%s preferred_host=%s actual_model=%s preferred_model=%s selection=%s; linked in place; native OpenCode watch observed the offer", record.Host, record.PreferredHost, record.Model, record.Preferred, record.Selection)
 	case <-ctx.Done():

@@ -29,6 +29,10 @@ function newSource()
   scheme
   locator
   credential
+const provenanceExtensions
+const scheduleClasses
+const scheduleExtensions
 const scopedCredentialGuarantees
+const submitExtensions
 function toJson(kind, value)
 const waitingExtensions

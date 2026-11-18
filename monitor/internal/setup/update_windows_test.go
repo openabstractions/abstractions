@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"context"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -36,7 +37,9 @@ func TestRemovingAnEarlierVersionWaitsOutABriefFileHold(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 		released <- holder.Close()
 	}()
-	kept, err := removePackageTree(f.v1, f.root1)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	kept, err := removePackageTreeContext(ctx, f.v1, f.root1)
 	if closeErr := <-released; closeErr != nil {
 		t.Fatal(closeErr)
 	}

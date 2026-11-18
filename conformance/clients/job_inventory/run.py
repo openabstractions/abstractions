@@ -13,7 +13,7 @@ from sdk import installed_sdk
 p=argparse.ArgumentParser(description=__doc__+' '+CERTIFIES)
 p.add_argument('--run',action='store_true')
 p.add_argument('--dry-run', action='store_true', help=DRY_RUN_HELP)
-p.add_argument('--prefix',type=Path,help='existing installed facade_jobs/ipc prefix')
+p.add_argument('--prefix',type=Path,help='existing installed aggregate facade prefix')
 p.add_argument('--cmake',help='CMake executable (Windows: Visual Studio bundled CMake only)')
 p.add_argument('--race',action='store_true',help='run Go fixtures with race detector; configured C compiler required')
 a=p.parse_args()
@@ -30,7 +30,7 @@ with ExitStack() as stack:
   print(result.stdout,end='')
   if result.returncode:raise RuntimeError(result.stderr or result.stdout)
  if a.prefix is None:
-  a.prefix=stack.enter_context(installed_sdk(a.cmake, 'jobs', env))
+  a.prefix=stack.enter_context(installed_sdk(a.cmake, 'aggregate', env))
  run([a.cmake,'--version'])
  run([a.cmake,'-S',HERE,'-B',build/'cpp','-DCMAKE_PREFIX_PATH='+str(a.prefix.resolve()),CMAKE_BUILD_TYPE_RELEASE])
  run([a.cmake,'--build',build/'cpp','--config','Release','--parallel','4'])

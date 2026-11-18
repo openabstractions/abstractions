@@ -17,6 +17,7 @@ import (
 
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"github.com/openabstractions/abstraction-storage/go/layout"
+	"github.com/openabstractions/abstractions/mcp-gateway/cacheproducer"
 )
 
 type claudeVendorFixture struct {
@@ -73,12 +74,15 @@ func (f *claudeVendorFixture) run(_ context.Context, _ string, project string, a
 	document := f.document()
 	servers := document["mcpServers"].(map[string]any)
 	switch {
-	case len(args) == 11 && reflect.DeepEqual(args[:6], []string{"mcp", "add", "--scope", f.scopeName(), "--transport", "stdio"}) && args[7] == "--" && args[9] == "--state-dir":
-		entry := claudeEntry{Type: "stdio", Command: args[8], Args: []string{"--state-dir", args[10]}, Env: map[string]string{}}
+	case len(args) == 6 && reflect.DeepEqual(args[:2], []string{"mcp", "add-json"}) && reflect.DeepEqual(args[4:], []string{"--scope", f.scopeName()}):
+		entry, err := decodeClaudeEntry([]byte(args[3]))
+		if err != nil {
+			f.t.Fatal("unexpected vendor configuration", err)
+		}
 		if f.wrongReadback {
 			entry.Command = "foreign"
 		}
-		servers[args[6]] = entry
+		servers[args[2]] = entry
 		f.save(document)
 		if f.failAdd {
 			return nil, errors.New("lost add reply")
@@ -421,6 +425,10 @@ func TestClaudeSetupConnectIdempotenceAndOwnedRemoval(t *testing.T) {
 	if len(claudeMarkers(t, options.state)) != 1 || len(vendor.calls) != 2 {
 		t.Fatal(vendor.calls)
 	}
+	entry := vendor.document()["mcpServers"].(map[string]any)[options.name].(map[string]any)
+	if entry["timeout"] != float64(cacheproducer.ClaudeMCPToolTimeoutMs) {
+		t.Fatal("new connection did not retain the owned timeout", entry)
+	}
 	if !strings.Contains(output.String(), "approval: pending or unverified") || !strings.Contains(output.String(), "OA authorization: unchanged") {
 		t.Fatal(output.String())
 	}
@@ -452,6 +460,47 @@ func TestClaudeSetupConnectIdempotenceAndOwnedRemoval(t *testing.T) {
 	}
 	if err := applyClaudeSetup(context.Background(), options, self, vendor.run, &output); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClaudeSetupLegacyOwnedReadbackAndRemovalPreservesOtherServers(t *testing.T) {
+	options, self, vendor := claudeSetupFixture(t)
+	if err := applyClaudeSetup(t.Context(), options, self, vendor.run, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	markerPath := claudeMarkers(t, options.state)[0]
+	raw, err := os.ReadFile(markerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker, err := decodeClaudeMarker(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker.Entry.Timeout = 0
+	legacy, err := json.Marshal(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(markerPath, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc := vendor.document()
+	servers := doc["mcpServers"].(map[string]any)
+	servers[options.name] = marker.Entry
+	servers["Other"] = map[string]any{"timeout": 30000}
+	vendor.save(doc)
+	before := len(vendor.calls)
+	if err := applyClaudeSetup(t.Context(), options, self, vendor.run, &bytes.Buffer{}); err != nil || len(vendor.calls) != before {
+		t.Fatal("existing entry was not safely recognized", err, vendor.calls)
+	}
+	options.action = "disconnect"
+	if err := applyClaudeSetup(t.Context(), options, self, vendor.run, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	servers = vendor.document()["mcpServers"].(map[string]any)
+	if len(servers) != 1 || servers["Other"].(map[string]any)["timeout"] != float64(30000) {
+		t.Fatal("legacy uninstall changed another server", servers)
 	}
 }
 
@@ -574,7 +623,7 @@ func TestClaudeSetupIdentityChangeAndMarkerCASConflictRefuse(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if which == "marker-after-add" && len(args) > 1 && args[1] == "add" {
+				if which == "marker-after-add" && len(args) > 1 && args[1] == "add-json" {
 					// A second setup writer wins the private CAS name before this
 					// operation can establish ownership. Preserve its exact bytes.
 					projectHandle, _, err := setupIdentity(ctx, options.project, true)

@@ -46,6 +46,10 @@ type ProofFailure struct
   Have Proof
   Need Proof
   Why string
+type Container struct
+  Kind string
+  ID string
+  Box string
 func Encode(v *ProofRequirement) []byte
 type Refusal struct
   Word string

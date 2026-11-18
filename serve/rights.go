@@ -22,6 +22,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rights "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 const rightsUsage = `Usage: openabstractions rights <command> [options]
@@ -83,10 +84,10 @@ The endpoint is --endpoint if given, else ABSTRACTION_RUNTIME_ENDPOINT if
 set (connected unverified, with a notice), else the installed runtime,
 verified; --runtime-program verifies an explicit --endpoint instead.
 
-Exit codes: 0 done (a read or decide that answered, whatever it found), 1
-runtime not resolved or transport failure, 2 usage, 3 typed refusal (forbidden,
-conflict, invalid, gap, refused, expired), 4 unavailable, 7 pending: the
-person has not answered yet.
+Exit codes: 0 done (a read or decide that answered, whatever it found),
+1 not now (runtime not resolved, transport failure or unavailable),
+2 misuse, 3 refused (forbidden, conflict, invalid, gap, refused, expired),
+6 still waiting (pending: the person has not answered yet).
 
 Learn more: https://github.com/openabstractions/abstraction-rights/blob/main/CONTRACT.md
 `
@@ -110,8 +111,8 @@ Example:
   openabstractions rights list --long
 
 Every command accepts --endpoint, --runtime-program, --timeout and --json.
-Exit codes: 0 done, 1 runtime not resolved or transport failure, 2 usage,
-3 typed refusal (forbidden), 4 unavailable.
+Exit codes: 0 done, 1 not now (runtime not resolved,
+transport failure or unavailable), 2 misuse, 3 refused (forbidden).
 `
 	case "grant":
 		return `Usage: openabstractions rights grant --program PATH --action ACTION --resource RESOURCE [options]
@@ -151,8 +152,8 @@ Example:
   openabstractions rights grant --program C:\tools\app.exe --action abstraction.credentials/apply --resource credential:hf
 
 Every command accepts --endpoint, --runtime-program, --timeout and --json.
-Exit codes: 0 done, 1 runtime not resolved or transport failure, 2 usage,
-3 typed refusal (forbidden, conflict, invalid), 4 unavailable.
+Exit codes: 0 done, 1 not now (runtime not resolved,
+transport failure or unavailable), 2 misuse, 3 refused (forbidden, conflict, invalid).
 `
 	case "revoke":
 		return `Usage: openabstractions rights revoke --program PATH --action ACTION --resource RESOURCE [options]
@@ -178,8 +179,8 @@ Example:
   openabstractions rights revoke --program C:\tools\responder.exe --answer-program C:\tools\app.exe --answer-action abstraction.inference/complete --answer-resource host:modelhost --answer-option allow
 
 Every command accepts --endpoint, --runtime-program, --timeout and --json.
-Exit codes: 0 done, 1 runtime not resolved or transport failure, 2 usage,
-3 typed refusal (forbidden, conflict), 4 unavailable.
+Exit codes: 0 done, 1 not now (runtime not resolved,
+transport failure or unavailable), 2 misuse, 3 refused (forbidden, conflict).
 `
 	case "read":
 		return `Usage: openabstractions rights read --program PATH --action ACTION --resource RESOURCE [options]
@@ -195,8 +196,8 @@ Example:
   openabstractions rights read --program C:\tools\app.exe --action abstraction.credentials/apply --resource credential:hf
 
 Every command accepts --endpoint, --runtime-program, --timeout and --json.
-Exit codes: 0 found or expired, 1 runtime not resolved or transport failure,
-2 usage, 3 typed refusal (forbidden), 4 unavailable.
+Exit codes: 0 done (found or expired), 1 not now (runtime not resolved,
+transport failure or unavailable), 2 misuse, 3 refused (forbidden).
 `
 	case "decide":
 		return `Usage: openabstractions rights decide --action ACTION --resource RESOURCE [options]
@@ -215,8 +216,8 @@ Example:
   openabstractions rights decide --action abstraction.credentials/apply --resource credential:hf
 
 Every command accepts --endpoint, --runtime-program, --timeout and --json.
-Exit codes: 0 permitted, 1 runtime not resolved or transport failure, 2 usage,
-3 forbidden or invalid, 4 unavailable.
+Exit codes: 0 done (permitted), 1 not now (runtime not resolved,
+transport failure or unavailable), 2 misuse, 3 refused (forbidden or invalid).
 `
 	case "register-action":
 		return `Usage: openabstractions rights register-action --action ACTION [--revision REV] [options]
@@ -236,8 +237,8 @@ Example:
   openabstractions rights register-action --action abstraction.example/thing
 
 Every command accepts --endpoint, --runtime-program, --timeout and --json.
-Exit codes: 0 done, 1 runtime not resolved or transport failure, 2 usage,
-3 typed refusal (forbidden, conflict), 4 unavailable.
+Exit codes: 0 done, 1 not now (runtime not resolved,
+transport failure or unavailable), 2 misuse, 3 refused (forbidden, conflict).
 `
 	case "retire-action":
 		return `Usage: openabstractions rights retire-action --action ACTION [--revision REV] [options]
@@ -251,8 +252,8 @@ Example:
   openabstractions rights retire-action --action abstraction.example/thing
 
 Every command accepts --endpoint, --runtime-program, --timeout and --json.
-Exit codes: 0 done, 1 runtime not resolved or transport failure, 2 usage,
-3 typed refusal (forbidden, conflict), 4 unavailable.
+Exit codes: 0 done, 1 not now (runtime not resolved,
+transport failure or unavailable), 2 misuse, 3 refused (forbidden, conflict).
 `
 	case "defaults":
 		return rightsDefaultsUsage
@@ -273,8 +274,8 @@ func rightsText(s string, max int) bool {
 
 func (r rightsRule) check(diagnostics io.Writer, command, usage string, needProgram bool) error {
 	if needProgram || r.program != "" {
-		if !rightsText(r.program, 4096) || !identity.ValidSubjectProgram(r.program) {
-			return flagMistake(diagnostics, command, usage, "--program must be a clean absolute executable path")
+		if !rightsText(r.program, 4096) || !identity.ValidSubjectProgram(r.program) && !identity.ValidPublisherSubject(r.program) {
+			return flagMistake(diagnostics, command, usage, "--program must be a clean absolute executable path or a publisher:<publisher>/<product> subject")
 		}
 	}
 	if !rightsText(r.account, 128) {
@@ -295,8 +296,8 @@ func (r rightsRule) subject() rights.Subject {
 
 // canonicalSubjectProgram gives a rights rule the shared subject spelling.
 func canonicalSubjectProgram(program string) string {
-	if program == "" {
-		return ""
+	if program == "" || identity.ValidPublisherSubject(program) {
+		return program
 	}
 	return identity.NormalizeSubjectProgram(program)
 }
@@ -776,6 +777,13 @@ func rightsOperatorRefusal(command, outcome, reason string) error {
 // the file name only, both separators recognized so a policy-stored Windows
 // path reads the same on any host. --long prints the full path this shortens.
 func shortProgramName(program string) string {
+	if p, ok := identity.ParsePublisherSubject(program); ok {
+		name := p.Name()
+		if p.Organization != "" && p.CommonName != p.Organization {
+			name += ", " + p.CommonName
+		}
+		return p.Product + " (" + name + ")"
+	}
 	cleaned := strings.ReplaceAll(program, `\`, "/")
 	if i := strings.LastIndexByte(cleaned, '/'); i >= 0 {
 		return cleaned[i+1:]
@@ -925,7 +933,7 @@ func rightsRead(machine *client.Machine, source endpointSource, call func() (con
 
 func rightsDecide(machine *client.Machine, source endpointSource, call func() (context.Context, context.CancelFunc), command string, rule rightsRule, asJSON bool, output io.Writer) error {
 	ctx, cancel := call()
-	decisions, err := machine.ResolveRights(ctx, local)
+	decisions, err := machine.ResolveRightsAuthorization(ctx, local)
 	cancel()
 	if err != nil {
 		return notResolved(command, source, err)
@@ -951,7 +959,7 @@ func rightsDecide(machine *client.Machine, source endpointSource, call func() (c
 		}
 	}
 	var failure error
-	if !rights.Evaluated(decision.Outcome) {
+	if !enforce.Evaluated(decision.Outcome) {
 		failure = refusal(command, decision.Outcome.String(), "")
 	}
 	if asJSON {

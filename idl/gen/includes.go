@@ -222,7 +222,7 @@ func validateIncludes(s *Definition, lang string) error {
 	if len(s.Imports) == 0 && !s.NamedCodecs {
 		return nil
 	}
-	if lang != "go" && lang != "cpp" && lang != "python" && lang != "javascript" && lang != "rust" && lang != "docs" && lang != "jsonschema" {
+	if lang != "go" && lang != "c" && lang != "cpp" && lang != "python" && lang != "javascript" && lang != "rust" && lang != "docs" && lang != "jsonschema" {
 		return fmt.Errorf("%s backend does not support typed includes or named record codecs", lang)
 	}
 	if err := validateImportedGraph(s); err != nil {

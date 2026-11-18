@@ -39,6 +39,10 @@ func siblingProgram(stem string) (string, error) {
 	return filepath.Join(filepath.Dir(self), stem), nil
 }
 
+// panelExecutable is the Panel program a shortcut or handoff starts. Tests
+// replace it.
+var panelExecutable = panelProgramPath
+
 // panelProgramPath is the Panel's executable: this program in the Panel, and the
 // Panel beside it in the presenter.
 func panelProgramPath() (string, error) {

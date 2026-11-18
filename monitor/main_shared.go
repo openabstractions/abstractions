@@ -63,14 +63,29 @@ func mint() string {
 func guard(key string, next http.HandlerFunc) http.HandlerFunc {
 	return func(rw http.ResponseWriter, r *http.Request) {
 		got := r.Header.Get("X-Panel-Key")
-		if got == "" {
-			got = r.URL.Query().Get("k")
-		}
 		if subtle.ConstantTimeCompare([]byte(got), []byte(key)) != 1 {
 			http.Error(rw, "this window is opened by the control panel itself, with the key it printed", http.StatusForbidden)
 			return
 		}
 		next(rw, r)
+	}
+}
+
+// panelDocumentGuard admits a URL key on explicitly routed GET documents.
+// Document routes opt in explicitly. API and mutation handlers use guard.
+func panelDocumentGuard(key string, next http.HandlerFunc) http.HandlerFunc {
+	api := guard(key, next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "GET required", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.Header.Get("X-Panel-Key") == "" {
+			r = r.Clone(r.Context())
+			r.Header.Set("X-Panel-Key", r.URL.Query().Get("k"))
+		}
+		api(w, r)
 	}
 }
 

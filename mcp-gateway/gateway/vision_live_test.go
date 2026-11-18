@@ -79,7 +79,7 @@ func (m chat3Mediator) Observe(ctx context.Context, id string, cursor, events, s
 	return m.p.ObserveV3(ctx, m.subject, id, cursor, events, size, wait), nil
 }
 func (m chat3Mediator) Cancel(_ context.Context, id string) (wire.ChatCancellation, error) {
-	return m.p.CancelV3(m.subject, id), nil
+	return m.p.CancelV3(context.Background(), m.subject, id), nil
 }
 
 // TestLiveGemmaDescribesAPictureThroughOAInferenceComplete is the image
@@ -152,18 +152,12 @@ func TestLiveGemmaDescribesAPictureThroughOAInferenceComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(sockets) })
-	engineLog, err := os.Create(filepath.Join(state, "engine.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer engineLog.Close()
-
 	// The leaf: modelhostd's chat provider as modelhostd serve composes it.
 	var leaf *inference.Provider
 	model, err := host.New(host.Options{
 		Models: []host.Model{{Name: name, Store: "huggingface", Object: locator}},
 		Engine: host.Engine{Program: program, Pin: pin, Record: host.EngineRecord(state, pin), Sockets: filepath.Join(sockets, "s"),
-			Arguments: []string{"--ctx-size", "8192", "--parallel", "1"}, Ready: 10 * time.Minute, MemoryLimit: 48 << 30, Stderr: engineLog},
+			Arguments: []string{"--ctx-size", "8192", "--parallel", "1"}, Ready: 10 * time.Minute, MemoryLimit: 48 << 30},
 		Source: host.NewLocalStores(source.Env{GOOS: runtime.GOOS, Home: home, Getenv: func(string) string { return "" }}),
 		Leases: grantedLeases{}, Idle: time.Hour,
 		Active:  func(name string) bool { return leaf != nil && leaf.ActiveForModel(name) },
@@ -188,7 +182,12 @@ func TestLiveGemmaDescribesAPictureThroughOAInferenceComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	endpoint := `\\.\pipe\oa-live-vision-` + hex.EncodeToString([]byte(time.Now().Format("150405.000")))
-	served, err := modelhost.Listen(endpoint, leaf, runtimeProgram)
+	leafDone, err := listen.UseTestRuntimeLeaf(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leafDone()
+	served, err := modelhost.Listen(leaf, runtimeProgram)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -77,25 +79,34 @@ func (r *messagesReceiver) personOperator() (func() msg.Outcome, func(), msg.Out
 	if r.call == nil || r.remote != nil {
 		return nil, nil, msg.OutcomeForbidden
 	}
-	pin, err := r.call.RetainProcess()
+	return r.host.directory.retainPersonOperator(r.ctx, r.call)
+}
+
+func (d *applicationDirectory) retainPersonOperator(ctx context.Context, call *listen.FramedCall) (func() msg.Outcome, func(), msg.Outcome) {
+	if d == nil {
+		return nil, nil, msg.OutcomeUnavailable
+	}
+	if call == nil {
+		return nil, nil, msg.OutcomeForbidden
+	}
+	pin, err := call.RetainProcess()
 	if err != nil {
 		return nil, nil, msg.OutcomeForbidden
 	}
-	d := r.host.directory
 	var admitted rights.Subject
 	check := func() msg.Outcome {
-		if r.ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return msg.OutcomeUnavailable
 		}
-		_, subject, _, _, err := nativeInboxPeer(pin, d.now())
-		if err != nil {
+		peer, subject, _, _, err := nativeInboxPeer(pin, d.now())
+		if err != nil || subject.Account != d.owner || d.connectPeer == nil || !d.connectPeer(ctx, peer) {
 			return msg.OutcomeForbidden
 		}
 		if admitted.Account != "" && subject != admitted {
 			return msg.OutcomeForbidden
 		}
 		admitted = subject
-		outcome := d.agentOperator(r.ctx, subject)
+		outcome := d.agentOperator(ctx, subject)
 		if outcome == wire.ApplicationOutcomeApplied {
 			return msg.OutcomePage
 		}
@@ -108,8 +119,8 @@ func (r *messagesReceiver) personOperator() (func() msg.Outcome, func(), msg.Out
 }
 
 // stopMessageStartForPerson durably marks the start one question woke as
-// stopped. A running turn's next authority check then refuses and the turn
-// is cancelled; a pending start never dispatches. Activity records the stop.
+// stopped. A running turn is decided again, cancelled and closed before a
+// successful reply. A pending start never dispatches. Activity records the stop.
 // It withdraws no permit and changes no message.
 func (h *applicationsHost) stopMessageStartForPerson(ctx context.Context, id string) msg.StopResult {
 	store := h.messages
@@ -127,22 +138,99 @@ func (h *applicationsHost) stopMessageStartForPerson(ctx context.Context, id str
 		// The turn runs in the person's Codex app, not in OA's process.
 		return msg.StopResult{Outcome: msg.OutcomeConflict, Reason: "runs_in_codex"}
 	}
-	stopped := false
-	if err := store.updateMessageNotice(ctx, key, record.Token, func(current *messageRecord) {
-		if running(current) && current.Start.Attempt == record.Start.Attempt {
-			current.Start.State, current.Start.AuditDone = messageStartStopped, false
-			stopped = true
-		}
-	}); err != nil {
+	if !h.beginPersonStop() {
 		return msg.StopResult{Outcome: msg.OutcomeUnavailable}
 	}
-	if !stopped {
+	continued := false
+	defer func() {
+		if !continued {
+			h.personStops.Done()
+		}
+	}()
+	token := record.Token
+	target := messageStartTurn{message: key + ":" + token, attempt: record.Start.Attempt, expiresUnixMs: record.ExpiresUnixMs}
+	proposed, desktop := false, false
+	writeErr := store.updateMessageNotice(ctx, key, token, func(current *messageRecord) {
+		if !running(current) || current.Start.Attempt != target.attempt {
+			return
+		}
+		if current.Start.Delivery == messageStartDesktopQueue {
+			desktop = true
+			return
+		}
+		current.Start.State, current.Start.AuditDone = messageStartStopped, false
+		proposed = true
+	})
+	if !proposed {
+		if writeErr != nil {
+			return msg.StopResult{Outcome: msg.OutcomeUnavailable}
+		}
+		if desktop {
+			return msg.StopResult{Outcome: msg.OutcomeConflict, Reason: "runs_in_codex"}
+		}
 		return msg.StopResult{Outcome: msg.OutcomeConflict, Reason: "not_running"}
 	}
-	if current, err := store.readRecord(ctx, key); err == nil && current != nil {
-		if err := h.flushMessageStartAudit(ctx, key, current); err != nil && h.report != nil {
-			h.report(err)
+	// Only the continuation of the committed stop moves to the host lifetime.
+	// It takes no caller proof or authority to make another edit.
+	finished := make(chan error, 1)
+	continued = true
+	go func() {
+		defer h.personStops.Done()
+		finished <- h.finishPersonStop(key, token, target, writeErr != nil)
+	}()
+	if writeErr != nil {
+		return msg.StopResult{Outcome: msg.OutcomeUnavailable}
+	}
+	select {
+	case <-ctx.Done():
+		return msg.StopResult{Outcome: msg.OutcomeUnavailable}
+	case err := <-finished:
+		if err != nil || ctx.Err() != nil {
+			return msg.StopResult{Outcome: msg.OutcomeUnavailable}
 		}
 	}
 	return msg.StopResult{Outcome: msg.OutcomePage, Reason: "stopped"}
+}
+
+func (h *applicationsHost) beginPersonStop() bool {
+	h.personStopMu.Lock()
+	defer h.personStopMu.Unlock()
+	if h.ctx == nil || h.ctx.Err() != nil {
+		return false
+	}
+	h.personStops.Add(1)
+	return true
+}
+
+func (h *applicationsHost) finishPersonStop(key, token string, target messageStartTurn, readBack bool) error {
+	ctx := h.ctx
+	if readBack {
+		// A filesystem error can follow replacement. A matching stopped row
+		// is the only evidence that now authorizes settling this attempt.
+		current, err := h.messages.readRecord(ctx, key)
+		if err != nil {
+			if ctx.Err() == nil && h.report != nil {
+				h.report(err)
+			}
+			return err
+		}
+		if current == nil || current.Token != token || current.Start == nil || current.Start.Attempt != target.attempt ||
+			current.Start.State != messageStartStopped || current.Start.Delivery == messageStartDesktopQueue {
+			return nil
+		}
+	}
+	var turnErr error
+	if h.directory != nil {
+		turnErr = h.directory.messageStartOwned.stopTurn(ctx, target)
+	}
+	current, auditErr := h.messages.readRecord(ctx, key)
+	if auditErr == nil && current != nil && current.Token == token && current.Start != nil && current.Start.Attempt == target.attempt {
+		auditErr = h.flushMessageStartAudit(ctx, key, current)
+	}
+	if err := errors.Join(turnErr, auditErr); err != nil && ctx.Err() == nil && h.report != nil {
+		h.report(err)
+	}
+	// Progress can retry a pending audit receipt. A failed turn check cannot
+	// confirm to the caller that the running turn ended.
+	return errors.Join(turnErr, ctx.Err())
 }

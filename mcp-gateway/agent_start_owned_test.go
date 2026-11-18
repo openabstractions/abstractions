@@ -107,6 +107,95 @@ func TestAgentStartOwnedBootstrapSingleFixedCall(t *testing.T) {
 	}
 }
 
+type receiverSessionsCloseGate struct {
+	net.Conn
+	allowClose <-chan struct{}
+}
+
+func (c receiverSessionsCloseGate) Close() error {
+	<-c.allowClose
+	return c.Conn.Close()
+}
+
+func TestAgentStartOwnedSessionsCallerDeadline(t *testing.T) {
+	for _, source := range []string{"launcher", "request"} {
+		t.Run(source, func(t *testing.T) {
+			caller := testCaller(t)
+			launcher, cancelLauncher := context.WithCancel(caller)
+			defer cancelLauncher()
+			request, cancelRequest := context.WithCancel(caller)
+			defer cancelRequest()
+			serverSide, clientSide := net.Pipe()
+			allowClose := make(chan struct{})
+			// Keep carrier closure from cancelling the request in the launcher case.
+			server := receiverSessionsCloseGate{Conn: serverSide, allowClose: allowClose}
+			serverDone := make(chan struct{})
+			defer func() {
+				close(allowClose)
+				clientSide.Close()
+				serverSide.Close()
+				select {
+				case <-serverDone:
+				case <-caller.Done():
+					t.Error("receiver server did not exit", caller.Err())
+				}
+			}()
+			binding := startprofile.CustodyBinding{Account: "fixture-account", ProgramKey: "fixture-key", EnrollmentRevision: "fixture-enrollment", RecipeDigest: strings.Repeat("a", 64)}
+			entered := make(chan context.Context, 1)
+			go func() {
+				defer close(serverDone)
+				_ = serveReceiverStartOwned(launcher, server, server, nil, func(call context.Context, got startprofile.CustodyBinding) ([]receiverSession, error) {
+					if got != binding {
+						return nil, errors.New("receiver sessions: fixture custody mismatch")
+					}
+					entered <- call
+					select {
+					case <-call.Done():
+						return nil, call.Err()
+					case <-caller.Done():
+						return nil, caller.Err()
+					}
+				})
+			}()
+			client, err := mcp.NewClient(&mcp.Implementation{Name: "owned-runtime-fixture", Version: "1"}, nil).Connect(caller, &receiverStartTransport{&receiverStartConnection{reader: clientSide, writer: clientSide}}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { client.Close() })
+			result := make(chan error, 1)
+			go func() {
+				_, err := client.CallTool(request, &mcp.CallToolParams{Name: "receiver_sessions", Arguments: map[string]any{}, Meta: binding.Metadata()})
+				result <- err
+			}()
+			var call context.Context
+			select {
+			case call = <-entered:
+			case err := <-result:
+				t.Fatal("listing returned before entering its owner", err)
+			case <-caller.Done():
+				t.Fatal("listing did not enter its owner", caller.Err())
+			}
+			want, _ := launcher.Deadline()
+			if deadline, ok := call.Deadline(); !ok || !deadline.Equal(want) {
+				t.Fatalf("listing deadline = %v (%t), want %v", deadline, ok, want)
+			}
+			if source == "launcher" {
+				cancelLauncher()
+			} else {
+				cancelRequest()
+			}
+			select {
+			case <-call.Done():
+				if !errors.Is(call.Err(), context.Canceled) {
+					t.Fatal("listing ended without cancellation", call.Err())
+				}
+			case <-caller.Done():
+				t.Fatal("listing did not observe cancellation", caller.Err())
+			}
+		})
+	}
+}
+
 func TestAgentStartOwnedConfirmationPrecedesCarrierAndVendor(t *testing.T) {
 	folder := t.TempDir()
 	p := startprofile.Profile{Name: "claude-v1", Context: "fixed", Folder: folder, StateDir: filepath.Join(folder, "state"), CLIFileID: "registered-file-id", Model: "registered-model", TimeoutMS: 1000, OutputBytes: 4096, MemoryBytes: 256 << 20, BudgetCents: 100}

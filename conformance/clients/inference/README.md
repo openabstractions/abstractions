@@ -27,9 +27,9 @@ Each application runs twice:
 
 The Go client runs in the fixture process. The applications are an installed
 C++ consumer (`find_package(abstraction_facade)` and
-`find_package(abstraction_inference_api)`, `resolve_inference`), a JavaScript
-consumer (`resolveInference` over the test-only pipe connector), a Python
-consumer (`Machine.resolve_inference` over the shared `abstraction_ipc`
+`find_package(abstraction_inference_api)`, `resolve_inference_chat`), a JavaScript
+consumer (`resolveInferenceChat` over the test-only pipe connector), a Python
+consumer (`Machine.resolve_inference_chat` over the shared `abstraction_ipc`
 library) and a Rust consumer (`InferenceMachine` over
 `abstraction-facade-native`). `--no-cpp`, `--node ""`, `--no-python` and
 `--no-rust` skip one. `--latency FILE` appends the first-token lines with the

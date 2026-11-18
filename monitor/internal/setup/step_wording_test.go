@@ -1,7 +1,6 @@
 package setup
 
 import (
-	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -22,86 +21,53 @@ type setupWordingFixture struct {
 }
 
 // The shared native-route fixture holds the catalogue's Setup wording for
-// every pick state, picture plan and target count; a wording change updates
-// it explicitly with -update-setup-wording.
+// every pick state and picture plan of the person's own run, and for an
+// app's request for each use; a wording change updates it explicitly with
+// -update-setup-wording.
 func TestStepQuestionWordingMatchesFixture(t *testing.T) {
 	w := newStepWorld(t)
 	picture := newPictureFake(w)
 	chatPlan := CodingModelPlan()
+	pick := &StepPick{Title: "Qwen3.6 35B", Family: "qwen3.6-35b-a3b", License: strings.Join(chatPlan.Licenses, ", "), Digest: "sha256:" + chatPlan.Assets[0].Download.SHA256}
 	var fixtures []setupWordingFixture
+	add := func(name string, got StepQuestion) {
+		t.Helper()
+		if got.renderErr != nil {
+			t.Fatal(got.renderErr)
+		}
+		if got.Title == "" || got.Instruction == "" || got.Details == "" {
+			t.Fatalf("%s: empty part %+v", name, got)
+		}
+		fixtures = append(fixtures, setupWordingFixture{name, got.Facts, got.Title, got.Instruction, got.Details})
+	}
 	for _, image := range []struct {
 		name string
 		plan ModelPlan
 	}{{"bf16", ApprovedBF16Plan()}, {"pytorch", PyTorchModelPlan()}, {"alternative", TheNoiseModelPlan()}} {
-		for _, count := range []int{1, 15} {
-			t.Run(fmt.Sprintf("%s/%d", image.name, count+1), func(t *testing.T) {
-				var apps []StepApp
-				for i := 0; i < count; i++ {
-					apps = append(apps, StepApp{Name: fmt.Sprintf("target-%02d", i), Title: fmt.Sprintf("Target %02d", i), Use: UseCode})
-				}
-				pick := &StepPick{Title: "Qwen3.6 35B", Family: "qwen3.6-35b-a3b", License: strings.Join(chatPlan.Licenses, ", "), Digest: "sha256:" + chatPlan.Assets[0].Download.SHA256}
-				work := &stepPictureWork{app: StepApp{Name: "comfyui", Title: "ComfyUI", Use: UseImage}, plan: image.plan, offer: picture.offer}
-				for _, withPictures := range []bool{false, true} {
-					var p *stepPictureWork
-					if withPictures {
-						p = work
-					}
-					for _, state := range []string{"download", "served", "hosted", "local"} {
-						copy := *pick
-						copy.Served = state == "served"
-						copy.Hosted = state == "hosted"
-						if state == "local" {
-							copy.Local = &StepLocal{}
-						}
-						got := stepQuestion(apps, &copy, chatPlan, p, nil)
-						if got.renderErr != nil {
-							t.Fatal(got.renderErr)
-						}
-						if got.Title == "" || got.Instruction == "" || got.Details == "" {
-							t.Fatalf("%s pictures=%v: empty part %+v", state, withPictures, got)
-						}
-						if state == "download" && (withPictures || image.name == "bf16") {
-							fixtures = append(fixtures, setupWordingFixture{fmt.Sprintf("%s/%d/pictures-%v", image.name, count, withPictures), got.Facts, got.Title, got.Instruction, got.Details})
-						}
-					}
-				}
-			})
-		}
-	}
-	// Maximum-size target sets also retain the exact included chat grants.
-	chat := newChatFake(w).with(w.step()).Owners.Chat
-	for _, withPictures := range []bool{false, true} {
-		count := 16
-		if withPictures {
-			count = 15
-		}
-		var apps []StepApp
-		var offers []StepChatOffer
-		pick := &StepPick{Title: "Qwen3.6 35B", Family: "qwen3.6-35b-a3b", License: strings.Join(chatPlan.Licenses, ", "), Digest: "sha256:" + chatPlan.Assets[0].Download.SHA256}
-		for i := 0; i < count; i++ {
-			app := StepApp{Name: fmt.Sprintf("target-%02d", i), Title: fmt.Sprintf("Target %02d", i), Use: UseCode, Program: fmt.Sprintf("C:/Apps/target-%02d.exe", i)}
-			offer, err := chat.Offer(context.Background(), app, *pick)
-			if err != nil {
-				t.Fatal(err)
+		work := &stepPictureWork{plan: image.plan, offer: picture.offer}
+		for _, withPictures := range []bool{false, true} {
+			var p *stepPictureWork
+			if withPictures {
+				p = work
 			}
-			apps = append(apps, app)
-			offers = append(offers, offer)
-		}
-		var p *stepPictureWork
-		if withPictures {
-			p = &stepPictureWork{app: StepApp{Name: "comfyui", Title: "ComfyUI", Use: UseImage}, plan: ApprovedBF16Plan(), offer: picture.offer}
-		}
-		got := stepQuestion(apps, pick, chatPlan, p, offers)
-		if got.renderErr != nil {
-			t.Fatal(got.renderErr)
-		}
-		for _, offer := range offers {
-			if !strings.Contains(got.Details, offer.Permission) {
-				t.Fatalf("details omit the included chat grant %q", offer.Permission)
+			for _, state := range []string{"download", "served", "hosted", "local"} {
+				copy := *pick
+				copy.Served = state == "served"
+				copy.Hosted = state == "hosted"
+				if state == "local" {
+					copy.Local = &StepLocal{}
+				}
+				got := stepQuestionForRequester(&copy, chatPlan, p, nil)
+				if state == "download" && (withPictures || image.name == "bf16") {
+					add(fmt.Sprintf("%s/pictures-%v", image.name, withPictures), got)
+				} else if got.renderErr != nil {
+					t.Fatal(got.renderErr)
+				}
 			}
 		}
-		fixtures = append(fixtures, setupWordingFixture{fmt.Sprintf("chat-grants/16/pictures-%v", withPictures), got.Facts, got.Title, got.Instruction, got.Details})
 	}
+	add("request/code", stepQuestionForRequester(pick, chatPlan, nil, &StepRequester{App: "Quill Editor", Use: UseCode}))
+	add("request/image", stepQuestionForRequester(nil, ModelPlan{}, &stepPictureWork{plan: ApprovedBF16Plan(), offer: picture.offer}, &StepRequester{App: "Easel Studio", Use: UseImage}))
 	path := "testdata/setup_question_wording.json"
 	if *updateSetupWording {
 		raw, err := json.MarshalIndent(fixtures, "", "  ")

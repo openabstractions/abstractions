@@ -12,7 +12,6 @@ const routes = world => path => {
   if (path === '/setup/catalog') return h.catalog;
   if (path === '/setup/state') return h.freshState();
   if (path === '/setup/overview') { world.reads++; return world.overview(); }
-  if (path === '/setup/other-copies') return {copies: []};
   if (path.startsWith('/setup/feature')) return {installed: true, available: true};
   if (path === '/setup/modelhost/coding') return {status: {plan: h.overview().coding_model, assets: []}};
   if (path === '/setup/modelhost/chat') return {available: true, feature: {installed: true}, engine: {staged: true}, pin: {}};

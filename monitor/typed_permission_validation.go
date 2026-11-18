@@ -15,7 +15,7 @@ func readTypedPermissionDetails(ctx context.Context, reader typedpermission.Perm
 }
 
 func typedPermissionValidators() typedpermission.Validators {
-	return typedpermission.Validators{NativeProgram: fileid.ValidSubjectProgram, RemoteProgram: remote.ValidSubjectProgram, PackagedProgramPrefix: identity.PackagedProgramPrefix}
+	return typedpermission.Validators{NativeProgram: fileid.ValidSubjectProgram, RemoteProgram: remote.ValidSubjectProgram, PackagedProgramPrefix: identity.PackagedProgramPrefix, BoxTarget: fileid.ValidBoxAppSubject}
 }
 
 func readQuestionDetails(ctx context.Context, reader typedpermission.DetailsReader, account, id string) (wire.QuestionDetails, error) {

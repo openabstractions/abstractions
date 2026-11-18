@@ -64,6 +64,8 @@ func TestAgentImageUpdatePublishesFreshIdentityAndRetainsExactOldObject(t *testi
 func testAgentImageChangedUpdate(t *testing.T, publish bool) {
 	t.Helper()
 	root, program := enrolledImageFixture(t)
+	const otherBackup = ".oa-helper-old-23"
+	writeAgentFixtureFiles(t, root, otherBackup)
 	original, err := os.ReadFile(program)
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +109,10 @@ func testAgentImageChangedUpdate(t *testing.T, publish bool) {
 		current, currentErr := os.ReadFile(program)
 		if readErr != nil || currentErr != nil || string(previous) != string(original) || string(current) != "new installed component" {
 			t.Fatal("update bytes lost", readErr, currentErr)
+		}
+		other, err := os.ReadFile(filepath.Join(root, otherBackup))
+		if err != nil || string(other) != "fixture "+otherBackup {
+			t.Fatalf("another update's backup changed: %v", err)
 		}
 		return
 	}

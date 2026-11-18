@@ -16,7 +16,12 @@ func runOwnedPanel() error {
 }
 
 func runOwnedPanelWith(in io.ReadCloser, out io.Writer, resolve func(context.Context) (panelOwnedPresenceCalls, error), open func(*panelRun, bool) error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Use the original announcement budget again for a new verified binding.
+	// The dedicated Hold still takes the unmodified frame owner context.
+	announcementContext := func(owner context.Context) (context.Context, context.CancelFunc) {
+		return context.WithTimeout(owner, 5*time.Second)
+	}
+	ctx, cancel := announcementContext(context.Background())
 	calls, err := resolve(ctx)
 	if err != nil {
 		cancel()
@@ -36,11 +41,11 @@ func runOwnedPanelWith(in io.ReadCloser, out io.Writer, resolve func(context.Con
 	if err != nil {
 		return err
 	}
-	run, err := newPanelRun("credentials")
+	run, err := newPanelRun(context.Background(), "credentials")
 	if err != nil {
 		return err
 	}
-	frames := newPanelOwnedFrames(in, out, presence.withdraw)
+	frames := newPanelOwnedFrames(in, out, nil)
 	defer frames.close()
 	model, err := panelCreateNativeModel(presence.instance, manifest)
 	if err != nil {
@@ -54,7 +59,16 @@ func runOwnedPanelWith(in io.ReadCloser, out io.Writer, resolve func(context.Con
 		sdk: http.StripPrefix("/native-host/sdk/", http.FileServerFS(sdk))}
 	go frames.read()
 	presenceDone := make(chan struct{})
-	go func() { defer close(presenceDone); presence.heartbeat(frames.ctx, frames.retire) }()
+	go func() {
+		defer close(presenceDone)
+		// Join the dedicated Hold before withdrawing the original instance.
+		defer presence.withdraw()
+		presence.heartbeat(frames.ctx, func(owner context.Context) bool {
+			call, cancel := announcementContext(owner)
+			defer cancel()
+			return presence.readmit(call, resolve)
+		}, frames.retire)
+	}()
 	err = open(run, true)
 	_ = frames.close()
 	<-frames.done

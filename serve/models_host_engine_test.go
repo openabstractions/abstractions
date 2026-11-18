@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -81,7 +82,7 @@ func main() {
 		name += ".exe"
 	}
 	target := filepath.Join(dir, name)
-	build := exec.Command("go", "-C", src, "build", "-o", target, ".")
+	build := exec.Command("go", "-C", src, "build", "-buildvcs=false", "-o", target, ".")
 	build.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build stand-in: %v\n%s", err, out)
@@ -93,9 +94,21 @@ func main() {
 // modelhostd does for its arguments alone: it appends its argument list, one
 // per line, to the file $STANDIN_ARGS names, refuses an --engine-arg of --rpc
 // with exit 2 and modelhostd's own words, and can refuse STANDIN_REFUSE_SET.
+var recordingModelHostImage compiledFixtureImage
+
 func recordingModelHost(t *testing.T, dir string) string {
 	t.Helper()
-	src := t.TempDir()
+	name := modelHostProgram
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	target := filepath.Join(dir, name)
+	recordingModelHostImage.write(t, target, buildRecordingModelHost)
+	return target
+}
+
+func buildRecordingModelHost(target string) error {
+	src := filepath.Dir(target)
 	main := `package main
 
 import (
@@ -127,22 +140,17 @@ func main() {
 }
 `
 	if err := os.WriteFile(filepath.Join(src, "main.go"), []byte(main), 0o600); err != nil {
-		t.Fatal(err)
+		return err
 	}
 	if err := os.WriteFile(filepath.Join(src, "go.mod"), []byte("module recording\n\ngo 1.26\n"), 0o600); err != nil {
-		t.Fatal(err)
+		return err
 	}
-	name := modelHostProgram
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	target := filepath.Join(dir, name)
-	build := exec.Command("go", "-C", src, "build", "-o", target, ".")
+	build := exec.Command("go", "-C", src, "build", "-buildvcs=false", "-o", target, ".")
 	build.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build recording stand-in: %v\n%s", err, out)
+		return fmt.Errorf("build recording stand-in: %w\n%s", err, out)
 	}
-	return target
+	return nil
 }
 
 // recordedChecks reads the argument lists recordingModelHost appended.

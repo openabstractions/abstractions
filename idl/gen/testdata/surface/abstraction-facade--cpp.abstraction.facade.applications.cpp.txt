@@ -26,6 +26,10 @@ inline constexpr bool operator!=(HostActivationOutcome value, std::string_view n
 inline constexpr bool operator==(std::string_view name, HostActivationOutcome value)
 inline constexpr bool operator!=(std::string_view name, HostActivationOutcome value)
 inline const std::vector<std::string> kHostActivationOutcomeNames
+inline const std::vector<std::string> kBoxSourceNames
+inline constexpr std::string_view kBoxSourceNone
+inline constexpr std::string_view kBoxSourceDeclaration
+inline constexpr std::string_view kBoxSourcePerson
 enum class AgentEnrollmentState {None, Pending, Enrolled}
 inline constexpr std::string_view wire_name(AgentEnrollmentState value)
 inline std::optional<AgentEnrollmentState> parse_agent_enrollment_state(std::string_view name)
@@ -58,6 +62,14 @@ inline constexpr bool operator!=(SetupReceiptOutcome value, std::string_view nam
 inline constexpr bool operator==(std::string_view name, SetupReceiptOutcome value)
 inline constexpr bool operator!=(std::string_view name, SetupReceiptOutcome value)
 inline const std::vector<std::string> kSetupReceiptOutcomeNames
+enum class OwnRegistrationState {Pending, Kept, Disabled}
+inline constexpr std::string_view wire_name(OwnRegistrationState value)
+inline std::optional<OwnRegistrationState> parse_own_registration_state(std::string_view name)
+inline constexpr bool operator==(OwnRegistrationState value, std::string_view name)
+inline constexpr bool operator!=(OwnRegistrationState value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, OwnRegistrationState value)
+inline constexpr bool operator!=(std::string_view name, OwnRegistrationState value)
+inline const std::vector<std::string> kOwnRegistrationStateNames
 inline const std::vector<std::string> kServiceErrorCodeNames
 inline constexpr std::string_view kServiceErrorCodeHandlerError
 inline constexpr std::string_view kServiceErrorCodeInvalidResult
@@ -65,6 +77,7 @@ inline constexpr std::string_view kServiceErrorCodeUnknownVersion
 inline constexpr std::string_view kServiceErrorCodeUnknownService
 inline constexpr std::string_view kServiceErrorCodeUnknownMethod
 inline constexpr std::string_view kServiceErrorCodeWrongMode
+inline constexpr std::string_view kServiceErrorCodeInternal
 enum class EndpointServiceReadiness {Ready, NotReady, Unknown}
 inline constexpr std::string_view wire_name(EndpointServiceReadiness value)
 inline std::optional<EndpointServiceReadiness> parse_endpoint_service_readiness(std::string_view name)
@@ -132,6 +145,31 @@ struct ConnectExpectation
   std::string application
   std::string program
   std::string sha256
+struct ApplicationBox
+  Outcome outcome
+  std::string application
+  bool boxed
+  std::string source
+  std::string reason
+struct BoxGrant
+  std::string folder
+  bool read
+  bool picked
+struct BoxWorkspace
+  std::string workspace
+  std::vector<BoxGrant> grants
+struct BoxGrants
+  Outcome outcome
+  std::string application
+  std::vector<BoxWorkspace> workspaces
+  std::int64_t omitted
+  std::string reason
+struct PanelReading
+  Outcome outcome
+  std::string application
+  std::optional<::abstraction::facade::registration::PanelManifest> manifest
+  std::string digest
+  std::string reason
 struct ChangeRequest
   std::string application
   std::string expected_revision
@@ -220,6 +258,20 @@ struct Page
   std::string cursor
   std::vector<::abstraction::facade::registration::Registration> registrations
   std::string reason
+struct OwnRegistrationKeep
+  std::string question
+  std::string requested_revision
+  std::string committed_revision
+struct OwnRegistration
+  std::string name
+  std::string revision
+  OwnRegistrationState state
+  std::optional<OwnRegistrationKeep> keep
+struct OwnRegistrationPage
+  Outcome outcome
+  std::string cursor
+  std::vector<OwnRegistration> registrations
+  std::string reason
 struct ActivationResult
   ActivationOutcome outcome
   std::string instance
@@ -245,9 +297,38 @@ struct CallResult
   Outcome outcome
   std::optional<::abstraction::facade::appmodel::Envelope> answer
   std::string reason
+struct CallWithDetailResult
+  Outcome outcome
+  std::optional<::abstraction::facade::appmodel::Envelope> answer
+  std::string reason
+  std::string detail
 struct ActivationConfiguration
   ::abstraction::facade::ApplicationDescriptor expected
   std::optional<::abstraction::facade::ApplicationActivationRecipe> activation
+struct LocalHostDeclaration
+  std::string base
+  std::vector<std::string> profiles
+  std::optional<std::int64_t> job
+struct DeclareLocalHostResult
+  Outcome outcome
+  std::string reason
+struct ModelOfferDownloadPlan
+  Outcome outcome
+  std::string reason
+  std::optional<::abstraction::facade::registration::ModelOffer> offer
+  std::optional<std::int64_t> total_size
+  std::string token
+struct ModelOfferRow
+  std::string provider
+  std::string model
+  std::string engine
+  std::string title
+  std::int64_t total_size
+struct ModelOfferPage
+  Outcome outcome
+  std::string reason
+  std::string cursor
+  std::vector<ModelOfferRow> rows
 struct EndpointRefusalDetail
   std::string source
   EndpointRefusalDecision decision
@@ -293,6 +374,16 @@ inline std::string to_json(const RegisterRequest& v)
 inline RegisterRequest from_json<RegisterRequest>(std::string_view data)
 inline std::string to_json(const ConnectExpectation& v)
 inline ConnectExpectation from_json<ConnectExpectation>(std::string_view data)
+inline std::string to_json(const ApplicationBox& v)
+inline ApplicationBox from_json<ApplicationBox>(std::string_view data)
+inline std::string to_json(const BoxGrant& v)
+inline BoxGrant from_json<BoxGrant>(std::string_view data)
+inline std::string to_json(const BoxWorkspace& v)
+inline BoxWorkspace from_json<BoxWorkspace>(std::string_view data)
+inline std::string to_json(const BoxGrants& v)
+inline BoxGrants from_json<BoxGrants>(std::string_view data)
+inline std::string to_json(const PanelReading& v)
+inline PanelReading from_json<PanelReading>(std::string_view data)
 inline std::string to_json(const ChangeRequest& v)
 inline ChangeRequest from_json<ChangeRequest>(std::string_view data)
 inline std::string to_json(const AgentEnrollmentRequest& v)
@@ -331,6 +422,12 @@ inline std::string to_json(const Change& v)
 inline Change from_json<Change>(std::string_view data)
 inline std::string to_json(const Page& v)
 inline Page from_json<Page>(std::string_view data)
+inline std::string to_json(const OwnRegistrationKeep& v)
+inline OwnRegistrationKeep from_json<OwnRegistrationKeep>(std::string_view data)
+inline std::string to_json(const OwnRegistration& v)
+inline OwnRegistration from_json<OwnRegistration>(std::string_view data)
+inline std::string to_json(const OwnRegistrationPage& v)
+inline OwnRegistrationPage from_json<OwnRegistrationPage>(std::string_view data)
 inline std::string to_json(const ActivationResult& v)
 inline ActivationResult from_json<ActivationResult>(std::string_view data)
 inline std::string to_json(const OpenRequest& v)
@@ -343,8 +440,20 @@ inline std::string to_json(const CommandsResult& v)
 inline CommandsResult from_json<CommandsResult>(std::string_view data)
 inline std::string to_json(const CallResult& v)
 inline CallResult from_json<CallResult>(std::string_view data)
+inline std::string to_json(const CallWithDetailResult& v)
+inline CallWithDetailResult from_json<CallWithDetailResult>(std::string_view data)
 inline std::string to_json(const ActivationConfiguration& v)
 inline ActivationConfiguration from_json<ActivationConfiguration>(std::string_view data)
+inline std::string to_json(const LocalHostDeclaration& v)
+inline LocalHostDeclaration from_json<LocalHostDeclaration>(std::string_view data)
+inline std::string to_json(const DeclareLocalHostResult& v)
+inline DeclareLocalHostResult from_json<DeclareLocalHostResult>(std::string_view data)
+inline std::string to_json(const ModelOfferDownloadPlan& v)
+inline ModelOfferDownloadPlan from_json<ModelOfferDownloadPlan>(std::string_view data)
+inline std::string to_json(const ModelOfferRow& v)
+inline ModelOfferRow from_json<ModelOfferRow>(std::string_view data)
+inline std::string to_json(const ModelOfferPage& v)
+inline ModelOfferPage from_json<ModelOfferPage>(std::string_view data)
 inline std::string to_json(const EndpointRefusalDetail& v)
 inline EndpointRefusalDetail from_json<EndpointRefusalDetail>(std::string_view data)
 inline std::string to_json(const EndpointProducerCheck& v)
@@ -363,6 +472,12 @@ struct FrameExchanger
   virtual std::string exchange_frame(std::string_view frame)
 struct ServiceError : std::runtime_error
   std::string code, message
+struct CallContext
+  std::optional<std::chrono::steady_clock::time_point> deadline
+  const std::atomic<bool>* closed
+  std::optional<std::chrono::milliseconds> remaining() const
+  bool done() const
+inline CallContext call_context()
 inline constexpr std::string_view kEndpointContract
 inline constexpr std::string_view kEndpointV2Contract
 struct DescribedService
@@ -385,17 +500,21 @@ struct Applications
   virtual Change remove(const ChangeRequest& request)
   virtual::abstraction::facade::ApplicationChange announce(const std::string& key, const::abstraction::facade::ApplicationPresence& presence)
   virtual::abstraction::facade::ApplicationChange withdraw(const std::string& application, const std::string& instance)
+  virtual::abstraction::facade::ApplicationChange hold(const std::string& application, const std::string& instance, const std::int64_t& wait_ms)
   virtual Page observe(const Query& query)
+  virtual OwnRegistrationPage observe_own(const std::string& cursor, const std::int64_t& wait_ms)
   virtual ActivationResult activate(const std::string& key, const ActivateRequest& request)
   virtual DescribeResult describe(const::abstraction::facade::appmodel::ApplicationsQuery& query)
   virtual OpenResult open(const std::string& key, const OpenRequest& request)
   virtual DescribeResult describe_open(const::abstraction::facade::appmodel::OpenHandleQuery& query)
   virtual CommandsResult commands(const::abstraction::facade::appmodel::CommandsQuery& query)
   virtual CallResult call(const std::string& key, const::abstraction::facade::appmodel::GatewayCall& call)
+  virtual CallWithDetailResult call_with_detail(const std::string& key, const::abstraction::facade::appmodel::GatewayCall& call)
   virtual SignInStartResult read_sign_in_start()
   virtual SetupResult request_setup(const std::string& use)
   virtual SetupRequestRead receive_setup_request(const std::string& after)
   virtual SetupStepReport report_setup_step(const SetupPresenterReceipt& receipt)
+  virtual DeclareLocalHostResult declare_local_host(const LocalHostDeclaration& host)
 template<class Transport>struct ApplicationsClient : Applications
   Transport& transport_
   AgentUpdateResult find_agent_update(const AgentUpdateRequest& request) override
@@ -411,17 +530,21 @@ template<class Transport>struct ApplicationsClient : Applications
   Change remove(const ChangeRequest& request) override
   ::abstraction::facade::ApplicationChange announce(const std::string& key, const::abstraction::facade::ApplicationPresence& presence) override
   ::abstraction::facade::ApplicationChange withdraw(const std::string& application, const std::string& instance) override
+  ::abstraction::facade::ApplicationChange hold(const std::string& application, const std::string& instance, const std::int64_t& wait_ms) override
   Page observe(const Query& query) override
+  OwnRegistrationPage observe_own(const std::string& cursor, const std::int64_t& wait_ms) override
   ActivationResult activate(const std::string& key, const ActivateRequest& request) override
   DescribeResult describe(const::abstraction::facade::appmodel::ApplicationsQuery& query) override
   OpenResult open(const std::string& key, const OpenRequest& request) override
   DescribeResult describe_open(const::abstraction::facade::appmodel::OpenHandleQuery& query) override
   CommandsResult commands(const::abstraction::facade::appmodel::CommandsQuery& query) override
   CallResult call(const std::string& key, const::abstraction::facade::appmodel::GatewayCall& call) override
+  CallWithDetailResult call_with_detail(const std::string& key, const::abstraction::facade::appmodel::GatewayCall& call) override
   SignInStartResult read_sign_in_start() override
   SetupResult request_setup(const std::string& use) override
   SetupRequestRead receive_setup_request(const std::string& after) override
   SetupStepReport report_setup_step(const SetupPresenterReceipt& receipt) override
+  DeclareLocalHostResult declare_local_host(const LocalHostDeclaration& host) override
 struct ApplicationsService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -432,11 +555,28 @@ struct ApplicationsDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct ApplicationsOperator
+  virtual ModelOfferPage list_model_offers(const std::string& cursor)
+  virtual ModelOfferDownloadPlan read_model_offer(const std::string& provider, const std::string& model, const std::string& engine)
+  virtual::abstraction::job::acceptance::SetAcceptance reserve_offer_download(const std::string& plan, const std::string& key)
   virtual::abstraction::facade::ApplicationChange expect_connect(const ConnectExpectation& expectation)
+  virtual ApplicationBox read_box(const std::string& application)
+  virtual ApplicationBox set_box(const std::string& application, const bool& boxed)
+  virtual PanelReading read_panel(const std::string& application)
+  virtual BoxGrants read_box_grants(const std::string& application)
+  virtual BoxGrants grant_box_folder(const std::string& application, const std::string& workspace, const std::string& folder, const bool& read)
 template<class Transport>struct ApplicationsOperatorClient : ApplicationsOperator
   Transport& transport_
+  ModelOfferPage list_model_offers(const std::string& cursor) override
+  ModelOfferDownloadPlan read_model_offer(const std::string& provider, const std::string& model, const std::string& engine) override
+  ::abstraction::job::acceptance::SetAcceptance reserve_offer_download(const std::string& plan, const std::string& key) override
   ::abstraction::facade::ApplicationChange expect_connect(const ConnectExpectation& expectation) override
+  ApplicationBox read_box(const std::string& application) override
+  ApplicationBox set_box(const std::string& application, const bool& boxed) override
+  PanelReading read_panel(const std::string& application) override
+  BoxGrants read_box_grants(const std::string& application) override
+  BoxGrants grant_box_folder(const std::string& application, const std::string& workspace, const std::string& folder, const bool& read) override
 struct ApplicationsOperatorService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -447,6 +587,7 @@ struct ApplicationsOperatorDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 inline std::string encode_named_application_target(const NamedApplicationTarget& v)
 inline NamedApplicationTarget decode_named_application_target(std::string_view in)
 inline std::string encode_captured_agent_application(const CapturedAgentApplication& v)
@@ -459,6 +600,16 @@ inline std::string encode_register_request(const RegisterRequest& v)
 inline RegisterRequest decode_register_request(std::string_view in)
 inline std::string encode_connect_expectation(const ConnectExpectation& v)
 inline ConnectExpectation decode_connect_expectation(std::string_view in)
+inline std::string encode_application_box(const ApplicationBox& v)
+inline ApplicationBox decode_application_box(std::string_view in)
+inline std::string encode_box_grant(const BoxGrant& v)
+inline BoxGrant decode_box_grant(std::string_view in)
+inline std::string encode_box_workspace(const BoxWorkspace& v)
+inline BoxWorkspace decode_box_workspace(std::string_view in)
+inline std::string encode_box_grants(const BoxGrants& v)
+inline BoxGrants decode_box_grants(std::string_view in)
+inline std::string encode_panel_reading(const PanelReading& v)
+inline PanelReading decode_panel_reading(std::string_view in)
 inline std::string encode_change_request(const ChangeRequest& v)
 inline ChangeRequest decode_change_request(std::string_view in)
 inline std::string encode_agent_enrollment_request(const AgentEnrollmentRequest& v)
@@ -497,6 +648,12 @@ inline std::string encode_change(const Change& v)
 inline Change decode_change(std::string_view in)
 inline std::string encode_page(const Page& v)
 inline Page decode_page(std::string_view in)
+inline std::string encode_own_registration_keep(const OwnRegistrationKeep& v)
+inline OwnRegistrationKeep decode_own_registration_keep(std::string_view in)
+inline std::string encode_own_registration(const OwnRegistration& v)
+inline OwnRegistration decode_own_registration(std::string_view in)
+inline std::string encode_own_registration_page(const OwnRegistrationPage& v)
+inline OwnRegistrationPage decode_own_registration_page(std::string_view in)
 inline std::string encode_activation_result(const ActivationResult& v)
 inline ActivationResult decode_activation_result(std::string_view in)
 inline std::string encode_open_request(const OpenRequest& v)
@@ -509,6 +666,18 @@ inline std::string encode_commands_result(const CommandsResult& v)
 inline CommandsResult decode_commands_result(std::string_view in)
 inline std::string encode_call_result(const CallResult& v)
 inline CallResult decode_call_result(std::string_view in)
+inline std::string encode_call_with_detail_result(const CallWithDetailResult& v)
+inline CallWithDetailResult decode_call_with_detail_result(std::string_view in)
 inline std::string encode_activation_configuration(const ActivationConfiguration& v)
 inline ActivationConfiguration decode_activation_configuration(std::string_view in)
+inline std::string encode_local_host_declaration(const LocalHostDeclaration& v)
+inline LocalHostDeclaration decode_local_host_declaration(std::string_view in)
+inline std::string encode_declare_local_host_result(const DeclareLocalHostResult& v)
+inline DeclareLocalHostResult decode_declare_local_host_result(std::string_view in)
+inline std::string encode_model_offer_download_plan(const ModelOfferDownloadPlan& v)
+inline ModelOfferDownloadPlan decode_model_offer_download_plan(std::string_view in)
+inline std::string encode_model_offer_row(const ModelOfferRow& v)
+inline ModelOfferRow decode_model_offer_row(std::string_view in)
+inline std::string encode_model_offer_page(const ModelOfferPage& v)
+inline ModelOfferPage decode_model_offer_page(std::string_view in)
 inline std::string encode(const HostActivationResult& v)

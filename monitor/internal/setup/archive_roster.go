@@ -95,11 +95,6 @@ func receiptHasExpectedRoster(ctx context.Context, a Artifact, r archiveReceipt)
 	if err != nil {
 		return err
 	}
-	if a.NativeResources != nil {
-		if err := validateNativeMarkerBudget(a, files, dirs); err != nil {
-			return err
-		}
-	}
 	actualDirs := append([]string{}, r.Dirs...)
 	sort.Strings(actualDirs)
 	if !reflect.DeepEqual(files, r.Files) || !reflect.DeepEqual(dirs, actualDirs) {

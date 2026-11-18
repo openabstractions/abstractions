@@ -103,7 +103,7 @@ func emitRustIncluded(b backend, s *Definition) string {
 		if s.Encoding.TrailingNewline() {
 			out, term = "let mut out", "    out.push(b'\\n');\n"
 		}
-		fmt.Fprintf(&tail, rsNamedCodec, st.Name, rsFn(st.Name), bind, derive, out, term)
+		fmt.Fprintf(&tail, rsNamedCodec, st.Name, rsFn(st.Name), bind, derive, out, term, membersOneNamed(s, st, "rust"))
 		named = append(named, st.Name)
 	}
 	return body + tail.String() + rsInternal(s, named)
@@ -198,6 +198,6 @@ pub fn decode_%[2]s_document(data: &[u8]) -> ::std::result::Result<%[1]s, Refusa
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
     }
-    Ok(v)
+%[7]s    Ok(v)
 }
 `

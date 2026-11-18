@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
@@ -15,6 +15,8 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
+
+const hostConnectCommand = "host.connect"
 
 // A kept declaration copy comes from the existing registration owner. No caller
 // can supply a manifest, process binding, or these composition functions.
@@ -177,13 +179,46 @@ func (g *applicationV3Gateway) permission(ctx context.Context, c applicationV3Ca
 	return "", ""
 }
 
-func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, key string, call appmodel.GatewayCall) (returned applications.CallResult) {
+// writeAudit writes a call's audit record. The record outlives a caller that
+// left, within the call's own deadline (ruling 49.2). A failed write keeps the
+// call's true outcome, and an answer with no reason of its own names the
+// failure as audit:failed:<cause>.
+func (g *applicationV3Gateway) writeAudit(ctx context.Context, record appmodel.CallRecord, regarding string, returned *applications.CallResult) {
+	if g.audit == nil {
+		return
+	}
+	auditCtx, cancel := context.WithoutCancel(ctx), context.CancelFunc(func() {})
+	if deadline, ok := ctx.Deadline(); ok {
+		auditCtx, cancel = context.WithDeadline(auditCtx, deadline)
+	}
+	defer cancel()
+	if err := g.audit(auditCtx, record, regarding); err != nil && returned.Reason == "" {
+		returned.Reason = "audit:failed:" + auditFailureCause(err)
+	}
+}
+
+// call routes one applications@3 Call or CallWithDetail. detail, when set,
+// receives the application's sentence beside an app:
+// reason, screened (CallWithDetail; architect ruling 2026-11-27, by_person
+// and detail outside the published records). Call passes nil.
+func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, key string, call appmodel.GatewayCall, detail *string) (returned applications.CallResult) {
+	// screened is the application's detail that passed the gateway's screen;
+	// the receipt keeps it beside the answer, and a replay returns it.
+	screened := ""
+	defer func() {
+		if detail != nil {
+			*detail = ""
+			if returned.Answer != nil && applicationV3CauseReason(applicationV3AnswerReason(returned.Answer)) {
+				*detail = screened
+			}
+		}
+	}()
 	record := appmodel.CallRecord{Subject: c.subject.Program, Application: call.Application, Instance: call.Instance, Command: call.Tool, ArgumentsDigest: "sha256:" + applicationV3BodyDigest([]byte(call.Arguments))}
 	regarding, gatewayReason := "", ""
-	var appliedGraph *applications.CallResult
+	var appliedKept *applications.CallResult
 	defer func() {
-		if appliedGraph != nil {
-			applicationV3AuditAnswer(&record, *appliedGraph)
+		if appliedKept != nil {
+			applicationV3AuditAnswer(&record, *appliedKept)
 		} else {
 			applicationV3AuditAnswer(&record, returned)
 			record.Reason = gatewayReason
@@ -191,20 +226,17 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 				record.Reason = returned.Reason
 			}
 		}
-		if g.audit != nil {
-			auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-			defer cancel()
-			if err := g.audit(auditCtx, record, regarding); err != nil {
-				returned = applications.CallResult{Outcome: applications.OutcomeUnknown, Reason: "audit"}
-			}
-		}
+		g.writeAudit(ctx, record, regarding, &returned)
 	}()
 	if g.audit == nil {
 		return applications.CallResult{Outcome: applications.OutcomeUnavailable, Reason: "audit"}
 	}
 	persist := func(result applications.CallResult) applications.CallResult { return result }
+	// unanswered is true while the answer is one the gateway built: a
+	// refusal, or a call that ended without the application's answer.
+	unanswered := false
 	refuse := func(outcome, reason string, v applicationV3Invocation) applications.CallResult {
-		gatewayReason = reason
+		gatewayReason, unanswered = reason, true
 		answer := applicationV3Refusal(call.Tool, outcome, reason, v.context)
 		if answer.Result != nil && !v.binding {
 			answer.Result.IdempotencyKey = v.key
@@ -219,7 +251,10 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 	if err != nil {
 		return refuse("invalid", applicationV3CodecWord(err), v)
 	}
-	if call.RequireReadPermit != nil && call.Tool != "app_read" {
+	// require_read_permit narrows a binding tool of class read; a command,
+	// app_reveal and app_undo refuse it (FAC-M32, ruling 2026-11-26).
+	quietRead := call.RequireReadPermit != nil && *call.RequireReadPermit
+	if call.RequireReadPermit != nil && (!v.binding || v.class != appmodel.CommandClassRead) {
 		return refuse("invalid", "require_read_permit", v)
 	}
 	record.Context = v.context
@@ -267,8 +302,36 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 	if decision.Outcome == rights.DecisionOutcomeUnavailable {
 		return refuse("unavailable", "rights", v)
 	}
+	// A kept agent applies an edit at the revision it read (architect rulings
+	// 2026-11-22 review item 2 and 2026-11-24 item 37). The class is the kept
+	// manifest's, so the check lists nothing and asks nothing. Other callers,
+	// and an agent whose classification cannot be read, keep FAC-M32's default.
+	if !v.binding && v.class == appmodel.CommandClassEdit && call.ExpectedRevision == "" {
+		if agent, err := g.agentSubject(ctx, c); err == nil && agent {
+			return refuse("invalid", "expected_revision", v)
+		}
+	}
 	if !k.live[call.Instance] {
 		return refuse("stale", "instance:"+call.Instance, v)
+	}
+	// A job verb reaches only a job this caller started (FAC-M34). Another
+	// caller's job and a job the instance never accepted read the same
+	// gateway answer, before any question and with nothing sent.
+	party := applicationV3PartyOf(c)
+	if applicationV3JobVerb(call.Tool) {
+		job, reason := applicationV3JobNamed(call)
+		if reason != "" {
+			return refuse("invalid", reason, v)
+		}
+		if s := g.session(call.Application, call.Instance); s == nil || !s.jobs.ownedBy(job, party) {
+			return refuse("not_found", "job", v)
+		}
+	}
+	// A key another caller sent to this instance is refused before any
+	// question; the claim itself is made just before dispatch.
+	callerKey := v.key != ""
+	if s := g.session(call.Application, call.Instance); callerKey && s != nil && s.jobs.heldByOther(v.key, party) {
+		return refuse("invalid", "idempotency_key", v)
 	}
 	canonical, err := appmodel.ToJSON(&call)
 	if err != nil {
@@ -288,6 +351,57 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 	if token == nil && previous.State != "complete" {
 		return applications.CallResult{Outcome: applications.OutcomeUnknown, Reason: "receipt"}
 	}
+	var prior *applications.CallResult
+	if token == nil {
+		stored, err := applications.DecodeCallWithDetailResult(previous.Reply)
+		if err != nil {
+			return applications.CallResult{Outcome: applications.OutcomeUnavailable, Reason: "receipt"}
+		}
+		prior, screened = &applications.CallResult{Outcome: stored.Outcome, Answer: stored.Answer, Reason: stored.Reason}, stored.Detail
+		// An answer the gateway built (a refusal, or a call that ended without
+		// the application's answer) holds only the gateway's words and the
+		// call's own key. It replays as it was after the quiet recheck of the
+		// caller, the manifest and the class's current right, with no
+		// question. An answer of the application replays only after the
+		// authorization below. A stored deny was decided before admission.
+		if previous.Unanswered {
+			if !c.valid(g.directory.owner) || k.recheck(ctx) != nil {
+				return applications.CallResult{Outcome: applications.OutcomeForbidden, Reason: "rights"}
+			}
+			switch g.policy.decide(ctx, c.subject, action, "app:"+call.Application).Outcome {
+			case rights.DecisionOutcomeDenied, rights.DecisionOutcomeUnavailable:
+				return applications.CallResult{Outcome: applications.OutcomeForbidden, Reason: "rights"}
+			}
+			if !v.binding && prior.Answer != nil && prior.Answer.Result != nil {
+				record.IdempotencyKey = prior.Answer.Result.IdempotencyKey
+			}
+			return *prior
+		}
+	}
+	if token != nil {
+		// Every answer after admission settles the receipt with that answer,
+		// and a retry with the same key replays it (applications.thrift Call:
+		// equal key/body replays). persist settles the answers that pass
+		// through it; this deferred call settles the others. An unsettled
+		// receipt stays in flight until the runtime closes: its retry reads
+		// unknown/receipt, and it holds one of the caller's 16 in-flight
+		// receipts.
+		settled := false
+		defer func() {
+			if !settled {
+				// Only the gateway's own answers return without persist.
+				_ = g.settleCall(ctx, *token, boundedApplicationV3CallReply(returned), "", true)
+			}
+		}()
+		persist = func(result applications.CallResult) applications.CallResult {
+			settled = true
+			result = boundedApplicationV3CallReply(result)
+			if err := g.settleCall(ctx, *token, result, screened, unanswered); err != nil {
+				return applications.CallResult{Outcome: applications.OutcomeUnknown, Reason: "receipt"}
+			}
+			return result
+		}
+	}
 	if token != nil && !v.binding && v.key == "" {
 		// A call without a key gets a fresh one, echoed in its answer; the
 		// receipt replays that answer for the same outer key (FAC-M32).
@@ -295,15 +409,6 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 			return applications.CallResult{Outcome: applications.OutcomeUnavailable, Reason: "key"}
 		}
 		record.IdempotencyKey = v.key
-	}
-	if token != nil {
-		persist = func(result applications.CallResult) applications.CallResult {
-			result = boundedApplicationV3CallReply(result)
-			if err := g.receipts.finish(ctx, *token, applications.EncodeCallResult(&result)); err != nil {
-				return applications.CallResult{Outcome: applications.OutcomeUnknown, Reason: "receipt"}
-			}
-			return result
-		}
 	}
 	authorization := g.authorization(ctx, c, k, v, call, key, canonical, token == nil)
 	if authorization.close != nil {
@@ -331,14 +436,10 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 		return refuse("unavailable", "owned_host", v)
 	}
 	if token == nil {
-		answer, err := applications.DecodeCallResult(previous.Reply)
-		if err != nil {
-			return applications.CallResult{Outcome: applications.OutcomeUnavailable, Reason: "receipt"}
+		if !v.binding && prior.Answer != nil && prior.Answer.Result != nil {
+			record.IdempotencyKey = prior.Answer.Result.IdempotencyKey
 		}
-		if !v.binding && answer.Answer != nil && answer.Answer.Result != nil {
-			record.IdempotencyKey = answer.Answer.Result.IdempotencyKey
-		}
-		return *answer
+		return *prior
 	}
 	// The description is fetched and kept only over the exact owned channel.
 	description, catalogue, err := g.description(ctx, c, k, s, authorization.recheck)
@@ -383,17 +484,20 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 	// context the call names, or the instance's current one, read from the
 	// application's own app_contexts (FAC-M32).
 	sent := call
-	build := func() (string, string) {
+	build := func(contextName string, requireRevision bool) (string, string) {
 		entries, err := g.contexts(ctx, k, s, authorization.recheck)
 		if err != nil {
 			return "unavailable", "context"
 		}
-		entry, ok := appmodelcall.Context(entries, v.contextName)
+		entry, ok := appmodelcall.Context(entries, contextName)
 		if !ok {
-			if v.contextName == "" {
+			if contextName == "" {
 				return "not_found", "context"
 			}
-			return "not_found", "context:" + v.contextName
+			return "not_found", "context:" + contextName
+		}
+		if requireRevision && entry.Revision == "" {
+			return "invalid", "expected_revision"
 		}
 		invocation := appmodelcall.Build(&call, v.mode, entry, v.key)
 		v.invocation, v.context = &invocation, &invocation.Context
@@ -407,13 +511,25 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 		return "", ""
 	}
 	if !v.binding {
-		if outcome, reason := build(); outcome != "" {
+		if outcome, reason := build(v.contextName, false); outcome != "" {
 			return refuse(outcome, reason, v)
 		}
 	}
+	// The application keeps one answer per idempotency key whoever sent it;
+	// a key another caller sent to this instance would replay that caller's
+	// answer (FAC-M34). A key the gateway generated is fresh randomness and
+	// is not recorded.
+	if callerKey && !s.jobs.claimKey(v.key, party) {
+		return refuse("invalid", "idempotency_key", v)
+	}
+	// Only the gateway marks the person's call, in the tools/call _meta, and
+	// only for an instance that asks for the mark (rulings 2026-11-26 person
+	// call marker and 2026-11-27; FAC-M9, FAC-M14).
+	byPerson := !v.binding && authorization.byPerson && slices.Contains(description.Extensions, "by_person")
 	var env *appmodel.Envelope
+	sentDetail := ""
 	send := func() {
-		raw, dispatchErr := s.callAt(ctx, &catalogue, &sent, func(raw []byte) error {
+		raw, answered, dispatchErr := s.callMarked(ctx, &catalogue, &sent, byPerson, func(raw []byte) error {
 			var err error
 			env, err = applicationV3Answer(call.Tool, raw)
 			if err == nil {
@@ -427,6 +543,8 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 			return authorization.recheck(ctx)
 		})
 		_ = raw
+		sentDetail = answered
+		unanswered = dispatchErr != nil
 		if dispatchErr != nil {
 			out := "unknown"
 			if applicationV3ReadingTool(call.Tool) {
@@ -463,16 +581,27 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 		}
 	}
 	if call.Tool == "app_describe" {
-		env = &appmodel.Envelope{Description: &appmodel.DescriptionResult{Outcome: appmodel.ReadingOutcomePage, Description: description}}
+		env = &appmodel.Envelope{Description: &appmodel.DescriptionResult{Outcome: appmodel.ReadingOutcomePage, Description: g.describedFor(ctx, c, k, s, description)}}
 	} else {
+		if !v.binding && call.Tool == hostConnectCommand {
+			return refuse("unavailable", "owned_host", v)
+		}
 		send()
 	}
-	// A stale answer applied nothing: the gateway reads the context again and
-	// sends the call once more with the same key.
-	if !v.binding && env.Result != nil && env.Result.Outcome == appmodel.CommandOutcomeStale && gatewayReason == "" {
-		if outcome, _ := build(); outcome == "" {
+	// Only the gateway's own revision can be refreshed. Keep the original
+	// context selection even if the application changed its default context.
+	if !v.binding && call.ExpectedRevision == "" && v.invocation.ExpectedRevision != "" &&
+		env.Result != nil && env.Result.Outcome == appmodel.CommandOutcomeStale && gatewayReason == "" {
+		if outcome, _ := build(v.invocation.Context.Context, true); outcome == "" {
 			send()
 		}
+	}
+	if gatewayReason == "" {
+		arguments := ""
+		if !v.binding {
+			arguments = string(call.Arguments)
+		}
+		screened = g.screenDetail(call.Application, call.Tool, description, arguments, applicationV3AnswerReason(env), sentDetail)
 	}
 	if env.Result != nil {
 		env.Result.IdempotencyKey = ""
@@ -480,12 +609,22 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 			env.Result.IdempotencyKey = v.key
 		}
 	}
+	// The caller whose command the application accepted owns the job.
+	if !v.binding && gatewayReason == "" && env.Result != nil && env.Result.Outcome == appmodel.CommandOutcomeAccepted && env.Result.Job != "" {
+		if !s.jobs.recordJob(env.Result.Job, party) && g.report != nil {
+			g.report(fmt.Errorf("applications@3: %q answered job %.64q accepted for a second caller; its first caller keeps it", call.Application, env.Result.Job))
+		}
+	}
 	result := applications.CallResult{Outcome: applications.OutcomeApplied, Answer: env}
-	if keptGraphEdit(call.Application, call.Tool, v.class) && gatewayReason == "" && env.Result != nil && env.Result.Outcome == appmodel.CommandOutcomeApplied {
+	if !v.binding && keptClassCommand(k.manifest, call.Tool, v.class) && gatewayReason == "" && env.Result != nil && env.Result.Outcome == appmodel.CommandOutcomeApplied {
 		// The effect reached the application even if a later receipt or
 		// protected reply check fails. Activity follows the confirmed effect.
 		confirmed := result
-		appliedGraph = &confirmed
+		appliedKept = &confirmed
+	}
+	if quietRead && authorization.recheck(ctx) != nil {
+		// A permit withdrawn while the read waited releases no answer.
+		return refuse("not_permitted", "rights:not_granted", v)
 	}
 	result = persist(result)
 	if err := authorization.recheck(ctx); err != nil {
@@ -501,6 +640,11 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 func (g *applicationV3Gateway) description(ctx context.Context, c applicationV3Caller, k *applicationV3Kept, s *ownedApplicationSession, authorize func(context.Context) error) (*appmodel.Description, uint64, error) {
 	s.descriptionMu.Lock()
 	defer s.descriptionMu.Unlock()
+	return g.heldDescription(ctx, k, s, authorize)
+}
+
+// heldDescription is description for a caller that holds s.descriptionMu.
+func (g *applicationV3Gateway) heldDescription(ctx context.Context, k *applicationV3Kept, s *ownedApplicationSession, authorize func(context.Context) error) (*appmodel.Description, uint64, error) {
 	if err := authorize(ctx); err != nil {
 		return nil, 0, &applicationV3DescriptionError{outcome: "unavailable", reason: "rights"}
 	}

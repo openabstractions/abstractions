@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/openabstractions/abstraction-asks/go/typedpermission"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,7 +18,6 @@ import (
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	credentials "github.com/openabstractions/abstraction-credentials/go"
 	cwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
 	credservice "github.com/openabstractions/abstraction-credentials/go/service"
@@ -341,7 +341,7 @@ func TestNativeRawReadMissingPermissionAnswerRetryRevoke(t *testing.T) {
 	}
 	options, _ := credentialsRuntime(t)
 	for _, name := range []string{"read-alpha", "read-beta"} {
-		out, diag, err := runCredentials(t, testCredentialSecret+"\n", "add", name, "--target", "127.0.0.1", "--for", "abstraction.download/http-execution@1", "--from-stdin", "--endpoint", options.endpoint, "--timeout", "30s")
+		out, diag, err := runCredentialsWithRuntimeProof(t, testCredentialSecret+"\n", "add", name, "--target", "127.0.0.1", "--for", "abstraction.download/http-execution@1", "--from-stdin", "--endpoint", options.endpoint, "--timeout", "30s")
 		requireUserScopeAdd(t, err, out+diag)
 		if bytes.Contains([]byte(out+diag), []byte(testCredentialSecret)) {
 			t.Fatal("setup disclosed value")
@@ -349,7 +349,7 @@ func TestNativeRawReadMissingPermissionAnswerRetryRevoke(t *testing.T) {
 	}
 	ctx := context.Background()
 	machine := client.NewVerified(options.endpoint, runtimeExpectation(t))
-	reader, err := machine.ResolveCredentialReader(ctx, local)
+	reader, err := machine.ResolveCredentialsReader(ctx, local)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,7 @@ func TestNativeRawReadMissingPermissionAnswerRetryRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy, err := machine.ResolveRightsSelectorOperator(ctx, local)
+	policy, err := machine.ResolveRightsOperatorV2(ctx, local)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +374,7 @@ func TestNativeRawReadMissingPermissionAnswerRetryRevoke(t *testing.T) {
 		if record.Key != asks.TypedPermissionKey || record.Option != "" {
 			continue
 		}
-		details, e := askclient.ReadPermissionDetailsContext(ctx, permission, probeSelf().Account, record.ID)
+		details, e := typedpermission.ReadPermissionDetailsContext(ctx, permission, probeSelf().Account, record.ID, typedPermissionValidators())
 		if e != nil || details.Effect == nil {
 			t.Fatal("typed permission details unavailable")
 		}
@@ -459,13 +459,13 @@ func TestNativeFullControlAllUsesExplicitDownloadRouteAndScopedManagement(t *tes
 	}
 	options, _ := credentialsRuntime(t)
 	for _, name := range []string{"use-alpha", "use-beta"} {
-		out, diag, err := runCredentials(t, testCredentialSecret+"\n", "add", name, "--target", "127.0.0.1", "--for", "abstraction.download/http-execution@1", "--from-stdin", "--endpoint", options.endpoint, "--timeout", "30s")
+		out, diag, err := runCredentialsWithRuntimeProof(t, testCredentialSecret+"\n", "add", name, "--target", "127.0.0.1", "--for", "abstraction.download/http-execution@1", "--from-stdin", "--endpoint", options.endpoint, "--timeout", "30s")
 		requireUserScopeAdd(t, err, out+diag)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	machine := client.NewVerified(options.endpoint, runtimeExpectation(t))
-	policy, err := machine.ResolveRightsSelectorOperator(ctx, local)
+	policy, err := machine.ResolveRightsOperatorV2(ctx, local)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +476,7 @@ func TestNativeFullControlAllUsesExplicitDownloadRouteAndScopedManagement(t *tes
 	}
 	origin := newGatedOrigin(t, []byte("explicit scoped Use fixture"))
 	required := append(slices.Clone(api.AdmissionGuarantees), request.ScopedCredentialGuarantees...)
-	jobs, err := machine.ResolveJobs(ctx, client.Requirements{Scope: client.ScopeLocal, Guarantees: required})
+	jobs, err := machine.ResolveJobAcceptance(ctx, client.Requirements{Scope: client.ScopeLocal, Guarantees: required})
 	if err != nil {
 		t.Fatal("actual scoped execution route not advertised")
 	}
@@ -511,7 +511,7 @@ func TestNativeFullControlAllUsesExplicitDownloadRouteAndScopedManagement(t *tes
 	if err != nil || len(page.Records) != 1 {
 		t.Fatal("missing typed Use did not produce one OA ask")
 	}
-	details, err := askclient.ReadPermissionDetailsContext(ctx, permission, subject.Account, page.Records[0].ID)
+	details, err := typedpermission.ReadPermissionDetailsContext(ctx, permission, subject.Account, page.Records[0].ID, typedPermissionValidators())
 	if err != nil || details.Effect == nil || details.Effect.Subject != subject || len(details.Effect.Selections) != 1 || details.Effect.Selections[0].Permission != (rwire.PermissionKey{Action: credentials.ActionApply, ResourceProfile: credentials.ScopedUseResourceProfile}) {
 		t.Fatal("typed Use ask lost receiving identity/version")
 	}
@@ -549,7 +549,7 @@ func TestNativeFullControlAllUsesExplicitDownloadRouteAndScopedManagement(t *tes
 	if headers := origin.authorizations(); len(headers) != 2 || headers[0] != "Bearer "+testCredentialSecret || headers[1] != "Bearer "+testCredentialSecret {
 		t.Fatal("designated service did not apply both named secrets")
 	}
-	reader, err := machine.ResolveCredentialReader(ctx, local)
+	reader, err := machine.ResolveCredentialsReader(ctx, local)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +558,7 @@ func TestNativeFullControlAllUsesExplicitDownloadRouteAndScopedManagement(t *tes
 		t.Fatal("bundle raw Read member unavailable")
 	}
 	clear(read.Value.Secret)
-	holder, err := machine.ResolveScopedCredentials(ctx, local)
+	holder, err := machine.ResolveCredentialsHolderV2(ctx, local)
 	if err != nil {
 		t.Fatal(err)
 	}

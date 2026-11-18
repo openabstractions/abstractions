@@ -51,12 +51,16 @@ replay evidence; restart/expired evidence is unknown, never permission to submit
 again. Private source implements lifecycle folds in all five clients, actual
 loading phase projection, host-visible reasoning with clean history, MCP
 opt-in structured reasoning, receiving-side program accounting and GenAI log
-attribute mapping. Paired-remote, hosted-allowed, mediated and HTTP gateway
-chat@3 remain Not Built, together with host-owned final-request persistence.
+attribute mapping. The HTTP gateway speaks chat@3 (INF-W7, INF-W12).
+Hosted-allowed chat@3 is built: a gateway request reaches a hosted server
+under its declared credential after the spend question
+(`TestFoundingUseDeepseekReasonerWithToolsThroughTheGateway`).
+Paired-remote and mediated chat@3 remain Not Built, together with host-owned
+final-request persistence.
 Required features whose capability owner has
 no declaration refuse unsupported before effects; no capability is inferred
 from a model name. Upstream Retry-After maps to the new typed hint without retry.
-The existing reasoning ticket (`../../backlog/reasoning-handling-defect-candidate.md`)
+The existing reasoning ticket (`../../done/reasoning-handling-defect-candidate.md`)
 retains their complete accepted bundle and qualification limits.
 
 An application names a model family and the behavior it needs. The runtime
@@ -69,10 +73,7 @@ call, and the gateway.
 
 The conventions every OA contract carries are stated once in [CONVENTIONS.md](https://github.com/openabstractions/abstractions/blob/main/idl/CONVENTIONS.md); a rule here that applies one cites its `CONV-` id.
 
-The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
-"SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this
-document are to be interpreted as described in BCP 14 [RFC2119] [RFC8174]
-when, and only when, they appear in all capitals, as shown here.
+Key words follow idl/CONVENTIONS.md.
 
 The rule ids below, such as `INF-A1`, are what tests and refusals cite. A
 retired id is never reused; HISTORY.md (`HISTORY.md`) keeps it with the
@@ -215,7 +216,13 @@ status pass unchanged. A request that lists a reserved key in
 `required_extensions` is refused with reason `extension:<key>`. The service
 records `openabstractions/claimed-program` as `claim` only from a remote
 runtime or from a runtime a leaf provider designates; a claim from any other
-caller is discarded.
+caller is discarded. A designated runtime is the runtime that started the
+provider and handed it a runtime leaf in `ABSTRACTION_RUNTIME_LEAF`
+(`oa-endpoint:<N>`, `identity.AdoptRuntimeLeaf`). The provider serves its
+designated channel on that inherited listener alone and admits a connection
+only when the kernel names its parent as the peer. Another process of the
+runtime's image is refused. A provider started without a runtime leaf, or
+with a malformed one, serves no designated channel.
 
 **[INF-A5] Provider-side admission hooks.** A provider whose own program
 has work to do on the picked model server before a call is accepted
@@ -241,6 +248,9 @@ own refusal words (`abstraction-provider-modelhost` CONTRACT.md MODELHOST-H2).
 
 **[INF-A6] Admitted work lives only while its rules do.** INF-A2 decides
 `abstraction.inference/complete` and the credential's use once, at `Start`.
+From before its last decision until it is accepted or refused, each `Start`
+is covered by the check on a committed rights change; a `Start` that check
+refuses is never accepted and sends nothing.
 A running operation of every profile and a running durable job MUST be
 decided again, asking nobody, for `complete` on its model server and, when
 this runtime applied a credential for it, for
@@ -369,7 +379,7 @@ whether the bytes existed. A file
 an agent tool saved for the person is the person's and is outside this
 rule. Until the storage collector exists, the runtime's input retention
 loop runs a generated-output pass at most once an hour
-(`backlog/PICTURES-STORAGE.md` ruling 1). Provenance written before that
+(`done/PICTURES-STORAGE.md` ruling 1). Provenance written before that
 pass has no time; the first pass writes the current time and removes
 nothing.
 
@@ -381,6 +391,14 @@ of a call and every retry or reconnect call `Apply` again. Applied headers
 are sent once and appear in no reply, delta, log record, error or state
 file.
 
+The provider's `Config.SingleSend` chooses its private HTTP/1.1 client. Each
+request uses a new connection. On a qualified Go build, the transport sends
+each request's headers at most once per `Do`. The provider's own client uses
+the platform's trust and proxy settings independently of `http.DefaultTransport`.
+Hosts supplying a client or using the Go default must meet INF-C1 themselves.
+The provider can verify only its private client on a qualified build. The
+CRED-A7 cancel exception requires that proof.
+
 **[INF-C2] Budget.** A budget belongs to a credential name: tokens per UTC
 day, spend per UTC day counted in currency millionths, rounded up for each
 reported cost, requests per UTC day,
@@ -391,12 +409,7 @@ sent; a zero or absent unit enforces nothing. When active declarations share
 a credential, the strictest nonzero limit in each unit MUST apply. Removing
 or disabling a declaration MUST remove its limits while preserving usage
 counts. Requests count one per ended chat call
-and one per embed call. `go/ceiling.go`'s `Exceeded` is the measured
-behavior: `go/provider_test.go` admits over a tokens budget,
-`go/embed_test.go` over a requests budget, `go/image_test.go` over an
-images budget, `go/speech_test.go` over a characters budget, and
-`go/transcription_test.go` over an audio-seconds budget, each reading
-`budget_exceeded` with its own reason unit. The provider counts usage and
+and one per embed call. The provider counts usage and
 cost from provider replies, keeps the counts across its own restart, and
 refuses `budget_exceeded` at admission once a count has reached its
 configured budget. A request admitted under the budget runs to its end;
@@ -416,8 +429,9 @@ live and durable image/video job checks the credential and program budgets at
 the same admission owner and accounts only its native bound origin program.
 Accepted durable jobs retain their existing once-only accounting and continue
 their original operation. No unavailable modality is claimed as budget-covered.
-An earlier `operator@1` service's typed `unknown_method` is projected by the native client as
-`unsupported`, confirming no configured budget or write.
+An earlier `operator@1` service answers `unknown_method`, which the native
+client returns as it comes; a caller reads it from the generated
+`ServiceError` and confirms no configured budget or write.
 
 **[INF-C3] One audit record.** One log record per ended call and per
 admission refusal: program, model server, model, family, tokens in, tokens
@@ -517,15 +531,45 @@ of an HTTP adapter: the engine names an unsupported feature before rights,
 content and spend (`unsupported_feature`, its reason), and each segment it
 emits is checked as an upstream's.
 
+**[INF-M8] Start by policy.** `transcription@1` and `speech@1`
+serve `StartByPolicy(selection_policy, request)` beside `Start` (architect
+ruling 2026-11-28, adopters-declared-only, ruling 3). `request.model` is
+empty; a nonempty one is `invalid`, reason `model`. The request accepts
+empty `guarantees` or exactly `[abstraction.inference/local-only@1]`
+(architect ruling 2026-11-30, proofs-and-sources, §7). Any other guarantees,
+a nonempty `credential`, or a local-only guarantee on a remote execution
+context is `invalid`, reason `selection:override`. The guarantee restricts
+execution to local before selection. A hosted candidate reached in policy
+order gives `no_host`, reason `selection:placement`. Fallback still requires
+transport unavailability.
+A `selection_policy` outside 1..64 bytes or with a control character is
+`invalid`, reason `selection_policy`. Each method accepts its own generic
+name for any observed caller program, `oa-transcription-default` for
+`transcription@1` and `oa-speech-default` for `speech@1` (architect ruling
+2026-12-01, adopters-declared-only audio amendment). Every other name,
+including the other method's generic name, requires a chooser of the
+method's modality in the caller's kept applications@3 declaration. An
+undeclared name is `invalid`, reason `selection:undeclared`. A required
+declaration the runtime cannot read is `unavailable`, reason
+`selection:unavailable`. The caller's policy of that name resolves under
+INF-R1 as chat@2's `Target.selection_policy` does. It uses chat@2's candidate
+order, placement restriction and fallback. The route enters `Start`'s admission
+(INF-M4, INF-S6). For speech, an empty `voice` takes the chosen alias's
+first voice in `ModelCapabilities.voices`; when the alias lists none, an
+OpenAI-compatible or Piper server speaks its default voice and another
+wire is `unsupported_feature`, reason `voice`. A voice missing from the
+alias's listed voices is `invalid`, reason `voice`. The admission and the
+terminal reply name the host and model that served. A remote runtime and a
+model server answer `StartByPolicy` `unavailable`, reason
+`selection:unavailable`: the caller's own runtime resolves the policy and
+calls `Start`. A policy grants nothing. `go/audio_selection_test.go` and
+`serve/application_chooser_test.go` hold the cases.
+
 ## Preload
 
 The first request of a conversation on a local model waits for its whole
-prompt to be evaluated. OpenCode's Local assistant's first answer on
-Qwen3.6-35B-A3B took 10.6-12 s with its about 3,200-token request, and 3.6 s
-with the same request's fixed prefix evaluated ahead
-(`research/live-runs/2026-10-02-demo-model-opencode.md`, "Results" and
-"Pre-warm"). `preload@1` lets an application have its own prefix evaluated
-before it sends that request.
+prompt to be evaluated. `preload@1` lets an application have its own prefix
+evaluated before it sends that request.
 
 **[INF-PL1] The request is the caller's own prefix.** `Preload` takes a
 `chat@1` `Request` whose last message is not a user message: the caller's
@@ -552,10 +596,7 @@ hosted server, a remote runtime and every other server read
 request the chat path makes of the prefix (`openAIBody`), so the server
 renders the bytes the following `chat@1` request renders.
 
-A preload is speculative work and holds the lowest standing, the
-coordinator's decision of 2026-10-03 under the open arbitration question
-of VISION 2026-09-06 ("automatic prioritisation of one process over
-another ... is arbitration"), which it settles for nothing else. The
+A preload is speculative work and holds the lowest standing. The
 admission marks itself (`PreloadAdmission`), and a provider's `Admit` loads
 for it only without asking another holder to yield; otherwise it answers
 `busy`, reason `resources:held` (`ReasonResourcesHeld`), and loads nothing.
@@ -615,8 +656,9 @@ longer `idle_ms` of INF-G5.
 `Admission.retention_ms`, then reads `unknown`. `Cancel` of an ended
 request reads `ended` with its reply outcome and changes nothing.
 
-**[INF-Q5] No request identity for Start.** A retry of `Start` is a new
-request. The contract offers no idempotency key for `Start`: a lost
+**[INF-Q5] No request identity for Start.** In `chat@1` and `chat@2`, a
+retry of `Start` is a new request. Those versions offer no idempotency key
+for `Start`: a lost
 `Admission` leaves a request that idles out within `idle_ms` unobserved,
 at most one request's spend.
 
@@ -718,7 +760,7 @@ tool-call turn without the trace). A delta that carries both
 service keeps the latest 1024 traces and at most 32 MiB of them in memory;
 a trace it no longer holds, or one longer than that, is not sent.
 
-**[INF-Q10] Reasoning effort (architect ruling 2026-11-12).** `chat@3`
+**[INF-Q10] Reasoning effort.** `chat@3`
 `ChatOptions.reasoning` names an effort (`none`, `low`, `medium`, `high`;
 `none` turns thinking off) and an optional `budget`, a token cap on
 reasoning that wins over the effort where the model takes one. The service
@@ -733,7 +775,7 @@ refuses a call for it:
   `reasoning_budget_message`;
 - a hosted model whose catalogue entry names `reasoning_effort` gets the
   provider's own word for the effort, and an effort read as another word is
-  `approximated`. DeepSeek (API docs read 2026-11-12) takes `none`, `low`,
+  `approximated`. DeepSeek takes `none`, `low`,
   `high` and `max`, reads `medium` as `high`, defaults to `high` and has no
   budget;
 - an Anthropic Messages model whose catalogue entry names thinking budgets
@@ -855,8 +897,7 @@ registry's own role value stays `host` on the wire, and prose reads it as a
 model server). Three sources declare one: the operator through `AddHost`, a
 product from its own record of where it listens, and the installation from a
 declaration file beside the runtime executable. `hosts.json` keeps the
-hosted server's own bounds and the `declared` switch; its entries became
-declarations at the first start on this build (facade CONTRACT.md FAC-R1). A
+hosted server's own bounds and the `declared` switch. A
 model server's budget lives in its own declaration alone, never duplicated
 in `hosts.json` (inference-facade review finding 2). Provider, inventory-
 source and remote-runtime declarations are governed by the facade registry
@@ -889,8 +930,7 @@ declaration of that name; the installation's lists `installation`.
 product's or the installation's model server through `RemoveHost` disables
 that name (facade CONTRACT.md FAC-R7) and leaves the other model servers as
 they are. README.md (`README.md`) names each supported product's own record
-and documented default address (inference-facade review finding 11: this
-rule states the promise, not the product table).
+and documented default address.
 
 **[INF-H2] Modalities per server.** Every model server carries modalities:
 those its declaration's `profile:<name>` resources name, or its wire's
@@ -930,6 +970,35 @@ an outgoing request, and `Store` refuses it. A program holds at most one
 active key. The gateway decides a key's consumer per request (INF-W5,
 inference-facade review finding 8).
 
+**[INF-K3] A key for a script host.** A program on identity's reviewed list
+(asks `ScriptHostWarning`: an interpreter or a shared command-line client
+such as `curl.exe`) gets a key from any caller other than the Panel window
+only after the person allowed it to use their models (architect ruling 40
+addendum, 2026-11-24). The Panel window's "Connect an app by address" is the
+person's own action and shows the warning beside the key. For any other
+caller, the generated MCP tool and the command line among them:
+- the program must hold a permit for `complete` on a model server the key's
+  requests reach: a hosted server whose credential the key names, else a
+  local server;
+- without one, `IssueKey` admits the first-use question for `complete` on
+  the first such server the router lists, with the program file's publisher.
+  Only the person answers it, and it carries the script-host warning. The
+  call waits for the answer within the caller's call budget (a native frame
+  carries no deadline, so the default budget less the reply's margin), at
+  most the 40 s every OA call that waits on the person uses;
+- an unanswered question refuses `forbidden` with reason `pending:<id>`, a
+  Don't allow with `rights:denied`, and no listed server with `no_host`; a
+  decision or question that cannot be made answers `unavailable`.
+
+A key minted for a script host carries the warning's sentence in `reason`;
+on outcome `applied`, `reason` is empty or that sentence. A key for any other
+program is minted as before. A key minted for a program file inside an
+installed package's folder names the package family, `msix:<family>`, the
+subject the window binds for that package's processes, and the window
+compares the family (ruling 40's second addendum). Python from the Microsoft
+Store is a script host by its family and by its image's signed
+`python.exe`. Test: `TestIssueKeyForAPackagedProgramNamesItsFamily`.
+
 ## The gateway
 
 The gateway is the runtime's loopback surface for programs that only know a
@@ -944,10 +1013,16 @@ route. `POST /v1/audio/transcriptions` answers `response_format` `json`,
 `verbose_json`, `text`, `srt` and `vtt`; `srt` and `vtt` are numbered cues
 of the transcript's segments, and a request for them asks the provider for
 segment timestamps. `POST /v1/audio/speech` carries `speed` and
-`instructions` as INF-S9 states, and a speed of 1 is the default.
+`instructions` as INF-S9 states, and a speed of 1 is the default. The same
+window speaks Ollama's API for programs that know only it (INF-W14): `GET
+/api/tags`, `POST /api/show`, `GET /api/ps`, `POST /api/chat`, `POST
+/api/generate`, `POST /api/embed` (where the runtime serves embeddings) and
+`GET /api/version`, with `HEAD /` and `GET /` answering "Ollama is running"
+(INF-W15).
 
-**[INF-W1] Listening.** The gateway listens on IPv4 loopback only, and it
-is closed by default. It opens from the gateway setting in the runtime
+**[INF-W1] Listening.** The gateway listens on loopback only, at
+`127.0.0.1:<port>` and `[::1]:<port>` as INF-W15 states, and it is closed
+by default. It opens from the gateway setting in the runtime
 state (`inference/gateway.json`), which operator@1 `SetGateway` writes and
 applies to the running runtime, or for one foreground runtime from
 `--gateway 127.0.0.1:<port>`, which leaves the setting unchanged. Closing
@@ -974,9 +1049,14 @@ head is read and again after its body, before admission. A connection
 that no longer answers for the program that opened it is refused with
 reason `binding:peer_moved`.
 
-**[INF-W4] Key verification.** The gateway key (`Authorization: Bearer` or
-`x-api-key`) is read before the body. A missing key is 401. A key in the
-minted gateway-key spelling (`oalk_` and its tag) is verified against the
+**[INF-W4] Key verification.** Every route first applies ruling F's
+guards: a request with an `Origin` header is 403 with reason
+`window:origin`, except one exact browser extension origin the person
+added, on an Ollama route or `/` (INF-W15), and one whose `Host` names
+other than `127.0.0.1`, `localhost` or `[::1]` is 403 with reason
+`window:host`. The gateway key
+(`Authorization: Bearer` or `x-api-key`) is read before the body. A
+missing key is 401. A key in the minted gateway-key spelling (`oalk_` and its tag) is verified against the
 credential-manager record of kind `openabstractions/local-key@1` in
 constant time: an unknown, damaged or revoked one is 401, and one issued to
 another program than the bound one is 403 with reason `key:wrong_program`.
@@ -998,12 +1078,11 @@ model server under the credential that server's registration names; the
 admission, its audit record and INF-C2's budget carry that name, and
 `abstraction.credentials/apply` for the bound program decides each use.
 Its other routes add `local-only@1`. A wire request cannot ask for the
-credential a server's registration names. `GET /v1/models` lists the model
-names of each model server on which the bound program holds `complete`,
-and of each hosted server naming a credential on which `complete` reads
-`not_granted` while first-use questions are asked, so that a client that
-picks its model from the list reaches the call that asks (INF-W10). A
-listed name grants nothing.
+credential a server's registration names. `GET /v1/models` lists servable
+model names for the bound program, with the fixed wire envelope fields.
+The list uses quiet policy reads. An explicit Block suppresses names from
+that host for that program. A model's exact use request reaches admission
+and can raise a first-use question for a missing grant (INF-W10, INF-W11).
 
 **[INF-W6] Audit route and rung.** Every gateway refusal before admission,
 and every admission refusal and ended request of the gateway, is one
@@ -1012,28 +1091,193 @@ audit entry with route `window` and the rung of the bound peer
 `... unbound`). Native entries carry route `native` and the pipe or socket
 rung.
 
-**[INF-W7] Status mapping.** `Start` refusals map to HTTP statuses:
-`invalid` and `unsupported_feature` 400, `not_permitted` and `forbidden`
-403, `no_host` 404, `budget_exceeded` and `exhausted` 429, `refused` 502,
-others 503. The error body carries `type`, and `error` with `type`,
-`message` and `code` (the outcome word), readable by both wires. A
-`refused` reply whose reason is a context overflow (INF-Q7) is the client's
-invalid request: status 400, `error.type` `invalid_request_error` and
-`code` `context_length_exceeded`. Its message names the window and the
-input when each is known and carries nothing else from the reason. A reply
-that ends other than `completed` in a stream is an error event, then the
-stream's end. A request field chat@1 cannot express (`n` other than 1, an
-image part, an unknown response format, `tool_choice` `required` or naming
-a function) is `unsupported_feature` before admission, with a plain message
-naming the field. `tool_choice` `none` withholds the request's tools from
-the model. `response_format` `json_object` is the JSON schema
-`{"type":"object"}`, and `reasoning_effort` is the optional extension
-`openai/reasoning_effort`, which a host whose wire carries no reasoning effort
-serves without. Other top-level fields the gateway does not translate (such as
-`top_p`, `seed`, penalties and `logprobs`) are ignored, and the request
-is served. One log line per request names them and carries none of their
-values. A client
-that disconnects cancels its request.
+**[INF-W7] Status mapping.** Chat and messages requests are chat@3
+requests under a fresh idempotency key in the provider's current history
+epoch; a closed history window is `unavailable` with reason
+`history:<outcome>`. `Start` refusals map to HTTP statuses: `invalid`,
+`unsupported` and `unsupported_feature` 400, `not_permitted` and
+`forbidden` 403, `no_host` 404, `budget_exceeded` and `exhausted` 429,
+`refused` 502, others 503. A chat@3 result that ends `failed` is 502, and
+503 with `Retry-After` when it carries `retry_after_ms`. The error body
+carries `type`, and `error` with `type`, `message` and `code` (the outcome
+word), readable by both wires. A failed result or `refused` reply whose
+reason is a context overflow (INF-Q7) is the client's invalid request:
+status 400, `error.type` `invalid_request_error` and `code`
+`context_length_exceeded`. Its message names the window and the input when
+each is known and carries nothing else from the reason. A reply that ends
+other than `completed` in a stream is an error event, then the stream's
+end. The gateway passes every request field through or refuses it
+(rulings 2026-11-22, 0.9.0 polish tickets). A field it cannot carry
+(`n` other than 1, `logprobs`, a remote image URL, an unknown response
+format or tool type, or any other top-level field) is `unsupported` before
+admission, 400 with a plain message naming each such field. A field set to
+null is absent. `top_p`, `seed`, `frequency_penalty` and `presence_penalty`
+are the required chat@3 extensions `sampling/<field>`; `tool_choice`,
+`parallel_tool_calls`, a tool's `strict` and Anthropic `thinking` are
+chat@3 options. The provider passes a `required` or named tool choice to
+a model that declares `tools_required`, a strict tool to one that declares
+`tools_strict` and `parallel_tool_calls` true to one that declares
+`tools_parallel` (router `ModelCapabilities`, architect ruling 2026-11-22
+review, ruling 4). It refuses each of them `unsupported` for any other
+model, and the message names the client's field and the model. `tool_choice`
+`none` withholds the request's tools from the model. `response_format`
+`json_object` is the JSON schema `{"type":"object"}`. `reasoning_effort`
+`none`, `low`, `medium` and `high` is chat@3's reasoning option (INF-Q10);
+another word is the required extension `openai/reasoning_effort`.
+`prompt_cache_key` is the request's conversation label. A signed
+Anthropic thinking block in an assistant turn is that turn's chat@3
+replay. Anthropic `cache_control` on the request, tools, system blocks and
+supported message blocks travels as the required `anthropic/cache_control`
+extension. The Anthropic provider restores each marker to its block before
+adding opaque replay blocks. An incompatible wire refuses the marked request.
+The bookkeeping fields `user`, `metadata` and `store` are accepted
+and ignored; one log line per request names them and carries none of
+their values. Reasoning reaches an OpenAI client as `reasoning_content`
+and an Anthropic client as `thinking` blocks, never as answer text
+(INF-Q8). The gateway keeps the reasoning seals of a reply that called
+tools, bounded as INF-Q9 bounds traces, and returns them as the chat@3
+replay of the assistant turn carrying that call when the same program
+sends it back for the same model. A client that disconnects cancels its
+request. Provider reply diagnostics travel to the admitted caller through
+the terminal cause. The provider projects bounded text with known credentials
+and credential-shaped values redacted. The journal keeps the canonical cause.
+
+**[INF-W12] Load progress in a stream.** A streamed chat or messages
+request carries the chat@3 progress of its model's preparation (`queued`,
+`loading`, `warming`): an SSE comment line naming the phase, with the
+provider's numbers when it reported them, on the OpenAI wire, and a `ping`
+event on the Anthropic wire. Until the first output, the last progress is
+repeated after every silent wait of at most 10 seconds. SSE parsers skip
+comments, and Anthropic clients ignore `ping`. Quiet generation remains
+active under the caller's lifetime and observation lease. The transport's
+terminal event, a transport failure or cancellation ends generation.
+
+**[INF-W13] Image input.** A chat or messages request carries its images
+inline: an OpenAI `image_url` whose URL is a base64 `data:` URL, and an
+Anthropic `image` block whose source is `base64`. The gateway reads a body
+of up to 32 MiB. It stores each distinct image for the bound program
+through the content store, under the same hold as the request's start
+(INF-W10), and sends chat@3 a user image part naming the image's digest and
+the media type its bytes show: PNG, JPEG, GIF or WebP. The provider reads
+the image under the caller's own rights (INF-V1). A remote `http(s)` image
+URL, an Anthropic `url` source, `image_url.detail` `low` and an image in a
+system, assistant, tool or `tool_result` turn are `unsupported`, and bytes
+that are no such image are `invalid`, each before anything is stored. A
+store refused for want of `content.write` is 403 with reason
+`content:write:forbidden`. A model whose server declares text input only
+refuses the request `unsupported`, and the message names the image content
+and the model.
+
+**[INF-W14] Ollama's API.** The Ollama routes carry the same chat@3,
+embed@1, rights decisions, first-use holds and audit as the window's other
+routes (rulings 2026-11-22, 0.9.0 polish tickets, GATEWAY-OLLAMA-SURFACE).
+They answer errors as Ollama does, `{"error": <message>}` with the status
+INF-W7 maps.
+
+- **Guards.** The Origin and Host guards of INF-W4 apply, each before the
+  body is read. An Ollama request may carry no key: the bound program
+  then reaches local model servers only (`local-only@1`), under its own
+  rights. A presented key is verified as INF-W4 states. The `/v1` routes
+  keep requiring a key.
+- **Names.** `/api/tags` lists model names from each host on which the
+  bound program holds `complete`. It also lists names from hosted servers
+  naming a credential where `complete` reads `not_granted` and first-use
+  questions apply. It spells each model `name:tag`, with Ollama's implicit
+  tag `latest` where the name carries none, and includes the router's
+  family. A request's model is a listed name as listed, and otherwise the
+  name without `:latest`, which the router resolves as an exact alias or
+  a family (ROUTE-D3). Every reply names the served alias.
+- **Facts.** `/api/show` answers a listed name's capabilities
+  (`completion`, `embedding`, `vision`, `tools`, `thinking`, from its
+  profiles and router `ModelCapabilities`) and its context length as
+  `model_info` `openabstractions.context_length`, and 404 for any other
+  name. `/api/ps` lists the listed names a host holds loaded, from router
+  `HostState.residents`: size, `size_vram` when the model occupies a card,
+  and `expires_at` from `unload_at`. A fact OA does not hold is empty or
+  absent. `/api/version` reports the Ollama API level the routes speak.
+- **Chat and generate.** `stream` defaults to true: newline-delimited JSON
+  objects of `application/x-ndjson`, the last with `done` true, its
+  `done_reason`, token counts and durations in nanoseconds. Reasoning
+  travels as `thinking`. A tool call travels whole, arguments as an
+  object, with its id; a tool call sent back without an id gets one, and a
+  tool message answers the call its `tool_call_id` or `tool_name` names, or
+  the earliest one unanswered. `images` carry base64 images as INF-W13
+  states. `options` `temperature`, `num_predict`, `stop`, `top_p`, `seed`,
+  `frequency_penalty` and `presence_penalty` map as INF-W7 maps their
+  OpenAI fields; `num_ctx` is served when it is no larger than the model's
+  known context. `format` `json` or a schema is the JSON schema option, and
+  `think` is the reasoning option: `true` is the model's declared default
+  effort, or `high` when it declares none (or declares `none`); `"low"`,
+  `"medium"` and `"high"` map directly, and `false` is `none` (ruling
+  2026-11-24 item 39, 5). Any other option or
+  top-level field is `unsupported`, naming it. `keep_alive` is accepted,
+  ignored and logged, since OA's resource policy decides residency. An
+  `/api/generate` with no prompt, images or system text answers `done`
+  with `done_reason` `load` for a listed name and loads nothing; its
+  `suffix`, `template`, `raw` and a returned `context` are refused.
+- **Embed.** `/api/embed` takes `input` as one text or a list and
+  `dimensions`, and answers number arrays; `truncate` is accepted, and an
+  input longer than the model's context is refused as an overflow. Its body
+  is bounded at 1 MiB, as `/v1/embeddings`'.
+- **Bodies.** A body is parsed once into its top-level fields. A body that
+  is not a JSON object within the route's bound, and a body read after the
+  connection stopped answering for its program, are answered in Ollama's
+  error shape.
+- **Models.** `/api/pull`, `/api/push`, `/api/create` and `/api/delete` are
+  400 with "Add models in OpenAbstractions' Catalog".
+- **Port.** The routes answer on the window's own port, and on Ollama's
+  own address while the person's switch is on (INF-W15).
+
+**[INF-W15] The Ollama port and browser extensions.** operator@1 `Ollama`
+and `SetOllama` read and write the Ollama surface setting
+(`inference/ollama.json`), decided on `host.manage` on resource `account`
+and conditional on its revision as `SetGateway` is (ruling 2026-11-24 item
+39).
+
+- **Both loopbacks** (ruling 2026-11-24 item 43). Every window, the
+  gateway's own and the one on 11434, binds `127.0.0.1:<port>` and
+  `[::1]:<port>`, each with `SO_EXCLUSIVEADDRUSE` on Windows and the
+  platform's exclusive bind elsewhere, and serves both alike under the same
+  Origin, Host, key and binding rules (INF-W2..W4). A client of
+  `localhost` resolves to either address. On a machine that cannot bind
+  `[::1]` at all, the window serves `127.0.0.1` alone and the runtime
+  writes one log line. When another program holds either address, the
+  window does not open: `GatewayState.why`, or `OllamaState.why` for
+  11434, reads `listen:<detail>` naming the address and the program the
+  socket-owner binding names there (identity `BindLoopbackServer`), or its
+  process id. A window that stops accepting on one address closes on both.
+- **The switch.** With `standard_port` set the runtime also listens on
+  port 11434 with a window that answers only the Ollama routes,
+  `HEAD /` and `GET /`; any other path is 404 in Ollama's shape. It binds,
+  guards and decides as the window does. Off stops that listener and its
+  connections before `SetOllama` replies, and a restart applies the
+  setting. A setting written whose port cannot be held reads
+  `unavailable` with reason `listen:<detail>`, and `Ollama` reports it in
+  `why`. `port_free` reads true when nothing, OA included, listens on the
+  port at `127.0.0.1` or `[::1]`; `listening` reads true while OA holds it. The Panel offers the
+  switch while `port_free` or `listening` is true, and while it is on.
+- **Self.** While OA holds the port, the router reads no local host at
+  `127.0.0.1:11434`, `[::1]:11434` or `localhost:11434`: such a host reads `up` false with
+  why `self` (router `WhySelf`), since only OA's window can be there.
+- **Extension origins.** `extension_origins` lists at most 16 origins, each
+  exactly `chrome-extension://<32 letters a to p>` or
+  `moz-extension://<lowercase UUID>`; anything else, a web origin or a
+  wildcard included, is `invalid` with reason `extension_origins`. A request
+  on an Ollama route or `/` whose one `Origin` header is exactly a listed
+  origin passes the Origin guard on every window; every other `Origin` is
+  refused as INF-W4 states, and the `/v1` routes refuse every `Origin`.
+  The Host guard applies unchanged. The caller is the browser program the
+  connection was bound to, with its own rights. The call carries the
+  origin (`inference.WithExtension`), and a first-use question it admits
+  targets the browser program, names the extension beside the browser
+  ("Page Assist in Chrome") and pins that display in its retained slots.
+  The extension's name is read from the browser's installed-extension
+  record (a Chromium profile's preferences or extension folder, a Firefox
+  profile's `prefs.js` and `extensions.json`) and the question says it is
+  unverified. Such a question is the person's to answer (asks
+  `PersonOnly`).
+- **The root.** `HEAD /` and `GET /` answer 200 `text/plain` "Ollama is
+  running" under the Host guard, carry no data and reach no model server.
 
 **[INF-W8] Realtime.** `GET /v1/realtime` is the gateway's Realtime
 WebSocket, one `live@1` session per connection. The connection URL names
@@ -1053,7 +1297,11 @@ upgrade is one `error` event naming the typed outcome, then the close.
 The wait budget is INF-Q3's `idle_ms`, reported by the pre-upgrade
 decision: a connection that sends no client event for that long is closed
 and its session cancelled. Disconnect, a lost binding, a revoked key and
-gateway shutdown each cancel the session.
+gateway shutdown each cancel the session. A revoked key cancels it before
+the revoke returns: each change to a local key and each committed rights
+change runs `Window.Recheck`, which returns once every session that lost its
+authority has sent its `forbidden` error and closed. The session checks its
+connection binding at each inbound and outbound message.
 
 **[INF-W9] Gateway administration.** `Gateway` and `SetGateway` are
 decided on `host.manage` on resource `account`. `SetGateway` is
@@ -1066,7 +1314,8 @@ same reason in `why`.
 **[INF-W10] A call held for its question.** A request on any gateway
 route, including a refusal at the window's upload store, refused `not_permitted` whose refusal admitted, or found pending, a
 first-use question (asks ASK-R2) is held open, with nothing written to the
-client, for at most two minutes. Once the person allows and the permit is
+client, until the caller's own deadline and for at most 40 seconds, the
+one wait on the person (backlog/RIGHTS-FLOW.md, Wait policy). Once the person allows and the permit is
 committed, the request is admitted again with its binding rechecked
 (INF-W3); a refuse, a block, an expired question or the end of the wait
 answers the refusal with its reason (INF-W7), naming each question still
@@ -1119,8 +1368,7 @@ the runtime program is written by whichever edit creates it — `AddHost`
 when the credential is already registered, or the credential's own
 `Store` when it names an already-declared model server — and `Hosts`
 only reads that state, naming the program a missing rule belongs to in
-its `why` (inference-facade review finding 7, against the former
-contradiction with INF-H3). The router reads the new model servers at
+its `why`. The router reads the new model servers at
 once. The stored server records its modalities (the wire's default when
 the request names none: `router.DefaultProfiles`' table for the server's
 wire, read through the same construction the router routes through —
@@ -1135,6 +1383,19 @@ and modality (INF-H2).
 **[INF-P4] Audit journal.** The audit journal keeps the newest 4096
 entries across runtime restarts, numbered without gaps. Entries carry
 names and counts, never a header value, key or message content.
+
+**[INF-P6] One observe for the operator reads.** `ObserveOperator(after,
+wait_ms)` answers `OperatorObservation`: an outcome and a cursor, and no
+records. It invalidates `Hosts`, `Keys`, `Requests`, `Gateway` and the standard-port read
+together. An empty `after` answers `changed` at once with the current cursor.
+Given a cursor, it waits up to `wait_ms` and answers `changed` with a new
+cursor or `unchanged` with the same one. A key change, a gateway or
+standard-port setting, a host reading and a new request record each wake it.
+Each read counts only when the caller holds that read's rule (INF-P1), and a
+caller holding none of them is `forbidden`; the rules are rechecked after
+every read and wake. A cursor of another runtime instance or another caller
+reads `gap`. `wait_ms` is 0..30 000; another value reads `invalid` (architect
+ruling 2026-11-27).
 
 ## Resource actions
 
@@ -1159,8 +1420,13 @@ the explicit program policy first and the account default of the same name only
 after proven absence. A generic policy name `oa-<profile>-default`, for one of
 the seven modalities, then uses the account default named for its profile
 (`chat`, the one Setup writes) after the same proven absence, returned under
-the requested name with that record's revision. Store failure, corruption, authorization refusal and an
-invalid or unavailable pinned candidate never cause account-default fallback.
+the requested name with that record's revision. Once all three records are
+proven absent, a generic name selects the first offer for the profile with
+placement `local` that the caller may `complete`. The effective policy is
+returned under the requested name with an empty revision. With no such offer,
+start answers `no_host` `selection:unknown`. Store failure, corruption,
+authorization refusal and an invalid or unavailable pinned candidate never
+cause default fallback.
 Raw `Read`, `Put` and `DeletePolicy` keep their program scopes. Explicit model
 requests keep their meaning. Choosing a default grants no host, credential,
 budget or execution permission.
@@ -1168,12 +1434,13 @@ The target is a policy namespace; it never supplies the requesting identity.
 `ReadEffective(name)` reads only the bound native caller's own effective named
 policy with that same grant-free own-read authority. It shares inference's
 effective-policy owner: the program policy wins, then the same named account
-default applies only on proven absence, then a generic name's profile default.
+default applies only on proven absence, then a generic name's profile default
+and its permitted local offer.
 Store errors and corrupt selected
 records return unavailable, without a fallback. The returned policy and revision
-describe one store snapshot. Reading performs no activation, reservation,
-inference or grant, and proves no future route, provider-pin validity or
-execution permission. Raw `Read` and privileged `ReadAccountDefault` retain
+describe one store snapshot, with an empty revision for a local offer. Reading
+performs no activation, reservation, inference or grant, and proves no future
+route, provider-pin validity or execution permission. Raw `Read` and privileged `ReadAccountDefault` retain
 their existing scopes and authority.
 The service resolves policies under the observed caller program, including for
 applications whose program was configured before launch or registration.
@@ -1184,9 +1451,7 @@ eligible host generation and satisfy the requested profile and placement.
 A missing or stale pin refuses selection without trying a different provider.
 The model remains a router family or alias. Adapter installation settings
 and provenance own exact binary and model artifact hashes. Pinned and unpinned
-policies retain the same stored JSON format and revision checks. The unpublished
-`selection-operator@1` profile is retired; current discovery and clients use
-`selection-operator@2`.
+policies retain the same stored JSON format and revision checks.
 
 For a named policy target, `RequestContent.guarantees` and `credential` are
 empty. The stored candidate supplies local-only or hosted-allowed intent and,
@@ -1236,6 +1501,11 @@ native or remote forwarding. A direct provider without enforcement answers
 inventory surveys remain discovery. A relay retains the guarantee for its
 serving leaf. No published `RequestGuarantee` member or fallback grants this meaning.
 
+A caller inside an OA box (identity ID-O1) holds `selection.manage` on its
+own policies alone: `selection.manage_for`, `host.manage`, `key.issue` and
+`audit.read` refuse a box as `forbidden`, whatever rule names its box or its
+app (box admission ruling of 2026-11-23, §3). Test: serve
+`TestBoxedCallerIsRefusedEveryOperatorVerb`.
 ## Remote runtimes
 
 `chat@1` names no base URL, header, key, endpoint or local path. A request
@@ -1268,7 +1538,7 @@ native `DecideFor` for the canonical remote subject before reading or routing
 
 The gateway is a loopback surface of one machine and never a remote one: a
 peer on another machine has no socket-owner record here, and INF-W1 keeps
-the listener on 127.0.0.1. A gateway key minted on one runtime means nothing
+the listener on loopback (127.0.0.1 and [::1]). A gateway key minted on one runtime means nothing
 to another. The general listener offers chat, embed and router views under
 RUN-R9; its selected services remain separate from the retained published remote
 handler's modality roster. Incoming execution is leaf: eligible execution
@@ -1316,9 +1586,10 @@ Historical identifiers and this section anchor remain forwarding entrypoints.
 - Forwarding citation [INF-MS4] Loan. See the [canonical requirement](https://github.com/openabstractions/abstraction-provider-kit/blob/main/CONTRACT.md#model-memory).
 - Forwarding citation [INF-MS5] Free. See the [canonical requirement](https://github.com/openabstractions/abstraction-provider-kit/blob/main/CONTRACT.md#model-memory).
 - Forwarding citation [INF-MS6] Platforms and engines. See the [canonical requirement](https://github.com/openabstractions/abstraction-provider-kit/blob/main/CONTRACT.md#model-memory).
-- Forwarding citation [INF-MS7] Span record. See the [canonical requirement](https://github.com/openabstractions/abstraction-provider-kit/blob/main/CONTRACT.md#model-memory).
+- Forwarding citation [INF-MS7] Span record. See the [canonical requirement](https://github.com/openabstractions/abstraction-storage/blob/main/CONTRACT.md#model-span-records).
 - Forwarding citation [INF-MS8] Fill through a decoder. See the [canonical requirement](https://github.com/openabstractions/abstraction-provider-kit/blob/main/CONTRACT.md#model-memory).
 - Forwarding citation [INF-MS9] Fill from a storage reference. See the [canonical requirement](https://github.com/openabstractions/abstraction-provider-kit/blob/main/CONTRACT.md#model-memory).
+- Forwarding citation [INF-MS10] Fill from an admitted record. See the [canonical requirement](https://github.com/openabstractions/abstraction-provider-kit/blob/main/CONTRACT.md#model-memory).
 
 ## Engine launch
 
@@ -1350,6 +1621,11 @@ Historical identifiers and this section anchor remain forwarding entrypoints.
 - Forwarding citation [INF-MP10] A device beside the CPU. See the [canonical requirement](https://github.com/openabstractions/abstraction-provider-kit/blob/main/CONTRACT.md#model-packs).
 - Forwarding citation [INF-MP11] The `exp-ans-v1` unit. See the [canonical requirement](https://github.com/openabstractions/abstraction-provider-kit/blob/main/CONTRACT.md#model-packs).
 - Forwarding citation [INF-MP12] Delta units against a base. See the [canonical requirement](https://github.com/openabstractions/abstraction-provider-kit/blob/main/CONTRACT.md#model-packs).
+- Forwarding citation [INF-MP13] Admission. See the [canonical requirement](https://github.com/openabstractions/abstraction-storage/blob/main/CONTRACT.md#model-pack-storage).
+- Forwarding citation [INF-MP14] The decode policy. See the [canonical requirement](https://github.com/openabstractions/abstraction-provider-kit/blob/main/CONTRACT.md#model-packs).
+- Forwarding citation [INF-MP15] Pack on ingest. See the [canonical requirement](https://github.com/openabstractions/abstraction-storage/blob/main/CONTRACT.md#model-pack-storage).
+- Forwarding citation [INF-MP16] Catalogue representations. See the [canonical requirement](https://github.com/openabstractions/abstraction-storage/blob/main/CONTRACT.md#model-pack-storage).
+- Forwarding citation [INF-MP17] Loading from packages. See the [canonical requirement](https://github.com/openabstractions/abstraction-storage/blob/main/CONTRACT.md#model-pack-storage).
 
 ## llama.cpp
 
@@ -1393,7 +1669,7 @@ declares router profile `video`, with its models as `video:<model>` entries
 submit video as a job. The executor tries its backends in order and
 takes the first whose profile selects a host: a video job for a model a
 native video provider lists goes to that provider, and any other video job or
-image batch goes to an image host as before. An image batch on a native image
+image batch goes to an image host. An image batch on a native image
 provider runs through its `image@1` service: the executor stages an edit's
 image and mask, sends `Start` with the job's model, prompt, size and count,
 reads the operation's deltas from the start on each poll, reports the latest
@@ -1447,17 +1723,20 @@ server is busy with the runtime's other jobs shows
 `host:busy` before it is sent (INF-G9). A generating or ended job carries no
 waiting word. A completed job reads progress 1 of 1.
 
-**[INF-G7] A lost video is sent again once; a lost `Start` reply is
-reconciled.** A provider's video operations live in its memory. When
+**[INF-G7] A lost native operation can be sent again once. A lost `Start`
+reply is reconciled.** A provider's video operations live in its memory. When
 `Observe` answers `unknown` for an operation the job recorded, because the
 provider or its engine restarted, the executor sends the work again from the
-start with the same `request_id`, once, for a job that spends no credential.
+start once with the same `request_id` if the job spends no credential and
+its recorded adapter is native. The router selects a native server on this
+machine that serves its model. The saved guarantees stay the same, and the
+plan leaves out permission to use a hosted server when selecting the resend.
 Its progress starts again from zero, its waiting word is
 `provider:restarting` until the provider answers, and until the job ends its
 snapshot carries the retryable last-attempt failure `provider:lost`. A second
-loss, or a loss of a job that spends a credential, fails the job with
-`provider:lost`. A native image operation the provider no longer knows is
-handled the same way.
+loss, a job that spends a credential, or a job with another or missing
+recorded adapter fails with `provider:lost`. A native image operation the
+provider no longer knows is handled the same way.
 
 Submission and its reconciliation record `upstream:uncertain`. A `Start`
 whose reply was lost, or a first-frame transfer that failed after a call
@@ -1522,24 +1801,28 @@ replaced (same name, another binding) the server cannot know the job's
 operation, and when it is gone or not servable the job waits for it as
 `host:unavailable` for at most 30 minutes, counted from the first time it is
 found gone in the current outage; a server that answers again ends the
-outage, and a later one counts afresh. Then, or at once for a replacement, a job that spends no
-credential is planned afresh once: its record is cleared and marked
-replanned, it waits as `host:replaced:replanned` or `host:gone:replanned`
+outage, and a later one counts afresh. Then, or at once for a replacement, a
+job that spends no credential and whose recorded adapter is native is planned
+afresh once. Its record is cleared and marked replanned. It waits as
+`host:replaced:replanned` or `host:gone:replanned`
 until the next sweep, and it is routed and sent again with its same
-`request_id` to whatever server serves its model now, its admission, rights,
-input and output decided again. When none serves it, the plan fails it with
-the router's own reason. A job already planned afresh whose server changes
-again, and a job that spends a credential, whose resend could be charged
-twice, fail as `host:replaced` or `host:gone` and are never sent again. A
-record written before binding support keeps waiting as `host:unbound`. A local
-provider that was not stopped when its declaration changed may still run
-the first attempt, which is local compute only; the job delivers the second.
+`request_id` to a native server on this machine that serves its model. The
+admission, rights, input and output are decided again. When none serves it,
+the plan fails it with the router's own reason. A job already planned afresh
+whose server changes again, a job that spends a credential, or a job with
+another or missing recorded adapter fails as `host:replaced` or `host:gone`
+and is never sent again. A record written before binding support keeps
+waiting as `host:unbound`. A local provider that was not stopped when its
+declaration changed may still run the first attempt as local compute. The
+job delivers the result of the second attempt.
+The two resend flags are independent. If a saved job has either flag and an
+empty phase, its next send uses only a local native server, even when an
+earlier version cleared the record.
 
 ## Image output
 
 **[INF-IO1] An engine's raw pixels become the provider's own PNG.** A
-provider whose engine returns raw pixels writes the image with the kit's
-the provider kit's `rgbpng`, Go's standard library encoder, never with an encoder
+provider whose engine returns raw pixels writes the image with the provider kit's `rgbpng`, Go's standard library encoder, never with an encoder
 the engine bundles. Pixels are RGB24 rows, top to bottom with no padding, of
 1 to 8,192 on each side; a buffer of any other length is refused before
 anything is written (`ErrPixels`). The PNG is 8-bit truecolour without
@@ -1654,6 +1937,7 @@ local names. A later `model_ref` field can carry a `Ref` as a base change.
 | `Reply` (`ReplyOutcome`) | `completed` | The assistant message and `stop_reason` are present. |
 | `Reply` | `refused` | The model server itself refused the request; reason `upstream:<status>`, or `upstream:context_length_exceeded:<window>:<input>` for a context-window refusal (INF-Q7), or `upstream:reasoning_only` for a reply whose only output was reasoning (INF-Q8). INF-W7 maps this to HTTP 502, and a context-window refusal to HTTP 400 with code `context_length_exceeded`. |
 | `Reply` | `cancelled` | Reason `cancel`, `idle` (INF-Q3) or `caller`. |
+| `ImageReply` | `unavailable` | Reason `engine:stop_unconfirmed` when the engine's stop could not be confirmed, including after cancellation. |
 | `Live.Append` | `duplicate` | A retry of the most recently acknowledged frame; no bytes sent upstream (INF-L2). |
 | `Live.Append` | `out_of_order` | A repeated or skipped sequence other than the last acknowledged one (INF-L2). |
 | `AddHost`, `RemoveHost`, `SetGateway` (`EditOutcome`) | `applied` | The declaration or setting changed; the reply carries the new revision. |
@@ -1661,6 +1945,7 @@ local names. A later `model_ref` field can carry a `Ref` as a base change.
 | `AddHost`, `RemoveHost` | `unknown` | `RemoveHost` named a model server no enabled declaration holds (INF-H3). |
 | `IssueKey` (`EditOutcome`) | `conflict` | The program already holds an active key; revoke it first (INF-K2). |
 | `IssueKey` | `no_secure_store` | The runtime has no platform credential store to hold the key. |
+| `IssueKey` | `forbidden` | Besides `key.issue`: a key for a script host the person has not allowed to use models, with reason `pending:<id>`, `rights:denied` or `no_host` (INF-K3). |
 | `RevokeKey` | `unknown` | The program holds no active key. |
 | `Hosts`, `Keys`, `Audit` (`ListOutcome`) | `page` | One page of the requested records. |
 
@@ -1690,10 +1975,9 @@ spend check against a server the caller could never reach anyway.
 outcome word for a rights refusal is `not_permitted` (D86), and
 `research/vocabulary/RENAME-PLAN.md` step 17 moves INF-V1 to it with
 `chat@3` (P-J5b with W2-06, Train F).
-- **INF-Q5** offers no idempotency key for `Start`. `ARCHITECTURE.md`
-requires one, with reconciliation before fresh selection, after a lost
-reply. The optional `idempotency_key` that closes this is planned for
-`chat@3` (P-J5b with W2-06, Train F).
+- **INF-Q5** offers no idempotency key for `Start` in `chat@1` and
+`chat@2`. `ARCHITECTURE.md` requires one, with reconciliation before fresh
+selection, after a lost reply. `chat@3` `Start` carries `idempotency_key`.
 - **INF-W8** serves one turn per Realtime connection; OpenAI's own Realtime
 API keeps a session across turns. The gateway's one-turn shape matches
 `live@1`'s own session model (INF-L1) instead of the upstream wire it
@@ -1701,12 +1985,8 @@ imitates.
 
 ## Not built
 
-Automatic content transfer to a remote runtime, and image parts in gateway
-chat requests, remain future work: INF-V3 requires the caller's own
-authorized store, and the gateway's chat routes refuse image input.
-`POST /v1/images/edits` takes uploads when content storage is configured.
-`inference.thrift`'s `host_profiles` lacks `video`; that IDL repair is a
-TODO row. No typed `abstraction.model`
+Automatic content transfer to a remote runtime remains future work: INF-V3
+requires the caller's own authorized store. No typed `abstraction.model`
 `Ref` exists on `Request.model` (see "The model name"); a caller names a
 family or alias string only. `IssueKey` mints a key for one program at a
 time.

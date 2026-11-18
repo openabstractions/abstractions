@@ -40,8 +40,16 @@ func TestMessagesStartSettingsRefuseBeforeRightsAndProfile(t *testing.T) {
 				t.Fatal("disabled settings resolved a launch profile")
 				return applicationMessageStartRequest{}, nil
 			}
-			if err := h.progressMessageStartSettled(context.Background(), key, record); err != nil {
-				t.Fatal(err)
+			err := h.progressMessageStartSettled(context.Background(), key, record)
+			switch reason {
+			case "unavailable", "invalid_rate":
+				if err == nil {
+					t.Fatal("unreadable settings did not retain an exact retry")
+				}
+			default:
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			if calls.Load() != 0 {
 				t.Fatal("disabled settings launched")
@@ -136,12 +144,15 @@ func TestApplicationMessageStartSettingsRateSurvivesRestart(t *testing.T) {
 				if index < limit && (!ok || err != nil) {
 					t.Fatal(index, ok, err)
 				}
-				if index == limit && (ok || err == nil) {
+				if index == limit && (ok || err == nil || err.Error() != "message start: receiver hour") {
 					t.Fatal("exceeded rate", ok, err)
 				}
 				if index == 0 {
 					d, err = openApplications(filepath.Dir(d.dir), d.owner, d.decide)
 					if err != nil {
+						t.Fatal(err)
+					}
+					if err := d.attachApplicationV3(t.Context(), registration1459Decoder); err != nil {
 						t.Fatal(err)
 					}
 				}

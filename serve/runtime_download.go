@@ -7,25 +7,27 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	casapi "github.com/openabstractions/abstraction-cas/go/api"
-	configwire "github.com/openabstractions/abstraction-config/go/abstraction/config"
 	download "github.com/openabstractions/abstraction-download/go"
 	archive "github.com/openabstractions/abstraction-download/go/archive"
-	nas "github.com/openabstractions/abstraction-download/go/nas"
 	downloadserve "github.com/openabstractions/abstraction-download/go/serve"
-	job "github.com/openabstractions/abstraction-job/go"
-	jobapi "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
 )
 
 const (
 	downloadBackendNative = "native"
-	downloadBackendNAS    = "nas"
-	downloadProviderFile  = "download-provider.json"
+	// downloadBackendNAS is the job-folder backend a 0.8 runtime could pin.
+	// 0.9.0 has one NAS path, the download archive; a root pinned to it is
+	// moved to the built-in service at start (runtime_download_migrate.go).
+	downloadBackendNAS   = "nas"
+	downloadProviderFile = "download-provider.json"
 )
 
 type downloadProviderConfig struct {
@@ -33,183 +35,25 @@ type downloadProviderConfig struct {
 	Root    string `json:"root,omitempty"`
 }
 
-// runtimeNASStore reads the runtime's own config service. The flag is a run
-// override for nas_store; no configuration file is read by this consumer.
-func runtimeNASStore(ctx context.Context, options runtimeFlags) (string, error) {
-	reader, err := runtimeConfigClient(options)
-	if err != nil {
-		return "", err
-	}
-	settings, err := reader.ReadTypedContext(ctx, []string{"nas_store"})
-	if err != nil {
-		return "", fmt.Errorf("runtime: read NAS store setting: %w", err)
-	}
-	if settings.Outcome != configwire.ReadOutcomeRead || len(settings.Refused) != 0 || len(settings.Entries) != 1 {
-		return "", fmt.Errorf("runtime: NAS store setting unavailable: %s", settings.Outcome)
-	}
-	entries := settings.Entries
-	if options.downloadNASRoot != "" {
-		entries, err = configwire.OverlayConfigProcess(entries, []configwire.Change{{Key: "nas_store", Set: &configwire.Value{Kind: configwire.ValueKindText, Text: options.downloadNASRoot}}})
-		if err != nil {
-			return "", err
+// configuredDownloadExecutor checks an explicit download root before choosing
+// or pinning a provider. The default root continues to use STO-L9.
+func configuredDownloadExecutor(ctx context.Context, options runtimeFlags, managed bool, report func(error)) (acceptanceprovider.Executor, error) {
+	if options.executeDownloads && !managed {
+		if err := downloadserve.PrepareExplicitDownloadRoot(ctx, options.jobRoot, report); err != nil {
+			return nil, err
 		}
 	}
-	if entries[0].Value == nil {
-		return "", nil
-	}
-	return entries[0].Value.Text, nil
-}
-
-// configuredDownloadExecutor keeps native startup eager. NAS preparation waits
-// in the existing executor lifetime until its co-hosted config service serves.
-func configuredDownloadExecutor(options runtimeFlags, report func(error)) (acceptanceprovider.Executor, error) {
-	if options.downloadBackend != downloadBackendNAS {
-		return managedDownloadExecutor(options.jobRoot, report, options.downloadBackend, options.downloadNASRoot)
-	}
-	_, owned, err := acceptanceprovider.RecordedExecutionProfile(options.jobRoot)
-	if err != nil {
-		return nil, err
-	}
-	_, pinned, err := readDownloadProviderPin(options.jobRoot)
-	if err != nil {
-		return nil, err
-	}
-	e := &runtimeNASExecutor{
-		DelegatedExecution: downloadserve.DelegatedExecution{
-			HTTPExecution: downloadserve.HTTPExecution{OnError: report},
-			// Only immutable capability inspection uses this empty adapter. Execution
-			// uses the separately initialized, pinned adapter below.
-			Delegators: []download.Delegator{new(nas.Delegator)},
-		},
-		options: options, initialUnbound: !owned && !pinned, initializeGate: make(chan struct{}, 1),
-	}
-	e.read = func(ctx context.Context) (string, error) { return runtimeNASStore(ctx, options) }
-	if err := acceptanceprovider.CheckManaged(options.jobRoot, e); err != nil {
-		return nil, err
-	}
-	return e, nil
-}
-
-type runtimeNASExecutor struct {
-	downloadserve.DelegatedExecution
-	options        runtimeFlags
-	initialUnbound bool
-	initializeGate chan struct{}
-	read           func(context.Context) (string, error)
-	admit          func(string) error
-	mu             sync.RWMutex
-	ready          *downloadserve.DelegatedExecution
-	waiting        error
-}
-
-func (e *runtimeNASExecutor) configured() *downloadserve.DelegatedExecution {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.ready
-}
-
-func (e *runtimeNASExecutor) CheckAdmission(scope, kind string, raw []byte, required []string) (jobapi.AcceptanceOutcome, string) {
-	if ready := e.configured(); ready != nil {
-		return ready.CheckAdmission(scope, kind, raw, required)
-	}
-	return jobapi.AcceptanceOutcomeUnavailable, "config:unavailable"
-}
-
-func (e *runtimeNASExecutor) CheckSubjectAdmission(binding acceptanceprovider.Binding, kind string, raw []byte, required []string) (jobapi.AcceptanceOutcome, string) {
-	return e.CheckAdmission(binding.Scope, kind, raw, required)
-}
-
-func (e *runtimeNASExecutor) OperationWaiting(record *job.Record) string {
-	if e.configured() == nil {
-		return "config:unavailable"
-	}
-	return e.DelegatedExecution.OperationWaiting(record)
-}
-
-func (e *runtimeNASExecutor) Serve(ctx context.Context, store job.Store) error {
-	return e.ServeWithSubjectLookup(ctx, store, nil)
-}
-
-func (e *runtimeNASExecutor) ServeWithSubjectLookup(ctx context.Context, store job.Store, lookup acceptanceprovider.SubjectLookup) error {
-	defer func() { e.mu.Lock(); e.ready = nil; e.mu.Unlock() }()
-	ready, err := e.initialize(ctx)
-	if ctx.Err() != nil {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return ready.ServeWithSubjectLookup(ctx, store, lookup)
-}
-
-func (e *runtimeNASExecutor) initialize(ctx context.Context) (*downloadserve.DelegatedExecution, error) {
-	// One initialization owns the first-binding witness. A concurrent caller
-	// remains cancellable while that lifetime waits for configuration.
-	select {
-	case e.initializeGate <- struct{}{}:
-		defer func() { <-e.initializeGate }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-
-	if ready := e.configured(); ready != nil {
-		return ready, nil
-	}
-	for {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		selected, err := e.read(ctx)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if err == nil {
-			var execution acceptanceprovider.Executor
-			execution, err = prepareManagedDownloadExecutor(e.options.jobRoot, e.OnError, downloadBackendNAS, selected, &e.initialUnbound)
-			if err == nil {
-				if e.admit != nil {
-					if err := e.admit(selected); err != nil {
-						return nil, err
-					}
-				}
-				ready := execution.(downloadserve.DelegatedExecution)
-				e.mu.Lock()
-				e.ready, e.waiting = &ready, nil
-				e.mu.Unlock()
-				return &ready, nil
-			}
-		}
-		e.mu.Lock()
-		changed := e.waiting == nil || e.waiting.Error() != err.Error()
-		e.waiting = err
-		e.mu.Unlock()
-		if changed && e.OnError != nil {
-			e.OnError(err)
-		}
-		timer := time.NewTimer(100 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
-		}
-	}
+	return managedDownloadExecutor(options.jobRoot, report, options.downloadBackend)
 }
 
 // managedDownloadExecutor pins the selected provider beside the acceptance
 // root. The acceptance profile remains the authority for existing records;
 // this file records the operator's provider choice and its binding.
-func managedDownloadExecutor(root string, onError func(error), backend, nasRoot string) (acceptanceprovider.Executor, error) {
-	return prepareManagedDownloadExecutor(root, onError, backend, nasRoot, nil)
-}
-
-// initialUnbound records that this runtime observed no execution profile before
-// its job provider created the new profile. Existing roots still require a pin.
-func prepareManagedDownloadExecutor(root string, onError func(error), backend, nasRoot string, initialUnbound *bool) (acceptanceprovider.Executor, error) {
+func managedDownloadExecutor(root string, onError func(error), backend string) (acceptanceprovider.Executor, error) {
 	if root == "" {
 		return nil, errors.New("runtime: managed download root required")
 	}
-	backend, nasRoot, err := normalizeDownloadProvider(backend, nasRoot)
+	backend, err := normalizeDownloadProvider(backend)
 	if err != nil {
 		return nil, err
 	}
@@ -217,73 +61,26 @@ func prepareManagedDownloadExecutor(root string, onError func(error), backend, n
 	if err != nil {
 		return nil, err
 	}
-	if owned && backend == downloadBackendNative && profile == downloadserve.LegacySinkProfile {
+	if owned && profile == downloadserve.LegacySinkProfile {
 		// Legacy roots predate provider binding. Keep them usable without
 		// mutating their metadata from this selection path.
 		return downloadserve.LegacySinkExecution{HTTPExecution: downloadserve.HTTPExecution{OnError: onError, Archive: archive.Service{}}}, nil
 	}
-	expected := downloadserve.HTTPExecution{}.Profile()
-	if backend == downloadBackendNAS {
-		expected = downloadserve.DelegatedExecution{}.Profile()
-	}
-	if owned && profile != expected {
+	if expected := (downloadserve.HTTPExecution{}).Profile(); owned && profile != expected {
 		return nil, fmt.Errorf("runtime: download provider %q is incompatible with recorded execution profile %q", backend, profile)
 	}
-	if owned && profile == (downloadserve.DelegatedExecution{}).Profile() {
-		_, found, err := readDownloadProviderPin(root)
-		if err != nil {
-			return nil, err
-		}
-		if !found && (initialUnbound == nil || !*initialUnbound) {
-			return nil, errors.New("runtime: existing delegated download root has no provider binding")
-		}
-	}
-	if err := pinDownloadProvider(root, downloadProviderConfig{Backend: backend, Root: nasRoot}); err != nil {
+	if err := pinDownloadProvider(root, downloadProviderConfig{Backend: backend}); err != nil {
 		return nil, err
 	}
-	// Retire a fresh-root witness at the binding boundary, including a later
-	// adapter-availability error. Removing the pin cannot renew this authority.
-	if initialUnbound != nil {
-		*initialUnbound = false
-	}
-	return newDownloadExecutor(backend, nasRoot, onError)
+	return newDownloadExecutor(onError), nil
 }
 
-func normalizeDownloadProvider(backend, nasRoot string) (string, string, error) {
-	if backend == "" {
-		backend = downloadBackendNative
+// normalizeDownloadProvider admits the one built-in provider; empty selects it.
+func normalizeDownloadProvider(backend string) (string, error) {
+	if backend == "" || backend == downloadBackendNative {
+		return downloadBackendNative, nil
 	}
-	switch backend {
-	case downloadBackendNative:
-		if nasRoot != "" {
-			return "", "", errors.New("runtime: --jobs-download-nas-root requires --jobs-download-backend=nas")
-		}
-		return backend, "", nil
-	case downloadBackendNAS:
-		if nasRoot == "" || !filepath.IsAbs(nasRoot) {
-			return "", "", errors.New("runtime: NAS download backend requires an absolute nas_store setting or --jobs-download-nas-root override")
-		}
-		nasRoot = filepath.Clean(nasRoot)
-		// The store is a job file store, whose records take the cas lock, and
-		// the lock holds within one host (cas CAS-L2). A root on a network
-		// share is refused before anything is created there or pinned.
-		if err := cas.LocalPath(nasRoot); err != nil {
-			return "", "", fmt.Errorf("runtime: NAS download root: %w", err)
-		}
-		// Establish the trusted directory before recording its identity. This
-		// resolves symlinks in an existing parent as well as a final alias to a
-		// newly created directory, so restart cannot canonicalize it differently.
-		if err := os.MkdirAll(nasRoot, 0o700); err != nil {
-			return "", "", fmt.Errorf("runtime: create NAS download root: %w", err)
-		}
-		resolved, err := filepath.EvalSymlinks(nasRoot)
-		if err != nil {
-			return "", "", fmt.Errorf("runtime: resolve NAS download root: %w", err)
-		}
-		return backend, filepath.Clean(resolved), nil
-	default:
-		return "", "", fmt.Errorf("runtime: unsupported download backend %q", backend)
-	}
+	return "", fmt.Errorf("runtime: unsupported download backend %q", backend)
 }
 
 func pinDownloadProvider(root string, want downloadProviderConfig) error {
@@ -346,18 +143,73 @@ func formatDownloadProvider(c downloadProviderConfig) string {
 	return c.Backend + "@" + c.Root
 }
 
-func newDownloadExecutor(backend, nasRoot string, onError func(error)) (acceptanceprovider.Executor, error) {
-	execution := downloadserve.HTTPExecution{OnError: onError, Archive: archive.Service{}}
-	if backend == downloadBackendNative {
-		execution.CheckWriteSpace = checkLocalDownloadSpace
-		return execution, nil
+// downloadLive is the runtime's live download status: each download's rate,
+// ETA and the word naming what holds it, read by observation [DL-R59,
+// DL-R60].
+var downloadLive = &download.LiveDownloads{}
+
+// downloadRaises are the person's raises until their records carry them,
+// kept in the runtime's state folder [DL-O3].
+var downloadRaises = &download.Raises{}
+
+// downloadTitles is the applications directory the download operator names
+// apps from, once the runtime composed it [DL-O2].
+var downloadTitles atomic.Pointer[applicationDirectory]
+
+// downloadAppTitle is the directory's title for program, or false before
+// the directory is composed or when it does not name the program.
+func downloadAppTitle(program string) (string, bool) {
+	d := downloadTitles.Load()
+	if d == nil {
+		return "", false
 	}
-	delegate, err := nas.New(nasRoot)
-	if err != nil {
-		return nil, err
-	}
-	if err := delegate.Available(); err != nil {
-		return nil, err
-	}
-	return downloadserve.DelegatedExecution{HTTPExecution: execution, Delegators: []download.Delegator{delegate}}, nil
+	return d.downloadTitle(program)
 }
+
+func newDownloadExecutor(onError func(error)) acceptanceprovider.Executor {
+	return downloadserve.HTTPExecution{OnError: onError, Archive: archive.Service{}, Live: downloadLive, Raises: downloadRaises, AppTitle: downloadAppTitle,
+		CheckWriteSpace: checkLocalDownloadSpace, SpaceAboveFloor: localSpaceAboveFloor}
+}
+
+// downloadTitle is the title of the registered app whose program is
+// program, for the download operator's rows [DL-O2]. A directory it cannot
+// read in a second answers false, and the row falls back to the program's
+// file name.
+// A title is kept 30 s, so a page of rows and the Panel's reads each second
+// ask the directory about a program once in that time, and a listing that
+// holds the job inventory's lock never waits more than 50 ms on it.
+func (d *applicationDirectory) downloadTitle(program string) (string, bool) {
+	if d == nil {
+		return "", false
+	}
+	if kept, ok := downloadTitleCache.Load(program); ok && time.Since(kept.(downloadTitleEntry).at) < 30*time.Second {
+		e := kept.(downloadTitleEntry)
+		return e.title, e.ok
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if !d.lock(ctx) {
+		return "", false
+	}
+	title, ok := "", false
+	for _, descriptor := range d.descriptors {
+		if identity.SameSubjectProgram(descriptor.Program, program) {
+			if t := strings.TrimSpace(descriptor.Title); t != "" {
+				title, ok = truncateTitle(t), true
+				break
+			}
+		}
+	}
+	d.unlock()
+	downloadTitleCache.Store(program, downloadTitleEntry{title: title, ok: ok, at: time.Now()})
+	return title, ok
+}
+
+type downloadTitleEntry struct {
+	title string
+	ok    bool
+	at    time.Time
+}
+
+// downloadTitleCache keeps the directory's answers by program.
+var downloadTitleCache sync.Map

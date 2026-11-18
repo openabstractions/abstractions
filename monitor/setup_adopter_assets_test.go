@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -110,7 +109,6 @@ func requirePinnedPlatform(t *testing.T) {
 // engine stays offered without it.
 func TestSetupOffersNoComfyBuild(t *testing.T) {
 	requirePinnedPlatform(t)
-	withOtherCopies(t, nil)
 	pins, _ := standInApps(t)
 	journal := standInJournal(t, pins)
 	call := installHandler(t, &journal)
@@ -166,95 +164,6 @@ func writePanelFixture(t *testing.T, path string) {
 	}
 }
 
-// Setup reads fixture folders for an unmarked ComfyUI portable, with an
-// uninstall entry, through its real finder. The page reports each with its
-// location, every route that would install OA's build refuses without the
-// person's choice, the choice lets it through, and no file of the other
-// copies changes. An OpenCode install is no other copy of Setup's.
-func TestSetupReportsFixtureOtherCopiesAndProceedsOnlyBeside(t *testing.T) {
-	root := t.TempDir()
-	finder := setup.CopyFinder{UserProfile: filepath.Join(root, "home"), LocalAppData: filepath.Join(root, "local"),
-		AppData: filepath.Join(root, "roaming")}
-	portable := filepath.Join(finder.UserProfile, "Desktop", "ComfyUI_windows_portable")
-	writePanelFixture(t, filepath.Join(portable, "ComfyUI", "main.py"))
-	writePanelFixture(t, filepath.Join(portable, "python_embeded", "python.exe"))
-	writePanelFixture(t, filepath.Join(portable, "ComfyUI", "models", "checkpoints", "person.safetensors"))
-	openCode := filepath.Join(finder.LocalAppData, "Programs", "opencode")
-	writePanelFixture(t, filepath.Join(openCode, "opencode.exe"))
-	registered := filepath.Join(root, "Program Files", "ComfyUI Desktop")
-	writePanelFixture(t, filepath.Join(registered, "ComfyUI.exe"))
-	finder.Uninstall = func() ([]setup.UninstallEntry, error) {
-		return []setup.UninstallEntry{{DisplayName: "ComfyUI Desktop 0.4", DisplayIcon: filepath.Join(registered, "ComfyUI.exe") + ",0"}}, nil
-	}
-	prior := findOtherCopies
-	findOtherCopies = finder.Find
-	t.Cleanup(func() { findOtherCopies = prior })
-	before := panelTreeDigest(t, root)
-
-	pins, _ := standInApps(t)
-	journal := standInJournal(t, pins)
-	call := installHandler(t, &journal)
-	listed := call("GET", "/setup/other-copies", "")
-	var reply setupOtherCopiesReply
-	if listed.Code != 200 || json.Unmarshal(listed.Body.Bytes(), &reply) != nil || reply.Incomplete {
-		t.Fatalf("other copies: %d %s", listed.Code, listed.Body.String())
-	}
-	locations := map[string]setup.AppID{}
-	for _, c := range reply.Copies {
-		locations[c.Location] = c.App
-	}
-	if len(reply.Copies) != 2 || locations[portable] != setup.ComfyUI || locations[registered] != setup.ComfyUI || locations[openCode] != "" {
-		t.Fatalf("the page does not name each copy and its location: %+v", reply.Copies)
-	}
-	request := func(app setup.AppID, beside bool) string {
-		plan, err := journal.Catalog().Plan([]setup.AppID{app})
-		if err != nil {
-			t.Fatal(err)
-		}
-		rules, _ := setupPictureRules(plan)
-		choice := setupChoiceRequest{Selected: []setup.AppID{app}, PlanID: plan.ID, ModelPlanID: setup.PyTorchModelPlan().ID, PermissionsID: setup.RulesDigest(rules), Confirm: true}
-		// ComfyUI alone adds the starter model of the PyTorch engine it
-		// installs and its picture rules on that engine.
-		if beside {
-			choice.Beside = []setup.AppID{app}
-		}
-		raw, _ := json.Marshal(choice)
-		return string(raw)
-	}
-	for app, location := range map[setup.AppID]string{setup.ComfyUI: portable} {
-		for _, path := range []string{"/setup/plan", "/setup/intent", "/setup/install"} {
-			if got := call("POST", path, request(app, false)); got.Code != http.StatusConflict || !strings.Contains(got.Body.String(), location) {
-				t.Fatalf("%s for %s without the choice: %d %s", path, app, got.Code, got.Body.String())
-			}
-		}
-	}
-	if _, err := os.Stat(journal.Path); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("a refused plan wrote the journal: %v", err)
-	}
-	for _, app := range []setup.AppID{setup.ComfyUI} {
-		chosen := call("POST", "/setup/plan", request(app, true))
-		var review setupPlanReview
-		if chosen.Code != 200 || json.Unmarshal(chosen.Body.Bytes(), &review) != nil || len(review.OtherCopies) != 2 {
-			t.Fatalf("review of %s with the choice: %d %s", app, chosen.Code, chosen.Body.String())
-		}
-		if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
-			if review.Preparable || len(review.Blockers) == 0 || review.DownloadBytes != 0 {
-				t.Fatalf("the Windows build should be blocked: preparable=%v blockers=%v download_bytes=%d", review.Preparable, review.Blockers, review.DownloadBytes)
-			}
-			continue
-		}
-		if review.PictureModel == nil || review.PictureModel.ID != setup.PyTorchModelPlan().ID || len(review.Permissions) != 1 {
-			t.Fatalf("ComfyUI alone lacks its engine's starter model: %+v", review)
-		}
-		if got := call("POST", "/setup/install", request(app, true)); got.Code != 200 {
-			t.Fatalf("Install of %s with the choice: %d %s", app, got.Code, got.Body.String())
-		}
-	}
-	if after := panelTreeDigest(t, root); !maps2Equal(after, before) {
-		t.Fatalf("the other copies changed\nbefore %v\nafter  %v", before, after)
-	}
-}
-
 func maps2Equal(a, b map[string]string) bool {
 	if len(a) != len(b) {
 		return false
@@ -299,4 +208,9 @@ func installHandlerFor(handler http.Handler) func(method, path, body string) *ht
 		handler.ServeHTTP(got, req)
 		return got
 	}
+}
+
+func (f *panelTransfer) Follow(ctx context.Context, work setup.WorkIdentity, _ string, _ int64) (setup.TransferObservation, string, error) {
+	observation, err := f.Observe(ctx, work)
+	return observation, "next", err
 }

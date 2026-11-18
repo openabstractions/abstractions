@@ -110,22 +110,22 @@ func machinesCommand(args []string, input io.Reader, output, diagnostics io.Writ
 	if err != nil {
 		return err
 	}
-	control, err := machine.ResolveMachineControl(w.ctx, client.Requirements{Scope: client.ScopeLocal})
+	control, err := machine.ResolveMachines(w.ctx, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		return notResolved("machines", source, err)
 	}
 	var result any
 	switch verb {
 	case "list":
-		result, err = control.List(w.ctx, *cursor, 64)
+		result, err = control.WithContext(w.ctx).List(*cursor, 64)
 	case "observe":
-		result, err = control.Observe(w.ctx, pos[0], *after, *wait)
+		result, err = control.WithContext(w.ctx).Observe(pos[0], *after, wait.Milliseconds())
 	case "cancel":
-		result, err = control.Cancel(w.ctx, pos[0])
+		result, err = control.WithContext(w.ctx).Cancel(pos[0])
 	case "remove":
-		result, err = control.Remove(w.ctx, *revision, pos[0])
+		result, err = control.WithContext(w.ctx).Remove(*revision, pos[0])
 	case "offer", "enter":
-		page, e := control.List(w.ctx, "", 1)
+		page, e := control.WithContext(w.ctx).List("", 1)
 		if e != nil {
 			return e
 		}
@@ -141,9 +141,9 @@ func machinesCommand(args []string, input io.Reader, output, diagnostics io.Writ
 			return err
 		}
 		if verb == "offer" {
-			result, err = control.StartOffer(w.ctx, id, *address, preparation)
+			result, err = control.WithContext(w.ctx).StartOffer(id, *address, preparation)
 		} else {
-			result, err = control.Enter(w.ctx, id, code, preparation)
+			result, err = control.WithContext(w.ctx).Enter(id, code, preparation)
 		}
 	}
 	if err != nil {

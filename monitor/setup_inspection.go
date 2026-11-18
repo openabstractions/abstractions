@@ -1,0 +1,112 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/openabstractions/abstraction-identity/listen"
+	"github.com/openabstractions/abstractions/monitor/internal/setup"
+)
+
+// Leave time to collect stdout inside the owner's minute-long check.
+const setupInspectionBudget = 45 * time.Second
+
+// appsRegistrationsInspection is the Apps page's registered-apps read, once,
+// with no wait.
+const appsRegistrationsInspection = "/apps/registrations?source=applications&wait_ms=0"
+
+func validSetupInspectionFlags(view string, engine bool, flags []string) bool {
+	switch view {
+	case "component":
+		return engine && len(flags) == 2
+	case "integrations":
+		return !engine && len(flags) == 1
+	default:
+		return false
+	}
+}
+
+func runInstalledSetupInspection(ctx context.Context, out io.Writer, view, engine string) error {
+	releaseSettings, err := panelSettingsGuard(ctx)
+	if err != nil {
+		return err
+	}
+	defer releaseSettings()
+	// Keep the runtime read ceiling of the installed developer observer.
+	listen.GuardOutgoingFrames(loopbackFrameGuard)
+	return inspectInstalledSetup(ctx, out, new(servicePanel), view, engine)
+}
+
+// inspectInstalledSetup serves only fixed GETs from the Panel's Setup owner.
+func inspectInstalledSetup(ctx context.Context, out io.Writer, p *servicePanel, view, engine string) error {
+	var routes []string
+	mux, key := http.NewServeMux(), mint()
+	switch {
+	case view == "integrations" && engine == "":
+		// Apps lists the integration rows and then the registered apps; an
+		// app an earlier release registered shows through the second read
+		// (ruling 2026-11-28 adopters-declared-only 1.6).
+		routes = []string{"/setup/catalog", "/setup/integrations", appsRegistrationsInspection}
+		mux.HandleFunc("/setup/catalog", guard(key, p.setupCatalog))
+		mux.HandleFunc("/setup/integrations", guard(key, p.setupIntegrationsView))
+		mux.HandleFunc("/apps/registrations", guard(key, p.appsRegistrations))
+	case view == "component" && engine != "":
+		if _, err := fixedSetupEngine(setup.AppID(engine)); err != nil {
+			return err
+		}
+		routes = []string{"/setup/feature?engine=" + url.QueryEscape(engine), "/setup/overview"}
+		mux.HandleFunc("/setup/feature", guard(key, p.setupFeatureStatus))
+		mux.HandleFunc("/setup/overview", guard(key, p.setupInspectionEngines))
+	default:
+		return errors.New("-inspect-setup requires integrations or component with -inspect-engine")
+	}
+	window := newPanelResources(panelResourceOriginWindows, mux)
+	headers := http.Header{"X-Panel-Key": {key}}
+	replies := make(map[string]json.RawMessage, len(routes))
+	for _, route := range routes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		reply := window.serve(ctx, panelResourceRequest{Method: http.MethodGet, URL: panelResourceOriginWindows + route, Header: headers})
+		if reply.Status != http.StatusOK || !json.Valid(reply.Body) {
+			return fmt.Errorf("Setup readback for %s returned status %d", route, reply.Status)
+		}
+		replies[route] = reply.Body
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(replies)
+}
+
+// Component qualification reads the same Engines rows as Overview, without
+// selecting defaults, refreshing the model archive, or reading app cards.
+func (p *servicePanel) setupInspectionEngines(w http.ResponseWriter, r *http.Request) {
+	journal, err := p.setupJournalForPanel()
+	if err != nil {
+		panelError(w, err)
+		return
+	}
+	ctx, cancel := panelCall(r)
+	defer cancel()
+	catalog := journal.Catalog()
+	type engineReadback struct {
+		ID      setup.AppID          `json:"id"`
+		Kind    string               `json:"kind"`
+		Adapter *setup.FeatureStatus `json:"adapter,omitempty"`
+	}
+	engines := setupEngines(ctx, catalog, journal, setupOffered(catalog))
+	rows := make([]engineReadback, 0, len(engines))
+	for _, engine := range engines {
+		rows = append(rows, engineReadback{ID: engine.ID, Kind: engine.Kind, Adapter: engine.Adapter})
+	}
+	panelJSON(w, struct {
+		Engines []engineReadback `json:"engines"`
+	}{rows})
+}

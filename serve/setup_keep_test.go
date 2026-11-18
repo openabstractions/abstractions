@@ -8,6 +8,7 @@ import (
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -106,6 +107,24 @@ func TestOnlyThePersonsSetUpAnswerKeeps(t *testing.T) {
 	answerSetupQuestion(t, book, started.Question, "not_now")
 	if names, err := d.setupKeepAnswer(context.Background(), book, started.Question); err != nil || len(names) != 0 || !unconfirmedEntry(d, "opencode") {
 		t.Fatal("Not now kept", names, err)
+	}
+}
+
+func TestRetainedGenericSetupAnswerCannotKeepCatalogApps(t *testing.T) {
+	_, d, book := setupKeepFixture(t)
+	facts := setupFrozenQuestion()
+	facts.Requester, facts.RequestUse, facts.Occurrence = "Editor", "code", setupReceiptKey(t)
+	a := setupQuestionOwner(d)
+	// The previous runtime could retain a catalog app alongside a generic
+	// request. Its display facts remain readable after an upgrade.
+	record, out, err := book.AskApplicationFrom(a.scope, a.display, "setup:"+facts.Occurrence, asks.SetupModelsKey,
+		setupSlots(t, facts), listen.Seen{Why: "previous runtime"}, asks.Publisher{})
+	if err != nil || out != "pending" || record.ID == "" {
+		t.Fatal(out, err)
+	}
+	answerSetupQuestion(t, book, record.ID, "setup")
+	if names, err := d.setupKeepAnswer(context.Background(), book, record.ID); err != nil || len(names) != 0 || !unconfirmedEntry(d, "opencode") {
+		t.Fatal("a retained generic answer kept a catalog app", names, err)
 	}
 }
 

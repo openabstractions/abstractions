@@ -77,9 +77,10 @@ func TestStartLifecycle(t *testing.T) {
 	}
 }
 
-// An installed `start` refused by a held upgrade exclusion exits 3, the status
-// the SDK activation turns into its typed upgrade-in-progress refusal. The
-// command dispatch used to exit 1 for every start failure.
+// An installed `start` refused by a held upgrade exclusion exits 1 (not now)
+// with the exclusion named, the status the SDK activation turns into its
+// typed upgrade-in-progress refusal. Its other failures exit 5
+// (TestStartOtherFailureExitsFailed).
 func TestStartUpgradeRefusalKeepsExitStatus(t *testing.T) {
 	refusal := &exitError{code: exitUpgradeInProgress, err: errors.New("an upgrade of this installation is in progress")}
 	h := startHooks{guard: func() error { return nil },

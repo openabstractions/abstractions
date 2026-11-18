@@ -1,14 +1,12 @@
 package main
 
 import (
-	"context"
 	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
-	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -36,40 +34,41 @@ func TestMessagesRightsCatalogCarriesFullToolsRule(t *testing.T) {
 func TestMessagesFullToolsRuleDecidesOnlyForTheReceiverProgram(t *testing.T) {
 	var o host.Options
 	configureApplications(&o, &applicationsHost{messages: &messageStore{}}, "")
-	catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	state := t.TempDir()
-	policy, err := rights.LoadDecisionPolicyWithDefinitions(filepath.Join(state, "decisions.json"), rwire.ResourceActions, catalog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &runtimeRights{policy: policy, owner: "person", path: filepath.Join(state, "decisions.json"), marker: filepath.Join(state, defaultsMarkerFile)}
+	r := testRights(t, t.TempDir())
+	t.Cleanup(r.close)
 	if err := r.install(o.RightsActions, nil); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	claude := rwire.Subject{Account: "person", Program: filepath.Join(dir, "agent-integrations", "oa-claude-integration.exe")}
-	opencode := rwire.Subject{Account: "person", Program: filepath.Join(dir, "agent-integrations", "oa-opencode-integration.exe")}
+	claude := rwire.Subject{Account: r.owner, Program: filepath.Join(dir, "agent-integrations", "oa-claude-integration.exe")}
+	opencode := rwire.Subject{Account: r.owner, Program: filepath.Join(dir, "agent-integrations", "oa-opencode-integration.exe")}
 	const sender = "app:oa-codex-integration"
-	snapshot, err := policy.OperatorSnapshot()
+	ctx := t.Context()
+	if got := r.decide(ctx, claude, grants.ApplicationMessageFullToolsAction, sender).Outcome; got != rwire.DecisionOutcomeNotGranted {
+		t.Fatal("installation must leave the receiver's full-tools rule unset", got)
+	}
+	if marker := readMarker(t, r); len(marker.Applied) != 0 {
+		t.Fatal("catalogue registration wrote an installation receipt", marker.Applied)
+	}
+	snapshot, err := r.policy.OperatorSnapshot()
 	if err != nil {
 		t.Fatal(err)
 	}
 	permit := true
-	edit, err := policy.EditRule(snapshot.Revision, claude, grants.ApplicationMessageFullToolsAction, sender, &permit, func() error { return nil })
+	edit, err := r.policy.EditRule(snapshot.Revision, claude, grants.ApplicationMessageFullToolsAction, sender, &permit, func() error { return nil })
 	if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
 		t.Fatal("the Panel's write was refused", edit, err)
 	}
-	ctx := context.Background()
 	if got := r.decide(ctx, claude, grants.ApplicationMessageFullToolsAction, sender).Outcome; got != rwire.DecisionOutcomePermitted {
 		t.Fatal("the receiver's own decision", got)
 	}
-	if got := r.decide(ctx, opencode, grants.ApplicationMessageFullToolsAction, sender).Outcome; got == rwire.DecisionOutcomePermitted {
-		t.Fatal("another agent's image got the receiver's rule")
+	if got := r.decide(ctx, opencode, grants.ApplicationMessageFullToolsAction, sender).Outcome; got != rwire.DecisionOutcomeNotGranted {
+		t.Fatal("another agent's image should lack the receiver's rule", got)
 	}
-	if got := r.decide(ctx, claude, grants.ApplicationMessageFullToolsAction, "app:oa-opencode-integration").Outcome; got == rwire.DecisionOutcomePermitted {
-		t.Fatal("the rule covered another sender")
+	if got := r.decide(ctx, claude, grants.ApplicationMessageFullToolsAction, "app:oa-opencode-integration").Outcome; got != rwire.DecisionOutcomeNotGranted {
+		t.Fatal("another sender should lack the receiver's rule", got)
+	}
+	if marker := readMarker(t, r); len(marker.Applied) != 0 {
+		t.Fatal("the person's rule became an installation receipt", marker.Applied)
 	}
 }

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -29,6 +31,24 @@ func (e *providerHostConflict) Error() string {
 }
 func (e *providerHostConflict) NativeCredentialMessage() string { return e.Error() }
 
+// providerHostFailure is errProviderHost with the step that failed and its
+// cause. The person reads errProviderHost's sentence; the cause reaches the
+// log and errors.Is and errors.As.
+type providerHostFailure struct {
+	step  string
+	cause error
+}
+
+func (e *providerHostFailure) Error() string {
+	return string(errProviderHost) + " (" + e.step + ": " + e.cause.Error() + ")"
+}
+func (e *providerHostFailure) NativeCredentialMessage() string { return string(errProviderHost) }
+func (e *providerHostFailure) Unwrap() []error                 { return []error{errProviderHost, e.cause} }
+
+func providerHostFailed(step string, cause error) error {
+	return &providerHostFailure{step: step, cause: cause}
+}
+
 func providerHostBindingMatches(entry iclient.HostEntry, binding hostedcatalogue.Binding) bool {
 	return entry.Name == binding.Name && entry.Hosted && entry.Base == binding.Base && entry.Kind == binding.Kind && entry.Credential == binding.Credential
 }
@@ -36,13 +56,18 @@ func providerHostBindingMatches(entry iclient.HostEntry, binding hostedcatalogue
 func configureProviderHost(ctx context.Context, operator providerHostOperator, provider string) error {
 	binding, err := hostedcatalogue.Select(provider)
 	if err != nil {
-		return errProviderHost
+		return providerHostFailed("the hosted catalogue has no binding for "+provider, err)
 	}
 	preset, _ := hostedcatalogue.Lookup(provider)
 	for attempt := 0; attempt < 2; attempt++ {
 		list, err := operator.Hosts(ctx)
-		if err != nil || list.Outcome.String() != "page" || list.Revision == "" {
-			return errProviderHost
+		switch {
+		case err != nil:
+			return providerHostFailed("the host list could not be read", err)
+		case list.Outcome.String() != "page":
+			return providerHostFailed("the host list could not be read", fmt.Errorf("the router answered %s", list.Outcome.String()))
+		case list.Revision == "":
+			return providerHostFailed("the host list could not be read", errors.New("the router's page carries no revision"))
 		}
 		for _, host := range list.Hosts {
 			if host.Entry.Name == binding.Name {
@@ -56,16 +81,16 @@ func configureProviderHost(ctx context.Context, operator providerHostOperator, p
 		}
 		change, err := operator.AddHost(ctx, list.Revision, iclient.HostEntry{Name: binding.Name, Hosted: true, Base: binding.Base, Kind: binding.Kind, Credential: binding.Credential})
 		if err != nil {
-			return errProviderHost
+			return providerHostFailed("the host could not be added", err)
 		}
 		if change.Outcome.String() == "applied" {
 			return nil
 		}
 		if change.Outcome.String() != "conflict" {
-			return errProviderHost
+			return providerHostFailed("the host could not be added", fmt.Errorf("the router answered %s", change.Outcome.String()))
 		}
 	}
-	return errProviderHost
+	return providerHostFailed("the host could not be added", errors.New("the host list changed during both attempts"))
 }
 
 func providerMetadataMatches(metadata *cwire.Metadata, binding hostedcatalogue.Binding) bool {
@@ -98,7 +123,7 @@ func nativeProviderForm(ctx context.Context, permission *askclient.PermissionReq
 		return nil, nil
 	}
 	binding, _ := hostedcatalogue.Select(provider)
-	holder, err := panelMachine().ResolveCredentials(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	holder, err := panelMachine().ResolveCredentialsHolder(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return nil, errProviderConnectionChanged
 	}

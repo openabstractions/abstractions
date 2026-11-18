@@ -4,7 +4,7 @@
 // endpoint: the default runtime bootstrap and installation-selected trust find
 // the service. The fixture supplies only a source URL, the expected artifact
 // size and digest, and the caller-retained request identity.
-#include <abstraction/facade/jobs.hpp>
+#include <abstraction/facade/client.hpp>
 #include <abstraction/download/request/rec.h>
 #include <abstraction/ipc/frame.hpp>
 #include <chrono>

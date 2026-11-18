@@ -1,4 +1,4 @@
-//go:build windows || darwin
+//go:build windows || darwin || linux
 
 package setup
 
@@ -42,7 +42,7 @@ func (image *EnrolledAgentImage) InstallerReceipt(ctx context.Context) (string, 
 		return "", err
 	}
 	if current.Revision != image.revision {
-		return "", errors.New("integration enrollment changed")
+		return "", AgentStop(ErrAgentStopChanged, errors.New("integration enrollment changed"))
 	}
 	return image.image.InstallerReceipt(ctx)
 }
@@ -132,7 +132,7 @@ func sameInstalledAgentImage(ctx context.Context, candidate, source *AgentImage)
 		return err
 	}
 	if installed.Hash != current.Hash || installed.Bytes != current.Bytes {
-		return errors.New("integration image differs from the installed component; native update review required")
+		return AgentStop(ErrAgentStopCheck, errors.New("integration image differs from the installed component; native update review required"))
 	}
 	return errors.Join(candidate.Check(ctx), source.Check(ctx), ctx.Err())
 }

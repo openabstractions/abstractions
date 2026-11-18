@@ -1,4 +1,15 @@
 pub type Raw
+pub mod crash_kind
+  pub const PANIC: &str
+  pub const EXCEPTION: &str
+  pub const FATAL: &str
+  pub const ALL: [&str; 3]
+pub mod crash_outcome
+  pub const RECORDED: &str
+  pub const UNAVAILABLE: &str
+  pub const FORBIDDEN: &str
+  pub const INVALID: &str
+  pub const ALL: [&str; 4]
 pub enum PageOutcome
   Page
   Gap
@@ -40,6 +51,22 @@ pub enum ApplicationLogSelection
   pub const ALL: [Self; 2]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum CompleteLogOutcome
+  Page
+  Gap
+  Unavailable
+  Invalid
+  RecordTooLarge
+  Corrupt
+  Unsupported
+  Forbidden
+  NotPermitted
+  OsAuthorizationRequired
+  OsAuthorizationPending
+  Incomplete
+  pub const ALL: [Self; 12]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub enum SourceAvailability
   Available
   PermissionDenied
@@ -64,6 +91,44 @@ pub enum SourceCatalogOutcome
   pub const ALL: [Self; 5]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub mod view_tier
+  pub const MEMORY: &str
+  pub const DISK: &str
+  pub const NATIVE: &str
+  pub const ALL: [&str; 3]
+pub enum PackageOutcome
+  Accepted
+  Invalid
+  Busy
+  Unavailable
+  Forbidden
+  pub const ALL: [Self; 5]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum PackageReadOutcome
+  Data
+  Preparing
+  Failed
+  Unknown
+  Invalid
+  Unavailable
+  Forbidden
+  pub const ALL: [Self; 7]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub mod package_item_state
+  pub const INCLUDED: &str
+  pub const REFUSED: &str
+  pub const UNAVAILABLE: &str
+  pub const ALL: [&str; 3]
+pub enum ViewOutcome
+  Page
+  Invalid
+  Unavailable
+  Forbidden
+  pub const ALL: [Self; 4]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub mod service_error_code
   pub const HANDLER_ERROR: &str
   pub const INVALID_RESULT: &str
@@ -71,21 +136,41 @@ pub mod service_error_code
   pub const UNKNOWN_SERVICE: &str
   pub const UNKNOWN_METHOD: &str
   pub const WRONG_MODE: &str
+  pub const INTERNAL: &str
   pub const CALLER_UNAVAILABLE: &str
   pub const IDENTITY_REQUIRED: &str
   pub const WRONG_USER: &str
   pub const POLICY_UNAVAILABLE: &str
   pub const FORBIDDEN: &str
-  pub const ALL: [&str; 11]
+  pub const ALL: [&str; 12]
 pub const DEFAULT_ASYNC_CAPACITY: i32
 pub const DEFAULT_INITIAL_BACKOFF_MS: i32
 pub const DEFAULT_MAX_BACKOFF_MS: i32
 pub const DEFAULT_WRITE_TIMEOUT_MS: i32
+pub const DEFAULT_CLOSE_TIMEOUT_MS: i32
+pub const MAX_MESSAGE_BYTES: i32
+pub const NATIVE_RECHECK_INTERVAL_MS: i32
+pub const HISTORY_MAX_RECORDS: i64
+pub const HISTORY_MAX_BYTES: i64
+pub const HISTORY_MEMORY_MAX_BYTES: i64
+pub const HISTORY_MAX_WAIT_MS: i64
 pub const WRITER_BACKOFF_JITTER_PERCENT: i32
 pub const WRITER_GAP_MESSAGE: &str
+pub const LEVEL_DEBUG: i64
+pub const LEVEL_INFO: i64
+pub const LEVEL_WARN: i64
+pub const LEVEL_ERROR: i64
+pub const CRASH_LEVEL: i64
+pub const CRASH_FLUSH_TIMEOUT_MS: i32
+pub const CRASH_REPORT_TIMEOUT_MS: i32
 pub const HISTORY_ERROR_CODES: [&str; 5]
 pub const HISTORY_CURSOR_WORDS: [&str; 1]
 pub const HISTORY_IDENTITY_ERROR_CODES: [&str; 3]
+pub const PACKAGE_FORMAT: &str
+pub const PACKAGE_FORMAT_VERSION: i64
+pub const PACKAGE_CHUNK_BYTES: i64
+pub const PACKAGE_WINDOW_MS: i64
+pub const PACKAGE_KEPT_MS: i64
 pub struct Attestation
   by: ::std::string::String
   verified: bool
@@ -107,6 +192,13 @@ pub struct Record
   identity: ::std::vec::Vec<Attestation>
   job: ::std::string::String
   attrs: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>
+pub struct Crash
+  kind: ::std::string::String
+  stack: ::std::string::String
+  value: ::std::string::String
+  thread: ::std::string::String
+  program: ::std::string::String
+  time: ::std::string::String
 pub struct Page
   outcome: PageOutcome
   records: ::std::vec::Vec<Record>
@@ -131,6 +223,17 @@ pub struct ApplicationLogPage
   records: ::std::vec::Vec<Record>
   next: ::std::string::String
   at_end: bool
+pub struct CompleteLogPage
+  outcome: CompleteLogOutcome
+  records: ::std::vec::Vec<Record>
+  next: ::std::string::String
+  at_end: bool
+pub struct ApplicationMemoryPage
+  outcome: HistoryPageOutcome
+  records: ::std::vec::Vec<Record>
+  next: ::std::string::String
+  at_end: bool
+  missed: bool
 pub struct SourceDescriptor
   id: ::std::string::String
   availability: SourceAvailability
@@ -155,6 +258,69 @@ pub struct SourcePage
   records: ::std::vec::Vec<SourceRecord>
   next: ::std::string::String
   at_end: bool
+pub struct ViewRow
+  source: ::std::string::String
+  record: Record
+  producer: ::std::option::Option<ProducerClaim>
+  tier: ::std::string::String
+  program: ::std::string::String
+pub struct PackageRequest
+  programs: ::std::vec::Vec<::std::string::String>
+  all_programs: bool
+  since: ::std::string::String
+  until: ::std::string::String
+  sources: ::std::vec::Vec<::std::string::String>
+  private_values: bool
+pub struct PackagePreparation
+  outcome: PackageOutcome
+  id: ::std::string::String
+pub struct PackageChunk
+  outcome: PackageReadOutcome
+  offset: i64
+  total: i64
+  data: ::std::vec::Vec<u8>
+  eof: bool
+pub struct PackageItem
+  name: ::std::string::String
+  state: ::std::string::String
+  count: i64
+pub struct PackageCount
+  kind: ::std::string::String
+  count: i64
+pub struct PackageMember
+  name: ::std::string::String
+  size: i64
+  sha256: ::std::string::String
+pub struct PackageManifest
+  format: ::std::string::String
+  version: i64
+  since: ::std::string::String
+  until: ::std::string::String
+  prepared: ::std::string::String
+  runtime_version: ::std::string::String
+  os: ::std::string::String
+  programs: ::std::vec::Vec<PackageItem>
+  sources: ::std::vec::Vec<PackageItem>
+  counts: ::std::vec::Vec<PackageCount>
+  gaps: ::std::vec::Vec<::std::string::String>
+  redactions: ::std::vec::Vec<PackageCount>
+  members: ::std::vec::Vec<PackageMember>
+pub struct ViewSelection
+  programs: ::std::vec::Vec<::std::string::String>
+  sources: ::std::vec::Vec<::std::string::String>
+  include_oa: bool
+  min_level: ::std::option::Option<i64>
+  text: ::std::string::String
+  since: ::std::string::String
+  until: ::std::string::String
+pub struct ViewPage
+  outcome: ViewOutcome
+  rows: ::std::vec::Vec<ViewRow>
+  next: ::std::string::String
+  follow: ::std::string::String
+  at_end: bool
+  gaps: ::std::vec::Vec<::std::string::String>
+  refused: ::std::vec::Vec<::std::string::String>
 pub fn encode(v: &Record) -> ::std::vec::Vec<u8>
 pub struct Refusal
   word: &'static str
@@ -178,6 +344,13 @@ pub trait Sink
 pub struct SinkClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+pub trait CrashReporter
+  type Error
+  fn report(&self, crash: Crash) -> ::std::result::Result<::std::string::String, Self::Error>
+pub struct CrashReporterClient<T>
+  pub fn new(transport: T) -> Self
+  pub fn transport(&self) -> &T
+  pub fn install_crash_hook(self, program: &str)
 pub trait HistoryReader
   type Error
   fn usage(&self) -> ::std::result::Result<HistoryUsageResult, Self::Error>
@@ -194,10 +367,14 @@ pub struct HistoryObserverClient<T>
 pub trait ApplicationHistoryReader
   type Error
   fn read(&self, target: ApplicationLogTarget, cursor: ::std::string::String, max_records: i64, max_bytes: i64) -> ::std::result::Result<ApplicationLogPage, Self::Error>
+  fn read_complete(&self, target: ApplicationLogTarget, cursor: ::std::string::String, max_records: i64, max_bytes: i64) -> ::std::result::Result<CompleteLogPage, Self::Error>
   fn read_about_caller(&self, since: ::std::string::String, cursor: ::std::string::String, max_records: i64, max_bytes: i64) -> ::std::result::Result<ApplicationLogPage, Self::Error>
+  fn observe_about_caller(&self, since: ::std::string::String, cursor: ::std::string::String, max_records: i64, max_bytes: i64, wait_ms: i64) -> ::std::result::Result<ApplicationLogPage, Self::Error>
+  fn read_memory(&self, target: ApplicationLogTarget, cursor: ::std::string::String, max_records: i64, max_bytes: i64, memory_only: bool, wait_ms: i64) -> ::std::result::Result<ApplicationMemoryPage, Self::Error>
 pub struct ApplicationHistoryReaderClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn observe_about_caller_pages(&self, since: ::std::string::String, cursor: ::std::string::String, max_records: i64, max_bytes: i64, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<ApplicationLogPage,CallError<T::Error>>> + '_
 pub trait ApplicationHistoryObserver
   type Error
   fn observe(&self, target: ApplicationLogTarget, cursor: ::std::string::String, max_records: i64, max_bytes: i64, wait_ms: i64) -> ::std::result::Result<ApplicationLogPage, Self::Error>
@@ -209,13 +386,31 @@ pub trait SourceReader
   fn sources(&self) -> ::std::result::Result<SourceCatalog, Self::Error>
   fn read(&self, source_id: ::std::string::String, cursor: ::std::string::String, max_records: i64, max_bytes: i64) -> ::std::result::Result<SourcePage, Self::Error>
   fn start_at_end(&self, source_id: ::std::string::String) -> ::std::result::Result<SourcePage, Self::Error>
+  fn follow_source(&self, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<SourcePage, Self::Error>
 pub struct SourceReaderClient<T>
+  pub fn new(transport: T) -> Self
+  pub fn transport(&self) -> &T
+  pub fn follow_source_pages(&self, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<SourcePage,CallError<T::Error>>> + '_
+pub trait Packager
+  type Error
+  fn prepare(&self, request: PackageRequest) -> ::std::result::Result<PackagePreparation, Self::Error>
+  fn read(&self, id: ::std::string::String, offset: i64, wait_ms: i64) -> ::std::result::Result<PackageChunk, Self::Error>
+pub struct PackagerClient<T>
+  pub fn new(transport: T) -> Self
+  pub fn transport(&self) -> &T
+pub trait ViewReader
+  type Error
+  fn read(&self, selection: ViewSelection, cursor: ::std::string::String, max_rows: i64) -> ::std::result::Result<ViewPage, Self::Error>
+  fn observe(&self, selection: ViewSelection, cursor: ::std::string::String, max_rows: i64, wait_ms: i64) -> ::std::result::Result<ViewPage, Self::Error>
+pub struct ViewReaderClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
 pub fn encode_attestation_document(v: &Attestation) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_attestation_document(data: &[u8]) -> ::std::result::Result<Attestation, Refusal>
 pub fn encode_record_document(v: &Record) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_record_document(data: &[u8]) -> ::std::result::Result<Record, Refusal>
+pub fn encode_crash_document(v: &Crash) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_crash_document(data: &[u8]) -> ::std::result::Result<Crash, Refusal>
 pub fn encode_page_document(v: &Page) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_page_document(data: &[u8]) -> ::std::result::Result<Page, Refusal>
 pub fn encode_history_usage_document(v: &HistoryUsage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -228,6 +423,10 @@ pub fn encode_application_log_resource_document(v: &ApplicationLogResource) -> :
 pub fn decode_application_log_resource_document(data: &[u8]) -> ::std::result::Result<ApplicationLogResource, Refusal>
 pub fn encode_application_log_page_document(v: &ApplicationLogPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_application_log_page_document(data: &[u8]) -> ::std::result::Result<ApplicationLogPage, Refusal>
+pub fn encode_complete_log_page_document(v: &CompleteLogPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_complete_log_page_document(data: &[u8]) -> ::std::result::Result<CompleteLogPage, Refusal>
+pub fn encode_application_memory_page_document(v: &ApplicationMemoryPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_application_memory_page_document(data: &[u8]) -> ::std::result::Result<ApplicationMemoryPage, Refusal>
 pub fn encode_source_descriptor_document(v: &SourceDescriptor) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_source_descriptor_document(data: &[u8]) -> ::std::result::Result<SourceDescriptor, Refusal>
 pub fn encode_source_catalog_document(v: &SourceCatalog) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -238,6 +437,26 @@ pub fn encode_source_record_document(v: &SourceRecord) -> ::std::result::Result<
 pub fn decode_source_record_document(data: &[u8]) -> ::std::result::Result<SourceRecord, Refusal>
 pub fn encode_source_page_document(v: &SourcePage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_source_page_document(data: &[u8]) -> ::std::result::Result<SourcePage, Refusal>
+pub fn encode_view_row_document(v: &ViewRow) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_view_row_document(data: &[u8]) -> ::std::result::Result<ViewRow, Refusal>
+pub fn encode_package_request_document(v: &PackageRequest) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_package_request_document(data: &[u8]) -> ::std::result::Result<PackageRequest, Refusal>
+pub fn encode_package_preparation_document(v: &PackagePreparation) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_package_preparation_document(data: &[u8]) -> ::std::result::Result<PackagePreparation, Refusal>
+pub fn encode_package_chunk_document(v: &PackageChunk) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_package_chunk_document(data: &[u8]) -> ::std::result::Result<PackageChunk, Refusal>
+pub fn encode_package_item_document(v: &PackageItem) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_package_item_document(data: &[u8]) -> ::std::result::Result<PackageItem, Refusal>
+pub fn encode_package_count_document(v: &PackageCount) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_package_count_document(data: &[u8]) -> ::std::result::Result<PackageCount, Refusal>
+pub fn encode_package_member_document(v: &PackageMember) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_package_member_document(data: &[u8]) -> ::std::result::Result<PackageMember, Refusal>
+pub fn encode_package_manifest_document(v: &PackageManifest) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_package_manifest_document(data: &[u8]) -> ::std::result::Result<PackageManifest, Refusal>
+pub fn encode_view_selection_document(v: &ViewSelection) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_view_selection_document(data: &[u8]) -> ::std::result::Result<ViewSelection, Refusal>
+pub fn encode_view_page_document(v: &ViewPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_view_page_document(data: &[u8]) -> ::std::result::Result<ViewPage, Refusal>
 pub mod internal
   pub fn micros_timestamp(text: &str) -> bool
   pub fn wide_timestamp(text: &str) -> bool
@@ -247,6 +466,9 @@ pub mod internal
   pub fn decode_record_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Record, usize), super::Refusal>
   pub fn check_record(v: &super::Record, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_record_at(v: &super::Record, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_crash_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Crash, usize), super::Refusal>
+  pub fn check_crash(v: &super::Crash, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_crash_at(v: &super::Crash, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Page, usize), super::Refusal>
   pub fn check_page(v: &super::Page, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_page_at(v: &super::Page, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -265,6 +487,12 @@ pub mod internal
   pub fn decode_application_log_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ApplicationLogPage, usize), super::Refusal>
   pub fn check_application_log_page(v: &super::ApplicationLogPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_application_log_page_at(v: &super::ApplicationLogPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_complete_log_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::CompleteLogPage, usize), super::Refusal>
+  pub fn check_complete_log_page(v: &super::CompleteLogPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_complete_log_page_at(v: &super::CompleteLogPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_application_memory_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ApplicationMemoryPage, usize), super::Refusal>
+  pub fn check_application_memory_page(v: &super::ApplicationMemoryPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_application_memory_page_at(v: &super::ApplicationMemoryPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_source_descriptor_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SourceDescriptor, usize), super::Refusal>
   pub fn check_source_descriptor(v: &super::SourceDescriptor, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_source_descriptor_at(v: &super::SourceDescriptor, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -280,3 +508,33 @@ pub mod internal
   pub fn decode_source_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SourcePage, usize), super::Refusal>
   pub fn check_source_page(v: &super::SourcePage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_source_page_at(v: &super::SourcePage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_view_row_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ViewRow, usize), super::Refusal>
+  pub fn check_view_row(v: &super::ViewRow, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_view_row_at(v: &super::ViewRow, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_package_request_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PackageRequest, usize), super::Refusal>
+  pub fn check_package_request(v: &super::PackageRequest, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_package_request_at(v: &super::PackageRequest, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_package_preparation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PackagePreparation, usize), super::Refusal>
+  pub fn check_package_preparation(v: &super::PackagePreparation, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_package_preparation_at(v: &super::PackagePreparation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_package_chunk_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PackageChunk, usize), super::Refusal>
+  pub fn check_package_chunk(v: &super::PackageChunk, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_package_chunk_at(v: &super::PackageChunk, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_package_item_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PackageItem, usize), super::Refusal>
+  pub fn check_package_item(v: &super::PackageItem, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_package_item_at(v: &super::PackageItem, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_package_count_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PackageCount, usize), super::Refusal>
+  pub fn check_package_count(v: &super::PackageCount, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_package_count_at(v: &super::PackageCount, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_package_member_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PackageMember, usize), super::Refusal>
+  pub fn check_package_member(v: &super::PackageMember, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_package_member_at(v: &super::PackageMember, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_package_manifest_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PackageManifest, usize), super::Refusal>
+  pub fn check_package_manifest(v: &super::PackageManifest, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_package_manifest_at(v: &super::PackageManifest, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_view_selection_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ViewSelection, usize), super::Refusal>
+  pub fn check_view_selection(v: &super::ViewSelection, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_view_selection_at(v: &super::ViewSelection, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_view_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ViewPage, usize), super::Refusal>
+  pub fn check_view_page(v: &super::ViewPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_view_page_at(v: &super::ViewPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

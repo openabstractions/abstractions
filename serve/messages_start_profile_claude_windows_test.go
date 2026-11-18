@@ -9,7 +9,7 @@ import (
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
-	"github.com/openabstractions/abstraction-facade/go/client"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
 )
@@ -46,7 +46,7 @@ func claudeMessageProfileFixture(t *testing.T) (wire.ApplicationDescriptor, star
 	}
 	p := startprofile.Profile{Name: "claude-v1", Context: "durable-mailbox", Folder: t.TempDir(), StateDir: t.TempDir(), CLIFileID: stored.String(), Model: "explicit-model", TimeoutMS: 1000, OutputBytes: 4096, MemoryBytes: 1 << 30, BudgetCents: 1}
 	d := wire.ApplicationDescriptor{Name: "oa-claude-integration", Title: "Fixture receiver", Program: filepath.Join(t.TempDir(), "native-kept-helper.exe"), Activation: &wire.ApplicationActivationRecipe{Arguments: p.Arguments(), Readiness: wire.ApplicationInterface{Name: "messages", Protocol: "mcp", Contract: "abstraction.facade/messages@1"}, ReadinessTimeoutMs: 1000}}
-	if err := client.ValidApplicationDescriptor(d); err != nil {
+	if err := appservice.ValidApplicationDescriptor(d); err != nil {
 		t.Fatal(err)
 	}
 	return d, p, id.Key()

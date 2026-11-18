@@ -142,6 +142,66 @@ func TestModelHostEngineFormRefusesNetworkTempDirectoryBeforeArchiveWrite(t *tes
 	}
 }
 
+type unreadModelHostInstallBody struct{ t *testing.T }
+
+func (b unreadModelHostInstallBody) Read([]byte) (int, error) {
+	b.t.Fatal("the refused route read its request body")
+	return 0, nil
+}
+
+func (unreadModelHostInstallBody) Close() error { return nil }
+
+func TestModelHostPanelInstallChecksCallerBeforeBodyAndSetupLock(t *testing.T) {
+	refused := errors.New("fixture archive caller refused")
+	originalCheck := checkModelHostArchiveCaller
+	t.Cleanup(func() { checkModelHostArchiveCaller = originalCheck })
+	checks := 0
+	checkModelHostArchiveCaller = func() error {
+		checks++
+		return refused
+	}
+	p := &servicePanel{}
+	h := p.handler("setup-test-key")
+	p.setupActionMu.Lock()
+	defer p.setupActionMu.Unlock()
+	for _, path := range []string{"/setup/modelhost/engine", "/setup/modelhost/engine/bundled"} {
+		t.Run(path, func(t *testing.T) {
+			previous := checks
+			request := httptest.NewRequest(http.MethodPost, path, unreadModelHostInstallBody{t})
+			request.Host = "127.0.0.1"
+			request.Header.Set("X-Panel-Key", "setup-test-key")
+			got := httptest.NewRecorder()
+			h.ServeHTTP(got, request)
+			if got.Code != http.StatusForbidden || strings.TrimSpace(got.Body.String()) != refused.Error() || checks != previous+1 {
+				t.Fatalf("caller check: status %d, body %q, checks %d", got.Code, got.Body.String(), checks-previous)
+			}
+		})
+	}
+}
+
+func TestModelHostSetupStepChecksCallerBeforeBundledEngineIntake(t *testing.T) {
+	refused := errors.New("fixture archive caller refused")
+	originalCheck := checkModelHostArchiveCaller
+	t.Cleanup(func() { checkModelHostArchiveCaller = originalCheck })
+	checks := 0
+	checkModelHostArchiveCaller = func() error {
+		checks++
+		return refused
+	}
+	p := &servicePanel{modelHostFeatureCheck: func() (setup.FeatureStatus, error) {
+		t.Fatal("the refused route read installed engine state")
+		return setup.FeatureStatus{}, nil
+	}}
+	_, _, err := p.modelHostStageBundled(t.Context(), func(string) bool {
+		t.Fatal("the refused route reached approval")
+		return false
+	})
+	var status *modelHostStatusError
+	if !errors.Is(err, refused) || !errors.As(err, &status) || status.status != http.StatusForbidden || checks != 1 {
+		t.Fatalf("bundled setup step: %v, caller checks %d", err, checks)
+	}
+}
+
 func TestModelHostMutationPlanRequiresTheCurrentPlanID(t *testing.T) {
 	p := &servicePanel{}
 	if _, _, err := p.modelHostMutationPlan(context.Background(), ""); err == nil || !strings.Contains(err.Error(), "plan ID") {

@@ -1,3 +1,7 @@
+dataclass Container
+  kind: str
+  id: str
+  box: str
 const IPC_CANCELLED
 const IPC_CLIENT_MAX_FRAME
 const IPC_DEFAULT_CALL_BUDGET_MS

@@ -4,7 +4,6 @@ import (
 	"context"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
@@ -35,7 +34,7 @@ func TestChaosCodexWorkerInferenceKeepsNoChatLabel(t *testing.T) {
 	if out := callAs(t, h, main, gateway.ToolMessagesInboxOpen, map[string]any{}); out.IsError {
 		t.Fatal("main chat inbox open", out.Content[0].(*mcp.TextContent).Text)
 	}
-	h.recovered(5 * time.Second)
+	h.recovered()
 	chaosCompletes.Lock()
 	chaosCompletes.labels = nil
 	chaosCompletes.Unlock()

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -13,13 +14,13 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	"github.com/openabstractions/abstractions/mcp-gateway/cacheproducer"
 )
 
-type setupCopyActivityFixture struct{ records []logging.Record }
+type setupCopyActivityFixture struct{ records []logstore.Record }
 
-func (s *setupCopyActivityFixture) Write(record logging.Record) error {
+func (s *setupCopyActivityFixture) Write(record logstore.Record) error {
 	s.records = append(s.records, record)
 	return nil
 }

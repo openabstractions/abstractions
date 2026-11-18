@@ -8,16 +8,17 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/resolution"
 	runtimehost "github.com/openabstractions/abstraction-facade/go/runtime"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"os"
 	"os/user"
 	"path/filepath"
 	"time"
 )
 
-type sink struct{ *logging.FileSink }
+type sink struct{ *logstore.FileSink }
 
-func (s sink) Write(record logging.Record) error {
+func (s sink) Write(record logstore.Record) error {
 	if err := s.FileSink.Write(record); err != nil {
 		return err
 	}
@@ -79,7 +80,7 @@ func main() {
 		panic(err)
 	}
 	defer os.RemoveAll(dir)
-	file, err := logging.OpenFileSink(filepath.Join(dir, "records"))
+	file, err := logstore.OpenFileSink(filepath.Join(dir, "records"))
 	if err != nil {
 		panic(err)
 	}

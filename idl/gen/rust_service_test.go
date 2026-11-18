@@ -28,7 +28,7 @@ func TestRustGoServiceExchange(t *testing.T) {
 	for n, b := range map[string]string{"go.mod": "module exchange.test\n\ngo 1.22\n", "rec/rec.go": genGo(s), "rec.rs": genRust(s), "main.go": host, "main.rs": rustExchangeTest} {
 		writeNamespaceFile(t, dir, n, b)
 	}
-	for _, command := range [][]string{{"go", "build", "-o", "host.exe", "main.go"}, {rust, "--edition=2021", "main.rs", "-o", "probe.exe"}, {filepath.Join(dir, "probe.exe"), filepath.Join(dir, "host.exe")}} {
+	for _, command := range [][]string{{"go", "build", "-buildvcs=false", "-o", "host.exe", "main.go"}, {rust, "--edition=2021", "main.rs", "-o", "probe.exe"}, {filepath.Join(dir, "probe.exe"), filepath.Join(dir, "host.exe")}} {
 		c := exec.Command(command[0], command[1:]...)
 		c.Dir = dir
 		c.Env = append(os.Environ(), "GOWORK=off")
@@ -72,7 +72,9 @@ fn main(){
  let v=c.echo(rec::Record{value:"雪<&".into()},"".into(),false,0).unwrap();assert_eq!(v.value,"雪<&");
  let raw=b"{ \"a\" : [1,\n false] }".to_vec();assert_eq!(c.opaque(raw.clone()).unwrap(),raw);
  c.reset().unwrap();c.notify().unwrap();
- match c.fail("future_code".into()){Err(CallError::Service(e))=>assert_eq!(e.code,"future_code"),_=>panic!("service error lost")}
+ for (kind,code,message) in [("future_code","future_code",""),("handler_error","handler_error","legacy detail"),("fallback","internal","handler failed")]{
+  match c.fail(kind.into()){Err(CallError::Service(e))=>{assert_eq!(e.code,code);assert_eq!(e.message,message);},_=>panic!("service error lost")}
+ }
  let before=c.transport().calls.get();assert!(matches!(c.opaque(b"[".to_vec()),Err(CallError::Refusal(_))));assert_eq!(before,c.transport().calls.get());
  for reply in [
  r#"{"version":2,"service":"example.query/query@1","method":"Reset","ok":true,"payload":{}}"#,
@@ -179,7 +181,7 @@ func TestRustProductionServiceExchange(t *testing.T) {
 	writeNamespaceFile(t, dir, "go.mod", "module production.test\n\ngo 1.22\n")
 	writeNamespaceFile(t, dir, "main.go", rustProductionHost)
 	writeNamespaceFile(t, dir, "main.rs", rustProductionProbe)
-	for _, command := range [][]string{{"go", "build", "-o", "host.exe", "main.go"}, {rust, "--edition=2021", "main.rs", "-o", "probe.exe"}, {filepath.Join(dir, "probe.exe"), filepath.Join(dir, "host.exe")}} {
+	for _, command := range [][]string{{"go", "build", "-buildvcs=false", "-o", "host.exe", "main.go"}, {rust, "--edition=2021", "main.rs", "-o", "probe.exe"}, {filepath.Join(dir, "probe.exe"), filepath.Join(dir, "host.exe")}} {
 		c := exec.Command(command[0], command[1:]...)
 		c.Dir = dir
 		c.Env = append(os.Environ(), "GOWORK=off")
@@ -227,8 +229,13 @@ func TestSharedRustTransportMode(t *testing.T) {
 	}
 	ordinary := genRust(s)
 	s.SharedRustTransport = true
-	if !strings.Contains(genRust(s), "pub use abstraction_frame::FrameTransport;") {
+	production := genRust(s)
+	if !strings.Contains(production, "pub use abstraction_frame::FrameTransport;") ||
+		!strings.Contains(production, "service_exchange_timed(&self.transport, request)?") {
 		t.Fatal("shared mode did not reuse contract")
+	}
+	if strings.Contains(ordinary, "exchange_frame_timed") {
+		t.Fatal("standalone mode acquired the shared timed path")
 	}
 	s.NoIPC = true
 	shared := genRust(s)
@@ -278,7 +285,11 @@ func TestSharedRustTransportProductionExchange(t *testing.T) {
 			t.Fatal(e)
 		}
 		s.SharedRustTransport = true
-		writeNamespaceFile(t, dir, name+".rs", genRust(s))
+		generated := genRust(s)
+		if name == "logging" {
+			generated += rustSharedTimedFixtureCodec
+		}
+		writeNamespaceFile(t, dir, name+".rs", generated)
 		writeNamespaceFile(t, dir, name+"/rec.go", genGo(s))
 	}
 	core, e := filepath.Abs(productionFile(t, "abstraction-identity/rust-frame/src/lib.rs"))
@@ -293,8 +304,9 @@ func TestSharedRustTransportProductionExchange(t *testing.T) {
 		t.Fatal("duplicate adapter control missing")
 	}
 	probe = strings.Replace(probe, line, "", 1)
+	probe = strings.Replace(probe, "fn main(){", rustSharedTimedFixtureTransport+"\nfn main(){\n verify_shared_transports();", 1)
 	writeNamespaceFile(t, dir, "main.rs", probe)
-	commands := [][]string{{rust, "--edition=2021", "--crate-name", "abstraction_frame", "--crate-type=lib", core, "-o", "libabstraction_frame.rlib"}, {"go", "build", "-o", "host.exe", "main.go"}, {rust, "--edition=2021", "main.rs", "--extern", "abstraction_frame=libabstraction_frame.rlib", "-o", "probe.exe"}, {filepath.Join(dir, "probe.exe"), filepath.Join(dir, "host.exe")}}
+	commands := [][]string{{rust, "--edition=2021", "--crate-name", "abstraction_frame", "--crate-type=lib", core, "-o", "libabstraction_frame.rlib"}, {"go", "build", "-buildvcs=false", "-o", "host.exe", "main.go"}, {rust, "--edition=2021", "main.rs", "--extern", "abstraction_frame=libabstraction_frame.rlib", "-o", "probe.exe"}, {filepath.Join(dir, "probe.exe"), filepath.Join(dir, "host.exe")}}
 	for _, args := range commands {
 		c := exec.Command(args[0], args[1:]...)
 		c.Dir = dir
@@ -304,3 +316,51 @@ func TestSharedRustTransportProductionExchange(t *testing.T) {
 		}
 	}
 }
+
+const rustSharedTimedFixtureCodec = `
+pub fn check_timed_fixture(frame: &[u8], head: &[u8], tail: &[u8], remainder: i64) -> Vec<u8> {
+    let mut request = service_decode(frame, decode_oa_service_frame).unwrap();
+    assert_eq!(request.timeout_ms, None);
+    assert_eq!(frame, service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).unwrap());
+    request.timeout_ms = Some(0);
+    let mut timed = head.to_vec();
+    timed.push(b'0');
+    timed.extend_from_slice(tail);
+    assert_eq!(timed, service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).unwrap());
+    request.timeout_ms = Some(remainder);
+    let mut timed = head.to_vec();
+    timed.extend_from_slice(remainder.to_string().as_bytes());
+    timed.extend_from_slice(tail);
+    assert_eq!(timed, service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).unwrap());
+    timed
+}
+`
+
+const rustSharedTimedFixtureTransport = `
+struct TimedTransport(Transport);
+impl abstraction_frame::FrameTransport for TimedTransport {
+    type Error = ();
+    fn write_frame(&self, _: &[u8]) -> Result<(), ()> { panic!("expected one timed exchange") }
+    fn exchange_frame(&self, _: &[u8]) -> Result<Vec<u8>, ()> { panic!("timed wrapper lost the override") }
+    fn exchange_frame_timed(&self, frame: &[u8], head: &[u8], tail: &[u8]) -> Result<Vec<u8>, ()> {
+        Ok(self.0.run(&logging::check_timed_fixture(frame, head, tail, 17)))
+    }
+}
+fn verify_shared_transports() {
+    use abstraction_frame::FrameTransport;
+    use std::sync::Arc;
+    let timed = Arc::new(TimedTransport(transport("history")));
+    let page = logging::HistoryReaderClient::new(&timed).read("cursor".into(),1,1000).unwrap();
+    assert_eq!(page.records[0].msg,"retained");
+    assert_eq!(timed.0.calls.get(), 1);
+
+    struct PlainTransport;
+    impl FrameTransport for PlainTransport {
+        type Error = ();
+        fn write_frame(&self, _: &[u8]) -> Result<(), ()> { panic!("expected one plain exchange") }
+        fn exchange_frame(&self, b: &[u8]) -> Result<Vec<u8>, ()> { Ok(b.to_vec()) }
+    }
+    let plain = Arc::new(PlainTransport);
+    assert_eq!(FrameTransport::exchange_frame_timed(&&plain, b"plain", b"head", b"tail").unwrap(), b"plain");
+}
+`

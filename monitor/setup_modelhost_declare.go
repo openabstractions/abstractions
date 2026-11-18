@@ -12,7 +12,6 @@ import (
 	facade "github.com/openabstractions/abstraction-facade/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
-	facadeclient "github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -22,7 +21,12 @@ import (
 // models host` and `models unhost` compute the edits (--plan) and this Panel
 // writes them, so the runtime records the Panel as their declarer. Every
 // later re-declaration Setup makes, a repair or a restart included, goes
-// through here too.
+// through here too. Model residency (residencyd), the model host's lender,
+// is declared and withdrawn in the same plans (architect ruling R1 of
+// 2026-11-24). The Presenter's start duty (reconcileSetupModelHost) writes
+// its plan through here as well; the table lists oa:presenter as a declarer
+// of modelhost and residency alone, so pytorch from the Presenter still
+// waits for the person (decisions/RULING-2026-12-06-presenter-declarer.md).
 
 // modelHostPlanStep and modelHostPlan are the command's --plan output
 // (serve models_host_plan.go).
@@ -50,16 +54,28 @@ type modelHostRegistry interface {
 }
 
 type panelModelHostRegistry struct {
-	*facadeclient.RegistryV2
-	typed *facadeclient.RegistryV3
+	legacy *fwire.RegistryV2Client
+	typed  *registration.RegistryV3Client
+}
+
+func (r panelModelHostRegistry) DeclarePinned(ctx context.Context, revision string, d fwire.PinnedDeclaration) (fwire.DeclarationChange, error) {
+	return r.legacy.WithContext(ctx).DeclarePinned(revision, d)
+}
+
+func (r panelModelHostRegistry) ReplacePinned(ctx context.Context, revision string, d fwire.PinnedDeclaration) (fwire.DeclarationChange, error) {
+	return r.legacy.WithContext(ctx).ReplacePinned(revision, d)
+}
+
+func (r panelModelHostRegistry) Withdraw(ctx context.Context, revision, name string) (fwire.DeclarationChange, error) {
+	return r.legacy.WithContext(ctx).Withdraw(revision, name)
 }
 
 func (r panelModelHostRegistry) Register(ctx context.Context, spec registration.RegistrationSpec) (registration.Change, error) {
-	return r.typed.Register(ctx, spec)
+	return r.typed.WithContext(ctx).Register(spec)
 }
 
 func (r panelModelHostRegistry) Replace(ctx context.Context, expected string, spec registration.RegistrationSpec) (registration.Change, error) {
-	return r.typed.Replace(ctx, expected, spec)
+	return r.typed.WithContext(ctx).Replace(expected, spec)
 }
 
 // modelHostPanelRegistry resolves this Panel's registry clients; a test
@@ -74,7 +90,7 @@ var modelHostPanelRegistry = func(ctx context.Context) (modelHostRegistry, error
 	if err != nil {
 		return nil, err
 	}
-	return panelModelHostRegistry{RegistryV2: legacy, typed: typed}, nil
+	return panelModelHostRegistry{legacy: legacy, typed: typed}, nil
 }
 
 // errModelHostPlanConflict is a registry that changed between the
@@ -113,7 +129,7 @@ func (p *servicePanel) modelHostDeclare(ctx context.Context, args ...string) err
 
 // modelHostPlanNames are the only names a model host plan may write: the
 // Panel lends its declarer standing to nothing else.
-var modelHostPlanNames = []string{product.ModelHost, product.DiffusersModelsHost}
+var modelHostPlanNames = []string{product.ModelHost, product.DiffusersModelsHost, product.Residency}
 
 // modelHostPlanFolder is the folder of this Panel's own programs; a test
 // replaces it.

@@ -118,16 +118,23 @@ func eventEntryIndex(p messageEventPage, ref messageEventRef) int {
 	return -1
 }
 func (s *messageStore) changeEventPage(ctx context.Context, dir, page string, fn func(*messageEventPage) error) error {
-	return cas.ChangeLimitContext(ctx, filepath.Join(dir, page+".json"), messageEventPageLimit, func(raw []byte) ([]byte, error) {
+	freed := false
+	err := cas.ChangeLimitContext(ctx, filepath.Join(dir, page+".json"), messageEventPageLimit, func(raw []byte) ([]byte, error) {
 		p, err := readMessageEventPage(raw)
 		if err != nil {
 			return nil, err
 		}
+		before := len(p.Entries)
 		if err = fn(&p); err != nil {
 			return nil, err
 		}
+		freed = len(p.Entries) < before
 		return json.Marshal(p)
 	})
+	if freed {
+		s.progress.deliveryCapacity(dir)
+	}
+	return err
 }
 
 // Every page mutation is serialized by this context head. Canonical callbacks
@@ -291,6 +298,12 @@ func (s *messageStore) reserveMessageEvent(ctx context.Context, actor messageAct
 	})
 	if err == nil && !complete {
 		return errMessageEventsProgress
+	}
+	id := messageExpiryIdentity{ref.Key, ref.Token}
+	if errors.Is(err, errMessageEventsFull) {
+		s.progress.blockEvent(dir, id)
+	} else if err == nil {
+		s.progress.unblockEvent(dir, id)
 	}
 	return err
 }

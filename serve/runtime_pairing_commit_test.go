@@ -7,14 +7,23 @@ import (
 	"errors"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	askbook "github.com/openabstractions/abstraction-asks/go"
 	mwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/machines"
+	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	"github.com/openabstractions/abstraction-identity/remote"
+	inference "github.com/openabstractions/abstraction-inference/go"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	routerservice "github.com/openabstractions/abstraction-router/go/service"
 	watch "github.com/openabstractions/abstraction-watch/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 func TestPairingOwnedCeremonyWaitsForReconciliation(t *testing.T) {
@@ -140,7 +149,7 @@ func TestPairingCancelledOwnedWaitLeavesStateUnchanged(t *testing.T) {
 			p.state.mu.Unlock()
 			t.Fatalf("cancelled wait: %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-testWait(t):
 		p.state.mu.Unlock()
 		t.Fatal("cancelled operation waited for reconciliation release")
 	}
@@ -155,7 +164,7 @@ func TestPairingCancelledOwnedWaitLeavesStateUnchanged(t *testing.T) {
 	p.state.mu.Unlock()
 	select {
 	case <-ended:
-	case <-time.After(time.Second):
+	case <-testWait(t):
 		t.Fatal("cancelled worker did not finish after owned cleanup")
 	}
 	after, err := os.ReadFile(p.state.path)
@@ -167,7 +176,7 @@ func TestPairingCancelledOwnedWaitLeavesStateUnchanged(t *testing.T) {
 // The fixture uses the actual local Book/native answer and durable pin owner.
 // The transport completion is supplied by the separate authenticated /2 owner.
 func TestPairingCommittedRefreshPreservesPaired(t *testing.T) {
-	for _, mode := range []string{"busy_refresh", "busy_stage", "clean_refresh", "changed_native_consent"} {
+	for _, mode := range []string{"busy_refresh", "busy_stage", "clean_refresh", "changed_native_consent", "grant", "grant_with_report_error"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
@@ -190,11 +199,29 @@ func TestPairingCommittedRefreshPreservesPaired(t *testing.T) {
 			peerCert, transcript := pairingStatePeer(t)
 			keys := remote.PairKeys{Role: 1, LocalKey: sha256.Sum256(localCert.RawSubjectPublicKeyInfo), PeerKey: sha256.Sum256(peerCert.RawSubjectPublicKeyInfo)}
 			preparation := mwire.MachinePreparation{Request: mwire.MachineScopeKindNone, Offer: mwire.MachineScopeKindNone, BindingName: "peer"}
+			responsePreparation := mwire.MachinePreparation{Request: mwire.MachineScopeKindNone, Offer: mwire.MachineScopeKindNone, BindingName: "local"}
+			granted := mode == "grant" || mode == "grant_with_report_error"
+			if granted {
+				rights.configure(&host.Options{OnError: func(err error) { t.Error(err) }}, nil)
+				if err := rights.install([]string{remoteServeAction, inference.ActionComplete, routerservice.ActionInventory}, nil); err != nil {
+					t.Fatal(err)
+				}
+				// configure enabled revision decisions under the runtime's own
+				// label. A host-bound Allow saves against the host view.
+				file := newHostFile(iwire.HostEntry{Name: "ollama", Kind: "ollama", Base: "http://127.0.0.1:12345"}, "fixture")
+				file.Source = declarationSourceProduct
+				providers.products = func() []providerFile { return []providerFile{file} }
+				serveFixtureHostBinding(t, rights.policy)
+				preparation.Offer = mwire.MachineScopeKindOneHostInference
+				preparation.OfferHost = "ollama"
+				preparation.NormalServiceAddress = "127.0.0.1:12346"
+				responsePreparation.Request = mwire.MachineScopeKindOneHostInference
+			}
 			initiator, err := preparePairingProposal(preparation, keys)
 			if err != nil {
 				t.Fatal(err)
 			}
-			responder, err := preparePairingProposal(mwire.MachinePreparation{Request: mwire.MachineScopeKindNone, Offer: mwire.MachineScopeKindNone, BindingName: "local"}, remote.PairKeys{Role: 2, LocalKey: keys.PeerKey, PeerKey: keys.LocalKey})
+			responder, err := preparePairingProposal(responsePreparation, remote.PairKeys{Role: 2, LocalKey: keys.PeerKey, PeerKey: keys.LocalKey})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -209,8 +236,31 @@ func TestPairingCommittedRefreshPreservesPaired(t *testing.T) {
 			if _, outcome, err := book.AnswerApplication(op.question, "once"); err != nil || outcome != "answered" {
 				t.Fatalf("native answer: %s %v", outcome, err)
 			}
+			var notifications int
+			state.onChanged = func() {
+				notifications++
+				if op.localYes || op.phase != mwire.MachinePhaseAwaitingPerson {
+					t.Fatalf("confirmation published before its notification: %+v", op)
+				}
+				if _, _, err := state.snapshot(ctx); err != nil {
+					t.Fatalf("Pairing was locked during its notification: %v", err)
+				}
+				found, err := book.WithApplicationRecordContext(ctx, op.question, func(record askbook.Record, _ string, _ []string) error {
+					if record.Option != "once" {
+						t.Fatalf("notification saw a different Book answer: %q", record.Option)
+					}
+					return nil
+				})
+				if !found || err != nil {
+					t.Fatalf("Book was unavailable during the notification: %v %v", found, err)
+				}
+			}
 			if yes, err := p.confirm(op, view); err != nil || !yes {
 				t.Fatalf("native confirmation: %v %v", yes, err)
+			}
+			state.onChanged = nil
+			if notifications != 1 || !op.localYes || op.phase != mwire.MachinePhaseConsentSent {
+				t.Fatalf("confirmation and notification: %d %v %s", notifications, op.localYes, op.phase)
 			}
 			revision, _ := pairingStateRead(t, state)
 			candidate := remote.PairCandidate{Certificate: peerCert, View: view}
@@ -245,7 +295,34 @@ func TestPairingCommittedRefreshPreservesPaired(t *testing.T) {
 			key := pairingKey(peerCert)
 			calls := 0
 			lockBusy := mode == "busy_refresh"
+			var order []string
+			checkReleased := func() {
+				t.Helper()
+				_, peers, err := state.snapshot(ctx)
+				if err != nil || peers[key].State != "active" {
+					t.Fatalf("callback did not see saved pairing state: %+v %v", peers[key], err)
+				}
+				found, err := book.WithApplicationRecordContext(ctx, op.question, func(askbook.Record, string, []string) error { return nil })
+				if err != nil || !found {
+					t.Fatalf("callback could not read the Book: %v %v", found, err)
+				}
+			}
+			state.onChanged = func() {
+				order = append(order, "pairing notification")
+				checkReleased()
+			}
+			reportFailed := errors.New("fixture checked pass failed")
+			stopReport := rights.policy.OnChangeChecked(func() error {
+				order = append(order, "Rights report")
+				checkReleased()
+				if mode == "grant_with_report_error" {
+					return reportFailed
+				}
+				return nil
+			})
+			defer stopReport()
 			providers.remotesChanged = func() error {
+				order = append(order, "paired refresh")
 				calls++
 				current, peers, err := state.snapshot(ctx)
 				if err != nil || peers[key].State != "active" || current != revision+1 {
@@ -270,12 +347,27 @@ func TestPairingCommittedRefreshPreservesPaired(t *testing.T) {
 				t.Fatal(readErr)
 			}
 			if mode == "changed_native_consent" {
-				if err == nil || op.phase != mwire.MachinePhaseUncertain || peers[key].State != "inactive" || current != revision || calls != 0 {
+				if err == nil || op.phase != mwire.MachinePhaseUncertain || peers[key].State != "inactive" || current != revision || calls != 0 || len(order) != 0 {
 					t.Fatalf("precommit failure changed authority: err=%v phase=%s peer=%+v revision=%d calls=%d", err, op.phase, peers[key], current, calls)
 				}
 				return
 			}
-			if err != nil || op.phase != mwire.MachinePhasePaired || op.reason != "" {
+			wantOrder := []string{"pairing notification", "paired refresh"}
+			if granted {
+				wantOrder = []string{"pairing notification", "Rights report", "paired refresh"}
+				applied, readErr := rights.policy.AppliedFirstUseAllow(op.question)
+				if readErr != nil || !applied {
+					t.Fatalf("the exact Rights receipt was lost: %v %v", applied, readErr)
+				}
+			}
+			if !slices.Equal(order, wantOrder) {
+				t.Fatalf("activation callback order: got %v, want %v", order, wantOrder)
+			}
+			if mode == "grant_with_report_error" {
+				if !errors.Is(err, reportFailed) || op.phase != mwire.MachinePhaseUncertain || op.reason != "outcome_unknown" {
+					t.Fatalf("report failure improved the reply: err=%v phase=%s reason=%s", err, op.phase, op.reason)
+				}
+			} else if err != nil || op.phase != mwire.MachinePhasePaired || op.reason != "" {
 				t.Fatalf("durably active pair lost its terminal result: err=%v phase=%s reason=%s", err, op.phase, op.reason)
 			}
 			if current != revision+1 || op.revision != strconv.FormatUint(current, 10) || peers[key].State != "active" || calls != 1 {
@@ -300,4 +392,116 @@ func TestPairingCommittedRefreshPreservesPaired(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Use the runtime's Book and durable activation, with the authenticated
+// transport's completed candidate supplied by the existing isolated fixture.
+func TestOneHostPairingFollowsTheApprovedHostBinding(t *testing.T) {
+	ctx, cancel := testWaitContext(t, t.Context())
+	defer cancel()
+	f := newDeclarerFixture(t)
+	t.Cleanup(f.r.close)
+	if err := f.r.install([]string{remoteServeAction, routerservice.ActionInventory, inference.ActionComplete}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.r.policy.EnableRevisionDecisions("pairing-host-fixture@1"); err != nil {
+		t.Fatal(err)
+	}
+	bindFixtureHostRights(t, f.p, f.r)
+	panel := f.program("Abstraction Panel.exe")
+	d := setupDeclaration(product.ModelHost, f.program("modelhostd.exe"), t.TempDir())
+	d.Contracts, d.Resources, d.Models = []string{inference.Contract}, []string{"profile:chat"}, []string{"fixture-chat"}
+	f.declare(t, panel, d)
+
+	readBinding := func(want wire.ProductStanding) string {
+		t.Helper()
+		standing, file := f.listed(t, d.Name)
+		binding, known := f.p.hostBindings.currentHostBinding(d.Name)
+		if standing != want || !known || binding == "" || binding != file.bindingID() {
+			t.Fatalf("host standing %s, binding %q, known %t", standing, binding, known)
+		}
+		return binding
+	}
+	before := readBinding(wire.ProductStandingProduct)
+	state := pairingStateFixture(t)
+	asks, book := firstUseBook(t)
+	asks.rights = f.r
+	p := &runtimePairing{ctx: ctx, state: state, rights: f.r, asks: asks, services: &runtimeInference{providers: f.p},
+		report: f.p.report, started: time.Now(), ops: map[string]*pairingOperation{}, gate: watch.NewGate(watch.DefaultWaiters)}
+	f.p.setPairedHosts(p.pairedHosts)
+	localTLS, _, err := state.identity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localCert, err := x509.ParseCertificate(localTLS.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerCert, transcript := pairingStatePeer(t)
+	keys := remote.PairKeys{Role: 1, LocalKey: sha256.Sum256(localCert.RawSubjectPublicKeyInfo), PeerKey: sha256.Sum256(peerCert.RawSubjectPublicKeyInfo)}
+	preparation := mwire.MachinePreparation{Request: mwire.MachineScopeKindNone, Offer: mwire.MachineScopeKindOneHostInference,
+		OfferHost: d.Name, NormalServiceAddress: "127.0.0.1:37129", BindingName: "peer"}
+	initiator, err := preparePairingProposal(preparation, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responder, err := preparePairingProposal(mwire.MachinePreparation{Request: mwire.MachineScopeKindOneHostInference,
+		Offer: mwire.MachineScopeKindNone, BindingName: "local"}, remote.PairKeys{Role: 2, LocalKey: keys.PeerKey, PeerKey: keys.LocalKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := remote.PairView{Role: 1, LocalKey: keys.LocalKey, PeerKey: keys.PeerKey, Transcript: transcript, Check: "123456",
+		InitiatorProposal: initiator, ResponderProposal: responder}
+	opCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	op := &pairingOperation{id: "one-host-binding", ctx: opCtx, cancel: stop, preparation: preparation, expires: 120000}
+	p.ops[op.id], p.active = op, op.id
+	if err = p.show(op, view); err != nil {
+		t.Fatal(err)
+	}
+	if _, outcome, err := book.AnswerApplication(op.question, "once"); err != nil || outcome != "answered" {
+		t.Fatalf("native answer: %s %v", outcome, err)
+	}
+	if yes, err := p.confirm(op, view); err != nil || !yes {
+		t.Fatalf("native confirmation: %v %v", yes, err)
+	}
+	revision, _ := pairingStateRead(t, state)
+	if _, err = state.stageCompleted(ctx, revision, remote.PairCandidate{Certificate: peerCert, View: view}, *op.consent, p.currentOperation(op)); err != nil {
+		t.Fatal(err)
+	}
+	key := pairingKey(peerCert)
+	err = p.activate(op, key)
+	p.end(op, err)
+	if err != nil || op.phase != mwire.MachinePhasePaired {
+		t.Fatalf("native activation: %s %v", op.phase, err)
+	}
+	_, peers := pairingStateRead(t, state)
+	peer := peers[key]
+	if peer.State != "active" || peer.MinimumRevision == "" || peer.RightsEffect != op.question {
+		t.Fatalf("pairing did not retain the approved Rights receipt: %+v", peer)
+	}
+
+	assertRemote := func(action, resource string, want rwire.DecisionOutcome) {
+		t.Helper()
+		admit := func(live remote.Peer) error { return state.admitContext(ctx, live) }
+		if got := f.r.decideRemote(ctx, pairingStateAdmission(peerCert), admit, action, resource, peer.MinimumRevision); got.Outcome != want {
+			t.Fatalf("paired %s on %s: %+v, want %s", action, resource, got, want)
+		}
+	}
+	resource := inference.ResourceHost(d.Name)
+	assertRemote(inference.ActionComplete, resource, rwire.DecisionOutcomePermitted)
+	d.Arguments = append(d.Arguments, "--idle", "10m")
+	f.declare(t, panel, d)
+	upgraded := readBinding(wire.ProductStandingProduct)
+	if upgraded == before {
+		t.Fatal("product upgrade did not change the binding")
+	}
+	assertRemote(inference.ActionComplete, resource, rwire.DecisionOutcomePermitted)
+
+	f.declare(t, f.program("openabstractions.exe"), d)
+	if readBinding(wire.ProductStandingThirdParty) == upgraded {
+		t.Fatal("another declarer did not publish a different binding")
+	}
+	assertRemote(inference.ActionComplete, resource, rwire.DecisionOutcomeNotGranted)
+	assertRemote(remoteServeAction, "account", rwire.DecisionOutcomePermitted)
 }

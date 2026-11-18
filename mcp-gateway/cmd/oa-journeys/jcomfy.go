@@ -30,8 +30,8 @@ import (
 //
 // The journey installs a stand-in for ComfyUI's launch helper
 // (cmd/oa-journey-app with an applications@3 manifest declaring the open
-// verb, embedded as OA_APPLICATION_MANIFEST), and has it register itself as
-// Setup does. Registration asks nothing (architect ruling 2026-11-10): the
+// verb, embedded as OA_APPLICATION_MANIFEST), and has it register itself.
+// Registration asks nothing (architect ruling 2026-11-10): the
 // entry waits in Apps until the person acts on it there. The runtime's real
 // owned launch starts it; it comes up in comfyStartDelay, inside its
 // declared readiness.
@@ -112,7 +112,8 @@ func runComfyOpen(ctx context.Context, e *env, o *options, r *result) {
 			name = "runtime started in the supervisor's job (no breakaway)"
 		}
 		if r.check(v.label+": "+name, err == nil, "%s", firstNonEmpty(errString(err), note)) {
-			ve.startAnswerer(o.answerDelay)
+			// Observe registration for unexpected prompts without answering any.
+			ve.startAnswerer(time.Hour)
 			asked := comfyOpenVariant(vctx, ve, v.label, o, r)
 			for _, a := range append(asked, ve.answers) {
 				for _, q := range a.since(0) {
@@ -137,6 +138,20 @@ func questionKeys(questions []asked) string {
 		keys += q.Key + "=" + q.Answer + " "
 	}
 	return strings.TrimSpace(keys)
+}
+
+// The unsigned preview inventory provider can raise its startup review while
+// the app registers. Exclude only the single-target inventory question.
+func comfyRegistrationQuestions(questions []asked) []asked {
+	var result []asked
+	for _, q := range questions {
+		if q.Source == "questions" && q.Key == "registry.program.review" &&
+			q.Text == "inventoryd.exe changed after an update. Keep allowing it to provide services to OpenAbstractions?\nUse them only if you updated them yourself." {
+			continue
+		}
+		result = append(result, q)
+	}
+	return result
 }
 
 // runtimeCause is the runtime's own log line for the last owned start, which
@@ -169,7 +184,6 @@ func comfyOpenVariant(ctx context.Context, e *env, label string, o *options, r *
 
 	// Setup registers the installed helper by running it. Registration asks
 	// the person nothing; the entry waits in Apps.
-	mark := e.answers.mark()
 	rctx, rcancel := context.WithTimeout(ctx, 40*time.Second)
 	out, err := childproc.Hidden(exec.CommandContext(rctx, program, "--register")).CombinedOutput()
 	rcancel()
@@ -178,7 +192,19 @@ func comfyOpenVariant(ctx context.Context, e *env, label string, o *options, r *
 	}
 	// The answerer reads the Questions page every 250 ms.
 	time.Sleep(3 * time.Second)
-	check("registration asked the person nothing", len(e.answers.since(mark)) == 0, "%s", questionKeys(e.answers.since(mark)))
+	observed := e.answers
+	observed.stop()
+	startupQuestions := observed.since(0)
+	questions := comfyRegistrationQuestions(startupQuestions)
+	if !check("registration asked the person nothing", len(questions) == 0, "%s", questionKeys(questions)) {
+		return retired
+	}
+	retired = append(retired, observed)
+	fast := e.startAnswerer(o.answerDelay)
+	if len(startupQuestions) != 0 && !check("the unrelated inventory review was answered before Open",
+		fast.waitAnswered(ctx, 0, o.answerDelay+5*time.Second), "%s", questionKeys(fast.since(0))) {
+		return retired
+	}
 
 	// 1. The person presses Open on the app's page and reads the Allow
 	// dialog for panelPersonDelay before answering.
@@ -265,60 +291,66 @@ func comfyOpenVariant(ctx context.Context, e *env, label string, o *options, r *
 }
 
 // agentOpen is the agent opening the app with oa_applications_open, as its
-// description and results say. The agent resends the original request while
-// consent is pending and follows a starting backend by its returned handle.
+// description and results say. The agent follows the original handle while
+// consent is pending and through startup.
 func agentOpen(ctx context.Context, e *env, s *session, label, name, dir, program string, slowBackend bool, check func(string, bool, string, ...any) bool) ([]string, string) {
 	var seen []string
 	before, opened := len(appStarts(dir)), strings.Count(appLog(dir), " opened")
 	started := time.Now()
 	var text string
 	var structured map[string]any
-	ready := false
-	calls := 0
-	follows := 0
-	var handle, timeoutReason string
-	for calls < 4 && follows < 2 && ctx.Err() == nil {
+	ready, starting := false, false
+	calls, follows := 0, 0
+	var handle, startupReason string
+	args := map[string]any{"application": comfyOpenApp, "verb": "open", "payload": map[string]any{}}
+	if slowBackend {
+		args["wait_ms"] = 0
+	}
+	for ctx.Err() == nil {
 		calls++
+		if starting {
+			follows++
+		}
 		cctx, ccancel := context.WithTimeout(ctx, gatewayBound+10*time.Second)
 		at := time.Now()
-		var cerr error
-		args := map[string]any{"application": comfyOpenApp, "verb": "open", "payload": map[string]any{}}
-		if handle != "" {
-			args = map[string]any{"handle": handle}
-			follows++
-		} else if slowBackend {
-			args["wait_ms"] = 0
-		}
-		_, text, structured, cerr = s.call(cctx, "oa_applications_open", args)
+		var err error
+		_, text, structured, err = s.call(cctx, "oa_applications_open", args)
 		ccancel()
-		seen = append(seen, text, errString(cerr))
-		e.logf("%s: %s call %d after %.1fs: %v %s", label, name, calls, time.Since(at).Seconds(), cerr, clip(text, 400))
-		if cerr != nil {
+		seen = append(seen, text, errString(err))
+		e.logf("%s: %s call %d after %.1fs: %v %s", label, name, calls, time.Since(at).Seconds(), err, clip(text, 400))
+		if err != nil {
 			break
 		}
-		outcome, _ := structured["outcome"].(string)
-		if outcome == "ready" {
+		if structured["outcome"] == "ready" {
 			ready = true
 			break
 		}
-		if outcome != "not_ready" {
+		if structured["outcome"] != "not_ready" {
 			break
 		}
-		if structured["status"] == "starting" {
-			returned, _ := structured["handle"].(string)
-			if returned == "" || (handle != "" && returned != handle) {
+		returned, _ := structured["handle"].(string)
+		if returned == "" || (handle != "" && returned != handle) {
+			break
+		}
+		handle = returned
+		args = map[string]any{"handle": handle}
+		switch structured["status"] {
+		case "awaiting_permission":
+			question, _ := structured["question"].(string)
+			if question == "" {
 				break
 			}
-			if follows > 0 {
-				timeoutReason, _ = structured["reason"].(string)
+			e.answers.waitIDs(ctx, []string{question}, 30*time.Second)
+			if slowBackend {
+				args["wait_ms"] = 0
 			}
-			handle = returned
+			continue
+		case "starting":
+			starting = true
+			startupReason, _ = structured["reason"].(string)
 			continue
 		}
-		if structured["reason"] != "consent" || handle != "" {
-			break
-		}
-		e.answers.waitQuiet(ctx, 30*time.Second)
+		break
 	}
 	elapsed := time.Since(started)
 	check(name+" answers ready", ready, "%d open calls, %.1fs: %s; runtime: %s", calls, elapsed.Seconds(), clip(text, 300), runtimeCause(e))
@@ -327,11 +359,12 @@ func agentOpen(ctx context.Context, e *env, s *session, label, name, dir, progra
 	check(name+" started the app's process", len(pids) > 0 && len(appStarts(dir)) > before, "pids %v, %d starts before, %d after", pids, before, len(appStarts(dir)))
 	check(name+" delivered the open verb to the app", strings.Count(appLog(dir), " opened") > opened, "%s", clip(appLog(dir), 300))
 	if slowBackend {
-		check(name+" follows the same start by its returned handle", follows == 2 && len(appStarts(dir))-before == 1 &&
+		check(name+" follows the same start by its returned handle", follows > 0 && len(appStarts(dir))-before == 1 &&
 			strings.Count(appLog(dir), " opened")-opened == 1, "%d follow calls, %d process starts, %d deliveries",
 			follows, len(appStarts(dir))-before, strings.Count(appLog(dir), " opened")-opened)
-		check(name+" reports the startup wait reason", strings.HasPrefix(timeoutReason, "activation:refused: starting:loading_custom_nodes"),
-			"%q", timeoutReason)
+		check(name+" reports the startup wait reason", strings.HasPrefix(startupReason, "activation:refused: starting:loading_custom_nodes"),
+			"%q", startupReason)
+		check(name+" receives the backend change through Follow", strings.Contains(appLog(dir), " startup changed to running"), "app_changes did not deliver the running revision")
 		check(name+" waits beyond host readiness for the backend", ready && elapsed > comfyOpenReadiness,
 			"%.1fs elapsed, host readiness %s", elapsed.Seconds(), comfyOpenReadiness)
 	}

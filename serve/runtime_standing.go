@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 
 	credentials "github.com/openabstractions/abstraction-credentials/go"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
@@ -68,7 +68,7 @@ func (c *runtimeCredentials) standingInference(ctx context.Context, s inference.
 				// policy revision accompanies the failed subject admission.
 				return prefix + decision.Outcome.String(), nil
 			}
-			if decision.PolicyRevision == "" || !rightsclient.Evaluated(decision.Outcome) {
+			if decision.PolicyRevision == "" || !enforce.Evaluated(decision.Outcome) {
 				return "", fmt.Errorf("standing decision: %s", decision.Outcome)
 			}
 			return prefix + decision.Outcome.String(), nil
@@ -103,8 +103,7 @@ func (c *runtimeCredentials) standingInference(ctx context.Context, s inference.
 	bound := rwire.Subject{Account: s.Account, Program: s.Program}
 	var complete rwire.DecisionOutcome
 	if declared := c.hostedServerCredential(host); declared != "" {
-		// A hosted server is decided through its account, as Start decided
-		// it (decideHostedUse), asking nobody.
+		// Standing asks nobody and keeps the selected host binding.
 		complete = c.decideHostedUse(ctx, bound, inference.ResourceHost(host), declared, false)
 	} else {
 		complete = c.runtimeRights.decide(ctx, bound, inference.ActionComplete, inference.ResourceHost(host)).Outcome
@@ -129,7 +128,7 @@ func standingWord(prefix string, outcome rwire.DecisionOutcome) (string, error) 
 	switch {
 	case outcome == rwire.DecisionOutcomePermitted:
 		return "", nil
-	case rightsclient.Evaluated(outcome):
+	case enforce.Evaluated(outcome):
 		return prefix + outcome.String(), nil
 	}
 	return "", fmt.Errorf("standing decision: %s", outcome)
@@ -137,8 +136,8 @@ func standingWord(prefix string, outcome rwire.DecisionOutcome) (string, error) 
 
 // recheckInferenceOnChange has every committed rights change end the running
 // inference operations it revoked before the edit replies (inference INF-A6,
-// rights RIGHTS-R23). The provider's own clock ends what an expiry revoked.
-// The returned function removes the hook.
+// rights RIGHTS-R23). A rule's expiry reaches it the same way, from the
+// decision policy's timer. The returned function removes the hook.
 func recheckInferenceOnChange(rights *runtimeRights, provider rechecker) func() {
 	if rights == nil || rights.policy == nil || provider == nil {
 		return func() {}
@@ -146,11 +145,34 @@ func recheckInferenceOnChange(rights *runtimeRights, provider rechecker) func() 
 	return recheckRightsOnChange(rights, provider.RecheckChecked)
 }
 
+// recheckWindowsOnChange has each committed rights change, each rule's
+// expiry and each change to a local key check the gateway window's realtime
+// sessions again, so a revoke ends every session it refused before it
+// returns (inference INF-W8, credentials OnLocalKeyChange). Each hook joins
+// its own checked pass while the runtime owns it. The returned
+// function removes both hooks.
+func recheckWindowsOnChange(rights *runtimeRights, holder *credentials.Holder, pass func(context.Context) error) func() {
+	unhook := []func(){}
+	if rights != nil && rights.policy != nil {
+		unhook = append(unhook, recheckRightsOnChange(rights, pass))
+	}
+	if holder != nil {
+		settler := watch.NewCheckedRecheck(context.Background(), 0, pass)
+		remove := holder.OnLocalKeyChange(settler.RequestAndWait)
+		unhook = append(unhook, func() { remove(); settler.Stop() })
+	}
+	return func() {
+		for _, remove := range unhook {
+			remove()
+		}
+	}
+}
+
 // recheckRightsOnChange keeps the edit reply joined to its own checked pass.
 // Removing the subscription alone cannot stop a callback already captured by
 // a committed edit: Stop also cancels and joins that pass before owners close.
 func recheckRightsOnChange(rights *runtimeRights, pass func(context.Context) error) func() {
-	settler := watch.NewCheckedRecheck(context.Background(), settlePassBudget, pass)
+	settler := watch.NewCheckedRecheck(context.Background(), 0, pass)
 	remove := rights.policy.OnChangeChecked(settler.RequestAndWait)
 	return func() { remove(); settler.Stop() }
 }

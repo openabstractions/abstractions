@@ -10,6 +10,9 @@ dataclass Ref
   locator: str
 class Refusal(ValueError)
   __init__(word, offset)
+class Reserving
+  reserve(digest: str, size: int) -> Ref
+  discard(reference: Ref) -> None
 class Store
   name() -> str
   find(digest: str) -> FindResult

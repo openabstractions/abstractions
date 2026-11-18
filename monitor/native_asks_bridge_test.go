@@ -44,7 +44,7 @@ func nextNativeFrame(t *testing.T, frames <-chan nativeAsksFrame, kind string) n
 			t.Fatalf("wanted %s, got %+v", kind, frame)
 		}
 		return frame
-	case <-time.After(time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatalf("no native %s frame", kind)
 		return nativeAsksFrame{}
 	}
@@ -161,13 +161,13 @@ func TestNativeAsksBridgeDismissesChangedQuestionAndReportsErrors(t *testing.T) 
 			record := pendingFixture()
 			operator := &fakeOperator{records: []askclient.RecordMetadata{record}}
 			presenter := testPresenter(bridge, bridge, operator, &fakeRules{})
-			presenter.watchEvery = time.Millisecond
 			done := make(chan presentResult, 1)
 			go func() { done <- presenter.present(context.Background(), record) }()
 			shown := nextNativeFrame(t, frames, "question")
 			switch mode {
 			case "stale":
 				operator.set()
+				operator.note(record.ID, askclient.OccurrenceStateWithdrawn)
 				_ = nextNativeFrame(t, frames, "dismiss")
 			case "failed":
 				if err := bridge.accept(nativeAsksReply{Kind: "failed", ID: shown.ID, Error: "AppKit fixture failure"}, nil); err != nil {

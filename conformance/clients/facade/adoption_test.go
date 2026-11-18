@@ -39,6 +39,57 @@ func adoptSubmit(t *testing.T, c api.RecoverableAcceptance, key, url string, bod
 	}
 	return id, result
 }
+// boundJobs is the application's explicit wrapper: it hands the generated
+// interfaces a validated JobsClient with one caller context, keeping the
+// facade's owner and guarantee validation behind them.
+type boundJobs struct {
+	client *client.JobsClient
+	ctx    context.Context
+}
+
+var _ api.RecoverableAcceptance = boundJobs{}
+var _ api.OperationControl = boundJobs{}
+
+func (b boundJobs) GetHistoryWindow() (api.HistoryWindow, error) {
+	return b.client.GetHistoryWindow(b.ctx)
+}
+func (b boundJobs) Submit(s api.Submission) (api.AcceptanceResult, error) {
+	return b.client.Submit(b.ctx, s)
+}
+func (b boundJobs) SubmitWithExtensions(r api.SubmissionWithExtensions) (api.AcceptanceResult, error) {
+	return b.client.SubmitWithExtensions(b.ctx, r)
+}
+func (b boundJobs) Reconcile(id api.RequestIdentity) (api.AcceptanceResult, error) {
+	return b.client.Reconcile(b.ctx, id)
+}
+func (b boundJobs) CancelWork(id api.RequestIdentity) (api.CancellationResult, error) {
+	return b.client.CancelWork(b.ctx, id)
+}
+func (b boundJobs) ObserveWork(id api.RequestIdentity) (api.ObservationResult, error) {
+	return b.client.ObserveWork(b.ctx, id)
+}
+func (b boundJobs) FollowWork(id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error) {
+	return b.client.FollowWork(b.ctx, id, after, waitMS)
+}
+func (b boundJobs) FollowJob(id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error) {
+	return b.client.FollowJob(b.ctx, id, after, waitMS)
+}
+func (b boundJobs) SubmitSet(set api.JobSet) (api.SetAcceptance, error) {
+	return b.client.SubmitSet(b.ctx, set)
+}
+func (b boundJobs) Children(parent api.RequestIdentity, cursor string) (api.InventoryPage, error) {
+	return b.client.Children(b.ctx, parent, cursor)
+}
+func (b boundJobs) Tree(id api.RequestIdentity) (api.WorkTree, error) {
+	return b.client.Tree(b.ctx, id)
+}
+func (b boundJobs) ReadResult(id api.RequestIdentity, offset, maxBytes int64) (api.ResultRead, error) {
+	return b.client.ReadResult(b.ctx, id, offset, maxBytes)
+}
+func (b boundJobs) LinkResult(id api.RequestIdentity, destination string) (api.ResultLink, error) {
+	return b.client.LinkResult(b.ctx, id, destination)
+}
+
 func adoptResult(t *testing.T, ctx context.Context, c api.OperationControl, id api.RequestIdentity, want []byte) {
 	t.Helper()
 	for {
@@ -162,7 +213,7 @@ func TestExplicitAdoptionWrapperRetainsAcceptedOwner(t *testing.T) {
 	}
 	o := host.Options{Endpoint: endpoint("resolver"), LogEndpoint: endpoint("log"), ConfigEndpoint: endpoint("config"), JobEndpoint: endpoint("jobs"), JobRoot: filepath.Join(dir, "service-provider"), JobOwner: "new-service-owner", JobExecutor: downloadserve.HTTPExecution{}}
 	machine := client.New(o.Endpoint)
-	if _, err := machine.ResolveJobs(ctx, client.Requirements{}); err == nil {
+	if _, err := machine.ResolveJobAcceptance(ctx, client.Requirements{}); err == nil {
 		t.Fatal("absent runtime resolved")
 	}
 	h, err := host.Listen(o)
@@ -181,11 +232,11 @@ func TestExplicitAdoptionWrapperRetainsAcceptedOwner(t *testing.T) {
 			t.Error("host did not stop")
 		}
 	}()
-	selected, err := machine.ResolveJobs(ctx, client.Requirements{Guarantees: acceptanceprovider.Guarantees()})
+	selected, err := machine.ResolveJobAcceptance(ctx, client.Requirements{Guarantees: acceptanceprovider.Guarantees()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	future := selected.WithContext(ctx)
+	future := boundJobs{client: selected, ctx: ctx}
 	futureOps := future
 	next, nextAccepted := adoptSubmit(t, future, "future-work", source.URL, body, acceptanceprovider.Guarantees())
 	if nextAccepted.Receipt == nil || nextAccepted.Receipt.LogicalOwner != "new-service-owner" {

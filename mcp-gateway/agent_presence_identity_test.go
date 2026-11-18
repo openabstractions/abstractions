@@ -43,7 +43,7 @@ func TestAgentPresenceReadmitRefusesRuntimeWithDifferentIdentity(t *testing.T) {
 	// The pin names another runtime image than the process serving here.
 	other := listen.ServerExpectation{Principal: identity.User{Kind: "windows", SID: principal.Uid}, Program: filepath.Join(t.TempDir(), "openabstractions.exe")}
 	machine := client.NewVerified(endpoint, other)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithCancel(testCaller(t))
 	defer cancel()
 	status := &messagesInboxStatus{admission: new(agentToolAdmission)}
 	attempts := 0

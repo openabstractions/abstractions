@@ -22,6 +22,9 @@ type DesktopIntegration struct {
 	App                                                             AppID
 	Title, File, URL, SHA256, ProductCode, PackageCode, UpgradeCode string
 	Bytes                                                           int64
+	// Host is the official program the app declares
+	// (Catalog.WithDeclaredHosts), nil when it declares none.
+	Host *OfficialProgram
 }
 
 // DesktopInstallerFailure carries safe Panel copy and a separate diagnostic
@@ -50,7 +53,7 @@ func (p adopterExtensionPin) desktopPackage(schema int, tag string) (*DesktopInt
 	app := AppID(p.ID)
 	catalog := compiledCatalog()
 	for _, choice := range catalog.Choices {
-		if choice.ID != app || !choice.Application || choice.Official == nil {
+		if choice.ID != app || !choice.Application {
 			continue
 		}
 		for _, component := range catalog.Components {
@@ -147,6 +150,16 @@ func (p DesktopIntegration) ApplyKeptUpdate(ctx context.Context, transfer Transf
 }
 
 func (p DesktopIntegration) ApplyStaged(ctx context.Context, dir string, keep func(context.Context) error) error {
+	return p.applyStaged(ctx, dir, p.runKeptUpdate(keep))
+}
+
+// VerifyStaged checks the same private, digest-pinned package used by
+// ApplyStaged and confirms that its update is still offered.
+func (p DesktopIntegration) VerifyStaged(ctx context.Context, dir string) error {
+	return p.applyStaged(ctx, dir, func(context.Context, string, string) error { return nil })
+}
+
+func (p DesktopIntegration) applyStaged(ctx context.Context, dir string, run func(context.Context, string, string) error) error {
 	action, err := p.Action()
 	if err != nil || action != "update" {
 		return errors.Join(err, errors.New("The desktop integration changed. Check the Catalog again."))
@@ -159,7 +172,7 @@ func (p DesktopIntegration) ApplyStaged(ctx context.Context, dir string, keep fu
 	if err := privatedir.CheckDir(dir); err != nil {
 		return err
 	}
-	return p.applyPackage(ctx, filepath.Join(dir, p.File), "update", p.runKeptUpdate(keep))
+	return p.applyPackage(ctx, filepath.Join(dir, p.File), "update", run)
 }
 
 func (p DesktopIntegration) runKeptUpdate(keep func(context.Context) error) func(context.Context, string, string) error {
@@ -260,35 +273,64 @@ func downloadPinnedIntegration(ctx context.Context, pin PinnedDownload, transfer
 	if err != nil {
 		return WorkIdentity{}, err
 	}
-	if observation.State == jobwire.ObservationOutcomeUnknown.String() {
+	switch observation.State {
+	case jobwire.WorkStateComplete.String():
+		return work, nil
+	case jobwire.ObservationOutcomeUnknown.String():
 		if err := transfer.Submit(ctx, pin, work); err != nil {
 			return WorkIdentity{}, err
 		}
-		observation, err = transfer.Observe(ctx, work)
 	}
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for err == nil {
+	if err := followIntegrationDownload(ctx, transfer, work); err != nil {
+		return WorkIdentity{}, err
+	}
+	return work, nil
+}
+
+// followIntegrationDownload follows the accepted download with FollowWork
+// until it completes or fails. The first call's empty cursor answers the
+// present state at once; each later call waits on the cursor the previous
+// one returned, until the caller's deadline. A gap starts again from the
+// present.
+func followIntegrationDownload(ctx context.Context, transfer Transfer, work WorkIdentity) error {
+	cursor := ""
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		observation, next, err := transfer.Follow(ctx, work, cursor, followWaitMS(ctx))
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			return err
+		}
 		switch observation.State {
 		case jobwire.WorkStateComplete.String():
-			return work, nil
-		case jobwire.WorkStatePending.String(), jobwire.WorkStateRunning.String(), jobwire.WorkStateTransferred.String(), jobwire.ObservationOutcomeUnknown.String():
+			return nil
+		case jobwire.WorkStatePending.String(), jobwire.WorkStateRunning.String(), jobwire.WorkStateTransferred.String(), jobwire.WorkObservationOutcomeUnchanged.String():
+			cursor = next
+		case jobwire.WorkObservationOutcomeGap.String():
+			cursor = ""
 		case jobwire.WorkStateFailed.String():
 			if observation.Cause == string(jobwire.FailureCauseNotFound) {
-				return WorkIdentity{}, fmt.Errorf("desktop integration download failed: %s: %w", observation.Failure, ErrNotPublished)
+				return fmt.Errorf("desktop integration download failed: %s: %w", observation.Failure, ErrNotPublished)
 			}
-			return WorkIdentity{}, fmt.Errorf("desktop integration download failed: %s", observation.Failure)
+			return fmt.Errorf("desktop integration download failed: %s", observation.Failure)
 		default:
-			return WorkIdentity{}, fmt.Errorf("desktop integration download status: %s", observation.State)
-		}
-		select {
-		case <-ctx.Done():
-			return WorkIdentity{}, ctx.Err()
-		case <-ticker.C:
-			observation, err = transfer.Observe(ctx, work)
+			return fmt.Errorf("desktop integration download status: %s", observation.State)
 		}
 	}
-	return WorkIdentity{}, err
+}
+
+// followWaitMS is how long one follow call waits: FollowWork's 30-second
+// bound, or what remains of ctx.
+func followWaitMS(ctx context.Context) int64 {
+	wait := 30 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(deadline))
+	}
+	return max(wait.Milliseconds(), 0)
 }
 
 func (p DesktopIntegration) applyPackage(ctx context.Context, path, action string, run func(context.Context, string, string) error) (err error) {

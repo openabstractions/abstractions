@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstraction-asks/go/typedpermission"
 	"net/http"
 	"slices"
 	"strings"
@@ -66,7 +67,7 @@ func (r *panelRules) RevokeAnswerPermitsContext(ctx context.Context, expected st
 
 // answeredReader is the asks operator surface "Answered for you" reads.
 type answeredReader interface {
-	askclient.DetailsReader
+	typedpermission.DetailsReader
 	ListQuestionsContext(ctx context.Context, cursor string, limit int64) (askclient.OperatorPage, error)
 	ReadAttributedQuestionContext(ctx context.Context, id string) (askclient.AttributedQuestion, error)
 	ListAnswersContext(ctx context.Context, cursor string, limit int64) (askclient.AnswerEntryPage, error)

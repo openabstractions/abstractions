@@ -29,7 +29,7 @@ impl Connector for EndpointOverride {
     fn connect(
         &self,
         endpoint: &str,
-        deadline: Instant,
+        deadline: Option<Instant>,
         cancellation: Option<Cancellation>,
         max_frame: usize,
     ) -> Result<Self::Transport, TransportError> {
@@ -40,7 +40,7 @@ impl Connector for EndpointOverride {
     }
     fn select_installed(
         &self,
-        deadline: Instant,
+        deadline: Option<Instant>,
         cancellation: Option<Cancellation>,
     ) -> Result<Self, TransportError> {
         Ok(Self {
@@ -57,8 +57,14 @@ fn main() {
     let mut args: Vec<String> = std::env::args().collect();
     if args.len() == 1 || args[1] == "--help" {
         println!("consumer runtime|absent|cancel|forged ENDPOINT [--runtime-endpoint OVERRIDE]");
+        println!("consumer timed-legacy ENDPOINT  # disposable older Go peer");
         println!("consumer installed-candidate  # Linux installed runtime, default discovery and read-only logging call");
         println!("  --runtime-endpoint OVERRIDE  runtime mode: the endpoint override, in place of ABSTRACTION_RUNTIME_ENDPOINT");
+        return;
+    }
+    if args[1] == "timed-legacy" {
+        assert_eq!(args.len(), 3, "timed-legacy requires one fixture endpoint");
+        legacy_timed_describe(&args[2]);
         return;
     }
     let runtime_endpoint = match args.iter().position(|a| a == "--runtime-endpoint") {
@@ -82,7 +88,7 @@ fn main() {
         assert!(!selected.principal.is_empty() && !selected.program.is_empty());
         let reader = abstraction_facade_native::discover()
             .with_deadline(Instant::now() + Duration::from_secs(8))
-            .resolve_log_reader(vec![], abstraction_facade_native::Scope::Local)
+            .resolve_logging_reader(vec![], abstraction_facade_native::Scope::Local)
             .expect("default discovery of installed logging reader");
         let page = reader.read("".into(), 1, 65536).expect("installed logging history read");
         assert_eq!(page.outcome, "page");
@@ -92,7 +98,7 @@ fn main() {
     let endpoint = &args[2];
     if mode == "absent" {
         // Nobody listens: the facade's resolution error, with the transport failure as its source.
-        match Machine::new(endpoint).resolve_log(vec![], abstraction_facade_native::Scope::Local) {
+        match Machine::new(endpoint).resolve_logging_sink(vec![], abstraction_facade_native::Scope::Local) {
             Err(error @ Error::Resolution(_)) => {
                 assert!(std::error::Error::source(&error).is_some(), "transport failure lost: {error}");
                 let Error::Resolution(r) = error else { unreachable!() };
@@ -108,7 +114,7 @@ fn main() {
     }
     if mode == "forged" {
         assert!(matches!(
-            Machine::new(endpoint).resolve_log(vec![], abstraction_facade_native::Scope::Local),
+            Machine::new(endpoint).resolve_logging_sink(vec![], abstraction_facade_native::Scope::Local),
             Err(Error::Resolution(r)) if r.failure == ResolutionFailure::InvalidResolution
         ));
         return;
@@ -124,7 +130,7 @@ fn main() {
         let m = Machine::new(endpoint)
             .with_deadline(start + Duration::from_secs(2))
             .with_cancellation(signal);
-        match m.resolve_log(vec![], abstraction_facade_native::Scope::Local) {
+        match m.resolve_logging_sink(vec![], abstraction_facade_native::Scope::Local) {
             Err(Error::Call(abstraction_facade_service::wire::CallError::Transport(e))) => {
                 assert_eq!(e.status, abstraction_ipc::CANCELLED)
             }
@@ -148,14 +154,14 @@ fn main() {
             assert_eq!(connector.runtime_endpoint().unwrap(), *endpoint);
             abstraction_facade_service::Machine::installed_with_connector(connector)
                 .with_deadline(deadline)
-                .resolve_log(vec![], abstraction_facade_native::Scope::Local)
+                .resolve_logging_sink(vec![], abstraction_facade_native::Scope::Local)
                 .map(|_| ())
         }
         None => {
             assert_eq!(abstraction_ipc::runtime_endpoint().unwrap(), *endpoint);
             abstraction_facade_native::discover()
                 .with_deadline(deadline)
-                .resolve_log(vec![], abstraction_facade_native::Scope::Local)
+                .resolve_logging_sink(vec![], abstraction_facade_native::Scope::Local)
                 .map(|_| ())
         }
     };
@@ -178,9 +184,9 @@ fn main() {
     println!("PASS installed discovery verifies the selected runtime identity; the endpoint override ({via}) is refused: {refusal}");
     let m = Machine::new(endpoint).with_deadline(Instant::now() + Duration::from_secs(8));
     assert!(
-        matches!(m.resolve_log(vec!["unavailable-guarantee".into()],abstraction_facade_native::Scope::Local),Err(Error::Resolution(r)) if r.failure.status()=="unmet_requirements" && r.cause.is_none())
+        matches!(m.resolve_logging_sink(vec!["unavailable-guarantee".into()],abstraction_facade_native::Scope::Local),Err(Error::Resolution(r)) if r.failure.status()=="unmet_requirements" && r.cause.is_none())
     );
-    let logger = m.resolve_log(vec![], abstraction_facade_native::Scope::Local).unwrap();
+    let logger = m.resolve_logging_sink(vec![], abstraction_facade_native::Scope::Local).unwrap();
     let record = || logging::Record {
         schema: 1,
         time: "2026-09-12T12:00:00.000000Z".into(),
@@ -196,7 +202,7 @@ fn main() {
         _ => panic!("outbound invalid schema reached transport"),
     }
     logger.write(record()).unwrap();
-    let history = m.resolve_log_reader(vec![], abstraction_facade_native::Scope::Local).unwrap();
+    let history = m.resolve_logging_reader(vec![], abstraction_facade_native::Scope::Local).unwrap();
     let page = history.read("".into(), 16, 65536).unwrap();
     assert_eq!(page.outcome, "page");
     assert_eq!(page.records.len(), 1);
@@ -230,7 +236,7 @@ fn main() {
     let signal = Cancellation::new().unwrap();
     let bound = Machine::new(endpoint)
         .with_cancellation(signal.clone())
-        .resolve_log(vec![], abstraction_facade_native::Scope::Local)
+        .resolve_logging_sink(vec![], abstraction_facade_native::Scope::Local)
         .unwrap();
     signal.signal();
     match bound.write(record()) {
@@ -239,7 +245,7 @@ fn main() {
     };
     let timed = Machine::new(endpoint)
         .with_deadline(Instant::now() + Duration::from_millis(150))
-        .resolve_log(vec![], abstraction_facade_native::Scope::Local)
+        .resolve_logging_sink(vec![], abstraction_facade_native::Scope::Local)
         .unwrap();
     std::thread::sleep(Duration::from_millis(180));
     match timed.write(record()) {
@@ -247,4 +253,51 @@ fn main() {
         _ => panic!("binding lost original deadline"),
     };
     println!("PASS resolved Rust logging exact record/history, unmet, cancellation, deadline");
+}
+
+fn legacy_timed_describe(endpoint: &str) {
+    use abstraction_facade_service::wire::{Endpoint, EndpointClient, FrameTransport};
+    use std::{cell::RefCell, io::Write, thread};
+
+    const REPLY: &[u8] = br#"{"version":1,"service":"abstraction.facade/endpoint@1","method":"Describe","ok":true,"payload":{"value":{"outcome":"described","program":"fixture","version":"1","services":[]}}}"#;
+    const EARLY: Duration = Duration::from_secs(29);
+    const CACHE: Duration = Duration::from_secs(30);
+    const EXPIRED: Duration = Duration::from_millis(30_050);
+
+    struct Plain(RefCell<Vec<u8>>);
+    impl FrameTransport for Plain {
+        type Error = ();
+        fn write_frame(&self, _: &[u8]) -> Result<(), ()> {
+            unreachable!()
+        }
+        fn exchange_frame(&self, frame: &[u8]) -> Result<Vec<u8>, ()> {
+            *self.0.borrow_mut() = frame.to_vec();
+            Ok(REPLY.to_vec())
+        }
+    }
+
+    let capture = EndpointClient::new(Plain(RefCell::new(Vec::new())));
+    assert_eq!(capture.describe().unwrap().program, "fixture");
+    let describe = || {
+        let desc = Machine::new(endpoint)
+            .with_deadline(Instant::now() + Duration::from_secs(5))
+            .describe_endpoint(endpoint)
+            .expect("generated Describe on the private older Go endpoint");
+        assert_eq!(desc.program, "fixture");
+    };
+    let started = Instant::now();
+    describe();
+    let first_done = Instant::now();
+
+    // The first cache record is made after started and before first_done.
+    // Enter the second call inside its lifetime and the third after expiry.
+    thread::sleep((started + EARLY).saturating_duration_since(Instant::now()));
+    assert!(started.elapsed() < CACHE, "missed the pre-expiry observation");
+    describe();
+    thread::sleep((first_done + EXPIRED).saturating_duration_since(Instant::now()));
+    describe();
+
+    std::io::stdout()
+        .write_all(&capture.transport().0.borrow())
+        .expect("return exact original generated request");
 }

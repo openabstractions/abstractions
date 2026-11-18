@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
 	"time"
 
@@ -86,7 +87,7 @@ func (o agentStartRecipeOwner) ensure(ctx context.Context) (resultErr error) {
 	if err != nil || !state.IsDir() {
 		return errors.New("connection state folder unavailable")
 	}
-	key, err := applications.NewRequestKey()
+	key, err := applications.NewIdempotencyKey()
 	if err != nil {
 		return err
 	}
@@ -191,13 +192,27 @@ func ensureSavedAgentStartRecipes(ctx context.Context, p *servicePanel) error {
 }
 
 // ensureStartRecipeLater runs a registration after a connection was saved,
-// so the save's reply never waits for it.
-func ensureStartRecipeLater(ensure func(context.Context) error) {
+// so the save's reply never waits for it. A failed registration goes to
+// failed with its cause; the saved connection keeps no recipe, and the
+// presenter's run at sign-in registers a recipe still missing.
+func ensureStartRecipeLater(failed func(error), ensure func(context.Context) error) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), agentStartRecipeBound)
 		defer cancel()
-		_ = ensure(ctx)
+		if err := ensure(ctx); err != nil {
+			failed(err)
+		}
 	}()
+}
+
+// startRecipeFailed shows a registration that failed after the connection
+// to title was saved in the Panel's activity, with its cause, and writes it
+// to the log.
+func (p *servicePanel) startRecipeFailed(title string) func(error) {
+	return func(err error) {
+		log.Printf("agent start recipe: %s: the connection is saved and its start recipe is not: %v", title, err)
+		p.appActivity.add(applicationActivity{App: title, What: "Start recipe not saved. " + firstSentence(err.Error()), Outcome: "Connected"})
+	}
 }
 
 // savedCommandCurrent reports whether a recipe's saved command still names

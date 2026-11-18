@@ -31,7 +31,8 @@ pub mod undelivered_reason
   pub const PEER_REMOVED: &str
   pub const LOST: &str
   pub const UNCONFIRMED: &str
-  pub const ALL: [&str; 7]
+  pub const RECEIVER_GONE: &str
+  pub const ALL: [&str; 8]
 pub enum DeliveryObservationOutcome
   Observed
   Unknown
@@ -70,6 +71,16 @@ pub enum InboxReach
   pub const ALL: [Self; 3]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum FullToolsOutcome
+  Allowed
+  Pending
+  NotAllowed
+  Forbidden
+  Invalid
+  Unavailable
+  pub const ALL: [Self; 6]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub mod chat_origin
   pub const DESKTOP: &str
   pub const CLI: &str
@@ -87,7 +98,54 @@ pub mod service_error_code
   pub const UNKNOWN_SERVICE: &str
   pub const UNKNOWN_METHOD: &str
   pub const WRONG_MODE: &str
+  pub const INTERNAL: &str
+  pub const ALL: [&str; 7]
+pub enum EndpointServiceReadiness
+  Ready
+  NotReady
+  Unknown
+  pub const ALL: [Self; 3]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub mod endpoint_refusal_source
+  pub const RIGHTS: &str
+  pub const CREDENTIALS: &str
+  pub const LICENSE: &str
+  pub const TERMS: &str
+  pub const IDENTITY: &str
+  pub const OS: &str
   pub const ALL: [&str; 6]
+pub enum EndpointRefusalDecision
+  Denied
+  NotGranted
+  PersonOnly
+  pub const ALL: [Self; 3]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum EndpointRefusalAsk
+  Available
+  None
+  pub const ALL: [Self; 2]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum EndpointProducerCheckState
+  Current
+  Repaired
+  Stale
+  Refused
+  Unverified
+  pub const ALL: [Self; 5]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum EndpointDescriptionOutcome
+  Described
+  Forbidden
+  Unavailable
+  Invalid
+  Unsupported
+  pub const ALL: [Self; 5]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub struct ObserveDeliveryResult
   outcome: DeliveryObservationOutcome
   delivery: ::std::option::Option<Delivery>
@@ -141,6 +199,7 @@ pub struct SendResult
   refusal: ::std::option::Option<OAImported0>
   context: ::std::string::String
   chat_title: ::std::string::String
+  loop_replies: i64
 pub struct PrepareRequest
   receiver: ::std::string::String
   body: ::std::string::String
@@ -162,6 +221,14 @@ pub struct StopResult
 pub struct TurnWakeResult
   outcome: Outcome
   reason: ::std::string::String
+pub struct FullToolsRequest
+  sender: ::std::string::String
+  sender_context: ::std::string::String
+  ask: bool
+pub struct FullToolsResult
+  outcome: FullToolsOutcome
+  until_unix_ms: i64
+  question: ::std::string::String
 pub struct ChatLaunch
   session: ::std::string::String
   origin: ::std::string::String
@@ -200,6 +267,28 @@ pub struct AgentApplication
 pub struct ProgramChats
   program: ::std::string::String
   chats: i32
+pub struct LoopStop
+  conversation: ::std::string::String
+  id: ::std::string::String
+  stopped_at_unix_ms: i64
+pub struct LoopPair
+  id: ::std::string::String
+  first_application: ::std::string::String
+  second_application: ::std::string::String
+  replies: ::std::option::Option<i32>
+  stops: ::std::vec::Vec<LoopStop>
+pub struct LoopPage
+  outcome: Outcome
+  revision: ::std::string::String
+  replies: i32
+  pairs: ::std::vec::Vec<LoopPair>
+  cursor: ::std::string::String
+pub struct LoopRepliesEdit
+  revision: ::std::string::String
+  pair: ::std::string::String
+  replies: ::std::option::Option<i32>
+pub struct LoopEditResult
+  outcome: Outcome
 pub struct InboxPage
   outcome: Outcome
   cursor: ::std::string::String
@@ -246,6 +335,37 @@ pub struct Page
   newest_unread_unix_ms: ::std::option::Option<i64>
   awaited_replies: ::std::option::Option<i64>
   oldest_wake: ::std::string::String
+pub struct EndpointRefusalDetail
+  source: ::std::string::String
+  decision: EndpointRefusalDecision
+  ask: EndpointRefusalAsk
+  action: ::std::string::String
+  question: ::std::string::String
+  credential: ::std::string::String
+  retry_after_ms: i64
+pub struct EndpointProducerCheck
+  kind: ::std::string::String
+  copy: ::std::string::String
+  state: EndpointProducerCheckState
+  reason: ::std::string::String
+  checked: ::std::string::String
+pub struct EndpointServiceState
+  service: ::std::string::String
+  readiness: EndpointServiceReadiness
+  reason: ::std::string::String
+  guarantees: ::std::vec::Vec<::std::string::String>
+  capabilities: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>
+  definition_hash: ::std::string::String
+pub struct EndpointDescription
+  outcome: EndpointDescriptionOutcome
+  program: ::std::string::String
+  version: ::std::string::String
+  services: ::std::vec::Vec<EndpointServiceState>
+  refusal: ::std::option::Option<EndpointRefusalDetail>
+  reason: ::std::string::String
+  checks: ::std::vec::Vec<EndpointProducerCheck>
+pub struct EndpointDescriptionResult
+  value: EndpointDescription
 pub fn encode(v: &Page) -> ::std::vec::Vec<u8>
 pub struct Refusal
   word: &'static str
@@ -267,7 +387,12 @@ pub trait Messages
   type Error
   fn observe_delivery(&self, reference: MessageRef, pairing_epoch: ::std::string::String) -> ::std::result::Result<ObserveDeliveryResult, Self::Error>
   fn inboxes_for_person(&self, cursor: ::std::string::String) -> ::std::result::Result<InboxPage, Self::Error>
+  fn loops_for_person(&self) -> ::std::result::Result<LoopPage, Self::Error>
+  fn loops_for_person_with_cursor(&self, _: ::std::option::Option<::std::string::String>) -> ::std::result::Result<LoopPage, Self::Error>
+  fn set_loop_replies_for_person(&self, edit: LoopRepliesEdit) -> ::std::result::Result<LoopEditResult, Self::Error>
+  fn continue_loop_for_person(&self, conversation: ::std::string::String, stop: ::std::string::String) -> ::std::result::Result<LoopEditResult, Self::Error>
   fn inbox_open_chat(&self, instance: ::std::string::String, source_context: ::std::string::String, status: ::std::string::String, binding: ChatBinding) -> ::std::result::Result<ChatInboxChange, Self::Error>
+  fn inbox_open_chat_with_predecessor(&self, instance: ::std::string::String, source_context: ::std::string::String, status: ::std::string::String, binding: ChatBinding, _: ::std::option::Option<::std::string::String>) -> ::std::result::Result<ChatInboxChange, Self::Error>
   fn send_chat(&self, instance: ::std::string::String, source_context: ::std::string::String, request: ChatSendRequest) -> ::std::result::Result<SendResult, Self::Error>
   fn prepare(&self, instance: ::std::string::String, source_context: ::std::string::String, request: PrepareRequest) -> ::std::result::Result<PrepareResult, Self::Error>
   fn reply(&self, instance: ::std::string::String, source_context: ::std::string::String, message_id: ::std::string::String, body: ::std::string::String) -> ::std::result::Result<SendResult, Self::Error>
@@ -277,10 +402,14 @@ pub trait Messages
   fn wait(&self, instance: ::std::string::String, context: ::std::string::String, view: View, after: ::std::string::String, revision: ::std::string::String, wait_ms: i64) -> ::std::result::Result<Page, Self::Error>
   fn read_for_person(&self, message_id: ::std::string::String) -> ::std::result::Result<Page, Self::Error>
   fn stop_for_person(&self, message_id: ::std::string::String) -> ::std::result::Result<StopResult, Self::Error>
+  fn request_full_tools(&self, instance: ::std::string::String, source_context: ::std::string::String, request: FullToolsRequest) -> ::std::result::Result<FullToolsResult, Self::Error>
   fn turn_wake(&self, instance: ::std::string::String, source_context: ::std::string::String, wake: ::std::string::String) -> ::std::result::Result<TurnWakeResult, Self::Error>
+  fn person_turn(&self, instance: ::std::string::String, source_context: ::std::string::String) -> ::std::result::Result<TurnWakeResult, Self::Error>
 pub struct MessagesClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn with_description(mut self, description: &EndpointDescription) -> Self
+pub fn new_idempotency_key() -> ::std::io::Result<String>
 pub fn encode_observe_delivery_result_document(v: &ObserveDeliveryResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_observe_delivery_result_document(data: &[u8]) -> ::std::result::Result<ObserveDeliveryResult, Refusal>
 pub fn encode_origin_claim_document(v: &OriginClaim) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -305,6 +434,10 @@ pub fn encode_stop_result_document(v: &StopResult) -> ::std::result::Result<::st
 pub fn decode_stop_result_document(data: &[u8]) -> ::std::result::Result<StopResult, Refusal>
 pub fn encode_turn_wake_result_document(v: &TurnWakeResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_turn_wake_result_document(data: &[u8]) -> ::std::result::Result<TurnWakeResult, Refusal>
+pub fn encode_full_tools_request_document(v: &FullToolsRequest) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_full_tools_request_document(data: &[u8]) -> ::std::result::Result<FullToolsRequest, Refusal>
+pub fn encode_full_tools_result_document(v: &FullToolsResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_full_tools_result_document(data: &[u8]) -> ::std::result::Result<FullToolsResult, Refusal>
 pub fn encode_chat_launch_document(v: &ChatLaunch) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_chat_launch_document(data: &[u8]) -> ::std::result::Result<ChatLaunch, Refusal>
 pub fn encode_chat_binding_document(v: &ChatBinding) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -319,6 +452,16 @@ pub fn encode_agent_application_document(v: &AgentApplication) -> ::std::result:
 pub fn decode_agent_application_document(data: &[u8]) -> ::std::result::Result<AgentApplication, Refusal>
 pub fn encode_program_chats_document(v: &ProgramChats) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_program_chats_document(data: &[u8]) -> ::std::result::Result<ProgramChats, Refusal>
+pub fn encode_loop_stop_document(v: &LoopStop) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_loop_stop_document(data: &[u8]) -> ::std::result::Result<LoopStop, Refusal>
+pub fn encode_loop_pair_document(v: &LoopPair) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_loop_pair_document(data: &[u8]) -> ::std::result::Result<LoopPair, Refusal>
+pub fn encode_loop_page_document(v: &LoopPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_loop_page_document(data: &[u8]) -> ::std::result::Result<LoopPage, Refusal>
+pub fn encode_loop_replies_edit_document(v: &LoopRepliesEdit) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_loop_replies_edit_document(data: &[u8]) -> ::std::result::Result<LoopRepliesEdit, Refusal>
+pub fn encode_loop_edit_result_document(v: &LoopEditResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_loop_edit_result_document(data: &[u8]) -> ::std::result::Result<LoopEditResult, Refusal>
 pub fn encode_inbox_page_document(v: &InboxPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_inbox_page_document(data: &[u8]) -> ::std::result::Result<InboxPage, Refusal>
 pub fn encode_header_document(v: &Header) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -364,6 +507,12 @@ pub mod internal
   pub fn decode_turn_wake_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::TurnWakeResult, usize), super::Refusal>
   pub fn check_turn_wake_result(v: &super::TurnWakeResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_turn_wake_result_at(v: &super::TurnWakeResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_full_tools_request_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::FullToolsRequest, usize), super::Refusal>
+  pub fn check_full_tools_request(v: &super::FullToolsRequest, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_full_tools_request_at(v: &super::FullToolsRequest, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_full_tools_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::FullToolsResult, usize), super::Refusal>
+  pub fn check_full_tools_result(v: &super::FullToolsResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_full_tools_result_at(v: &super::FullToolsResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_chat_launch_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ChatLaunch, usize), super::Refusal>
   pub fn check_chat_launch(v: &super::ChatLaunch, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_chat_launch_at(v: &super::ChatLaunch, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -385,6 +534,21 @@ pub mod internal
   pub fn decode_program_chats_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ProgramChats, usize), super::Refusal>
   pub fn check_program_chats(v: &super::ProgramChats, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_program_chats_at(v: &super::ProgramChats, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_loop_stop_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::LoopStop, usize), super::Refusal>
+  pub fn check_loop_stop(v: &super::LoopStop, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_loop_stop_at(v: &super::LoopStop, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_loop_pair_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::LoopPair, usize), super::Refusal>
+  pub fn check_loop_pair(v: &super::LoopPair, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_loop_pair_at(v: &super::LoopPair, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_loop_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::LoopPage, usize), super::Refusal>
+  pub fn check_loop_page(v: &super::LoopPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_loop_page_at(v: &super::LoopPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_loop_replies_edit_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::LoopRepliesEdit, usize), super::Refusal>
+  pub fn check_loop_replies_edit(v: &super::LoopRepliesEdit, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_loop_replies_edit_at(v: &super::LoopRepliesEdit, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_loop_edit_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::LoopEditResult, usize), super::Refusal>
+  pub fn check_loop_edit_result(v: &super::LoopEditResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_loop_edit_result_at(v: &super::LoopEditResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_inbox_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::InboxPage, usize), super::Refusal>
   pub fn check_inbox_page(v: &super::InboxPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_inbox_page_at(v: &super::InboxPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

@@ -23,7 +23,7 @@ type backend struct {
 // comment is the marker each language's own tooling looks for. Go's exact form
 // is fixed by convention and matched by a regexp in the standard toolchain, so
 // the wording of every other language follows it rather than inventing one.
-var comment = map[string]string{"go": "//", "cpp": "//", "javascript": "//", "rust": "//", "python": "#"}
+var comment = map[string]string{"go": "//", "cpp": "//", "c": "//", "javascript": "//", "rust": "//", "python": "#"}
 
 // origin is the definition named the same way from any working directory, so
 // two runs of the generator produce the same bytes.
@@ -67,9 +67,10 @@ func (b backend) verify(e emitted) error {
 
 var backends = []backend{
 	{"go", "go/rec/rec.go", checkedEmitter(genGo), nil, true, true, true},
-	{"python", "py/_codec.py", checkedEmitter(genPy), []string{"__future__", "base64", "binascii", "dataclasses", "enum"}, true, true, false},
-	{"cpp", "cpp/rec.h", checkedEmitter(genCpp), []string{
-		"cstddef", "cstdint", "map", "optional", "stdexcept", "string", "string_view", "vector"}, true, true, true},
+	{"python", "py/_codec.py", checkedEmitter(genPy), []string{"__future__", "base64", "binascii", "dataclasses", "enum"}, true, true, true},
+	{"cpp", "cpp/rec.h", checkedEmitter(func(s *Definition) string { return cppGuardMacros(genCpp(s)) }), []string{
+		"cstddef", "cstdint", "map", "optional", "stdexcept", "string", "string_view", "vector",
+		"cstdlib", "exception", "memory", "mutex", "stacktrace", "typeinfo", "version", "atomic", "chrono"}, true, true, true},
 	{"javascript", "js/internal.mjs", checkedEmitter(genJS), nil, true, true, false},
 	{"rust", "rs/rec.rs", checkedEmitter(genRust), []string{"std::collections::BTreeMap"}, true, true, false},
 	{"docs", "schema.html", checkedEmitter(genDocs), nil, false, false, false},
@@ -116,12 +117,15 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Fprintln(stdout, usage)
-		fmt.Fprintln(stdout, "Languages: go python cpp javascript rust docs jsonschema. Omit languages for every backend except jsonschema, which is named explicitly.")
+		fmt.Fprintln(stdout, "Languages: go python cpp javascript rust docs jsonschema c. Omit languages for every backend except jsonschema and c, which are named explicitly.")
 		fmt.Fprintln(stdout, "--no-ipc emits service interfaces and record types/codecs without IPC bindings (Go, C++, Python, Rust, JavaScript).")
 		fmt.Fprintln(stdout, "--shared-rust-transport uses the pure abstraction-frame crate for Rust IPC; standalone and --no-ipc outputs remain independent.")
 		fmt.Fprintln(stdout, "--go-alias-package=import-path emits Go compatibility exports forwarding to the canonical generated package.")
+		fmt.Fprintln(stdout, "--go-alias=Type,...=package-path forwards selected Go records and enums to that generated package.")
 		fmt.Fprintln(stdout, "--go-client-aliases emits go/client/contract.go from the client API's reachable generated types.")
 		fmt.Fprintln(stdout, "--go-client-alias=Name=import-path.Type retains one published client alias as a compatibility root.")
+		fmt.Fprintln(stdout, "--abi-only emits only each requested language's binding of the definition's abi block (idl/LANGUAGE.md DEF-C1).")
+		fmt.Fprintln(stdout, "--go-client-alias-roots=FILE retains every published client alias FILE in go/client lists, one Name<TAB>import-path.Type per line.")
 		fmt.Fprintln(stdout, "--named-codecs exports composable per-record codecs; generate dependencies with this flag.")
 		fmt.Fprintln(stdout, "--mcp emits a Go MCP method catalogue and typed invocation adapter beside native Go codecs.")
 		fmt.Fprintln(stdout, "--config-catalogue=keys.json embeds the sibling config@2 descriptor catalogue and its generic process overlay after schema validation.")
@@ -168,12 +172,50 @@ func run(args []string, stdout io.Writer) error {
 	goAlias := ""
 	clientAliases := false
 	clientRetained := map[string]clientType{}
+	clientRoots := ""
 	noIPC := false
 	placed := map[string]bool{}
 	configCatalogue := false
 	mcp := false
+	adopt := ""
+	queued := false
+	abiOnly := false
+	var resolve resolveOptions
 	for _, a := range args[2:] {
 		switch {
+		case a == "--abi-only":
+			if abiOnly {
+				return fmt.Errorf("--abi-only may be supplied once")
+			}
+			abiOnly = true
+		case a == "--resolve-only":
+			if resolve.only {
+				return fmt.Errorf("--resolve-only may be supplied once")
+			}
+			resolve.only = true
+		case a == "--resolve":
+			if whole.Resolve {
+				return fmt.Errorf("--resolve may be supplied once")
+			}
+			whole.Resolve = true
+		case strings.HasPrefix(a, "--resolve-from="):
+			resolve.from = append(resolve.from, strings.TrimPrefix(a, "--resolve-from="))
+		case strings.HasPrefix(a, "--rust-crate-dir="):
+			resolve.rustCrate = strings.TrimPrefix(a, "--rust-crate-dir=")
+		case strings.HasPrefix(a, "--rust-use="):
+			resolve.rustUses = append(resolve.rustUses, strings.TrimPrefix(a, "--rust-use="))
+		case strings.HasPrefix(a, "--rust-mod="):
+			resolve.rustMods = append(resolve.rustMods, strings.TrimPrefix(a, "--rust-mod="))
+		case a == "--queued-only":
+			if queued {
+				return fmt.Errorf("--queued-only may be supplied once")
+			}
+			queued = true
+		case a == "--adopt" || a == "--adopt-only":
+			if adopt != "" {
+				return fmt.Errorf("--adopt or --adopt-only may be supplied once")
+			}
+			adopt = a
 		case a == "--mcp":
 			if mcp {
 				return fmt.Errorf("--mcp may be supplied once")
@@ -181,23 +223,20 @@ func run(args []string, stdout io.Writer) error {
 			mcp = true
 		case strings.HasPrefix(a, "--go-client-alias="):
 			pair := strings.SplitN(strings.TrimPrefix(a, "--go-client-alias="), "=", 2)
-			if len(pair) != 2 || !clientAliasName(pair[0]) {
+			if len(pair) != 2 {
 				return fmt.Errorf("--go-client-alias requires Name=import-path.Type")
 			}
-			i := strings.LastIndex(pair[1], ".")
-			if i < 1 || !strings.HasPrefix(pair[1], "github.com/openabstractions/") || !clientAliasName(pair[1][i+1:]) {
-				return fmt.Errorf("--go-client-alias requires Name=import-path.Type")
+			if err := retainClientAlias(clientRetained, pair[0], pair[1]); err != nil {
+				return fmt.Errorf("--go-client-alias: %w", err)
 			}
-			if _, ok := clientRetained[pair[0]]; ok {
-				return fmt.Errorf("duplicate retained client alias %s", pair[0])
+		case strings.HasPrefix(a, "--go-client-alias-roots="):
+			if clientRoots != "" {
+				return fmt.Errorf("--go-client-alias-roots may be supplied once")
 			}
-			target := clientType{pair[1][:i], pair[1][i+1:]}
-			for _, existing := range clientRetained {
-				if existing == target {
-					return fmt.Errorf("duplicate retained generated type %s", pair[1])
-				}
+			clientRoots = strings.TrimPrefix(a, "--go-client-alias-roots=")
+			if clientRoots == "" || clientRoots != filepath.Base(clientRoots) || strings.ContainsAny(clientRoots, "\\/:") {
+				return fmt.Errorf("--go-client-alias-roots names one file in go/client")
 			}
-			clientRetained[pair[0]] = target
 		case a == "--go-client-aliases":
 			if clientAliases {
 				return fmt.Errorf("--go-client-aliases may be supplied once")
@@ -208,6 +247,15 @@ func run(args []string, stdout io.Writer) error {
 				return fmt.Errorf("--config-catalogue requires the one sibling keys.json")
 			}
 			configCatalogue = true
+		case strings.HasPrefix(a, "--go-alias="):
+			if whole.GoTypeAliases.path != "" {
+				return fmt.Errorf("--go-alias may be supplied once")
+			}
+			aliases, err := parseGoTypeAliases(strings.TrimPrefix(a, "--go-alias="))
+			if err != nil {
+				return err
+			}
+			whole.GoTypeAliases = aliases
 		case strings.HasPrefix(a, "--go-alias-package="):
 			value := strings.TrimPrefix(a, "--go-alias-package=")
 			if goAlias != "" || value == "" || strings.ContainsAny(value, "\"\\ \n\r\t") {
@@ -295,7 +343,7 @@ func run(args []string, stdout io.Writer) error {
 			return fmt.Errorf("%s is not a flag this generator takes\n%s", a, usage)
 		default:
 			known := false
-			for _, b := range backends {
+			for _, b := range generatorBackends() {
 				known = known || b.lang == a
 			}
 			if !known {
@@ -306,6 +354,13 @@ func run(args []string, stdout io.Writer) error {
 			}
 			want = append(want, a)
 		}
+	}
+	if whole.Resolve {
+		names, err := sdkNamesFor(args[0])
+		if err != nil {
+			return err
+		}
+		whole.SDKNames = names
 	}
 	if configCatalogue {
 		if err := loadConfigCatalogue(whole, filepath.Join(filepath.Dir(args[0]), "keys.json")); err != nil {
@@ -328,6 +383,12 @@ func run(args []string, stdout io.Writer) error {
 		def = &copy
 	}
 	out := args[1]
+	if resolve.only {
+		return runResolve(args[0], out, def, want, resolve, stdout)
+	}
+	if len(resolve.from) > 0 || resolve.rustCrate != "" || len(resolve.rustUses) > 0 || len(resolve.rustMods) > 0 {
+		return fmt.Errorf("--resolve-from, --rust-crate-dir and --rust-use require --resolve-only")
+	}
 	if mcp && (noIPC || skips(backends[0], want) || goAlias != "" || len(def.Services) == 0) {
 		return fmt.Errorf("--mcp requires native Go codecs")
 	}
@@ -336,19 +397,68 @@ func run(args []string, stdout io.Writer) error {
 			return err
 		}
 	}
-	if len(clientRetained) > 0 && !clientAliases {
-		return fmt.Errorf("--go-client-alias requires --go-client-aliases")
+	if (len(clientRetained) > 0 || clientRoots != "") && !clientAliases {
+		return fmt.Errorf("--go-client-alias and --go-client-alias-roots require --go-client-aliases")
 	}
 	if clientAliases && (skips(backends[0], want) || len(only) != 0) {
 		return fmt.Errorf("--go-client-aliases requires the complete Go backend")
 	}
+	if adopt != "" {
+		adoptDefinitionPath = args[0]
+		if err := validateAdopt(def, want); err != nil {
+			return err
+		}
+	}
+	if queued {
+		adoptDefinitionPath = args[0]
+		if err := validateQueued(def, want); err != nil {
+			return err
+		}
+	}
+	if abiOnly {
+		if queued || adopt != "" || mcp || len(only) != 0 {
+			return fmt.Errorf("--abi-only takes no other output selection")
+		}
+		adoptDefinitionPath = args[0]
+		if err := validateAbiOnly(def, want); err != nil {
+			return err
+		}
+	}
 	if out == "--paths" {
+		if abiOnly {
+			for _, lang := range abiLanguages(want) {
+				for _, f := range abiEmitters[lang].files {
+					fmt.Fprintln(stdout, f.path)
+				}
+			}
+			return nil
+		}
+		if queued {
+			for _, lang := range queuedLanguages(want) {
+				for _, f := range queuedEmitters[lang].files {
+					fmt.Fprintln(stdout, f.path)
+				}
+			}
+			if adopt == "" || adopt == "--adopt-only" {
+				return nil
+			}
+		}
+		if adopt != "" {
+			for _, lang := range adoptLanguages(want) {
+				for _, f := range adoptEmitters[lang].files() {
+					fmt.Fprintln(stdout, f.path)
+				}
+			}
+			if adopt == "--adopt-only" {
+				return nil
+			}
+		}
 		if !noIPC && !skips(backends[0], want) && len(def.Services) > 0 {
 			path, _ := namespacedOutput(backend{lang: "go", path: "go/rec/mcp.go"}, def.Namespaces, "")
 			fmt.Fprintln(stdout, path)
 			fmt.Fprintln(stdout, strings.TrimSuffix(path, ".go")+".json")
 		}
-		for _, b := range backends {
+		for _, b := range generatorBackends() {
 			if skips(b, want) {
 				continue
 			}
@@ -363,6 +473,9 @@ func run(args []string, stdout io.Writer) error {
 			if b.lang == "javascript" {
 				fmt.Fprintln(stdout, jsTypesPath(path))
 			}
+			if _, ok := cppClientHeader(def, path); ok && b.lang == "cpp" {
+				fmt.Fprintln(stdout, cppClientPath(path))
+			}
 		}
 		return nil
 	}
@@ -374,14 +487,22 @@ func run(args []string, stdout io.Writer) error {
 		metadataPath := strings.TrimSuffix(path, ".go") + ".json"
 		artifacts = append(artifacts, artifact{metadataPath, mcpManifest(def), "mcp " + metadataPath + "\n"})
 	}
+	if def.GoTypeAliases.path != "" && (skips(backends[0], want) || goAlias != "" || def.NoIPC || !def.NamedCodecs) {
+		return fmt.Errorf("--go-alias requires named Go codecs without --go-alias-package or --no-ipc")
+	}
 	// Validate and render the entire request before changing any output. A
 	// misspelt or unsupported backend must not leave a plausible partial build.
-	for _, b := range backends {
+	for _, b := range generatorBackends() {
 		if skips(b, want) {
 			continue
 		}
 		if err := validateIncludes(def, b.lang); err != nil {
 			return err
+		}
+		if b.lang == "go" {
+			if err := validateGoPackageMappings(args[0], def); err != nil {
+				return err
+			}
 		}
 		if err := validateBinaryBackend(def, b.lang); err != nil {
 			return err
@@ -390,8 +511,51 @@ func run(args []string, stdout io.Writer) error {
 			return err
 		}
 	}
-	for _, b := range backends {
-		if skips(b, want) {
+	if adopt != "" {
+		for _, lang := range adoptLanguages(want) {
+			for _, f := range adoptEmitters[lang].files() {
+				body, err := f.emit(enumCarriers(def))
+				if err != nil {
+					return fmt.Errorf("%s adoption: %w", lang, err)
+				}
+				text := banner(lang, args[0], body)
+				artifacts = append(artifacts, artifact{f.path, text,
+					fmt.Sprintf("%-12s %-16s %5d lines  %s\n", lang, f.path, strings.Count(text, "\n"), "one-line adoption")})
+			}
+		}
+	}
+	if queued {
+		q, err := queuedOf(enumCarriers(def))
+		if err != nil {
+			return err
+		}
+		for _, lang := range queuedLanguages(want) {
+			for _, f := range queuedEmitters[lang].files {
+				body, err := f.emit(enumCarriers(def), q)
+				if err != nil {
+					return fmt.Errorf("%s queued client: %w", lang, err)
+				}
+				text := banner(lang, args[0], body)
+				artifacts = append(artifacts, artifact{f.path, text,
+					fmt.Sprintf("%-12s %-16s %5d lines  %s\n", lang, f.path, strings.Count(text, "\n"), "queued client")})
+			}
+		}
+	}
+	if abiOnly {
+		for _, lang := range abiLanguages(want) {
+			for _, f := range abiEmitters[lang].files {
+				body, err := f.emit(def)
+				if err != nil {
+					return fmt.Errorf("%s abi binding: %w", lang, err)
+				}
+				text := banner(lang, args[0], body)
+				artifacts = append(artifacts, artifact{f.path, text,
+					fmt.Sprintf("%-12s %-16s %5d lines  %s\n", lang, f.path, strings.Count(text, "\n"), "abi binding")})
+			}
+		}
+	}
+	for _, b := range generatorBackends() {
+		if skips(b, want) || adopt == "--adopt-only" || queued || abiOnly {
 			continue
 		}
 		body, err := emitIncluded(b, def)
@@ -399,7 +563,7 @@ func run(args []string, stdout io.Writer) error {
 			return err
 		}
 		entire := body
-		if def != whole {
+		if def != whole && !(b.lang == "c" && def.Document == "") {
 			verificationDefinition := whole
 			if validateServiceBackend(whole, b.lang) != nil {
 				// An explicitly selected record-only artifact still checks all
@@ -446,6 +610,11 @@ func run(args []string, stdout io.Writer) error {
 			if goAlias != "" {
 				freshPath = goAlias
 			}
+			if clientRoots != "" {
+				if err := readClientAliasRoots(filepath.Join(sourceDir, "go/client", clientRoots), clientRetained); err != nil {
+					return fmt.Errorf("client alias roots: %w", err)
+				}
+			}
 			aliases, err := goClientAliases(root, filepath.Join(sourceDir, "go/client"), freshPath, body, clientRetained)
 			if err != nil {
 				return fmt.Errorf("client aliases: %w", err)
@@ -458,6 +627,12 @@ func run(args []string, stdout io.Writer) error {
 			if err != nil {
 				return err
 			}
+		}
+		if client, ok := cppClientHeader(def, path); ok && b.lang == "cpp" {
+			clientPath := cppClientPath(path)
+			text := banner(b.lang, args[0], client)
+			artifacts = append(artifacts, artifact{clientPath, text,
+				fmt.Sprintf("%-12s %-16s %5d lines  %s\n", b.lang, clientPath, strings.Count(text, "\n"), "client header")})
 		}
 		if public, ok := publicPath(b.lang, path); ok {
 			text := banner(b.lang, args[0], publicModules[b.lang].emit(def, body))
@@ -524,11 +699,11 @@ func fail(err error) {
 }
 
 // skips reports a backend this run leaves out: one not named, or jsonschema
-// when no backend is named, since its record schemas are an artefact a target
-// asks for by name.
+// and c when no backend is named, since record schemas and a C header are
+// artefacts a target asks for by name.
 func skips(b backend, want []string) bool {
 	if len(want) == 0 {
-		return b.lang == "jsonschema"
+		return b.lang == "jsonschema" || b.lang == "c"
 	}
 	return !contains(want, b.lang)
 }

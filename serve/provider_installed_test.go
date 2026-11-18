@@ -188,7 +188,7 @@ func TestInstalledStoreOffersOnlyTheVerifiedModels(t *testing.T) {
 	allow := func(context.Context, string, string, string) bool { return true }
 	declarations := []providerDeclaration{providerFacetCompatibility(`C:\OA\tools\lemonaded.exe`, facet).Declaration}
 	read := func(decide func(context.Context, string, string, string) bool) {
-		permitted := permittedFileStores(context.Background(), declarations, decide)
+		permitted := permittedFileStores(context.Background(), declarations, decide, nil)
 		routes.SetHeld(stores.held(context.Background(), permitted, func(err error) { reports = append(reports, err.Error()) }))
 	}
 	writeInstalledFixture(t, folder, files)

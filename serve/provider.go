@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	logservice "github.com/openabstractions/abstraction-logging/go/service"
 	watch "github.com/openabstractions/abstraction-watch/go"
 	"io"
 	"os"
@@ -48,6 +49,7 @@ import (
 const (
 	providersDir          = "providers"
 	providerFileVersion   = 2
+	providerBindingPrefix = "provider-binding-v1:"
 	transportNative       = "oa-native@1"
 	transportRemote       = "oa-remote@1"
 	transportHTTP         = "http@1"
@@ -62,6 +64,24 @@ var (
 	resourceName     = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,63}$`)
 )
 
+// runtimeServices are the endpoint names this runtime serves itself. A
+// provider declares none of them: the runtime routes its own calls to a
+// provider's declared endpoint once the provider answers on its runtime
+// leaf (listen.Route), and a runtime service's name would send the
+// runtime's calls for that service to the provider.
+var runtimeServices = []string{"runtime-v1", "logging-v1", "config-v1", "job-acceptance-v1", "model-v1", "router-v1",
+	"resource-table-v1", "storage-content-v1", "credentials-v1", "rights-authorization-v1", "asks-application-v1",
+	"applications-v1", "registry-v1", "inference-v1", "inference-remote-v1", "lend-v1"}
+
+// runtimeServiceEndpoint reports whether a local declaration's endpoint is
+// one of runtimeServices or a legacy service name this runtime serves.
+func runtimeServiceEndpoint(d providerDeclaration) bool {
+	return !d.remote() && (slices.Contains(runtimeServices, d.Endpoint) || slices.Contains(legacyRuntimeServices, d.Endpoint))
+}
+
+// legacyRuntimeServices are the runtime's services with their own codecs.
+var legacyRuntimeServices = []string{"asks", "rights", "router"}
+
 // providerFile is one declaration as kept on disk. Source and Disabled are
 // the runtime's reading of where the declaration came from and whether an
 // operator withdrew it; ShippedProgram is the bare name a bundled program was
@@ -71,34 +91,48 @@ var (
 // ProductPresence is ephemeral observation provenance, also excluded from disk
 // and binding identity; it grants no registry or capability authority.
 type providerFile struct {
-	Version         int                         `json:"version"`
-	Generation      string                      `json:"generation,omitempty"`
-	Declaration     providerDeclaration         `json:"declaration"`
-	DeclaredBy      string                      `json:"declared_by"`
-	DeclaredAt      int64                       `json:"declared_unix_ms"`
-	Source          string                      `json:"-"`
-	Disabled        bool                        `json:"-"`
-	ShippedProgram  string                      `json:"-"`
-	ProductPresence string                      `json:"-"` // ephemeral observer provenance; never registration authority
-	ProductProgram  string                      `json:"-"` // native program already verified by modelobserver; no capability authority
-	ProviderFacet   *registration.ProviderFacet `json:"-"` // immutable projection from the canonical registration spec
-	RegistrationKey string                      `json:"-"`
-	// disabledWhy is why the registration reads disabled (facade FAC-R7):
-	// program:missing, program:changed or approval:pending; empty for a
-	// person's or a recorded disabled name.
-	disabledWhy string
+	Version            int                         `json:"version"`
+	Generation         string                      `json:"generation,omitempty"`
+	Declaration        providerDeclaration         `json:"declaration"`
+	DeclaredBy         string                      `json:"declared_by"`
+	DeclaredAt         int64                       `json:"declared_unix_ms"`
+	Source             string                      `json:"-"`
+	Disabled           bool                        `json:"-"`
+	ShippedProgram     string                      `json:"-"`
+	ProductPresence    string                      `json:"-"` // ephemeral observer provenance; never registration authority
+	ProductProgram     string                      `json:"-"` // native program already verified by modelobserver; no capability authority
+	ProviderFacet      *registration.ProviderFacet `json:"-"` // immutable projection from the canonical registration spec
+	RegistrationKey    string                      `json:"-"`
+	registrationSource registration.Source         // canonical provider facet owner
+	applicationHost    *applicationLocalHost
+	// disabledWhy is a registration's runtime refusal, empty for a person's
+	// or a recorded disabled name. noSavedImage describes a native Windows
+	// PROGRAM locator whose canonical record holds no image evidence.
+	disabledWhy  string
+	noSavedImage bool
+	// listProgramChanged exposes the changed image in the Registry read only.
+	listProgramChanged bool
 	// waiting are the modality:model pairs a changed registration of this
 	// served declaration adds, which wait for the person's Keep.
 	waiting []string
 	// serving is the declaration that serves while this one, a changed
 	// registration, waits for the person's Keep; nil serves this one as
 	// listed (servingView).
-	serving  *providerFile
-	observed []byte `json:"-"`
+	serving             *providerFile
+	pendingInstallation bool
+	explicitOperator    bool
+	offListHeld         bool
+	observed            []byte `json:"-"`
 	// runtimeAllowlist marks the runtime's own reconcile of the model host's
 	// allowlist (facade REG-CFG2); the registry carries a Keep only for it.
 	// No caller-supplied declaration can set it.
 	runtimeAllowlist bool `json:"-"`
+}
+
+func slicesIndexProvider(files []providerFile, name string) int {
+	return slices.IndexFunc(files, func(file providerFile) bool {
+		return file.Declaration.Name == name
+	})
 }
 
 // servingView is files as the runtime serves them: a changed registration
@@ -107,13 +141,16 @@ type providerFile struct {
 func servingView(files []providerFile) []providerFile {
 	out := make([]providerFile, len(files))
 	for i, f := range files {
-		if f.serving != nil {
-			out[i] = *f.serving
-			continue
-		}
-		out[i] = f
+		out[i] = f.servingFile()
 	}
 	return out
+}
+
+func (f providerFile) servingFile() providerFile {
+	if f.serving != nil {
+		return *f.serving
+	}
+	return f
 }
 
 // bindingID includes registration generation and its trusted configuration.
@@ -122,8 +159,13 @@ func servingView(files []providerFile) []providerFile {
 func (f providerFile) bindingID() string {
 	//unchecked: providerFile is plain int64/string/bool fields, which json.Marshal cannot fail on
 	raw, _ := json.Marshal(f)
+	if f.Declaration.Name == setupPictureProviderName && slices.Contains(f.Declaration.resources("store"), setupPictureStore) {
+		// The reserved store's acceptance cannot survive an ownership change
+		// even when the legacy-readable declaration and generation match.
+		raw = append(raw, f.registrationSource.String()...)
+	}
 	sum := sha256.Sum256(raw)
-	return "provider-binding-v1:" + hex.EncodeToString(sum[:])
+	return providerBindingPrefix + hex.EncodeToString(sum[:])
 }
 
 type providerDeclaration struct {
@@ -228,7 +270,10 @@ func (d providerDeclaration) resources(kind string) []string {
 
 // mediatedInferenceProfiles are the declared profiles this runtime can route
 // through the corresponding public native inference contract. A profile name
-// alone must not silently advertise an undeclared service.
+// alone must not silently advertise an undeclared service. Profile chat is
+// served by chat@1 or by chat@3 alone: an oa-ipc engine package serves the
+// contracts its manifest lists (provider kit KIT-PK4), and the runtime
+// relays chat@3 to a native provider on chat@3.
 func (d providerDeclaration) mediatedInferenceProfiles() []string {
 	var profiles []string
 	declared := d.resources("profile")
@@ -237,7 +282,8 @@ func (d providerDeclaration) mediatedInferenceProfiles() []string {
 		return []string{router.ProfileChat}
 	}
 	for _, profile := range declared {
-		if contract := profileContracts[profile]; contract != "" && slices.Contains(d.Contracts, contract) {
+		if contract := profileContracts[profile]; contract != "" && slices.Contains(d.Contracts, contract) ||
+			profile == router.ProfileChat && slices.Contains(d.Contracts, inference.ChatV3Contract) {
 			profiles = append(profiles, profile)
 		}
 	}
@@ -377,7 +423,7 @@ func validProviderDeclaration(d providerDeclaration) string {
 		return "arguments"
 	case d.Transport != transportNative && d.Transport != transportRemote:
 		return "transport"
-	case !d.remote() && !providerEndpoint.MatchString(d.Endpoint):
+	case !d.remote() && !providerEndpoint.MatchString(d.Endpoint), runtimeServiceEndpoint(d):
 		return "endpoint"
 	case d.remote():
 		if _, err := remoteAddress(d.Endpoint); err != nil {
@@ -441,14 +487,39 @@ func validResource(r string) bool {
 // offers its contracts as resolver candidates. It implements the facade
 // runtime's DeclaredProviders.
 type runtimeProviders struct {
+	// heldOffMu guards heldOffLogged, the sorted names the operator off
+	// list held off at the last logged read.
+	heldOffMu                   sync.Mutex
+	heldOffLogged               *string
+	registrationsDisabledLogged *string
+	hostBindings                *runtimeHostBindings
+	startupEngineSurvey         atomic.Pointer[startupHostSurveyScope]
+
+	// packagesByPath is set on the isolated runtime engine check starts
+	// (--engine-check), the one runtime that serves an engine package by
+	// path (architect ruling 48.4); every other runtime refuses one with
+	// enginePackageByPathReason.
+	packagesByPath bool
 	// pictureStoreRead is set once the inventory has read OA's picture
 	// store; the PyTorch set table applies to pytorchd hosts from then on
 	// (provider_pytorch_sets.go).
 	pictureStoreRead atomic.Bool
-	endpointFor      func(string) (string, error)
-	// admittedPanel reports whether a program path is the Panel image the
-	// runtime admits (runtimeRights.matchesPanel); nil admits none.
-	admittedPanel                 func(string) bool
+	// pathFolders is the folders the last inventory composition says other
+	// programs read, for the model catalogue's path-reader check
+	// (runtime_pathreaders.go).
+	pathFolders       atomic.Pointer[pathReaderView]
+	pathReaderChanges chan struct{} // guarded by mu
+	endpointFor       func(string) (string, error)
+	// nativeLimit is why this runtime cannot start native providers
+	// (nativeProviderLimit), "" when its transport proves programs.
+	nativeLimit string
+	// handoffRuntime is this runtime's runtime-v1 Mach service endpoint when
+	// each launch draws a handoff endpoint (ID-M7), else "".
+	handoffRuntime string
+	// admittedOperator reports whether a program path is the image of
+	// component, oa:panel or oa:presenter, the runtime admits
+	// (runtimeRights.matchesPanel, matchesPresenter); nil admits none.
+	admittedOperator              func(component, program string) bool
 	registrationDirectory         func() *applicationDirectory
 	readyRegistrationDirectory    atomic.Pointer[applicationDirectory]
 	shippedImageUpdated           func()
@@ -458,8 +529,16 @@ type runtimeProviders struct {
 	programReviewProviderQuestion func(name string) string
 	// programReviewNeed raises the program review of registration key again
 	// at a need for its model, when the question asked expired or none was.
-	programReviewNeed   func(key string)
-	observeShippedImage func(context.Context, string, *applicationV3Source) (registration.Verification, *applicationV3Source, func() error, func() error)
+	programReviewNeed     func(key string)
+	programReviewChanged  func()
+	stopProgramReview     func() error
+	returnedImageReview   atomic.Pointer[watch.Recheck]
+	installationDiscovery atomic.Pointer[watch.Recheck]
+	// installationWatch stops the watch on the installation's declarations
+	// folder and waits for it (followInstallationDeclarations).
+	installationWatch    atomic.Pointer[func()]
+	imageReadingsChanged atomic.Bool
+	observeShippedImage  func(context.Context, string, *applicationV3Source) (registration.Verification, *applicationV3Source, func() error, func() error)
 	// adoptMu serializes the startup adoption; adopted records that it
 	// completed, so the runtime adopts before reporting ready and Serve
 	// does not adopt a second time.
@@ -499,15 +578,26 @@ type runtimeProviders struct {
 	productHas        bool
 	product           []providerFile
 	report            func(error)
-	principal         identity.User
-	supervisors       map[string]*providerSupervisor
-	retiring          map[string]*providerSupervisor
-	watchers          []func()
-	serving           bool
-	closed            bool
-	closeDone         chan struct{}
+	// crashRecord writes a provider's crash under its program (LOG-S18);
+	// nil writes none. Guarded by mu.
+	crashRecord func(program string, crash logservice.ObservedCrash)
+	// outputRecord admits a launched provider's output lines as records of
+	// its program (providerOutputRecorder); nil keeps only the last line.
+	// Guarded by mu.
+	outputRecord providerOutputLine
+	principal    identity.User
+	supervisors  map[string]*providerSupervisor
+	retiring     map[string]*providerSupervisor
+	watchers     []providerWatcher
+	serving      bool
+	closed       bool
+	closeDone    chan struct{}
+	closeErr     error
 	// changes is closed and replaced whenever a declaration or reading changes.
 	changes chan struct{}
+	// inventoryChanges publishes declaration and readiness changes, excluding
+	// mediation-only and checked-host-only notices. It is guarded by mu.
+	inventoryChanges chan struct{}
 	// gate wakes registry observers on every notify (WATCH-W3).
 	gate *watch.Gate
 	// timing bounds supervision; tests shorten it.
@@ -519,6 +609,7 @@ type runtimeProviders struct {
 	// outside p.mu, so the router reads the remote hosts again.
 	remotesChanged      func() error
 	pairedHostSource    func() ([]*router.Host, error)
+	checkedPairedHosts  func(context.Context) ([]*router.Host, error)
 	pairedCandidates    func() []resolution.Candidate
 	pairedRefresh       func() error
 	pairedNameAdmission func(string) error
@@ -536,8 +627,13 @@ type runtimeProviders struct {
 // setPairedHosts supplies the private paired view to the existing host
 // aggregation. It never publishes a second router host list.
 func (p *runtimeProviders) setPairedHosts(source func() ([]*router.Host, error)) {
+	p.setPairedHostsWithContext(source, nil)
+}
+
+func (p *runtimeProviders) setPairedHostsWithContext(source func() ([]*router.Host, error), checked func(context.Context) ([]*router.Host, error)) {
 	p.mu.Lock()
 	p.pairedHostSource = source
+	p.checkedPairedHosts = checked
 	p.mu.Unlock()
 }
 
@@ -574,16 +670,29 @@ func (e *pairedReadError) Error() string { return e.err.Error() }
 func (e *pairedReadError) Unwrap() error { return e.err }
 
 func (p *runtimeProviders) readPairedHosts() ([]*router.Host, *pairedReadError) {
+	return p.readPairedHostsContext(context.Background())
+}
+
+func (p *runtimeProviders) readPairedHostsContext(ctx context.Context) ([]*router.Host, *pairedReadError) {
 	if p == nil {
 		return nil, nil
 	}
 	p.mu.Lock()
-	source := p.pairedHostSource
+	source, checked := p.pairedHostSource, p.checkedPairedHosts
 	p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, &pairedReadError{Outcome: pairedReadUnavailable, err: err}
+	}
 	if source == nil {
 		return nil, nil
 	}
-	hosts, err := source()
+	var hosts []*router.Host
+	var err error
+	if checked != nil && ctx.Done() != nil {
+		hosts, err = checked(ctx)
+	} else {
+		hosts, err = source()
+	}
 	if err == nil {
 		return hosts, nil
 	}
@@ -640,6 +749,23 @@ func openProviders(state string, declared bool, report func(error)) (*runtimePro
 }
 
 func openProvidersWithEndpoint(state string, declared bool, report func(error), endpointFor func(string) (string, error)) (*runtimeProviders, error) {
+	return openProvidersWith(state, declared, report, endpointFor, false)
+}
+
+// openProvidersWith is openProvidersWithEndpoint for a runtime that serves
+// engine packages by path when packagesByPath is set (--engine-check).
+func openProvidersWith(state string, declared bool, report func(error), endpointFor func(string) (string, error), packagesByPath bool) (*runtimeProviders, error) {
+	return openProvidersLimited(state, declared, report, endpointFor, packagesByPath, "")
+}
+
+// openProvidersLimited opens the providers of a runtime. A runtime on Mach
+// services names its runtime-v1 endpoint as handoffRuntime: its children
+// hand it their XPC endpoints, and it starts native providers on macOS.
+func openProvidersLimited(state string, declared bool, report func(error), endpointFor func(string) (string, error), packagesByPath bool, handoffRuntime string) (*runtimeProviders, error) {
+	nativeLimit := nativeProviderLimit
+	if handoffRuntime != "" {
+		nativeLimit = ""
+	}
 	principal, err := currentPrincipal()
 	if err != nil {
 		return nil, err
@@ -649,7 +775,7 @@ func openProvidersWithEndpoint(state string, declared bool, report func(error), 
 		return nil, err
 	}
 	p := &runtimeProviders{dir: dir, disabledPath: filepath.Join(state, disabledDeclarationsFile), removedPath: filepath.Join(state, modelHostRemovalsFile),
-		report: report, principal: principal, endpointFor: endpointFor,
+		report: report, principal: principal, endpointFor: endpointFor, packagesByPath: packagesByPath, nativeLimit: nativeLimit, handoffRuntime: handoffRuntime,
 		supervisors: map[string]*providerSupervisor{}, timing: defaultProviderTiming, changes: make(chan struct{}), mediated: map[string]mediatedProvider{}}
 	if declared {
 		p.products = func() []providerFile {
@@ -658,11 +784,16 @@ func openProvidersWithEndpoint(state string, declared bool, report func(error), 
 			return files
 		}
 	}
-	installation, err := installationDeclarationPath()
-	if err != nil {
-		report(fmt.Errorf("providers: the installation's declarations cannot be named: %w", err))
+	// Engine check's own runtime serves the check's declaration alone: the
+	// installation's providers would reach the person's model stores
+	// (architect ruling 48a.1).
+	if !packagesByPath {
+		installation, err := installationDeclarationPath()
+		if err != nil {
+			report(fmt.Errorf("providers: the installation's declarations cannot be named: %w", err))
+		}
+		p.installation = installation
 	}
-	p.installation = installation
 	if err := os.MkdirAll(p.dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -687,11 +818,18 @@ const productDeclarationAge = 30 * time.Second
 // productDeclarations is the host declarations the products on this machine
 // make, re-probed when the last reading is older than productDeclarationAge.
 func (p *runtimeProviders) productDeclarations() []providerFile {
+	return p.productDeclarationsContext(context.Background())
+}
+
+func (p *runtimeProviders) productDeclarationsContext(ctx context.Context) []providerFile {
 	if p.products == nil {
 		return nil
 	}
 	p.productRefreshMu.Lock()
 	defer p.productRefreshMu.Unlock()
+	if ctx.Err() != nil {
+		return p.cachedProducts()
+	}
 	p.productsMu.Lock()
 	if p.productHas && time.Since(p.productAt) < productDeclarationAge {
 		out := slices.Clone(p.product)
@@ -700,12 +838,25 @@ func (p *runtimeProviders) productDeclarations() []providerFile {
 	}
 	generation := p.productGeneration
 	p.productsMu.Unlock()
+	finish := p.reserveStartupHostMutation()
+	if finish == nil {
+		return p.cachedProducts()
+	}
+	defer finish()
 	p.productReadAt = time.Time{}
 	product := p.products()
 	p.productsMu.Lock()
 	defer p.productsMu.Unlock()
+	if ctx.Err() != nil {
+		return slices.Clone(p.product)
+	}
 	if generation != p.productGeneration {
 		return nil
+	}
+	if !slices.EqualFunc(p.product, product, func(a, b providerFile) bool {
+		return a.bindingID() == b.bindingID() && a.Source == b.Source && a.Disabled == b.Disabled
+	}) {
+		p.recordDirectHostWrite(ctx)
 	}
 	p.product, p.productAt, p.productHas = product, time.Now(), true
 	if !p.productReadAt.IsZero() && p.productReadAt.Before(p.productAt) {
@@ -717,17 +868,31 @@ func (p *runtimeProviders) productDeclarations() []providerFile {
 // cachedProducts never waits for network discovery. Registry mutation callers
 // refresh before taking p.mu and read only this snapshot while holding it.
 func (p *runtimeProviders) cachedProducts() []providerFile {
+	files, _ := p.cachedProductInputs()
+	return files
+}
+
+func (p *runtimeProviders) cachedProductInputs() ([]providerFile, bool) {
 	p.productsMu.Lock()
 	defer p.productsMu.Unlock()
 	if !p.productHas {
-		return nil
+		return nil, p.products == nil
 	}
-	return slices.Clone(p.product)
+	age := time.Since(p.productAt)
+	return slices.Clone(p.product), p.products == nil || age >= 0 && age < productDeclarationAge
 }
 
 // forgetProducts drops the cached product reading, so the next read probes.
 func (p *runtimeProviders) forgetProducts() {
+	finish := p.reserveStartupHostMutation()
+	if finish == nil {
+		return
+	}
+	defer finish()
 	p.productsMu.Lock()
+	if p.productHas && len(p.product) != 0 {
+		p.recordDirectHostWrite(context.Background())
+	}
 	p.productHas = false
 	p.productGeneration++
 	p.productsMu.Unlock()
@@ -752,12 +917,31 @@ func currentPrincipal() (identity.User, error) {
 // resolveBundledProgram) before the usual shape validation runs; an
 // operator's own directory (installed false) keeps the absolute-path rule.
 func (p *runtimeProviders) readDeclarationDir(dir string, digest io.Writer, installed bool) ([]providerFile, error) {
+	return p.readDeclarationDirObserved(dir, digest, installed, nil)
+}
+
+// providerReadEvidence marks a partial view without changing what the
+// Registry can still list from independently readable declarations.
+type providerReadEvidence struct {
+	incomplete        bool
+	lowerIncomplete   bool
+	lowerDeclarations []providerFile
+	inventoryRegistry <-chan struct{}
+}
+
+func (e *providerReadEvidence) markIncomplete() {
+	if e != nil {
+		e.incomplete = true
+	}
+}
+
+func (p *runtimeProviders) readDeclarationDirObserved(dir string, digest io.Writer, installed bool, evidence *providerReadEvidence) ([]providerFile, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		// Only an absent declaration directory is an empty registry. A
 		// vanished child file or a path replaced by a file is a read failure.
 		if errors.Is(err, os.ErrNotExist) {
-			if _, statErr := os.Stat(dir); errors.Is(statErr, os.ErrNotExist) {
+			if _, statErr := os.Lstat(dir); errors.Is(statErr, os.ErrNotExist) {
 				return nil, nil
 			}
 		}
@@ -766,7 +950,7 @@ func (p *runtimeProviders) readDeclarationDir(dir string, digest io.Writer, inst
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	var files []providerFile
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+		if !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
 		// A reset whose first target was a provider leaves its restore journal
@@ -775,6 +959,10 @@ func (p *runtimeProviders) readDeclarationDir(dir string, digest io.Writer, inst
 		name, reset, journal := strings.Cut(e.Name(), ".json.oa-reset-")
 		if !installed && journal && providerName.MatchString(name) &&
 			strings.HasSuffix(reset, ".manifest.json") && len(reset) > len(".manifest.json") {
+			continue
+		}
+		if e.IsDir() {
+			evidence.markIncomplete()
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
@@ -794,12 +982,19 @@ func (p *runtimeProviders) readDeclarationDir(dir string, digest io.Writer, inst
 					if installed {
 						resolved, _, resolveErr := resolveBundledProgram(dir, providerDeclaration{Program: spec.Program, Transport: transportNative})
 						if resolveErr != nil {
+							if evidence != nil {
+								evidence.lowerIncomplete = true
+							}
+							if !errors.Is(resolveErr, os.ErrNotExist) {
+								evidence.markIncomplete()
+							}
 							p.report(resolveErr)
 							continue
 						}
 						spec.Program = resolved
 					}
 					if reason := registrationSpecValid(*spec); reason != "" {
+						evidence.markIncomplete()
 						p.report(fmt.Errorf("providers: %s: invalid %s", e.Name(), reason))
 						continue
 					}
@@ -815,11 +1010,18 @@ func (p *runtimeProviders) readDeclarationDir(dir string, digest io.Writer, inst
 					continue
 				}
 			}
+			evidence.markIncomplete()
 			p.report(fmt.Errorf("providers: %s is not a version %d declaration", e.Name(), providerFileVersion))
 			continue
 		}
 		if installed {
 			if resolved, bundled, err := resolveBundledProgram(dir, f.Declaration); err != nil {
+				if evidence != nil {
+					evidence.lowerIncomplete = true
+				}
+				if !errors.Is(err, os.ErrNotExist) {
+					evidence.markIncomplete()
+				}
 				p.report(fmt.Errorf("providers: %s: invalid program: %w", e.Name(), err))
 				continue
 			} else if bundled {
@@ -827,6 +1029,7 @@ func (p *runtimeProviders) readDeclarationDir(dir string, digest io.Writer, inst
 			}
 		}
 		if field := validProviderDeclaration(f.Declaration); field != "" || f.Declaration.Name+".json" != e.Name() {
+			evidence.markIncomplete()
 			p.report(fmt.Errorf("providers: %s: invalid %s", e.Name(), field))
 			continue
 		}
@@ -842,35 +1045,101 @@ func (p *runtimeProviders) readDeclarationDir(dir string, digest io.Writer, inst
 // product's, which shadows the installation's; a disabled name leaves the
 // declaration listed and inert.
 func (p *runtimeProviders) read() ([]providerFile, string, error) {
-	p.productDeclarations()
-	return p.readCached()
+	return p.readContext(context.Background())
+}
+
+func (p *runtimeProviders) readContext(ctx context.Context) ([]providerFile, string, error) {
+	p.productDeclarationsContext(ctx)
+	return p.readCachedContext(ctx)
 }
 
 func (p *runtimeProviders) readCached() ([]providerFile, string, error) {
-	files, revision, _, err := p.readWithDisabled(true)
+	return p.readCachedContext(context.Background())
+}
+
+func (p *runtimeProviders) readCachedContext(ctx context.Context) ([]providerFile, string, error) {
+	return p.readCachedObservedContext(ctx, nil)
+}
+
+func (p *runtimeProviders) readCachedObservedContext(ctx context.Context, evidence *providerReadEvidence) ([]providerFile, string, error) {
+	files, revision, _, err := p.readWithDisabledObservedContext(ctx, true, evidence, false)
+	if err != nil {
+		evidence.markIncomplete()
+	}
+	if err != nil && ctx.Err() == nil {
+		p.invalidateHostBindings()
+	}
 	return files, revision, err
 }
 
 func (p *runtimeProviders) readWithDisabled(products bool) ([]providerFile, string, []byte, error) {
-	var canonical []providerFile
-	var removals []registration.RemovalReceipt
-	var programRevision string
+	return p.readWithDisabledObserved(products, nil)
+}
+
+func (p *runtimeProviders) readWithDisabledObserved(products bool, evidence *providerReadEvidence) ([]providerFile, string, []byte, error) {
+	return p.readWithDisabledObservedContext(context.Background(), products, evidence, evidence != nil)
+}
+
+// providerRegistrationReadBudget bounds a Provider observation of its local Registry.
+const providerRegistrationReadBudget = 5 * time.Second
+
+// readWithDisabledObservedContext reads the canonical Registry projection.
+// Fresh holds are selected separately from the evidence collected for the caller.
+func (p *runtimeProviders) readWithDisabledObservedContext(ctx context.Context, products bool, evidence *providerReadEvidence, freshHolds bool) ([]providerFile, string, []byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", nil, err
+	}
+	var projection providerRegistryProjection
 	if p.registrationDirectory != nil {
 		if directory := p.registrationDirectory(); directory != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(ctx, providerRegistrationReadBudget)
 			var err error
-			canonical, removals, programRevision, err = directory.programProviderSnapshot(ctx)
+			projection.canonical, projection.removals, projection.revision, projection.holds, err = directory.programProviderSnapshotWithHolds(ctx, freshHolds)
+			if err == nil {
+				projection.applicationHosts = directory.localEngineHosts.files()
+			}
 			cancel()
 			if err != nil {
 				return nil, "", nil, err
 			}
 		}
 	}
-	files, revision, raw, err := p.readInputsWithDisabled(products, removals...)
+	return p.readProjectedDeclarations(ctx, products, evidence, projection)
+}
+
+type providerRegistryProjection struct {
+	canonical, applicationHosts []providerFile
+	removals                    []registration.RemovalReceipt
+	revision                    string
+	holds                       registryHolds
+}
+
+func (p *runtimeProviders) readProjectedDeclarations(ctx context.Context, products bool, evidence *providerReadEvidence, projection providerRegistryProjection) ([]providerFile, string, []byte, error) {
+	if evidence == nil {
+		evidence = &providerReadEvidence{}
+	}
+	if projection.holds.incomplete {
+		evidence.markIncomplete()
+	}
+	files, revision, raw, err := p.readInputsWithDisabledObserved(products, evidence, projection.removals...)
 	if err != nil {
 		return nil, "", nil, err
 	}
-	files = shadow(p.withCurrentProductObservations(canonical), files)
+	files = shadow(p.withCurrentProductObservations(projection.canonical), files)
+	holdSetAsideDeclarations(files, projection.canonical, projection.holds)
+	var applicationBindings []string
+	for _, host := range projection.applicationHosts {
+		i := slices.IndexFunc(files, func(f providerFile) bool { return f.Declaration.Name == host.Declaration.Name })
+		if i < 0 {
+			files = append(files, host)
+		} else if files[i].Declaration.host() {
+			host.Disabled = files[i].Disabled
+			files[i] = host
+		} else {
+			continue
+		}
+		applicationBindings = append(applicationBindings, host.bindingID())
+	}
 	// The same observed disabled-name bytes govern lower sources after canonical
 	// projection too. Canonical compatibility records supply no second name mask.
 	var disabled []string
@@ -879,13 +1148,30 @@ func (p *runtimeProviders) readWithDisabled(products bool) ([]providerFile, stri
 			return nil, "", nil, err
 		}
 	}
+	var heldOff, heldByRecord []string
 	for i := range files {
-		if files[i].Source != declarationSourceOperator && slices.Contains(disabled, files[i].Declaration.Name) {
+		if files[i].RegistrationKey == "" && p.awaitsApproval(files[i]) {
+			// A Catalog row can describe intent while discovery owns
+			// registration. No raw provider settings enter the serving view.
+			files[i] = pendingInstallationProvider(files[i])
+		}
+		masked := evidence.offListHoldsProvider(ctx, files[i], slices.Contains(disabled, files[i].Declaration.Name))
+		if masked {
 			files[i].Disabled = true
+			files[i].offListHeld = true
+			files[i].serving = nil
+			files[i].listProgramChanged = false
+			files[i].disabledWhy = ""
+			heldOff = append(heldOff, files[i].Declaration.Name)
+		} else if files[i].disabledWhy == registrationDisabledReason {
+			heldByRecord = append(heldByRecord, files[i].Declaration.Name)
 		}
 	}
-	if programRevision != "" {
-		digest := sha256.Sum256([]byte(revision + "\x00" + programRevision))
+	p.noteHeldOff(heldOff)
+	p.noteRegistrationsDisabled(heldByRecord)
+	if projection.revision != "" || len(applicationBindings) > 0 {
+		slices.Sort(applicationBindings)
+		digest := sha256.Sum256([]byte(strings.Join(append([]string{revision, projection.revision}, applicationBindings...), "\x00")))
 		revision = "providers-v2:" + hex.EncodeToString(digest[:12])
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Declaration.Name < files[j].Declaration.Name })
@@ -893,8 +1179,12 @@ func (p *runtimeProviders) readWithDisabled(products bool) ([]providerFile, stri
 }
 
 func (p *runtimeProviders) readInputsWithDisabled(products bool, removals ...registration.RemovalReceipt) ([]providerFile, string, []byte, error) {
+	return p.readInputsWithDisabledObserved(products, nil, removals...)
+}
+
+func (p *runtimeProviders) readInputsWithDisabledObserved(products bool, evidence *providerReadEvidence, removals ...registration.RemovalReceipt) ([]providerFile, string, []byte, error) {
 	digest := sha256.New()
-	operator, err := p.readDeclarationDir(p.dir, digest, false)
+	operator, err := p.readDeclarationDirObserved(p.dir, digest, false, evidence)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -911,16 +1201,21 @@ func (p *runtimeProviders) readInputsWithDisabled(products bool, removals ...reg
 		}
 	}
 	var product []providerFile
+	productComplete := p.products == nil
 	if products {
-		product = p.cachedProducts()
+		product, productComplete = p.cachedProductInputs()
 	}
 	// Separate the declaration sources and hash installation bytes before
 	// shadowing, so an upgrade invalidates edits based on an older reading.
 	//unchecked: hash.Hash.Write never returns an error
 	digest.Write([]byte("\x00" + declarationSourceInstallation + "\x00"))
-	installed, err := p.readInstalledDeclarations(digest)
+	installed, err := p.readInstalledDeclarationsObserved(digest, evidence)
 	if err != nil {
 		return nil, "", nil, err
+	}
+	if evidence != nil {
+		evidence.lowerDeclarations = append(slices.Clone(installed), product...)
+		evidence.lowerIncomplete = evidence.lowerIncomplete || !productComplete
 	}
 	disabled, raw, err := p.disabledDeclarations()
 	if err != nil {
@@ -943,7 +1238,8 @@ func (p *runtimeProviders) readInputsWithDisabled(products bool, removals ...reg
 // transcription@1, speech@1, image@1, live@1) to this runtime's mediated
 // inference endpoint, which serves every one of them. Arbitrary declared
 // contracts remain visible through registry@1 and expose no raw provider
-// endpoint to applications.
+// endpoint to applications. The Facade reads prepared image and readiness
+// observations here while its Watch callback owns catalogue publication.
 func (p *runtimeProviders) Candidates() []resolution.Candidate {
 	var out []resolution.Candidate
 	p.mu.Lock()
@@ -969,9 +1265,9 @@ func (p *runtimeProviders) Candidates() []resolution.Candidate {
 			}
 		}
 	}
-	for _, s := range p.sorted() {
+	for _, s := range p.servingSupervisors() {
 		d := s.file.Declaration
-		if d.remote() || len(d.Models) == 0 || len(d.mediatedInferenceProfiles()) == 0 || s.programMissing() {
+		if d.remote() || len(d.Models) == 0 || len(d.mediatedInferenceProfiles()) == 0 || s.programUnavailable() {
 			continue
 		}
 		mediation, ok := p.mediatedEndpoint(s.file.bindingID())
@@ -1015,6 +1311,26 @@ func (p *runtimeProviders) setMediated(endpoints map[string]mediatedProvider) {
 	p.mediationMu.Unlock()
 }
 
+func (p *runtimeProviders) setMediatedReady(bindingID, endpoint string, ready bool, attempt context.Context) error {
+	p.mediationMu.Lock()
+	defer p.mediationMu.Unlock()
+	if attempt != nil {
+		if err := attempt.Err(); err != nil {
+			return err
+		}
+		// The timer callback may still be queued. Check the deadline at the
+		// publication boundary after acquiring the catalogue's lock.
+		if deadline, ok := attempt.Deadline(); ok && !time.Now().Before(deadline) {
+			return context.DeadlineExceeded
+		}
+	}
+	if current, exists := p.mediated[bindingID]; exists && current.Endpoint == endpoint {
+		current.Ready = ready
+		p.mediated[bindingID] = current
+	}
+	return nil
+}
+
 // nativeInferenceHosts builds the supported local chat mediation profile from
 // ready declarations, plus an on-demand declaration still starting its first
 // launch: the router then has a host to pick, and the provider's Admit hook
@@ -1022,15 +1338,29 @@ func (p *runtimeProviders) setMediated(endpoints map[string]mediatedProvider) {
 // Models is its explicit trusted allowlist; the provider name remains the
 // router host and provenance identity.
 func (p *runtimeProviders) nativeInferenceHosts() []*router.Host {
+	return p.nativeInferenceHostsObserved(context.Background(), nil)
+}
+
+func (p *runtimeProviders) nativeInferenceHostsObserved(ctx context.Context, evidence *providerReadEvidence) []*router.Host {
 	var out []*router.Host
 	rank := map[*router.Host]int{}
-	for _, s := range p.sorted() {
+	survey := startupHostSurveyFrom(ctx)
+	for _, s := range p.sortedSupervisors(ctx, false) {
+		if ctx.Err() != nil {
+			break
+		}
 		d := s.file.Declaration
 		models := d.Models
 		ready := s.state().Readiness == wire.DeclarationReadinessReady
 		onDemand := d.Activation == wire.ActivationOnDemand.String()
 		profiles := d.mediatedInferenceProfiles()
-		if d.remote() || len(profiles) == 0 || len(models) == 0 || (!ready && !onDemand) || s.programMissing() {
+		if d.remote() || len(profiles) == 0 || len(models) == 0 {
+			continue
+		}
+		if s.endpointErr != nil {
+			evidence.markIncomplete()
+		}
+		if (!ready && !onDemand) || s.programUnavailable() {
 			continue
 		}
 		var surveyOptions []router.NativeOption
@@ -1039,6 +1369,7 @@ func (p *runtimeProviders) nativeInferenceHosts() []*router.Host {
 		}
 		h, err := router.NewNative(d.Name, s.endpoint, listen.ServerExpectation{Principal: p.principal, Program: d.Program}, models, profiles, surveyOptions...)
 		if err != nil {
+			evidence.markIncomplete()
 			p.report(fmt.Errorf("providers: %s mediation: %w", d.Name, err))
 			continue
 		}
@@ -1046,18 +1377,32 @@ func (p *runtimeProviders) nativeInferenceHosts() []*router.Host {
 		// A provider stopped after failed starts lists its models as not
 		// servable and takes no route (providerStartFailure).
 		h.Unavailable = s.startFailure
+		if s.file.RegistrationKey != "" && windowsLocalProviderProgram(d) {
+			h.CurrentUnavailable = s.checkRouteImage
+			if survey != nil {
+				h.CurrentUnavailable = func(call context.Context) string {
+					call, release := survey.bind(call)
+					defer release()
+					return s.checkRouteImage(call)
+				}
+			}
+		}
 		h.SupportedExtensions = selectedProviderExtensions(d.SupportedExtensions)
 		setProviderEngineGuide(h, s.file)
 		if d.Name == modelHostName {
 			_, hosted := readServeArguments(d.Arguments)
 			projectHostedObjects(h, hosted, models, profiles, engineSource(s.file.bindingID()))
+			h.OutputLimits = modelHostOutputLimits(models, profiles)
 		}
 		if p.pictureStoreRead.Load() && p.shippedPyTorch(s.file) {
 			projectPyTorchSets(h, models, profiles)
 		}
+		// Each engine shows the binding its provider's last description
+		// states; supervision refreshes that description and notifies.
+		setDescribedEngineBindings(h, s.state().Described)
 		if d.Name == modelHostName && p.conversationContext != nil {
 			_, hosted := readServeArguments(d.Arguments)
-			h.ReportContexts(hostedContexts(hosted, codeCatalogue(context.Background()), p.conversationContext))
+			h.ReportContexts(hostedContexts(hosted, codeCatalogue(ctx), p.conversationContext))
 		}
 		// A provider that declares preload@1 beside chat@1 evaluates a chat
 		// prefix ahead of the request (inference INF-PL2).
@@ -1120,6 +1465,16 @@ func (p *runtimeProviders) shippedProvider(f providerFile) bool {
 	})
 }
 
+// installedWithStanding reports that an installation declaration with
+// product standing names program under a name the component table lists for
+// it. A changed image of such a program rebinds by folder and signer
+// (RULING-2026-12-06-engine-image-continuity, condition 2).
+func (p *runtimeProviders) installedWithStanding(program string) bool {
+	return program != "" && slices.ContainsFunc(p.installedDeclarations(nil), func(f providerFile) bool {
+		return identity.SameSubjectProgram(f.Declaration.Program, program) && p.shippedProvider(f)
+	})
+}
+
 // declarerComponent is the component id of the program the runtime recorded
 // as an operator declaration's declarer: declared_by, the bound caller's
 // proven program, written when the runtime accepted the declaration and
@@ -1135,10 +1490,11 @@ func (p *runtimeProviders) declarerComponent(f providerFile) string {
 	}
 	protected, signed := p.standingFolders()
 	component := product.DeclarerComponent(f.DeclaredBy, protected, signed, standingSameSigner, standingOriginalName)
-	if component == "oa:panel" && (p.admittedPanel == nil || !p.admittedPanel(f.DeclaredBy)) {
-		// Only the image this runtime admits as the Panel declares as the
-		// Panel: another OA-signed copy of it in a user-writable folder,
-		// or a renamed original, does not.
+	if (component == "oa:panel" || component == "oa:presenter") && (p.admittedOperator == nil || !p.admittedOperator(component, f.DeclaredBy)) {
+		// Only the image this runtime admits as the Panel or the Presenter
+		// declares as that component: another OA-signed copy of it in a
+		// user-writable folder, or a renamed original, does not
+		// (RULING-2026-12-06-presenter-declarer item 2).
 		return ""
 	}
 	return component
@@ -1203,14 +1559,22 @@ var (
 // remoteHosts is a router host for each remote declaration whose trust files
 // load; one that does not is reported and left out.
 func (p *runtimeProviders) remoteHosts() []*router.Host {
+	return p.remoteHostsObserved(context.Background(), nil)
+}
+
+func (p *runtimeProviders) remoteHostsObserved(ctx context.Context, evidence *providerReadEvidence) []*router.Host {
 	var out []*router.Host
-	for _, s := range p.sorted() {
+	for _, s := range p.sortedSupervisors(ctx, false) {
+		if ctx.Err() != nil {
+			break
+		}
 		d := s.file.Declaration
 		if !d.remote() {
 			continue
 		}
 		h, err := remoteRouterHost(d, p.remoteAdmit(s.file))
 		if err != nil {
+			evidence.markIncomplete()
 			p.report(err)
 			continue
 		}
@@ -1223,12 +1587,29 @@ func (p *runtimeProviders) remoteHosts() []*router.Host {
 }
 
 func (p *runtimeProviders) sorted() []*providerSupervisor {
+	return p.sortedSupervisors(context.Background(), true)
+}
+
+// Registration and review can observe staged successors. Serving waits for
+// the previous owner's confirmed retirement.
+func (p *runtimeProviders) servingSupervisors() []*providerSupervisor {
+	return p.sortedSupervisors(context.Background(), false)
+}
+
+func (p *runtimeProviders) sortedSupervisors(ctx context.Context, includeStaged bool) []*providerSupervisor {
+	return p.sortedSupervisorsObserved(ctx, includeStaged, nil)
+}
+
+func (p *runtimeProviders) sortedSupervisorsObserved(ctx context.Context, includeStaged bool, evidence *providerReadEvidence) []*providerSupervisor {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if ctx.Err() != nil {
+		return nil
+	}
 	out := make([]*providerSupervisor, 0, len(p.supervisors))
-	bindings, scoped := p.registrationBindingsLocked()
-	for _, s := range p.supervisors {
-		if scoped && bindings[s.file.Declaration.Name] != s.file.bindingID() {
+	bindings, scoped := p.registrationBindingsObservedLocked(ctx, evidence)
+	for name, s := range p.supervisors {
+		if !includeStaged && p.retiring[name] != nil || scoped && bindings[name] != s.file.bindingID() {
 			continue
 		}
 		out = append(out, s)
@@ -1237,10 +1618,37 @@ func (p *runtimeProviders) sorted() []*providerSupervisor {
 	return out
 }
 
+type providerWatcher struct {
+	changed          func(context.Context)
+	declarationsOnly bool
+	checkedHosts     bool
+}
+
 func (p *runtimeProviders) Watch(changed func()) {
+	p.watch(providerWatcher{changed: func(context.Context) { changed() }})
+}
+
+func (p *runtimeProviders) watchDeclarations(changed func()) {
+	p.watch(providerWatcher{changed: func(context.Context) { changed() }, declarationsOnly: true})
+}
+
+func (p *runtimeProviders) inventoryGeneration() <-chan struct{} {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.watchers = append(p.watchers, changed)
+	if p.inventoryChanges == nil {
+		p.inventoryChanges = make(chan struct{})
+	}
+	return p.inventoryChanges
+}
+
+func (p *runtimeProviders) watchCheckedHosts(changed func(context.Context)) {
+	p.watch(providerWatcher{changed: changed, declarationsOnly: true, checkedHosts: true})
+}
+
+func (p *runtimeProviders) watch(watcher providerWatcher) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.watchers = append(p.watchers, watcher)
 }
 
 // observers is the registry's shared waiter, made on first use.
@@ -1256,10 +1664,35 @@ func (p *runtimeProviders) observers() *watch.Gate {
 // notify tells every watcher and observer the declarations or their readings
 // changed. It never runs under p.mu.
 func (p *runtimeProviders) notify() {
+	p.notifyWatchers(false)
+}
+
+func (p *runtimeProviders) notifyWatchers(mediationOnly bool) {
+	p.notifyWatchersContext(context.Background(), mediationOnly, false)
+}
+
+// The deferred startup refresh follows an ephemeral host loss. Declaration
+// sweeps keep their normal notification when Registry declarations change.
+func (p *runtimeProviders) notifyStartupHosts(ctx context.Context) {
+	p.notifyWatchersContext(ctx, false, true)
+}
+
+func (p *runtimeProviders) notifyWatchersContext(ctx context.Context, mediationOnly, checkedHostsOnly bool) {
+	if ctx.Err() != nil {
+		return
+	}
 	p.mu.Lock()
+	if ctx.Err() != nil {
+		p.mu.Unlock()
+		return
+	}
 	watchers := slices.Clone(p.watchers)
 	close(p.changes)
 	p.changes = make(chan struct{})
+	if p.inventoryChanges != nil && !checkedHostsOnly && !mediationOnly {
+		close(p.inventoryChanges)
+		p.inventoryChanges = make(chan struct{})
+	}
 	p.mu.Unlock()
 	p.observers().Advance()
 	if p.registrationDirectory != nil {
@@ -1268,7 +1701,12 @@ func (p *runtimeProviders) notify() {
 		}
 	}
 	for _, w := range watchers {
-		w()
+		if ctx.Err() != nil {
+			return
+		}
+		if (!checkedHostsOnly || w.checkedHosts) && (!mediationOnly || !w.declarationsOnly) {
+			w.changed(ctx)
+		}
 	}
 }
 
@@ -1278,13 +1716,15 @@ func (p *runtimeProviders) Serve(ctx context.Context) error {
 		return err
 	}
 	p.mu.Lock()
-	if p.serving || p.closed {
+	if p.serving || p.closingLocked() {
 		p.mu.Unlock()
 		return errors.New("providers: already served")
 	}
 	p.serving = true
-	for _, s := range p.supervisors {
-		s.start()
+	for name, s := range p.supervisors {
+		if p.retiring[name] == nil {
+			s.start()
+		}
 	}
 	p.mu.Unlock()
 	<-ctx.Done()
@@ -1310,18 +1750,35 @@ func (p *runtimeProviders) adoptAtStartup(ctx context.Context) error {
 
 // Close stops every supervisor and the children it launched.
 func (p *runtimeProviders) Close() error {
+	// The image pass can hold p.mu while it checks the Registry. Stop it
+	// before joining the provider owner, even when the runtime caller lives.
+	if review := p.returnedImageReview.Load(); review != nil {
+		review.Stop()
+	}
 	p.mu.Lock()
-	if p.closed {
+	if p.closeDone != nil {
 		done := p.closeDone
 		p.mu.Unlock()
-		if done != nil {
-			<-done
-		}
-		return nil
+		<-done
+		return p.closeErr
 	}
-	p.closed = true
 	p.closeDone = make(chan struct{})
 	done := p.closeDone
+	p.mu.Unlock()
+	p.hostBindings.stopStartup()
+	if stop := p.installationWatch.Load(); stop != nil {
+		(*stop)()
+	}
+	if discovery := p.installationDiscovery.Load(); discovery != nil {
+		discovery.Stop()
+	}
+	// The host keeps our dependencies live until the owned decisions join.
+	var closeErr error
+	if p.stopProgramReview != nil {
+		closeErr = p.stopProgramReview()
+	}
+	p.mu.Lock()
+	p.closed = true
 	supervisors := make([]*providerSupervisor, 0, len(p.supervisors))
 	for _, s := range p.supervisors {
 		supervisors = append(supervisors, s)
@@ -1331,16 +1788,28 @@ func (p *runtimeProviders) Close() error {
 	}
 	p.mu.Unlock()
 	for _, s := range supervisors {
-		s.halt()
+		if err := s.halt(); err != nil {
+			closeErr = errors.Join(closeErr, err)
+		}
 	}
+	p.closeErr = closeErr
 	close(done)
-	return nil
+	return closeErr
+}
+
+// Closing seals new work before the provider's committed projections drain.
+// The checked wake still tests closed, when that drain has completed.
+func (p *runtimeProviders) closingLocked() bool {
+	return p.closeDone != nil || p.closed
 }
 
 // lookup returns the supervisor of name.
 func (p *runtimeProviders) lookup(name string) *providerSupervisor {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.closingLocked() || p.retiring[name] != nil {
+		return nil
+	}
 	s := p.supervisors[name]
 	if s != nil && !p.registrationBindingCurrentLocked(name, s.file.bindingID()) {
 		return nil
@@ -1348,44 +1817,74 @@ func (p *runtimeProviders) lookup(name string) *providerSupervisor {
 	return s
 }
 
-// awaitReady is the one wait for an on-demand provider's first readiness
-// (FAC-R8). Each pass reads the supervisor through lookup, which returns a
-// refusal reason when there is none to wait for, asks it to activate, and
-// returns it once ready. A provider stopped after failed starts returns
-// start_failed:<name> at once (providerStartFailure). When ctx or budget
-// passes first it returns the supervisor's activating:<name> reason; the
-// launch keeps running.
-func (p *runtimeProviders) awaitReady(ctx context.Context, budget time.Duration, lookup func() (*providerSupervisor, string)) (*providerSupervisor, string) {
-	deadline := time.Now().Add(budget)
+// awaitReady waits for the selected provider's readiness (FAC-R8). The
+// supervisor owns launching and restarting. A caller that leaves withdraws
+// its own wait, and a launch outcome wakes every waiter for that launch.
+func (p *runtimeProviders) awaitReady(ctx context.Context, lookup func() (*providerSupervisor, string)) (*providerSupervisor, string) {
+	return p.awaitProviderActivation(ctx, lookup, nil, nil)
+}
+
+func (p *runtimeProviders) awaitProviderActivation(ctx context.Context, lookup func() (*providerSupervisor, string), generation *uint64, pending func()) (*providerSupervisor, string) {
+	deadline, _ := ctx.Deadline()
+	var selected *providerSupervisor
+	var activation *providerActivation
 	for {
+		// Subscribe before reading the supervisor and declaration so a change
+		// during either read cannot disappear between the read and the wait.
+		p.mu.Lock()
+		changes := p.changes
+		p.mu.Unlock()
 		s, why := lookup()
 		if why != "" {
 			return nil, why
 		}
-		s.activate()
-		if s.ready() {
-			return s, ""
+		if selected != nil && selected != s {
+			return nil, "provider:closed"
 		}
-		if why := s.startFailure(); why != "" {
+		select {
+		case <-s.stop:
+			return nil, "provider:closed"
+		default:
+		}
+		if why := s.unavailableReason(); why != "" {
 			return nil, why
 		}
-		if ctx.Err() != nil || !time.Now().Before(deadline) {
-			return nil, s.activatingReason()
+		var ready bool
+		activation, ready, why = s.activationStateFor(activation, deadline, ctx.Err(), generation)
+		if why != "" {
+			return nil, why
 		}
-		p.mu.Lock()
-		changes := p.changes
-		p.mu.Unlock()
-		wait := 200 * time.Millisecond
-		if remaining := time.Until(deadline); remaining < wait {
-			wait = remaining
+		if ready {
+			if ctx.Err() != nil {
+				return nil, "caller"
+			}
+			return s, ""
 		}
-		timer := time.NewTimer(wait)
+		if selected == nil {
+			selected = s
+			if activation != nil {
+				if pending != nil {
+					pending()
+				}
+				if generation == nil {
+					s.activate()
+				} else if why := s.activatePrepared(ctx, *generation, activation); why != "" {
+					return nil, why
+				}
+			}
+			generation = nil // subsequent reads follow the captured launch, including its terminal event
+		}
 		select {
 		case <-changes:
-		case <-timer.C:
 		case <-ctx.Done():
+		case <-s.stop:
+			return nil, "provider:closed"
+		case <-s.done:
+			if _, _, why := s.activationState(activation, deadline, ctx.Err()); why != "" {
+				return nil, why
+			}
+			return nil, "provider:closed"
 		}
-		timer.Stop()
 	}
 }
 
@@ -1393,7 +1892,11 @@ func (p *runtimeProviders) awaitReady(ctx context.Context, budget time.Duration,
 // provider or remote runtime from its supervisor, a host from the router's
 // survey, and a declaration an operator withdrew as disabled.
 func (p *runtimeProviders) list() ([]wire.DeclarationState, string, error) {
-	v2, revision, err := p.listV2()
+	return p.listContext(context.Background())
+}
+
+func (p *runtimeProviders) listContext(ctx context.Context) ([]wire.DeclarationState, string, error) {
+	v2, revision, err := p.listV2(ctx)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1407,8 +1910,8 @@ func (p *runtimeProviders) list() ([]wire.DeclarationState, string, error) {
 // listV2 joins each reading to its declaration and extension inventory from
 // the same registration snapshot. A concurrent supervisor update cannot make a
 // reading claim metadata from another generation.
-func (p *runtimeProviders) listV2() ([]wire.DeclarationStateV2, string, error) {
-	list, revision, err := p.listPinned()
+func (p *runtimeProviders) listV2(ctx context.Context) ([]wire.DeclarationStateV2, string, error) {
+	list, revision, err := p.listPinnedContext(ctx)
 	return declarationStatesV2(list), revision, err
 }
 
@@ -1421,6 +1924,10 @@ func declarationStatesV2(list []wire.PinnedDeclarationState) []wire.DeclarationS
 }
 
 func (p *runtimeProviders) listPinned() ([]wire.PinnedDeclarationState, string, error) {
+	return p.listPinnedContext(context.Background())
+}
+
+func (p *runtimeProviders) listPinnedContext(ctx context.Context) ([]wire.PinnedDeclarationState, string, error) {
 	p.productDeclarations()
 	p.recheckPrograms()
 	p.mu.Lock()
@@ -1440,27 +1947,48 @@ func (p *runtimeProviders) listPinned() ([]wire.PinnedDeclarationState, string, 
 		hosts[state.Declaration.Name] = state
 	}
 	out := []wire.PinnedDeclarationState{}
+	preparing := false
 	for _, f := range files {
 		name := f.Declaration.Name
 		state, known := hosts[name]
 		if !known {
 			if supervisor := supervisors[name]; supervisor != nil && supervisor.file.bindingID() == f.bindingID() && !f.Disabled {
 				state, known = supervisor.state(), true
+				// State is a copy of the last probe. Registry readers verifying
+				// picture inventory need the same current scope as composition.
+				state.Accepted = supervisor.filterPictureInventory(ctx, state.Accepted)
 			}
 			if !known {
 				state = wire.DeclarationState{Declaration: f.Declaration.wire(), DeclaredBy: f.DeclaredBy, DeclaredUnixMs: f.DeclaredAt,
 					Role: f.Declaration.role(), Readiness: wire.DeclarationReadinessDisabled, Why: f.disabledReason(), Described: []wire.ServiceState{}}
+				if f.disabledWhy == registrationPreparingReason {
+					state.Readiness = wire.DeclarationReadinessNotReady
+					preparing = true
+				}
 				if !f.Disabled {
 					state.Readiness, state.Why = wire.DeclarationReadinessUnreachable, "generation:unavailable"
 				}
 			}
 		}
 		state.Declaration = f.Declaration.wire()
+		if f.disabledWhy == programUnverifiedReason {
+			state.Readiness = wire.DeclarationReadinessNotReady
+			if programImageMissing(f.Declaration.Program) {
+				state.Why = programMissingReason
+			}
+		}
+		if (checksSavedProviderImage(f) || f.noSavedImage) && f.disabledWhy == programMissingReason && !programImageMissing(f.Declaration.Program) &&
+			p.retainedProviderStateCurrent(context.Background(), f, programMissingReason, registration.VerificationMissing) {
+			state.Readiness, state.Why = wire.DeclarationReadinessNotReady, programUnverifiedReason
+		}
 		entry := wire.PinnedDeclarationState{State: state, SupportedExtensions: f.Declaration.wireExtensions()}
 		if f.Declaration.Remote != nil {
 			entry.RemoteServerKeySHA256 = f.Declaration.Remote.ServerKeySHA256
 		}
 		out = append(out, entry)
+	}
+	if preparing {
+		p.requestInstallationDiscovery()
 	}
 	return out, revision, nil
 }
@@ -1510,29 +2038,44 @@ func (p *runtimeProviders) add(expected string, f providerFile) wire.Declaration
 }
 
 func (p *runtimeProviders) addAdmitted(ctx context.Context, expected string, f providerFile, admit func() error) wire.DeclarationChange {
-	return p.addStore(ctx, expected, f, admit, nil)
+	return p.addStore(ctx, expected, f, admit, nil, nil)
 }
 
 func (p *runtimeProviders) addWith(expected string, f providerFile, mutate providerMutation) wire.DeclarationChange {
-	return p.addStore(context.Background(), expected, f, nil, mutate)
+	return p.addStore(context.Background(), expected, f, nil, mutate, nil)
 }
 
-func (p *runtimeProviders) addStore(ctx context.Context, expected string, f providerFile, admit func() error, mutate providerMutation) wire.DeclarationChange {
-	if change, handled := p.editCanonicalLegacy(ctx, "add", expected, f.Declaration.Name, f, admit, mutate); handled {
+// declareAdmitted returns the binding from the edit that wrote the declaration.
+// The public revision can include other edits observed during publication.
+func (p *runtimeProviders) declareAdmitted(ctx context.Context, expected string, f providerFile, admit func() error, replace bool) (wire.DeclarationChange, string) {
+	var binding string
+	if replace {
+		change := p.replaceStore(ctx, expected, f, admit, nil, &binding)
+		return change, binding
+	}
+	change := p.addStore(ctx, expected, f, admit, nil, &binding)
+	return change, binding
+}
+
+func (p *runtimeProviders) addStore(ctx context.Context, expected string, f providerFile, admit func() error, mutate providerMutation, binding *string) wire.DeclarationChange {
+	ctx, finish := p.beginHostAuthorityEdit(ctx, f.Declaration.Name)
+	if finish == nil {
+		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable, Reason: "registration_owner"}
+	}
+	defer finish()
+	if change, handled := p.editCanonicalLegacy(ctx, "add", expected, f.Declaration.Name, f, admit, mutate, binding, nil); handled {
 		return change
 	}
 	p.productDeclarations()
 	p.mu.Lock()
-	change := p.addLockedAdmitted(ctx, expected, f, admit, mutate)
+	change := p.addLockedAdmitted(ctx, expected, f, admit, mutate, binding)
 	next := p.supervisors[f.Declaration.Name]
-	start := next != nil && p.serving && !p.closed
 	p.mu.Unlock()
 	if change.Outcome == wire.DeclarationEditOutcomeApplied {
+		p.requestProgramReview()
 		p.notify()
-		if start {
-			next.start()
-		}
-		if p.remotesChanged != nil {
+		p.startCurrentSupervisor(f.Declaration.Name, next)
+		if p.remotesChanged != nil && change.Reason != "disabled" {
 			if err := p.remotesChanged(); err != nil {
 				p.report(err)
 				change.Reason = "hosts:unavailable"
@@ -1542,14 +2085,14 @@ func (p *runtimeProviders) addStore(ctx context.Context, expected string, f prov
 	return change
 }
 
-func (p *runtimeProviders) addLockedAdmitted(ctx context.Context, expected string, f providerFile, admit func() error, mutate providerMutation) wire.DeclarationChange {
+func (p *runtimeProviders) addLockedAdmitted(ctx context.Context, expected string, f providerFile, admit func() error, mutate providerMutation, binding *string) wire.DeclarationChange {
 	if err := providerAdmit(ctx, admit); err != nil {
 		return p.editFailureLocked(err)
 	}
-	if p.closed {
+	if p.closingLocked() {
 		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable}
 	}
-	files, revision, disabled, err := p.readWithDisabled(true)
+	files, revision, disabled, err := p.readWithDisabledObservedContext(ctx, true, nil, false)
 	if err != nil {
 		p.report(err)
 		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable}
@@ -1557,7 +2100,9 @@ func (p *runtimeProviders) addLockedAdmitted(ctx context.Context, expected strin
 	if expected != revision {
 		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeConflict, Revision: revision, Reason: "revision"}
 	}
-	if p.retiring[f.Declaration.Name] != nil {
+	heldByLower := false
+	_, declaring := ctx.Value(declarationMaskKey{}).(declarationMaskEdit)
+	if p.retiring[f.Declaration.Name] != nil || p.hostRemovalPendingLocked(f.Declaration.Name) {
 		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeConflict, Revision: revision, Reason: "retiring"}
 	}
 	if err := p.admitPairedName(f.Declaration.Name); err != nil {
@@ -1591,25 +2136,48 @@ func (p *runtimeProviders) addLockedAdmitted(ctx context.Context, expected strin
 	}
 	f.Generation = hex.EncodeToString(generation[:])
 	if mutate == nil {
-		mutate = providerMutator(ctx, p.commitAdmission(ctx, expected, f.Declaration.Name, true, admit))
+		check := p.commitAdmission(ctx, expected, f.Declaration.Name, true, admit)
+		if declaring {
+			check = p.commitAdmissionWithRevision(ctx, expected, f.Declaration.Name, true, admit, func() (string, error) {
+				var currentEvidence providerReadEvidence
+				currentFiles, current, mask, err := p.readWithDisabledObservedContext(ctx, true, &currentEvidence, true)
+				if err != nil {
+					return "", err
+				}
+				if i := slicesIndexProvider(currentFiles, f.Declaration.Name); i >= 0 && !currentFiles[i].Disabled {
+					return "", providerConflictError("name")
+				}
+				disabled = mask
+				if declarationIsMasked(mask, f.Declaration.Name) {
+					heldByLower, _ = currentEvidence.readDeclarationMask(ctx, f.Declaration, providerFile{})
+				}
+				return current, nil
+			})
+		}
+		mutate = providerMutator(ctx, check)
 	}
 	if err := mutate(path, nil, f); err != nil {
 		p.report(err)
 		return p.editFailureLocked(err)
 	}
-	// Operator precedence already enables this record. Failure of the separate
-	// disabled-name cleanup is postcommit uncertainty, never rollback.
-	if err := p.setDisabledObserved(ctx, f.Declaration.Name, false, disabled, admit); err != nil {
+	held, err := p.finishDeclarationMask(ctx, f.Declaration.Name, disabled, heldByLower, admit)
+	if err != nil {
 		p.report(err)
 		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable}
 	}
-	if f.Declaration.role() != wire.DeclarationRoleHost {
+	if !held && f.Declaration.role() != wire.DeclarationRoleHost {
 		p.supervisors[f.Declaration.Name] = newProviderSupervisor(p, f)
 	}
 	_, revision, err = p.readCached()
 	if err != nil {
 		p.report(err)
 		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable}
+	}
+	if held {
+		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeApplied, Revision: revision, Reason: "disabled"}
+	}
+	if binding != nil && hostRightsDeclaration(f) {
+		*binding = f.bindingID()
 	}
 	return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeApplied, Revision: revision}
 }
@@ -1619,13 +2187,18 @@ func (p *runtimeProviders) replace(expected string, f providerFile) wire.Declara
 	return p.replaceAdmitted(context.Background(), expected, f, nil)
 }
 func (p *runtimeProviders) replaceAdmitted(ctx context.Context, expected string, f providerFile, admit func() error) wire.DeclarationChange {
-	return p.replaceStore(ctx, expected, f, admit, nil)
+	return p.replaceStore(ctx, expected, f, admit, nil, nil)
 }
 func (p *runtimeProviders) replaceWith(expected string, f providerFile, mutate providerMutation) wire.DeclarationChange {
-	return p.replaceStore(context.Background(), expected, f, nil, mutate)
+	return p.replaceStore(context.Background(), expected, f, nil, mutate, nil)
 }
-func (p *runtimeProviders) replaceStore(ctx context.Context, expected string, f providerFile, admit func() error, mutate providerMutation) wire.DeclarationChange {
-	if change, handled := p.editCanonicalLegacy(ctx, "replace", expected, f.Declaration.Name, f, admit, mutate); handled {
+func (p *runtimeProviders) replaceStore(ctx context.Context, expected string, f providerFile, admit func() error, mutate providerMutation, binding *string) wire.DeclarationChange {
+	ctx, finish := p.beginHostAuthorityEdit(ctx, f.Declaration.Name)
+	if finish == nil {
+		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable, Reason: "registration_owner"}
+	}
+	defer finish()
+	if change, handled := p.editCanonicalLegacy(ctx, "replace", expected, f.Declaration.Name, f, admit, mutate, binding, nil); handled {
 		return change
 	}
 	p.productDeclarations()
@@ -1635,7 +2208,7 @@ func (p *runtimeProviders) replaceStore(ctx context.Context, expected string, f 
 		p.mu.Unlock()
 		return change
 	}
-	if p.closed {
+	if p.closingLocked() {
 		p.mu.Unlock()
 		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable}
 	}
@@ -1656,7 +2229,7 @@ func (p *runtimeProviders) replaceStore(ctx context.Context, expected string, f 
 	if revision != expected {
 		return refuse(wire.DeclarationEditOutcomeConflict, "revision")
 	}
-	if p.retiring[f.Declaration.Name] != nil {
+	if p.retiring[f.Declaration.Name] != nil || p.hostRemovalPendingLocked(f.Declaration.Name) {
 		return refuse(wire.DeclarationEditOutcomeConflict, "retiring")
 	}
 	i := slices.IndexFunc(files, func(old providerFile) bool { return old.Declaration.Name == f.Declaration.Name })
@@ -1706,6 +2279,7 @@ func (p *runtimeProviders) replaceStore(ctx context.Context, expected string, f 
 		}) {
 			old := p.beginRetirementLocked(f.Declaration.Name)
 			p.mu.Unlock()
+			p.requestProgramReview()
 			p.notify()
 			p.finishRetirement(f.Declaration.Name, old, nil)
 			if readErr != nil {
@@ -1714,6 +2288,7 @@ func (p *runtimeProviders) replaceStore(ctx context.Context, expected string, f 
 			return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable}
 		}
 	}
+	p.recordHostReplacement(ctx, files[i].servingFile(), f)
 	old := p.beginRetirementLocked(f.Declaration.Name)
 	var next *providerSupervisor
 	if f.Declaration.role() != wire.DeclarationRoleHost {
@@ -1722,6 +2297,7 @@ func (p *runtimeProviders) replaceStore(ctx context.Context, expected string, f 
 	}
 	_, revision, err = p.readCached()
 	p.mu.Unlock()
+	p.requestProgramReview()
 	p.notify()
 	p.finishRetirement(f.Declaration.Name, old, next)
 	reason := ""
@@ -1737,6 +2313,9 @@ func (p *runtimeProviders) replaceStore(ctx context.Context, expected string, f 
 		}
 		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable}
 	}
+	if binding != nil && hostRightsDeclaration(f) {
+		*binding = f.bindingID()
+	}
 	return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeApplied, Revision: revision, Reason: reason}
 }
 
@@ -1750,7 +2329,14 @@ func (p *runtimeProviders) removeWith(expected, name string, mutate providerMuta
 	return p.removeStore(context.Background(), expected, name, nil, mutate)
 }
 func (p *runtimeProviders) removeStore(ctx context.Context, expected, name string, admit func() error, mutate providerMutation) wire.DeclarationChange {
-	if change, handled := p.editCanonicalLegacy(ctx, "remove", expected, name, providerFile{}, admit, mutate); handled {
+	retirement := p.newHostRemoval()
+	defer retirement.finish()
+	ctx, finish := p.beginHostRemovalEdit(ctx, name)
+	if finish == nil {
+		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable, Reason: "registration_owner"}
+	}
+	defer finish()
+	if change, handled := p.editCanonicalLegacy(ctx, "remove", expected, name, providerFile{}, admit, mutate, nil, retirement); handled {
 		return change
 	}
 	p.forgetProducts()
@@ -1761,11 +2347,12 @@ func (p *runtimeProviders) removeStore(ctx context.Context, expected, name strin
 		p.mu.Unlock()
 		return change
 	}
-	if p.closed {
+	if p.closingLocked() {
 		p.mu.Unlock()
 		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable}
 	}
-	files, revision, disabled, err := p.readWithDisabled(true)
+	var evidence providerReadEvidence
+	files, revision, disabled, err := p.readWithDisabledObserved(true, &evidence)
 	if err != nil {
 		p.mu.Unlock()
 		p.report(err)
@@ -1775,7 +2362,7 @@ func (p *runtimeProviders) removeStore(ctx context.Context, expected, name strin
 		p.mu.Unlock()
 		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeConflict, Revision: revision, Reason: "revision"}
 	}
-	if p.retiring[name] != nil {
+	if p.retiring[name] != nil || p.hostRemovalPendingLocked(name) {
 		p.mu.Unlock()
 		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeConflict, Revision: revision, Reason: "retiring"}
 	}
@@ -1790,7 +2377,39 @@ func (p *runtimeProviders) removeStore(ctx context.Context, expected, name strin
 		p.report(err)
 		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable}
 	}
-	declaration, reason := files[i].Declaration, ""
+	selected := files[i]
+	if retirement != nil && hostRightsDeclaration(selected.servingFile()) && (selected.Source == declarationSourceOperator || elsewhere) {
+		if evidence.incomplete {
+			p.mu.Unlock()
+			return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable}
+		}
+		if !retirement.reserveLocked(selected.servingFile()) {
+			p.mu.Unlock()
+			return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeConflict, Revision: revision, Reason: "retiring"}
+		}
+		p.mu.Unlock()
+		if err := retirement.retire(ctx); err != nil {
+			p.report(err)
+			return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable}
+		}
+		p.mu.Lock()
+		if err := providerAdmit(ctx, admit); err != nil {
+			change := p.editFailureLocked(err)
+			p.mu.Unlock()
+			return change
+		}
+		var currentEvidence providerReadEvidence
+		current, currentRevision, _, readErr := p.readWithDisabledObserved(true, &currentEvidence)
+		if p.closingLocked() || readErr != nil || currentEvidence.incomplete {
+			p.mu.Unlock()
+			return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable}
+		}
+		if currentRevision != expected || !slices.ContainsFunc(current, retirement.matches) {
+			p.mu.Unlock()
+			return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeConflict, Revision: currentRevision, Reason: "revision"}
+		}
+	}
+	declaration, reason := selected.Declaration, ""
 	committed := false
 	if mutate == nil {
 		mutate = providerMutator(ctx, p.commitAdmission(ctx, expected, name, false, admit))
@@ -1829,6 +2448,11 @@ func (p *runtimeProviders) removeStore(ctx context.Context, expected, name strin
 	old := p.beginRetirementLocked(name)
 	_, revision, readErr := p.readCached()
 	p.mu.Unlock()
+	if retirement != nil {
+		retirement.committed = committed
+		retirement.confirm()
+	}
+	p.requestProgramReview()
 	p.notify()
 	p.finishRetirement(name, old, nil)
 	if (declaration.remote() || declaration.host()) && p.remotesChanged != nil {
@@ -1887,4 +2511,30 @@ func providerEndpointPathFor(name string, endpointFor func(string) (string, erro
 		return "", errors.New("unexpected provider bootstrap address")
 	}
 	return filepath.Join(filepath.Dir(anchor), name+".sock"), nil
+}
+
+// noteHeldOff writes one log line naming the declarations the operator off
+// list holds off, each time that set changes. It refuses nothing.
+func (p *runtimeProviders) noteHeldOff(names []string) {
+	p.noteProviderHold(names, &p.heldOffLogged, "providers: the operator off list holds off: [%s]")
+}
+
+func (p *runtimeProviders) noteRegistrationsDisabled(names []string) {
+	p.noteProviderHold(names, &p.registrationsDisabledLogged, "providers: registration state disabled holds off: [%s]")
+}
+
+func (p *runtimeProviders) noteProviderHold(names []string, previous **string, message string) {
+	slices.Sort(names)
+	set := strings.Join(names, ", ")
+	p.heldOffMu.Lock()
+	defer p.heldOffMu.Unlock()
+	if *previous != nil && **previous == set {
+		return
+	}
+	if *previous == nil && set == "" {
+		*previous = &set
+		return
+	}
+	*previous = &set
+	runtimeWarning(fmt.Sprintf(message, set))
 }

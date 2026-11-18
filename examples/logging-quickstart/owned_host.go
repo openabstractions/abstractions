@@ -22,7 +22,7 @@ func ownedHost() bool {
 	if err == nil {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer cancel()
-		err = appmodelhost.ServeOwned(ctx, facade.Discover(), filepath.Join(filepath.Dir(exe), "abstraction_facade_appmodel.dll"), "logging-quickstart", "0.8.0", os.Stdin, os.Stdout)
+		err = appmodelhost.ServeOwned(ctx, facade.Discover(), filepath.Join(filepath.Dir(exe), "abstraction_facade_appmodel.dll"), "logging-quickstart", "0.8.0", nil, os.Stdin, os.Stdout)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

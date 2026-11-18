@@ -39,10 +39,6 @@ func (p *servicePanel) observeSettings(w http.ResponseWriter, r *http.Request) {
 		panelError(w, err)
 		return
 	}
-	if observer, err = observer.WithTimeout(settingsObserveWait + 3*time.Second); err != nil {
-		panelError(w, err)
-		return
-	}
 	observer.ObservePagesContext(ctx, configclient.RunOverrides{}, cursor, settingsObserveWait.Milliseconds())(func(value configclient.ConfigObservation, err error) bool {
 		if err != nil {
 			panelError(w, err)

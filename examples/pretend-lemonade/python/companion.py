@@ -44,7 +44,7 @@ def main(argv=None):
     def machine():
         return Machine(endpoint, server=server, timeout=10.0)
 
-    handler = ServiceHandler(machine().resolve_log(scope=Scope.LOCAL), program=sys.executable)
+    handler = ServiceHandler(machine().resolve_logging_sink(scope=Scope.LOCAL), program=sys.executable)
     log = logging.getLogger("pretend-lemonade.companion")
     log.addHandler(handler)
     log.setLevel(logging.INFO)
@@ -52,7 +52,7 @@ def main(argv=None):
     log.info("companion started")
     print("program: " + sys.executable)
 
-    jobs = machine().resolve_jobs(scope=Scope.LOCAL)
+    jobs = machine().resolve_job_acceptance(scope=Scope.LOCAL)
     window = jobs.get_history_window()
     key = "pretend-lemonade-py-" + hashlib.sha256("\n".join((args.url, str(args.size), args.digest)).encode()).hexdigest()
     identity = RequestIdentity(key=key, history_epoch=window.history_epoch)
@@ -64,7 +64,7 @@ def main(argv=None):
     log.info("download " + outcome)
 
     try:
-        page = machine().resolve_log_reader(scope=Scope.LOCAL).read("", 16, 65536)
+        page = machine().resolve_logging_reader(scope=Scope.LOCAL).read("", 16, 65536)
         print("history: " + str(getattr(page.outcome, "value", page.outcome)))
     except Exception as error:  # a refused reader raises a typed service error
         print("history: refused (%s)" % type(error).__name__ + (": " + str(error) if str(error) else ""))

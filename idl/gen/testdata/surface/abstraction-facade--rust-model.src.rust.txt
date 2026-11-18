@@ -1,0 +1,9 @@
+pub use abstraction_model_api as wire
+pub use abstraction_download_request_api as request
+pub const MODEL_RESOLVER_CONTRACT: &str
+pub const MODEL_MANIFEST_CONTRACT: &str
+pub const MODEL_CATALOG_CONTRACT: &str
+pub trait ModelMachine<C: abstraction_facade_service::Connector>
+  fn resolve_model_resolver(
+  fn resolve_model_manifest(
+  fn resolve_model_catalog(

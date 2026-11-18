@@ -27,10 +27,10 @@ type selectorJoinPages struct {
 	calls       int
 }
 
-func (f *selectorJoinPages) ListPermissionDefinitionsContext(context.Context, string, int64) (wire.PermissionDefinitionPage, error) {
+func (f *selectorJoinPages) ListPermissionDefinitions(string, int64) (wire.PermissionDefinitionPage, error) {
 	return f.definitions, f.err
 }
-func (f *selectorJoinPages) ListPermissionBundlesContext(context.Context, string, int64) (wire.PermissionBundlePage, error) {
+func (f *selectorJoinPages) ListPermissionBundles(string, int64) (wire.PermissionBundlePage, error) {
 	return f.bundles, nil
 }
 func (f *selectorJoinPages) ListSelectorRulesContext(context.Context, string, int64) (wire.SelectorRulePage, error) {

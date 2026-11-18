@@ -11,6 +11,7 @@ function el(id){if(!fields.has(id))fields.set(id,node(id.includes('select')||id=
 el('rights-grant').save=node('button');
 // The page's markup: the switch hidden and disabled, its status loading.
 Object.assign(el('agent-messages-ask'),{hidden:true,disabled:true});
+el('rights-box-own').hidden=true;
 Object.assign(el('agent-messages-status'),{textContent:'Loading…'});el('agent-messages-status').attrs['data-state']='loading';
 function raw(file,name){const s=fs.readFileSync(__dirname+'/'+file,'utf8'),m='const '+name+' = `',start=s.indexOf(m)+m.length;assert(start>=m.length,name);return s.slice(start,s.indexOf('`',start))}
 const plain=raw('panel_shell.go','plainScript').split('<script>')[1].split('</script>')[0];
@@ -18,8 +19,8 @@ const page=fs.readFileSync(__dirname+'/rights_page.go','utf8').split('<script>')
 
 const account='S-1-5-21-1',panel='C:\\OA\\OpenAbstractions Panel.exe';
 const ok=value=>({ok:true,json:async()=>value,text:async()=>JSON.stringify(value)});
-let revision='r1',agents={Name:'agent-messages',Label:'Message each other without asking',On:false},refuse='',readFails='',reads=0;const writes=[];
-let releaseDefaults;const defaultsHeld=new Promise(r=>releaseDefaults=r);
+let revision='r1',agents={Name:'agent-messages',Label:'Message each other without asking',On:false},refuse='',readFails='',reads=0,boxOwn=true;const writes=[];
+let releaseDefaults,holdNextDefaults;const defaultsHeld=new Promise(r=>releaseDefaults=r);
 const context={console,URLSearchParams,AbortController,location:{search:'?k=test'},localStorage:{length:0,key(){},getItem(){return null},setItem(){}},document:{getElementById:el,createElement:node,createTextNode:text=>({textContent:text})},setTimeout(){return 0},clearTimeout(){},addEventListener(){},fetch:async(path,opts={})=>{
  if(path.startsWith('/rights/observe?'))return new Promise((resolve,reject)=>opts.signal.addEventListener('abort',()=>reject(Object.assign(Error('aborted'),{name:'AbortError'})),{once:true}));
  if(path==='/rights?cursor=')return ok({Outcome:'page',Revision:'p1',Catalog:[],ActionPlain:{},Names:{},Rules:[],Definitions:[],Bundles:[],SelectorAvailable:false,Next:'',Complete:true});
@@ -29,7 +30,9 @@ const context={console,URLSearchParams,AbortController,location:{search:'?k=test
  if(path.startsWith('/rights/requests'))return ok({outcome:'unsupported'});
  if(path==='/rights/assistant')return ok({outcome:'page',revision:'r1',assistants:[],candidates:[],warning:{answers:[],staysWithYou:[]}});
  if(path==='/rights/answered')return ok({outcome:'page',answers:[]});
- if(path==='/rights/defaults'&&!opts.body){reads++;await defaultsHeld;if(readFails)return ok({Outcome:readFails,Defaults:[]});return ok({Outcome:'page',Revision:revision,Defaults:[{Name:'download',Label:'Download in the background',Phrase:'download in the background',On:true}],Agents:agents})}
+ if(path==='/rights/defaults'&&!opts.body){reads++;await defaultsHeld;if(readFails)return ok({Outcome:readFails,Defaults:[]});
+  const found={Outcome:'page',Revision:revision,Defaults:[{Name:'download',Label:'Download in the background',Phrase:'download in the background',On:true}],Agents:agents,BoxOwn:boxOwn||undefined};
+  const hold=holdNextDefaults;holdNextDefaults=null;if(hold)await hold;return ok(found)}
  if(path==='/rights/defaults'){const edit=JSON.parse(opts.body);writes.push(edit);
   if(refuse)return ok({Outcome:refuse,Defaults:[]});
   if(edit.revision!==revision)return ok({Outcome:'conflict',Revision:revision,Defaults:[]});
@@ -46,12 +49,23 @@ const toggle=el('agent-messages-ask'),status=()=>el('agent-messages-status').tex
  assert.strictEqual(ready,false,'the page is not ready before the defaults read');
  assert.strictEqual(toggle.hidden,true,'no On or Off shows before the read');
  assert.strictEqual(status(),'Loading…');
+ assert(el('rights-box-own').hidden,'no sandbox permission before the read');
  releaseDefaults();
  await until(()=>ready,'the page ready after the defaults read');
  assert.strictEqual(toggle.hidden,false);assert.strictEqual(toggle.disabled,false);
  assert.strictEqual(toggle.checked,true,'a default that is off reads Ask me first On');
  assert.strictEqual(status(),'');
  assert(el('defaults-list').children.length>0,'Defaults for all apps is drawn when the page is ready');
+ assert.strictEqual(el('rights-box-own').hidden,false,'the configured sandbox permission is visible');
+ let releaseOlderDefaults;holdNextDefaults=new Promise(resolve=>{releaseOlderDefaults=resolve});
+ const olderRead=context.rightsLive();
+ await until(()=>!holdNextDefaults,'the older boxed configuration read is held');
+ boxOwn=false;await context.rightsLive();
+ assert(el('rights-box-own').hidden,'unboxing or unregistering OpenCode clears the policy row on refresh');
+ releaseOlderDefaults();await olderRead;
+ assert(el('rights-box-own').hidden,'a late boxed configuration read cannot restore the cleared row');
+ boxOwn=true;await context.rightsLive();
+ assert.strictEqual(el('rights-box-own').hidden,false,'the row returns when the enabled app is configured to run boxed');
 
  toggle.checked=false;await toggle.onchange();
  assert.deepStrictEqual(writes,[{revision:'r1',name:'agent-messages',on:true}],'Ask me first Off writes the default on at the read revision');
@@ -69,6 +83,7 @@ const toggle=el('agent-messages-ask'),status=()=>el('agent-messages-status').tex
 
  readFails='forbidden';await context.defaultsList();
  assert.strictEqual(toggle.hidden,true,'a failed read hides the switch');
+ assert(el('rights-box-own').hidden,'an unavailable read clears the sandbox permission');
  assert.strictEqual(status(),context.defaultStatus('forbidden'),'and says why');
  readFails='';await context.defaultsList();
  assert.strictEqual(toggle.hidden,false,'a later read shows it again');assert.strictEqual(toggle.checked,true);

@@ -27,6 +27,21 @@ func messagesStoreFixture(t *testing.T) (*messageStore, *time.Time, messageActor
 	return s, &now, a, r
 }
 
+// Store fixtures drive the production timer's work with their own clock.
+func (s *messageStore) expiryStep(ctx context.Context) error {
+	h := &applicationsHost{messages: s, messageAudit: s.audit}
+	return s.runExpiryStep(ctx, h.recoverLegacyMessageStart)
+}
+
+func (s *messageStore) sweepExpiry(ctx context.Context) error {
+	return s.expiryStep(ctx)
+}
+
+func (s *messageStore) expiryProgress(ctx context.Context) ([]messagePointer, error) {
+	err := s.expiryStep(ctx)
+	return s.expiry.progressRefs(), err
+}
+
 func messagesReadPair(t *testing.T, s *messageStore, actor messageActor, receiver string) messagePair {
 	t.Helper()
 	raw, err := cas.ReadLimitContext(context.Background(), s.pairPath(actor, receiver), messageIndexLimit)
@@ -169,7 +184,7 @@ func TestMessagesStoreCrashBoundariesAndRecovery(t *testing.T) {
 			if next := reopened.accept(context.Background(), actor, "native-claude", request, false, ""); next.Outcome != msg.OutcomeSent {
 				t.Fatal(next)
 			}
-			if p := messagesReadPair(t, reopened, actor, "native-claude"); p.Count != 2 || len(p.Pointers) != 2 {
+			if p := messagesReadPair(t, reopened, actor, "native-claude"); len(p.Pointers) != 2 {
 				t.Fatal("recovery did not precede fresh budget", p)
 			}
 		})
@@ -212,11 +227,12 @@ func TestMessagesStoreAliasesAreDurableAndWorkIsPaged(t *testing.T) {
 	if maxPage > messageExpiryPageEntries {
 		t.Fatal("unbounded page", maxPage)
 	}
-	if p := messagesReadPair(t, s, actor, "native-claude"); p.Count != 1 || len(p.Pointers) != 1 {
+	if p := messagesReadPair(t, s, actor, "native-claude"); len(p.Pointers) != 1 {
 		t.Fatal("alias charged budget or grew pair history", p)
 	}
 	*now = now.Add(2 * time.Hour)
-	for i := 0; i < 8; i++ {
+	// Five 64-entry slices read the old index and five cover due work.
+	for i := 0; i < 10; i++ {
 		expires := 0
 		s.inspect = func(kind string, n int) {
 			if kind == "expire_record" {
@@ -238,7 +254,90 @@ func TestMessagesStoreAliasesAreDurableAndWorkIsPaged(t *testing.T) {
 	}
 }
 
-func TestMessagesStoreInboxCapacityAcrossSendersAndKeyBypassesPause(t *testing.T) {
+func TestMessagesStoreInterruptedExpiryReachesLaterPage(t *testing.T) {
+	s, now, actor, request := messagesStoreFixture(t)
+	ctx := t.Context()
+	const receiver = "native-claude"
+	first := s.accept(ctx, actor, receiver, request, true, "")
+	if first.Outcome != msg.OutcomeSent {
+		t.Fatal(first)
+	}
+	// Retain more than a page using real aliases to one accepted message. A
+	// distinct live message at the tail must survive the expiry passes.
+	for i := range messageExpiryPageEntries + 2 {
+		request.IdempotencyKey = "expiring-alias-" + strconv.Itoa(i)
+		got := s.accept(ctx, actor, receiver, request, false, "")
+		if got.Outcome != msg.OutcomeSent || got.MessageID != first.MessageID || !got.AwaitingPermission {
+			t.Fatal(i, got)
+		}
+	}
+	lastKey := s.key(actor, request.IdempotencyKey)
+	last, err := s.readRecord(ctx, lastKey)
+	if err != nil || last == nil || !last.Alias {
+		t.Fatal("missing last retained alias", last, err)
+	}
+	live := request
+	live.IdempotencyKey, live.Subject = "live-after-expiry", "still live"
+	live.ExpiresUnixMs = now.Add(4 * time.Hour).UnixMilli()
+	liveReceipt := s.accept(ctx, actor, receiver, live, false, "")
+	if liveReceipt.Outcome != msg.OutcomeSent || liveReceipt.MessageID == first.MessageID {
+		t.Fatal(liveReceipt)
+	}
+	*now = now.Add(2 * time.Hour)
+	const workBeforeCancel = 8
+	cuts := 0
+	reachedLast := false
+	for range (messageExpiryPageEntries+2)/workBeforeCancel + 5 {
+		pass, cancel := context.WithCancel(ctx)
+		visits := 0
+		s.inspect = func(kind string, n int) {
+			if kind == "expire_record" {
+				visits += n
+				if visits > workBeforeCancel {
+					cancel()
+				}
+			}
+		}
+		err := s.sweepExpiry(pass)
+		cancel()
+		s.inspect = nil
+		if errors.Is(err, context.Canceled) {
+			cuts++
+		} else if err != nil {
+			t.Fatal("expiry pass failed independently of cancellation", err)
+		}
+		got, err := s.readRecord(ctx, lastKey)
+		if err != nil || got == nil || got.Token != last.Token || got.ID != last.ID || !got.Alias {
+			t.Fatal("expiry changed retained alias identity", got, err)
+		}
+		if got.Profile == "messages-expired@1" {
+			if len(got.Spec) != 0 {
+				t.Fatal("expired alias kept message body")
+			}
+			reachedLast = true
+			break
+		}
+		if got.Profile != last.Profile {
+			t.Fatal("unexpected alias profile", got.Profile)
+		}
+	}
+	if cuts == 0 {
+		t.Fatal("fixture did not interrupt expiry work")
+	}
+	early, err := s.readRecord(ctx, s.key(actor, "expiring-alias-0"))
+	if err != nil || early == nil || early.Profile != "messages-expired@1" {
+		t.Fatal("interrupted passes did no expiry work", early, err)
+	}
+	kept, err := s.readRecord(ctx, s.key(actor, live.IdempotencyKey))
+	if err != nil || kept == nil || kept.ID != liveReceipt.MessageID || kept.ExpiresUnixMs != live.ExpiresUnixMs || len(kept.Spec) == 0 {
+		t.Fatal("expiry changed the live message", kept, err)
+	}
+	if !reachedLast {
+		t.Fatal("interrupted expiry kept replaying the leading page", cuts)
+	}
+}
+
+func TestMessagesStoreInboxCapacityAcrossSendersAndKeyReplaysWhenFull(t *testing.T) {
 	s, _, actor, request := messagesStoreFixture(t)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -268,17 +367,20 @@ func TestMessagesStoreInboxCapacityAcrossSendersAndKeyBypassesPause(t *testing.T
 		t.Fatal("cross-sender inbox capacity", sent, exhausted)
 	}
 
-	// A full direction, and a second exhaustion that pauses it, cannot turn an
-	// accepted-key retry into exhausted or mint a second acceptance.
+	// A full receiver inbox preserves the original exact-key receipt.
 	s2, _, a, r := messagesStoreFixture(t)
 	first := s2.accept(context.Background(), a, "receiver", r, false, "")
-	for i := 1; i < 22; i++ {
+	for i := 1; i <= 50; i++ {
 		other := r
 		other.IdempotencyKey, other.Body = strconv.Itoa(i), strconv.Itoa(i)
-		s2.accept(context.Background(), a, "receiver", other, false, "")
-	}
-	if p := messagesReadPair(t, s2, a, "receiver"); !p.paused(s2.now().UnixMilli()) || p.Count != 20 {
-		t.Fatal("direction pause", p)
+		got := s2.accept(context.Background(), a, "receiver", other, false, "")
+		want := msg.OutcomeSent
+		if i == 50 {
+			want = msg.OutcomeExhausted
+		}
+		if got.Outcome != want {
+			t.Fatal(i, got)
+		}
 	}
 	if got := s2.accept(context.Background(), a, "receiver", r, false, ""); got.Outcome != msg.OutcomeSent || got.MessageID != first.MessageID {
 		t.Fatal("key lookup followed limits", got)
@@ -304,7 +406,7 @@ func TestMessagesStoreReservationFencesAnotherInstanceAndExpiredReuse(t *testing
 	case <-reserved:
 	case early := <-result:
 		t.Fatal("publication ended before reserved boundary", early)
-	case <-time.After(3 * time.Second):
+	case <-testWait(t):
 		t.Fatal("reservation boundary did not arrive")
 	}
 	other, err := openMessageStore(filepath.Dir(s.dir), s.now)
@@ -323,7 +425,7 @@ func TestMessagesStoreReservationFencesAnotherInstanceAndExpiredReuse(t *testing
 		if got.Outcome != msg.OutcomeUnknown {
 			t.Fatal("stale publisher bypassed reservation", got)
 		}
-	case <-time.After(3 * time.Second):
+	case <-testWait(t):
 		t.Fatal("stale publisher did not terminate")
 	}
 	if r, err := other.readRecord(context.Background(), other.key(actor, request.IdempotencyKey)); err != nil || r != nil {
@@ -350,9 +452,6 @@ func TestMessagesStoreReservationFencesAnotherInstanceAndExpiredReuse(t *testing
 	r, err := other.readRecord(context.Background(), other.key(actor, "short"))
 	if err != nil || r == nil || r.ID != newer.MessageID || len(r.Spec) == 0 {
 		t.Fatal("old cleanup erased new key acceptance", r, err)
-	}
-	if p := messagesReadPair(t, other, actor, "receiver"); p.Count != 4 {
-		t.Fatal("expiry refunded an hourly acceptance", p.Count)
 	}
 }
 
@@ -439,7 +538,7 @@ func TestMessagesStoreExpiryAndAnswerDeadlineAreSemantic(t *testing.T) {
 			if err != nil || stored.AnswerByUnixMs != original.AnswerByUnixMs || stored.ExpiresUnixMs != original.ExpiresUnixMs {
 				t.Fatal("alias changed canonical deadline", stored, err)
 			}
-			if p := messagesReadPair(t, s, actor, "receiver"); p.Count != 2 || len(p.Pointers) != 2 {
+			if p := messagesReadPair(t, s, actor, "receiver"); len(p.Pointers) != 2 {
 				t.Fatal("deadline or alias budget drift", p)
 			}
 		})

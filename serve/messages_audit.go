@@ -14,7 +14,8 @@ import (
 	"time"
 
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
 
 // The nonsecret projection may be retained beside canonical acceptance. It
@@ -45,15 +46,15 @@ type messageAudit struct {
 	mu     sync.Mutex
 	key    [32]byte
 	epoch  string
-	sink   logging.Sink
+	sink   logstore.Sink
 	closed bool
 }
 
-func newMessageAudit(sink logging.Sink) (*messageAudit, error) {
+func newMessageAudit(sink logstore.Sink) (*messageAudit, error) {
 	return makeMessageAudit(sink, rand.Reader)
 }
 
-func makeMessageAudit(sink logging.Sink, entropy io.Reader) (*messageAudit, error) {
+func makeMessageAudit(sink logstore.Sink, entropy io.Reader) (*messageAudit, error) {
 	if sink == nil || entropy == nil {
 		return nil, errors.New("messages: audit initialization unavailable")
 	}
@@ -103,7 +104,14 @@ func (a *messageAudit) prepare(record *messageRecord) (*messageAuditEntry, error
 }
 
 func (a *messageAudit) append(entry *messageAuditEntry) error {
-	if a == nil || entry == nil {
+	if entry == nil {
+		return errors.New("messages: audit unavailable")
+	}
+	return a.write(messageAuditRecord(entry))
+}
+
+func (a *messageAudit) write(record logstore.Record) error {
+	if a == nil {
 		return errors.New("messages: audit unavailable")
 	}
 	a.mu.Lock()
@@ -113,6 +121,10 @@ func (a *messageAudit) append(entry *messageAuditEntry) error {
 	}
 	sink := a.sink
 	a.mu.Unlock()
+	return sink.Write(record)
+}
+
+func messageAuditRecord(entry *messageAuditEntry) logstore.Record {
 	attrs := map[string]string{
 		"oa_message": "1", "message_id": entry.ID, "account": entry.Account,
 		"from": entry.From, "from_program": entry.FromProgram, "from_context": entry.FromContext,
@@ -150,7 +162,7 @@ func (a *messageAudit) append(entry *messageAuditEntry) error {
 	if entry.DeliveryAt > 0 {
 		attrs["delivery_at"] = strconv.FormatInt(entry.DeliveryAt, 10)
 	}
-	return sink.Write(logging.Record{Schema: logging.SchemaVersion, Time: logging.At(time.UnixMilli(max(entry.At, entry.UpdatedAt, entry.DeliveryAt))), Level: logging.LevelInfo, Msg: "Application message", Attrs: attrs})
+	return logstore.Record{Schema: logstore.SchemaVersion, Time: logstore.At(time.UnixMilli(max(entry.At, entry.UpdatedAt, entry.DeliveryAt))), Level: logstore.LevelInfo, Msg: "Application message", Attrs: attrs}
 }
 
 // presenceLapsed records a receiver whose presence lease lapsed without a
@@ -167,11 +179,11 @@ func (a *messageAudit) presenceLapsed(program, application, contextName string, 
 	}
 	sink := a.sink
 	a.mu.Unlock()
-	about, err := logging.AboutCaller(sink, program)
+	about, err := logstore.AboutCaller(sink, program)
 	if err != nil {
 		return err
 	}
-	return about.Write(logging.Record{Schema: logging.SchemaVersion, Time: logging.At(at), Level: logging.LevelWarn, Msg: "Application inbox lapsed", Attrs: map[string]string{
+	return about.Write(logstore.Record{Schema: logstore.SchemaVersion, Time: logstore.At(at), Level: logstore.LevelWarn, Msg: "Application inbox lapsed", Attrs: map[string]string{
 		"oa_message_presence": "lapsed", "application": application, "program": program, "context": contextName,
 		"lapsed_at": strconv.FormatInt(at.UnixMilli(), 10),
 	}})

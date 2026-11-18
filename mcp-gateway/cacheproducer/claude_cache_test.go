@@ -119,6 +119,31 @@ func TestClaudePluginCacheGenerationBindsContent(t *testing.T) {
 	}
 }
 
+func TestClaudeOwnedPluginTimeoutKeepsUserCompanionServerFree(t *testing.T) {
+	for _, scope := range []string{"local", "user"} {
+		t.Run(scope, func(t *testing.T) {
+			files := ClaudeFilesForScope("fixture", "helper", "state", scope)
+			var manifest struct {
+				Servers map[string]ClaudeMCPEntry `json:"mcpServers"`
+			}
+			if err := json.Unmarshal(files["plugin/.claude-plugin/plugin.json"], &manifest); err != nil {
+				t.Fatal(err)
+			}
+			if scope == "user" {
+				if manifest.Servers != nil {
+					t.Fatal("user companion projected a second server")
+				}
+				return
+			}
+			entry := manifest.Servers["OpenAbstractions"]
+			if len(manifest.Servers) != 1 || entry.Timeout != 86_400_000 || entry.Command != "helper" ||
+				!reflect.DeepEqual(entry.Args, []string{"--state-dir", "state"}) {
+				t.Fatalf("local plugin server = %+v", manifest.Servers)
+			}
+		})
+	}
+}
+
 func TestClaudePluginCachedCopyFinalReadbackFence(t *testing.T) {
 	o, self, f := cachedClaudePlugin(t)
 	f.corruptLate = true

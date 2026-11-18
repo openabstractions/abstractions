@@ -51,8 +51,8 @@ run(['go','version'])
 # The selected carrier's sibling declarations are artifact inputs. A fresh
 # fixture-only image directory has no inherited installation declarations.
 host=BUILD/('host-'+uuid.uuid4().hex[:12])/'host.exe';host.parent.mkdir()
-if a.service_only:run(['go','build','-o',host,HERE/'service_main.go'])
-else:run(['go','build','-o',host,'.'],ROOT/'serve')
+if a.service_only:run(['go','build','-buildvcs=false','-o',host,HERE/'service_main.go'])
+else:run(['go','build','-buildvcs=false','-o',host,'.'],ROOT/'serve')
 identity=uuid.uuid4().hex[:8];native=BUILD/('n-'+identity);stage=BUILD/('s-'+identity);outside=BUILD/('c-'+identity)
 # A fresh tree per run: a cache configured by another toolchain or generator
 # installs no per-configuration export file for --config Release.
@@ -86,7 +86,7 @@ try:
   source.write_text(json.dumps(values),encoding='utf-8')
  consume('read','provider-store',source)
  consume('same-value','provider-store',source)
- consume('override','caller-store',source,environment=dict(client_env,ABSTRACTION_STORE='caller-store'))
+ consume('override','caller-store',source)
  before=source.read_bytes();consume('bad-request');assert source.read_bytes()==before,'refused client changed provider'
  values['store']='provider-changed';source.write_text(json.dumps(values),encoding='utf-8')
  consume('read','provider-changed',source)

@@ -1,0 +1,70 @@
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
+class DispatchError(ValueError)
+  __init__(code)
+class DownloadOperator
+  list_downloads(cursor: str, limit: int) -> DownloadPage
+  raise_operation(operation_id: str) -> _dependency_acceptance.OperatorIntent
+class DownloadOperatorClient(DownloadOperator)
+  __init__(transport)
+  list_downloads(cursor: str, limit: int) -> DownloadPage
+  raise_operation(operation_id: str) -> _dependency_acceptance.OperatorIntent
+class DownloadOperatorDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
+dataclass DownloadPage
+  outcome: _ImportedEnum3 | None
+  rows: list[DownloadRow]
+  next: str
+  complete: bool
+dataclass DownloadRow
+  head: str
+  group: bool
+  application_title: str
+  state: _ImportedEnum0 | None
+  progress: _dependency_acceptance.WorkProgress
+  operations: int
+  complete: bool
+  schedule_class: str
+  raised: bool
+  paused: bool
+  cancellation_requested: bool
+  bytes_per_second: int
+  seconds_left: int
+  waiting: str
+  reason: str
+  label: str
+  failure: _dependency_acceptance.WorkFailure | None
+  refusal: str
+const RAISE_EXTENSIONS
+const REFUSAL_RULES
+const RESOURCE_ACTIONS
+class Refusal(ValueError)
+  __init__(word, offset)
+class ServiceError(Exception)
+  __init__(code, message)
+enum ServiceErrorCode
+  HANDLER_ERROR = 'handler_error'
+  INVALID_RESULT = 'invalid_result'
+  UNKNOWN_VERSION = 'unknown_version'
+  UNKNOWN_SERVICE = 'unknown_service'
+  UNKNOWN_METHOD = 'unknown_method'
+  WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
+def call_context()
+def decode(data)
+def decode_download_page(data)
+def decode_download_row(data)
+def encode(v)
+def encode_download_page(v)
+def encode_download_row(v)
+def from_json(kind, data)
+def serve_endpoint(frame, program, version, *services, closed)
+def to_json(value)

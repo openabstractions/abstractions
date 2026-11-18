@@ -1,3 +1,6 @@
+dataclass ApplicationCause
+  reason: str
+  detail: str
 dataclass ApplicationListing
   outcome: ReadingOutcome | None
   applications: list[ListedApplication]
@@ -279,6 +282,7 @@ dataclass UndoRequest
   idempotency_key: str
 const VERSIONS
 def decode(data)
+def decode_application_cause(data)
 def decode_application_listing(data)
 def decode_application_open_verbs(data)
 def decode_applications_query(data)
@@ -317,6 +321,7 @@ def decode_reveal(data)
 def decode_selection(data)
 def decode_undo_request(data)
 def encode(v)
+def encode_application_cause(v)
 def encode_application_listing(v)
 def encode_application_open_verbs(v)
 def encode_applications_query(v)

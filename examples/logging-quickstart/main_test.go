@@ -16,7 +16,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
 
 // With no endpoint named, the example stops with the facade's
@@ -40,7 +40,7 @@ func TestWritesAndReadsBackThroughDevelopmentRuntime(t *testing.T) {
 	skipWithoutProgramProof(t)
 	t.Setenv("OA_TEST_ALLOW_INSTALLED_RUNTIME", "")
 	prefix := fmt.Sprintf("logging-quickstart-%d", os.Getpid())
-	sink, err := logging.OpenFileSink(filepath.Join(t.TempDir(), "history"))
+	sink, err := logstore.OpenFileSink(filepath.Join(t.TempDir(), "history"))
 	if err != nil {
 		t.Fatal(err)
 	}

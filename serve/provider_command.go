@@ -127,8 +127,8 @@ the command line and the Panel hold by installation.
 
 With --endpoint, --runtime-program PATH verifies that absolute executable under this account.
 
-Exit codes: 0 done, 1 runtime not resolved or transport failure, 2 usage,
-3 typed refusal (forbidden, conflict, invalid), 4 unavailable, 6 unknown.
+Exit codes: 0 done, 1 not now (runtime not resolved, transport failure or
+unavailable), 2 misuse, 3 refused (forbidden, conflict, invalid), 4 unknown.
 `
 
 func providerCommand(args []string, output, diagnostics io.Writer) error {
@@ -238,7 +238,7 @@ func providerCommandInput(args []string, input io.Reader, output, diagnostics io
 			return notResolved(command, source, resolveErr)
 		}
 		call, done = w.call()
-		change, registerErr := writeProviderRegistration(call, registry, *spec)
+		change, registerErr := writeProviderRegistration(call, registryV3Editor{registry}, *spec)
 		done()
 		if registerErr != nil {
 			return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, registerErr)}
@@ -250,8 +250,8 @@ func providerCommandInput(args []string, input io.Reader, output, diagnostics io
 	}
 	call, done := w.call()
 	useV2 := command == "provider add" && (len(extensions) > 0 || *remoteAt != "")
-	var registry *client.Registry
-	var registryV2 *client.RegistryV2
+	var registry *wire.RegistryClient
+	var registryV2 *wire.RegistryV2Client
 	if useV2 {
 		registryV2, err = machine.ResolveRegistryV2(call, client.Requirements{})
 	} else {
@@ -265,10 +265,10 @@ func providerCommandInput(args []string, input io.Reader, output, diagnostics io
 	call, done = w.call()
 	var list wire.DeclarationList
 	if useV2 {
-		page, pageErr := registryV2.DeclarationsPinned(call)
+		page, pageErr := registryV2.WithContext(call).DeclarationsPinned()
 		list.Outcome, list.Revision, err = page.Outcome, page.Revision, pageErr
 	} else {
-		list, err = registry.Declarations(call)
+		list, err = registry.WithContext(call).Declarations()
 	}
 	done()
 	if err != nil {
@@ -318,12 +318,12 @@ func providerCommandInput(args []string, input io.Reader, output, diagnostics io
 			declaration.Remote = &wire.RemoteTrust{ServerName: *serverName, Roots: absolute(*trustRoots), Certificate: absolute(*clientCert), Key: absolute(*clientKey), Credential: *credential}
 		}
 		if useV2 {
-			change, err = registryV2.DeclarePinned(call, list.Revision, wire.PinnedDeclaration{Declaration: declaration, SupportedExtensions: supported, RemoteServerKeySHA256: *serverKeySHA256})
+			change, err = registryV2.WithContext(call).DeclarePinned(list.Revision, wire.PinnedDeclaration{Declaration: declaration, SupportedExtensions: supported, RemoteServerKeySHA256: *serverKeySHA256})
 		} else {
-			change, err = registry.Declare(call, list.Revision, declaration)
+			change, err = registry.WithContext(call).Declare(list.Revision, declaration)
 		}
 	} else {
-		change, err = registry.Withdraw(call, list.Revision, name)
+		change, err = registry.WithContext(call).Withdraw(list.Revision, name)
 	}
 	done()
 	if err != nil {
@@ -332,7 +332,7 @@ func providerCommandInput(args []string, input io.Reader, output, diagnostics io
 	if change.Outcome != wire.DeclarationEditOutcomeApplied {
 		// A declaration from the command line is a request the person
 		// confirms (architect ruling (3) of 2026-11-22).
-		if handled, err := followPendingEdit(machine, command, change.Reason, timeoutOf(w.callFunc())); handled {
+		if handled, err := followPendingEdit(w.ctx, machine, command, change.Reason); handled {
 			if err == nil {
 				return credentialReport(output, options.asJSON, change, fmt.Sprintf("%s %s; allowed", strings.TrimPrefix(command, "provider "), name))
 			}

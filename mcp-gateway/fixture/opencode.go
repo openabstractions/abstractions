@@ -285,16 +285,35 @@ type OpenCodeProviderSources struct {
 	Job       string
 }
 
+// ErrOpenCodeProviderAbsent marks a checkout without the OpenCode adopter
+// source. A core test that stages the provider skips on it.
+var ErrOpenCodeProviderAbsent = errors.New("OpenCode adopter source adopters/opencode is absent")
+
 func FindOpenCodeProviderSources(charterRoot string) (OpenCodeProviderSources, error) {
+	root, err := filepath.Abs(charterRoot)
+	if err != nil {
+		return OpenCodeProviderSources{}, fmt.Errorf("absolute charter root: %w", err)
+	}
+	provider := filepath.Join(root, "adopters", "opencode")
+	if _, err := os.Stat(filepath.Join(provider, "index.js")); os.IsNotExist(err) {
+		return OpenCodeProviderSources{}, fmt.Errorf("OpenCode provider source: %w: %w", ErrOpenCodeProviderAbsent, err)
+	} else if err != nil {
+		return OpenCodeProviderSources{}, fmt.Errorf("OpenCode provider source: %w", err)
+	}
+	sources, err := FindJavaScriptPackageSources(root)
+	sources.Provider = provider
+	return sources, err
+}
+
+// FindJavaScriptPackageSources finds the generated JavaScript packages the
+// provider imports; Provider stays empty.
+func FindJavaScriptPackageSources(charterRoot string) (OpenCodeProviderSources, error) {
 	var err error
 	charterRoot, err = filepath.Abs(charterRoot)
 	if err != nil {
 		return OpenCodeProviderSources{}, fmt.Errorf("absolute charter root: %w", err)
 	}
-	sources := OpenCodeProviderSources{Provider: filepath.Join(charterRoot, "adopters", "opencode")}
-	if _, err := os.Stat(filepath.Join(sources.Provider, "index.js")); err != nil {
-		return OpenCodeProviderSources{}, fmt.Errorf("OpenCode provider source: %w", err)
-	}
+	var sources OpenCodeProviderSources
 
 	// The private workspace keeps generated packages under openabstractions-flat.
 	// A public workflow checks the layer repositories out beside the charter
@@ -357,6 +376,9 @@ func FindOpenCodeProviderSources(charterRoot string) (OpenCodeProviderSources, e
 func StageOpenCodeProviderFrom(t *testing.T, charterRoot string) string {
 	t.Helper()
 	sources, err := FindOpenCodeProviderSources(charterRoot)
+	if errors.Is(err, ErrOpenCodeProviderAbsent) {
+		t.Skip(err)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

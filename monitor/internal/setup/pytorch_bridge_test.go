@@ -6,16 +6,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-identity/placetest"
 	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
 	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 )
@@ -150,12 +146,24 @@ func TestPyTorchOwnershipAllocationRetryAndLostReply(t *testing.T) {
 			if success && got.Effects["pytorch-engine"].ComponentRootKey == "" {
 				t.Fatal("ownership was lost")
 			}
-			if kind == "interrupted" {
-				if _, err := r.installPyTorchComponent(context.Background(), state, a, inputs, true); err != nil {
-					t.Fatal("explicit same-key retry", err)
+			if kind == "interrupted" || kind == "ready-lost-reply" {
+				r.featureCheck = func() (FeatureStatus, error) { return FeatureStatus{Installed: true}, nil }
+				before, readErr := os.ReadFile(j.Path)
+				if readErr != nil {
+					t.Fatal(readErr)
 				}
-				if calls != 1 {
-					t.Fatal("retry count", calls)
+				_, err := r.Retry(context.Background(), "pytorch-engine")
+				if kind == "interrupted" {
+					want := "The files in " + root + " can't be safely reused, so nothing was changed."
+					if err == nil || err.Error() != want {
+						t.Fatalf("interrupted same-root retry: %v", err)
+					}
+				} else if err != nil {
+					t.Fatalf("Ready same-root readback: %v", err)
+				}
+				after, readErr := os.ReadFile(j.Path)
+				if calls != 0 || readErr != nil || string(after) != string(before) {
+					t.Fatalf("same-root retry wrote journal state or called the CLI: calls=%d, %v", calls, readErr)
 				}
 			}
 			if kind == "cas-refused" {
@@ -186,99 +194,35 @@ func TestPyTorchAllocationCASRefusalPreservesUnrecordedRoot(t *testing.T) {
 	}
 }
 
-func TestPyTorchRetryCannotRaceOwnedRemoval(t *testing.T) {
-	for _, kind := range []string{"removing", "blocked-behind-removal"} {
-		t.Run(kind, func(t *testing.T) {
-			j, state, _, _, root := pyTorchFixture(t)
-			state, _, err := j.allocatePyTorchRoot(context.Background(), state, root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			r := NewRunner(j, nil)
-			r.featureCheck = func() (FeatureStatus, error) { return FeatureStatus{Installed: true}, nil }
-			oldCLI, oldRegistry := pyTorchCLI, setupEngineRegistry
-			installCalls, removeCalls := 0, 0
-			pyTorchCLI = func(_ context.Context, args ...string) error {
-				if len(args) < 2 || args[0] != "setup" {
-					t.Fatal("unexpected CLI", args)
-				}
-				if args[1] == "install" {
-					installCalls++
-					return errors.New("unexpected fixture install")
-				}
-				removeCalls++
-				return os.RemoveAll(root) // this fixture's tiny generated root
-			}
-			events := []string{}
-			setupEngineRegistry = func(context.Context) (engineRegistry, error) { return &theNoiseRegistryFake{events: &events}, nil }
-			t.Cleanup(func() { pyTorchCLI, setupEngineRegistry = oldCLI, oldRegistry })
-			if kind == "removing" {
-				state, err = j.recordPyTorchRemoval(context.Background(), state, false)
-				if err != nil {
-					t.Fatal(err)
-				}
-				before, err := os.ReadFile(j.Path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := r.Retry(context.Background(), "pytorch-engine"); err == nil {
-					t.Fatal("Removing installation retried")
-				}
-				after, err := os.ReadFile(j.Path)
-				if err != nil || string(before) != string(after) {
-					t.Fatal("refused retry changed ownership", err)
-				}
-			} else {
-				controller, err := DefaultPyTorchController(j)
-				if err != nil {
-					t.Fatal(err)
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				queued, done := make(chan struct{}), make(chan error, 1)
-				r.crashAfter = func(step string) error {
-					if step == "before-pytorch-provider-operation" {
-						close(queued)
-					}
-					return nil
-				}
-				err = controller.withProviderOperation(ctx, func() error {
-					go func() { _, err := r.Retry(ctx, "pytorch-engine"); done <- err }()
-					select {
-					case <-queued:
-					case <-ctx.Done():
-						return ctx.Err()
-					}
-					// The retry has read Staged+key and reaches the same operation
-					// already held by removal. Complete removal before releasing it.
-					return r.removePyTorchLocked(ctx)
-				})
-				if err != nil {
-					t.Fatal("fixture removal", err)
-				}
-				select {
-				case err := <-done:
-					if err == nil {
-						t.Fatal("stale retry accepted removed root")
-					}
-				case <-ctx.Done():
-					t.Fatal(ctx.Err())
-				}
-				current, err := j.Load(ctx)
-				if err != nil || current.Effects["pytorch-engine"].Phase != Pending || current.Effects["pytorch-engine"].ComponentRootKey != "" {
-					t.Fatal("retry recreated removed ownership", err)
-				}
-				if removeCalls != 1 {
-					t.Fatal("removal dispatch count", removeCalls)
-				}
-				if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
-					t.Fatal("stale retry recreated root", err)
-				}
-			}
-			if installCalls != 0 {
-				t.Fatal("stale/removing retry installed component", installCalls)
-			}
-		})
+// A removal mark an earlier release saved refuses Retry until it is settled.
+func TestPyTorchRetryRefusesASavedRemovalMark(t *testing.T) {
+	j, state, _, _, root := pyTorchFixture(t)
+	state, _, err := j.allocatePyTorchRoot(context.Background(), state, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	effect := state.Effects["pytorch-engine"]
+	effect.Removing = true
+	state.Effects["pytorch-engine"] = effect
+	writePyTorchState(t, j, state)
+	r := NewRunner(j, nil)
+	r.featureCheck = func() (FeatureStatus, error) { return FeatureStatus{Installed: true}, nil }
+	old := pyTorchCLI
+	pyTorchCLI = func(_ context.Context, args ...string) error {
+		t.Fatal("a removing retry ran the CLI", args)
+		return nil
+	}
+	t.Cleanup(func() { pyTorchCLI = old })
+	before, err := os.ReadFile(j.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Retry(context.Background(), "pytorch-engine"); err == nil {
+		t.Fatal("Removing installation retried")
+	}
+	after, err := os.ReadFile(j.Path)
+	if err != nil || string(before) != string(after) {
+		t.Fatal("refused retry changed ownership", err)
 	}
 }
 
@@ -355,10 +299,10 @@ func TestPyTorchPackageModelApprovalAndOwnerRoster(t *testing.T) {
 	}
 }
 
-func TestPyTorchReadinessAndOwnedRemovalPreservePersonalState(t *testing.T) {
-	for _, kind := range []string{"applied", "refused", "foreign", "disabled", "unowned", "staged", "checked", "resume", "lost-remove-reply", "missing", "missing-unowned", "retained-dependent", "retained-dependent-alias", "retained-other-engine"} {
+func TestPyTorchReadinessRefusesChangedOrForeignState(t *testing.T) {
+	for _, kind := range []string{"applied", "refused", "foreign", "disabled", "unowned", "staged", "checked", "resume", "missing", "missing-unowned"} {
 		t.Run(kind, func(t *testing.T) {
-			j, state, a, inputs, root := pyTorchFixture(t)
+			j, state, a, _, root := pyTorchFixture(t)
 			state, _, err := j.allocatePyTorchRoot(context.Background(), state, root)
 			if err != nil {
 				t.Fatal(err)
@@ -385,62 +329,10 @@ func TestPyTorchReadinessAndOwnedRemovalPreservePersonalState(t *testing.T) {
 			if kind == "unowned" || kind == "missing-unowned" || kind == "staged" || kind == "checked" {
 				delete(state.EngineDeclarations, PyTorch)
 			}
-			if strings.HasPrefix(kind, "retained-") {
-				source, archive, _, _ := nativeArchiveFixture(t)
-				archiveRoot, err := installPath(archive)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := InstallArchive(context.Background(), archive, source, archiveRoot); err != nil {
-					t.Fatal(err)
-				}
-				path := filepath.Join(archiveRoot, nativeResourceDirectory(archive), "standalone-env", "Lib", "site-packages", "oa-pytorch.pth")
-				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-					t.Fatal(err)
-				}
-				site := pyTorchSitePackages(root)
-				if kind == "retained-other-engine" {
-					site = pyTorchSitePackages(filepath.Join(filepath.Dir(root), "other"))
-				}
-				if kind == "retained-dependent-alias" {
-					if err := os.MkdirAll(site, 0700); err != nil {
-						t.Fatal(err)
-					}
-					alias := filepath.Join(t.TempDir(), "alias")
-					if runtime.GOOS == "windows" {
-						err = placetest.Junction(alias, site)
-					} else {
-						err = os.Symlink(site, alias)
-					}
-					if err != nil {
-						t.Fatal(err)
-					}
-					t.Cleanup(func() {
-						if err := os.Remove(alias); err != nil {
-							t.Error(err)
-						}
-					})
-					site = alias
-				}
-				if err := os.WriteFile(path, []byte("# Setup places the engine site here\n"+site+"\n"), 0600); err != nil {
-					t.Fatal(err)
-				}
-				state.RetainedArchive = &KeptPackage{Artifact: archive, Effect: Effect{Phase: Installed, Revision: 1}}
-			}
 			writePyTorchState(t, j, state)
 			if kind == "staged" || kind == "checked" {
 				if _, _, _, err := ownedPyTorch(context.Background(), j); err == nil {
 					t.Fatal("unfinished phase allowed model configuration")
-				}
-			}
-			_, _, providerState, models, _ := pyTorchFolders(a)
-			personal := []string{filepath.Join(models, "personal.safetensors"), filepath.Join(providerState, "content", "picture.png"), filepath.Join(providerState, "audit.jsonl"), filepath.Join(providerState, "personal.places")}
-			for _, p := range personal {
-				if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(p, []byte("personal"), 0600); err != nil {
-					t.Fatal(err)
 				}
 			}
 			events := []string{}
@@ -464,78 +356,18 @@ func TestPyTorchReadinessAndOwnedRemovalPreservePersonalState(t *testing.T) {
 			if kind == "missing" || kind == "missing-unowned" {
 				registry.readiness, registry.why = fwire.DeclarationReadinessDisabled, "program:missing"
 			}
-			oldRegistry, oldCLI := setupEngineRegistry, pyTorchCLI
-			removeCalls := 0
+			oldRegistry := setupEngineRegistry
 			setupEngineRegistry = func(context.Context) (engineRegistry, error) { return registry, nil }
-			pyTorchCLI = func(_ context.Context, args ...string) error {
-				if !slices.Equal(args, []string{"setup", "remove", "--root", root, "--expected-root-key", e.ComponentRootKey}) {
-					t.Fatal("unexpected effect", args)
-				}
-				current, err := j.Load(context.Background())
-				if err != nil || !current.Effects["pytorch-engine"].Removing || current.Effects["pytorch-engine"].ComponentRootKey != e.ComponentRootKey {
-					t.Fatal("CLI removal preceded durable same-key Removing intent", err)
-				}
-				removeCalls++
-				if kind == "lost-remove-reply" && removeCalls == 1 {
-					if err := os.Remove((torch.Component{Root: root}).Manifest()); err != nil {
-						return err
-					}
-					return errors.New("fixture lost reply after profile/manifest removal")
-				}
-				if kind != "staged" && kind != "checked" && !slices.Contains(events, "withdraw/halt") {
-					t.Fatal("removal preceded synchronous halt")
-				}
-				events = append(events, "CLI grants/profile/engine removal")
-				return os.RemoveAll(root) // tiny source-fixture tree only
-			}
-			t.Cleanup(func() { setupEngineRegistry, pyTorchCLI = oldRegistry, oldCLI })
+			t.Cleanup(func() { setupEngineRegistry = oldRegistry })
 			ready, err := pyTorchReady(context.Background(), j, false)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if ready != (kind == "applied" || kind == "refused" || kind == "lost-remove-reply" || strings.HasPrefix(kind, "retained-")) {
+			if ready != (kind == "applied" || kind == "refused") {
 				t.Fatal("readiness adopted changed/foreign state", kind, ready)
 			}
 			if len(events) != 0 {
 				t.Fatal("readiness effected a process", events)
-			}
-			err = NewRunner(j, nil).RemovePyTorch(context.Background())
-			if kind == "lost-remove-reply" {
-				if err == nil {
-					t.Fatal("lost removal reply claimed completion")
-				}
-				current, loadErr := j.Load(context.Background())
-				if loadErr != nil || !current.Effects["pytorch-engine"].Removing || current.Effects["pytorch-engine"].ComponentRootKey != e.ComponentRootKey {
-					t.Fatal("interruption lost ownership", loadErr)
-				}
-				err = NewRunner(j, nil).RemovePyTorch(context.Background())
-			}
-			success := kind == "applied" || kind == "staged" || kind == "checked" || kind == "resume" || kind == "lost-remove-reply" || kind == "missing" || kind == "retained-other-engine"
-			if (err == nil) != success {
-				t.Fatalf("%s remove: %v", kind, err)
-			}
-			if strings.HasPrefix(kind, "retained-dependent") && (!strings.Contains(err.Error(), "remove the earlier") || len(events) != 0 || removeCalls != 0) {
-				t.Fatalf("dependent engine was not refused before mutation: %v, %v, %d", err, events, removeCalls)
-			}
-			for _, p := range personal {
-				raw, err := os.ReadFile(p)
-				if err != nil || string(raw) != "personal" {
-					t.Fatal("personal data changed", p, err)
-				}
-			}
-			if success {
-				wantEvents := []string{"withdraw/halt", "CLI grants/profile/engine removal"}
-				if kind == "staged" || kind == "checked" {
-					wantEvents = wantEvents[1:]
-				}
-				if !reflect.DeepEqual(events, wantEvents) {
-					t.Fatal("wrong ordering", events)
-				}
-				if _, err := os.Stat(inputs); !errors.Is(err, os.ErrNotExist) {
-					t.Fatal("owned inputs retained", err)
-				}
-			} else if _, err := os.Stat(root); err != nil {
-				t.Fatal("refused removal deleted engine", err)
 			}
 		})
 	}

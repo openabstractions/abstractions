@@ -2,7 +2,8 @@ package main
 
 import (
 	identity "github.com/openabstractions/abstraction-identity"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,7 +11,7 @@ import (
 )
 
 func TestRuntimeSelfLogWriterKeepsRawRetentionProvider(t *testing.T) {
-	raw, err := logging.OpenRetainedFileSink(filepath.Join(t.TempDir(), "rows"), logging.LogsRetention{MaxUse: 1 << 20})
+	raw, err := logstore.OpenRetainedFileSink(filepath.Join(t.TempDir(), "rows"), logstore.LogsRetention{MaxUse: 1 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +23,7 @@ func TestRuntimeSelfLogWriterKeepsRawRetentionProvider(t *testing.T) {
 	if writer == raw {
 		t.Fatal("trusted writer did not stamp self events")
 	}
-	if err = writer.Write(logging.Record{Schema: 1, Time: logging.Timestamp{Time: time.Now().UTC()}, Msg: "trusted runtime event"}); err != nil {
+	if err = writer.Write(logstore.Record{Schema: 1, Time: logstore.Timestamp{Time: time.Now().UTC()}, Msg: "trusted runtime event"}); err != nil {
 		t.Fatal(err)
 	}
 	scan, err := raw.ScanApplicationHistory("")

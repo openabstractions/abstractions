@@ -21,6 +21,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
+	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
 	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
 )
 
@@ -246,13 +247,22 @@ func fileProgress(output io.Writer, f pinnedFile) func(*api.OperationSnapshot) e
 }
 
 func fetchPinned(w *waiting, command string, source endpointSource, machine *client.Machine, f pinnedFile, dest, credential string, progress func(*api.OperationSnapshot) error) error {
-	src := request.Source{Scheme: "https", Locator: f.url, Credential: credential}
+	// OA names the credential only after the same file answers 401 or 403
+	// without it, so a public file lands open and any app naming it may
+	// take the copy (download DL-S15, DL-R54).
+	// The source's scheme is its URL's own; the digest proves the bytes.
+	scheme := "https"
+	if u, err := url.Parse(f.url); err == nil && u.Scheme != "" {
+		scheme = u.Scheme
+	}
+	sources := []request.Source{{Scheme: scheme, Locator: f.url}}
 	required := slices.Clone(api.AdmissionGuarantees)
 	if credential != "" {
+		sources = append(sources, request.Source{Scheme: scheme, Locator: f.url, Credential: credential})
 		required = append(required, request.CredentialGuarantees...)
 	}
-	payload := request.Encode(&request.Request{Artifact: request.Artifact{Digest: "sha256:" + f.sha256, Size: f.size}, Sources: []request.Source{src}})
-	label, err := api.NormalizeLabel(f.name)
+	payload := request.Encode(&request.Request{Artifact: request.Artifact{Digest: "sha256:" + f.sha256, Size: f.size}, Sources: sources})
+	label, err := acceptanceprovider.NormalizeLabel(f.name)
 	if err != nil {
 		label = ""
 	}

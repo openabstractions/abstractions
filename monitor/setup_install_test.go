@@ -19,26 +19,6 @@ import (
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
-func TestPictureOffersRequireApplicationOnlyForStagedAttachment(t *testing.T) {
-	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
-	for _, engine := range []setup.AppID{setup.Lemonade, setup.PyTorch, setup.TheNoise} {
-		_, _, offers, err := setupPictureOffers(context.Background(), journal, engine, nil)
-		if err != nil || len(offers) == 0 {
-			t.Fatalf("%s offers: %v, %v", engine, offers, err)
-		}
-		for _, offer := range offers {
-			var required setup.AppID
-			if offer.ID == setup.ZImageComfyModelPlan().ID {
-				required = officialPictureCatalogID()
-			}
-			if offer.RequiredApplication != required || offer.StagesPictureFilesOnly() != (required != "") {
-				t.Fatalf("%s offer %s: stage-only %t, required %q, want %q", engine, offer.ID,
-					offer.StagesPictureFilesOnly(), offer.RequiredApplication, required)
-			}
-		}
-	}
-}
-
 const pictureEngineHost = product.Lemonade
 
 func picturePermissionRules() ([]setup.ApprovedRule, error) {
@@ -72,42 +52,11 @@ func TestPicturePermissionsAreTheFeatureSetAsSentences(t *testing.T) {
 			t.Fatalf("%s on %s reads %q", rule.Action, rule.Resource, sentence)
 		}
 	}
-	permissions, err := setupPermissions(catalogPlan(t, setup.ComfyUI, setup.Lemonade))
-	if err != nil || len(permissions) != 1 || len(permissions[0].Sentences) != len(rules) || permissions[0].Title != "ComfyUI" ||
-		permissions[0].App != setup.ComfyUI || permissions[0].ID != setup.RulesDigest(rules) {
-		t.Fatalf("picture permissions: %+v %v", permissions, err)
-	}
-	if none, err := setupPermissions(catalogPlan(t, setup.Lemonade)); err != nil || none != nil {
-		t.Fatalf("a plan without the picture goal lists permissions: %+v %v", none, err)
-	}
-}
-
-func TestPicturePermissionReviewUsesTheChoiceThatSuppliesTheEngine(t *testing.T) {
-	catalog := setup.Catalog{Choices: []setup.Choice{
-		{ID: "earlier-picture-app", Application: true, Title: "Earlier choice", Use: setup.UseImage, Engines: []setup.AppID{setup.PyTorch}},
-		{ID: "selected-picture-app", Application: true, Title: "Selected choice", Use: setup.UseImage, Engines: []setup.AppID{setup.Lemonade}},
-	}}
-	plan := setup.Plan{Selected: []setup.AppID{"earlier-picture-app", "selected-picture-app", setup.Lemonade}}
-	permissions, err := setupPermissionsForCatalog(catalog, plan)
-	rules, rulesErr := picturePermissionRules()
-	if err != nil || rulesErr != nil || len(permissions) != 1 || permissions[0].App != "selected-picture-app" ||
-		permissions[0].Title != "Selected choice" || permissions[0].ID != setup.RulesDigest(rules) {
-		t.Fatalf("picture permissions = %+v, err = %v, rules err = %v", permissions, err, rulesErr)
-	}
-
-	catalog.Choices[1].Application = false
-	if permissions, err := setupPermissionsForCatalog(catalog, plan); err == nil || permissions != nil {
-		t.Fatalf("an undisplayable owner returned permissions = %+v, err = %v", permissions, err)
-	}
-	if _, rules, err := picturePermissionSelection(catalog, plan); err == nil || rules != nil {
-		t.Fatalf("an undisplayable owner produced rules = %+v, err = %v", rules, err)
-	}
 }
 
 // An installed engine whose starter model is already prepared adds no model
 // to the next review; one with none adds it, so its Install finishes it.
 func TestReviewAddsTheStarterModelOnlyWhileTheEngineHasNone(t *testing.T) {
-	withOtherCopies(t, nil)
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
 	call := installHandler(t, &journal)
 	review := func() setupPlanReview {
@@ -174,7 +123,6 @@ func installHandler(t *testing.T, journal *setup.Journal) func(method, path, bod
 }
 
 func TestInstallStartsOnlyItsExplicitCodingChoiceAndReopensWork(t *testing.T) {
-	withOtherCopies(t, nil)
 	root := t.TempDir()
 	journal := setup.Journal{Path: filepath.Join(root, "apps", "plan.json")}
 	model := setup.CodingModelPlan()
@@ -293,10 +241,10 @@ func TestModelOnlyInstallUsesNoAppPlanAndRequiresCurrentReview(t *testing.T) {
 	}
 }
 
-// One Install approves the reviewed plan, its picture model and its
-// permissions together, and the record survives a restart of the Panel.
+// One Install approves the reviewed plan and its picture model together, and
+// the record survives a restart of the Panel. It grants no app a permission:
+// an app's first use asks the person.
 func TestOneInstallRecordsTheWholeApprovalAndResumes(t *testing.T) {
-	withOtherCopies(t, nil)
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
 	call := installHandler(t, &journal)
 	review := call("POST", "/setup/plan", `{"selected":["comfyui","lemonade"]}`)
@@ -304,12 +252,12 @@ func TestOneInstallRecordsTheWholeApprovalAndResumes(t *testing.T) {
 	if review.Code != 200 || json.Unmarshal(review.Body.Bytes(), &plan) != nil {
 		t.Fatalf("review: %d %s", review.Code, review.Body.String())
 	}
-	if plan.PictureModel == nil || len(plan.Permissions) != 1 || len(plan.Permissions[0].Sentences) == 0 {
-		t.Fatalf("the screen lacks the model or the permissions: %+v", plan)
+	if plan.PictureModel == nil {
+		t.Fatalf("the screen lacks the model: %+v", plan)
 	}
-	modelID, permissionsID := setup.ApprovedBF16Plan().ID, plan.Permissions[0].ID
+	modelID := setup.ApprovedBF16Plan().ID
 	body := func(model string, confirm bool) string {
-		raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.ComfyUI, setup.Lemonade}, PlanID: plan.ID, ModelPlanID: model, PermissionsID: permissionsID, Confirm: confirm})
+		raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.ComfyUI, setup.Lemonade}, PlanID: plan.ID, ModelPlanID: model, Confirm: confirm})
 		return string(raw)
 	}
 	if got := call("POST", "/setup/install", body(modelID, false)); got.Code != http.StatusBadRequest {
@@ -318,25 +266,19 @@ func TestOneInstallRecordsTheWholeApprovalAndResumes(t *testing.T) {
 	if got := call("POST", "/setup/install", body("another-model", true)); got.Code != http.StatusConflict {
 		t.Fatalf("Install of a model the screen did not show: %d %s", got.Code, got.Body.String())
 	}
-	permissionsID = "0000"
-	if got := call("POST", "/setup/install", body(modelID, true)); got.Code != http.StatusConflict {
-		t.Fatalf("Install of permissions the screen did not show: %d %s", got.Code, got.Body.String())
-	}
-	permissionsID = plan.Permissions[0].ID
 	installed := call("POST", "/setup/install", body(modelID, true))
 	var reply setupInstallReply
 	if installed.Code != 200 || json.Unmarshal(installed.Body.Bytes(), &reply) != nil {
 		t.Fatalf("Install: %d %s", installed.Code, installed.Body.String())
 	}
-	wantRules, _ := picturePermissionRules()
-	if !reply.Approved || reply.Install.PlanID != plan.ID || reply.Install.ModelPlanID != modelID || !slices.Equal(reply.Install.Rules, wantRules) ||
-		reply.Install.RulesDigest != permissionsID || reply.Install.Granted || reply.Install.Opened {
+	if !reply.Approved || reply.Install.PlanID != plan.ID || reply.Install.ModelPlanID != modelID || len(reply.Install.Rules) != 0 ||
+		reply.Install.RulesDigest != "" || reply.Install.Granted || reply.Install.Opened {
 		t.Fatalf("Install recorded %+v", reply)
 	}
 	// A new Panel process reads the same record and resumes from it.
 	resumed := installHandler(t, &journal)("GET", "/setup/install", "")
 	var again setupInstallReply
-	if resumed.Code != 200 || json.Unmarshal(resumed.Body.Bytes(), &again) != nil || again.Install.RulesDigest != reply.Install.RulesDigest || again.Install.PlanID != reply.Install.PlanID {
+	if resumed.Code != 200 || json.Unmarshal(resumed.Body.Bytes(), &again) != nil || again.Install.ModelPlanID != modelID || again.Install.PlanID != reply.Install.PlanID {
 		t.Fatalf("resume after a restart: %d %s", resumed.Code, resumed.Body.String())
 	}
 }
@@ -344,7 +286,6 @@ func TestOneInstallRecordsTheWholeApprovalAndResumes(t *testing.T) {
 // An Install without the picture goal approves no picture model and no
 // permissions.
 func TestOneInstallWithoutPicturesApprovesNoModel(t *testing.T) {
-	withOtherCopies(t, nil)
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
 	call := installHandler(t, &journal)
 	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.Lemonade})
@@ -363,22 +304,6 @@ func TestOneInstallWithoutPicturesApprovesNoModel(t *testing.T) {
 	}
 }
 
-// The A5 rule holds at Install: another copy keeps OA's build out unless the
-// person chose it.
-func TestOneInstallKeepsTheOtherCopyRule(t *testing.T) {
-	withOtherCopies(t, []setup.OtherCopy{{App: setup.ComfyUI, Title: "ComfyUI", Location: `C:\Users\person\ComfyUI_windows_portable`, Source: "folder"}})
-	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
-	call := installHandler(t, &journal)
-	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.ComfyUI, setup.Lemonade})
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.ComfyUI, setup.Lemonade}, PlanID: plan.ID, ModelPlanID: setup.ApprovedBF16Plan().ID, PermissionsID: pictureID(t), Confirm: true})
-	if got := call("POST", "/setup/install", string(raw)); got.Code != http.StatusConflict || !strings.Contains(got.Body.String(), "already installed") {
-		t.Fatalf("Install beside an unchosen copy: %d %s", got.Code, got.Body.String())
-	}
-}
-
 // Native startup uses the registered application rather than a recipe URL.
 func TestOneInstallRetiredRecipeActionIsFinite(t *testing.T) {
 	p := &servicePanel{}
@@ -387,89 +312,6 @@ func TestOneInstallRetiredRecipeActionIsFinite(t *testing.T) {
 	if w.Code != http.StatusGone {
 		t.Fatalf("retired open: %d %s", w.Code, w.Body.String())
 	}
-}
-
-func pictureID(t *testing.T) string {
-	t.Helper()
-	rules, err := picturePermissionRules()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return setup.RulesDigest(rules)
-}
-
-// The grant step writes exactly the rules the Install click approved, once,
-// even when this Panel version would compute other rules.
-func TestGrantStepWritesTheApprovedRulesOnce(t *testing.T) {
-	withOtherCopies(t, nil)
-	var written [][]setup.ApprovedRule
-	var programs []string
-	priorWriter, priorProgram := grantWriter, comfyProgram
-	grantWriter = func(_ context.Context, program string, rules []setup.ApprovedRule) error {
-		programs, written = append(programs, program), append(written, rules)
-		return nil
-	}
-	comfyProgram = func(*servicePanel, context.Context, setup.Journal) (string, error) {
-		return `C:\OA\ComfyUI\python_embeded\python.exe`, nil
-	}
-	t.Cleanup(func() { grantWriter, comfyProgram = priorWriter, priorProgram })
-	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
-	call := installHandler(t, &journal)
-	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.ComfyUI, setup.Lemonade})
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.ComfyUI, setup.Lemonade}, PlanID: plan.ID, ModelPlanID: setup.ApprovedBF16Plan().ID, PermissionsID: pictureID(t), Confirm: true})
-	if got := call("POST", "/setup/install", string(raw)); got.Code != 200 {
-		t.Fatalf("Install: %d %s", got.Code, got.Body.String())
-	}
-	// An approval an earlier Panel recorded with other rules: the step writes
-	// those, not the rules this version computes.
-	earlier := []setup.ApprovedRule{{Action: "abstraction.inference/complete", Resource: "host:lemonade-image"}}
-	if _, err := journal.ApproveInstall(context.Background(), plan.ID, setup.ApprovedBF16Plan().ID, earlier, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	step := `{"setup_plan_id":"` + plan.ID + `"}`
-	for range 2 {
-		if got := call("POST", "/setup/install/grants", step); got.Code != 200 {
-			t.Fatalf("grants: %d %s", got.Code, got.Body.String())
-		}
-	}
-	if len(written) != 1 || !slices.Equal(written[0], earlier) || programs[0] != `C:\OA\ComfyUI\python_embeded\python.exe` {
-		t.Fatalf("written %+v for %v, want the approved %+v once", written, programs, earlier)
-	}
-	// A record whose rules no longer match their digest writes nothing.
-	tampered := journal
-	if _, err := tampered.MarkInstall(context.Background(), plan.ID, func(r *setup.InstallRecord) {
-		r.Granted = false
-		r.Rules = append(r.Rules, setup.ApprovedRule{Action: "abstraction.router/inventory.read", Resource: "abstraction.router/inventory"})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if got := call("POST", "/setup/install/grants", step); got.Code != http.StatusConflict || len(written) != 1 {
-		t.Fatalf("a tampered approval: %d %s, writes %d", got.Code, got.Body.String(), len(written))
-	}
-	// A record whose rules and digest were both widened passes the digest
-	// and stops at the ceiling the Panel rebuilds: nothing is written.
-	widened := append(slices.Clone(pictureRulesFor(t)), setup.ApprovedRule{Action: "abstraction.storage/content.read", Resource: "output:video"})
-	if _, err := journal.MarkInstall(context.Background(), plan.ID, func(r *setup.InstallRecord) {
-		r.Granted, r.Rules, r.RulesDigest = false, widened, setup.RulesDigest(widened)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	const refused = "the recorded permissions reach beyond what ComfyUI's pictures need; review and install again\n"
-	if got := call("POST", "/setup/install/grants", step); got.Code != http.StatusConflict || len(written) != 1 || got.Body.String() != refused {
-		t.Fatalf("a widened approval with a matching digest: %d %s, writes %d", got.Code, got.Body.String(), len(written))
-	}
-}
-
-func pictureRulesFor(t *testing.T) []setup.ApprovedRule {
-	t.Helper()
-	rules, err := picturePermissionRules()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return rules
 }
 
 // The engine host ComfyUI's permission names is the Lemonade provider's own

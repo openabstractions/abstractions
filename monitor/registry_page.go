@@ -11,7 +11,7 @@ package main
 // providers (D41, D42), model server (D11), modality (D82) and the three
 // role phrases of D10; the wire role values provider, host and remote stay.
 // The model inventory it once showed is the Models page's On this computer
-// (backlog/P-J1a.md, Models page, 2026-11-01): one place for models.
+// (done/P-J1a.md, Models page, 2026-11-01): one place for models.
 // It renders every value as text and calls the panel's loopback endpoints for
 // readings and public IPC edits.
 //
@@ -48,6 +48,18 @@ var registryPage = oaPageHead("registry", "Services", "Model servers and backgro
 <section id="gateway" data-runtime-echo class="oa-group"><h2>Inference gateway</h2><p class="oa-caption">A local address for apps that speak the OpenAI or Anthropic API.</p><form id="gateway-set">` +
 	oaRow("Address", "", `<select id="gateway-address" aria-label="Address"></select><input id="gateway-address-other" aria-label="Other address" data-oa-other hidden>`, "") +
 	oaRow("Gateway", "", `<input type="checkbox" class="switch" id="gateway-switch" aria-label="Gateway">`, "gateway-status") +
+	`</form>` +
+	// The base URL an OpenAI client takes, shown while the gateway listens.
+	`<div id="gateway-url-row" hidden>` + oaRow("Address for apps", "An app takes this as its base URL and any text as its API key.", `<code id="gateway-url"></code><button id="gateway-url-copy" type="button">Copy</button>`, "gateway-url-status") + `</div>` +
+	// The standard port (inference ruling 39): the switch is offered while
+	// nothing else listens on port 11434 or OA holds it, and browser
+	// extensions are added one exact origin at a time.
+	`<div id="standard-port-row" hidden>` + oaRow(standardPortSwitchLabel, "", `<input type="checkbox" class="switch" id="standard-port-switch" aria-label="`+standardPortSwitchLabel+`">`, "standard-port-status") + `</div>` +
+	oaRow("Browser extensions", "Extensions you add may use your models through Ollama's API.", `<button id="extension-origin-open" type="button">Add extension</button>`, "extension-origins-status") +
+	`<div id="extension-origins-row" hidden><div class="oa-table"><table><thead><tr><th>Browser extension</th><th></th></tr></thead><tbody id="extension-origins"></tbody></table></div></div>` +
+	`<form id="extension-origin-add" hidden>` +
+	oaRow("Extension address", "From the browser's extensions page: chrome-extension:// or moz-extension:// and its ID.", `<input id="extension-origin" aria-label="Extension address" spellcheck="false" autocomplete="off" hidden>`, "") +
+	oaRow("Add", "", `<button id="extension-origin-add-button" type="submit" data-status="extension-origins-status">Add extension</button>`, "") +
 	`</form></section>
 <section id="keys-section" data-runtime-echo class="oa-group"><h2>App keys</h2><p class="oa-caption">Give an app a key to use your models.</p>` + oaStatus("keys-status") +
 	`<div class="oa-table"><table><thead><tr><th>Program</th><th>State</th><th>Credential</th><th>Issued</th><th>Issued by</th><th></th></tr></thead><tbody id="keys"></tbody></table></div>` + oaEmptyHidden("keys-empty", "No keys issued.") +
@@ -71,10 +83,20 @@ function list(x){return (x||[]).join(', ')}
 // its layer and name ("inference chat"); the contract itself stays on the
 // row's title, since an id is never visible page text (owner, 2026-10-06).
 function servicePlain(c){const m=/^abstraction\.([a-z0-9_-]+)\/([a-z0-9_.-]+)@\d+$/.exec(c);if(!m)return c;const name=m[2].replace(/[._-]+/g,' ');return m[1]===m[2]?m[1]:m[1]+' '+name}
-// readinessPlain reads a registration's readiness as one word a person reads.
-// A provider whose program is gone reads as such; the router skips it.
+// readinessPlain names a provider's program state before its general readiness.
 const readinessWords={ready:'Ready',refused:'Not started',unreachable:'Not reachable',disabled:'Off',starting:'Starting',stopped:'Stopped',pending:'Starting',not_ready:'Not ready'};
-function readinessPlain(r,why){if(why==='program:missing')return 'Program not found';return readinessWords[r]||(r?'State: '+String(r).replace(/_/g,' '):'Unknown')}
+function readinessPlain(r,why){
+ switch(why){
+ case 'operator':if(r==='disabled')return 'Turned off';break;
+ case 'registration:disabled':return 'Turned off';
+ case 'registration:preparing':return 'Preparing';
+ case 'approval:pending':return 'Waiting for your answer';
+ case 'program:changed':return 'Needs review';
+ case 'program:unverified':return "Couldn't check";
+ case 'program:missing':return 'Program not found';
+ }
+ return readinessWords[r]||(r?'State: '+String(r).replace(/_/g,' '):'Unknown')
+}
 // provides names what a registration offers: the plain names of its
 // contracts, or for a model server its engine kind.
 function provides(p){const d=p.Declaration;if(d.Host&&d.Host.Kind)return 'Model server ('+d.Host.Kind+')';const c=d.Contracts||[];if(p.Role==='remote')return 'Remote runtime'+(c.length?': '+c.map(servicePlain).join(', '):'');return c.length?c.map(servicePlain).join(', '):'Nothing declared'}
@@ -84,10 +106,28 @@ function provides(p){const d=p.Declaration;if(d.Host&&d.Host.Kind)return 'Model 
 function providersTable(decls,revision,titles){
  const wrap=document.createElement('div');
  for(const p of decls){
-  const d=p.Declaration;let b=null;
-  if(p.Role==='provider'){b=document.createElement('button');b.type='button';b.textContent=providerVerb(p);b.onclick=()=>withdrawProvider(d.Name,revision,providerVerb(p))}
-  const title=[d.Name,list(d.Contracts),d.Program,p.Why].filter(Boolean).join(' · ');
-  wrap.append(listRow((titles&&titles[d.Name])||d.Name,title,provides(p)+' · '+readinessPlain(p.Readiness,p.Why),b));
+  const d=p.Declaration,preparing=p.Why==='registration:preparing';
+  const state=readinessPlain(p.Readiness,p.Why),off=state==='Turned off'||state==='Off';
+  const provider=p.Role==='provider',canTurnOn=provider&&off&&p.Readiness==='disabled'&&
+   (p.Why==='operator'||p.Why==='registration:disabled')&&revision&&d.Name;
+  let b=null,reason='';
+  if(canTurnOn){
+   b=document.createElement('button');b.type='button';b.textContent='Turn on';
+   b.onclick=()=>editProvider({edit:'turn_on',revision,name:d.Name});
+  }else{
+   if(off)reason=provider?'The current provider registration could not be confirmed.':'This page can turn on local providers only.';
+   if(provider&&!preparing&&(!off||revision&&d.Name&&providerVerb(p)==='Remove')){
+    b=document.createElement('button');b.type='button';b.textContent=providerVerb(p);
+    b.onclick=()=>withdrawProvider(d.Name,revision,providerVerb(p));
+   }
+  }
+  const title=[d.Name,list(d.Contracts)].filter(Boolean).join(' · ');
+  const statusOnly=preparing||provider&&p.Why==='operator'&&!d.Program;
+  const caption=(statusOnly?state:provides(p)+' · '+state)+(reason?'. '+reason:'');
+  const row=listRow((titles&&titles[d.Name])||d.Name,title,caption,b);
+  const detail=oaTechnicalLines([d.Program,p.Why].filter(Boolean));
+  if(detail)row.children[0].append(detail);
+  wrap.append(row);
  }
  return wrap;
 }
@@ -99,6 +139,7 @@ function providerRefusal(outcome,reason){
  if(outcome==='conflict')return reason==='retiring'?'This provider is still stopping. Try again in a moment.':'The provider list changed before this was saved. Try again.';
  if(outcome==='forbidden')return 'OpenAbstractions did not permit this Panel to change providers.';
  if(outcome==='invalid')return 'OpenAbstractions rejected this change.';
+ if(outcome==='unavailable'&&reason==='registration_review')return 'This provider needs a registration and your approval before it can be turned on.';
  if(outcome==='unavailable')return 'OpenAbstractions could not change this provider right now. Try again.';
  return 'OpenAbstractions did not confirm the change.';
 }
@@ -109,7 +150,7 @@ async function editProvider(payload){show('provider-edit-status','Saving registr
  try{const r=await fetch('/registry/providers',{method:'POST',headers:{'X-Panel-Key':key,'Content-Type':'application/json'},body:JSON.stringify(payload)});const body=await r.text();if(!r.ok)throw Error('HTTP '+r.status+(body.trim()?': '+body.trim():' with no message')+' ('+what+')');result=JSON.parse(body)}
  catch(e){const text=String(e&&e.message||e||'no response');const p=oaPlain(text);if(oaRuntimeDownText(text))oaShowError('provider-edit-status',text);else showDenial('provider-edit-status',"The service wasn't changed. "+p.line,text.includes(what)?text:text+' ('+what+')');await read();return}
  const outcome=String(result&&result.Outcome||'');
- if(outcome==='applied')show('provider-edit-status',result.Reason==='disabled'?'Service turned off.':'Service removed.');
+ if(outcome==='applied')show('provider-edit-status',payload.edit==='turn_on'?'Turned on.':result.Reason==='disabled'?'Service turned off.':'Service removed.');
  else showDenial('provider-edit-status',"The service wasn't changed. "+providerRefusal(outcome,result&&result.Reason),'outcome: '+(outcome||'none')+(result&&result.Reason?'\nreason: '+result.Reason:'')+'\nprovider: '+payload.name+(result&&result.Revision?'\nrevision: '+result.Revision:''));
  await read()}
 // providerVerb is the button word for a registration: a product's own
@@ -139,11 +180,13 @@ function showDenial(id,line,detail){
 // Refresh, still re-runs it.
 // A reading equal to the last one changes nothing on the page, so a
 // refresh keeps every row, its status sentence and focus in place.
-let registryLastView='';
-async function read(){
-
- let v;try{const r=await fetch('/registry/view',{headers:{'X-Panel-Key':key}});if(!r.ok)throw Error(await r.text());v=await r.json()}catch(e){oaShowError('registry-status',e.message);return}
- const sig=JSON.stringify(v);if(sig===registryLastView)return;registryLastView=sig;if(!v.providers_error&&v.providers.Outcome==='page'){window.registryCurrentProviders=v.providers;if(window.registryHostChoicesChanged)window.registryHostChoicesChanged()}
+let registryLastView='',registryCursor='',registryPaired=false;
+async function registryFetch(query){const r=await fetch('/registry/view'+query,{headers:{'X-Panel-Key':key}});if(!r.ok)throw Error(await r.text());return r.json()}
+async function read(){let v;try{v=await registryFetch('')}catch(e){oaShowError('registry-status',e.message);return}registryRender(v)}
+// registryRender keeps the reading's Registry cursor for registryFollow.
+function registryRender(v){
+ registryCursor=v.cursor||'';registryPaired=!!v.paired;
+ const sig=JSON.stringify({...v,cursor:''});if(sig===registryLastView)return;registryLastView=sig;if(!v.providers_error&&v.providers.Outcome==='page'){window.registryCurrentProviders=v.providers;if(window.registryHostChoicesChanged)window.registryHostChoicesChanged()}
  for(const t of ['providers','remote'])el(t).replaceChildren();
  const sections=[
   {label:'Providers',statusId:'providers-status',failed:!!(v.providers_error||v.providers.Outcome!=='page'),text:v.providers_error||v.providers.Outcome,
@@ -165,13 +208,31 @@ async function read(){
  el('remote-section').hidden=!(v.remote.length||(v.paired&&v.remote_error));
 }
 // The page updates itself while it is visible (Panel rules, 2026-10-07);
-// there is no Refresh button.
+// there is no Refresh button. registryFollow keeps every section current:
+// each request passes the cursor the last reading returned, and the server
+// waits on the Registry's Observe, router@1 ObserveHosts and inference
+// operator@1 ObserveOperator at once. It answers a reading when one of them
+// changes, and the model server sections read again with it; it answers
+// unchanged when its wait ends. A failed wait ends following; the page reads
+// and follows again when it is shown again or the runtime answers again.
+let registryFollowing=false;
+async function registryFollow(){if(registryFollowing)return;registryFollowing=true;try{
+ while(registryCursor&&document.visibilityState!=='hidden'){const after=registryCursor;let v;
+  try{v=await registryFetch('?'+new URLSearchParams({cursor:after,wait_ms:'25000'}))}catch(e){registryCursor='';oaShowError('registry-status',e.message);return}
+  if(v.unchanged){registryCursor=v.cursor||'';continue}
+  registryRender(v);if(window.serversTick)window.serversTick();
+  // A fresh reading on the same cursor answers a wait that failed.
+  if(v.cursor===after){registryCursor='';return}
+ }}finally{registryFollowing=false}}
 var registryReadReady=read();
+registryReadReady.then(registryFollow);
 // oaQuiet runs one reading at a time: a timer tick while one is still
 // running is skipped.
 function oaQuietOnce(fn){let busy=false;return async()=>{if(busy)return;busy=true;try{await fn()}finally{busy=false}}}
 const readQuiet=oaQuietOnce(read);
-if(typeof setInterval==='function')setInterval(()=>{if(document.visibilityState!=='hidden')readQuiet()},15000);
+function registryResume(){if(registryFollowing||document.visibilityState==='hidden')return;readQuiet().then(registryFollow)}
+if(typeof document.addEventListener==='function')document.addEventListener('visibilitychange',registryResume);
+if(typeof oaOnRuntimeBack==='function')oaOnRuntimeBack(registryResume);
 </script><script>` + serversScript + `</script>` + programReviewPanel
 
 // serversScript is the moved sections' own script, kept inside one function
@@ -223,7 +284,19 @@ function hostKind(e){return e.Hosted?'Hosted model server':'Local model server'}
 // spend, budget and Remove. Full addresses and internal key names stay on
 // the label's title.
 function hostRowCreate(){const r=document.createElement('div');r.className='oa-row';const t=document.createElement('div');t.className='oa-row-text';const l=document.createElement('span');l.className='oa-row-label';const c1=document.createElement('span');c1.className='oa-row-caption';const c2=document.createElement('span');c2.className='oa-row-caption';t.append(l,c1,c2);const box=document.createElement('div');box.className='oa-row-control';const b=action('Remove',()=>{});b.type='button';box.append(b);r.append(t,box);r.parts={l,c1,c2,b};return r}
-function hostRowFill(r,h){const e=h.Entry,p=r.parts;p.l.textContent=e.Name;p.l.title=hostDetails(e)+' · API: '+e.Kind+' · Key: '+(e.Credential||'none');p.c1.textContent=hostKind(e)+' · '+hostModalities(e);p.c2.textContent=(h.Why==='paired_name_conflict'?'Name clash with a paired computer. Rename or remove this server to use the paired connection.':h.Up?'Available':'Not reachable')+' · '+(e.Credential?'Key selected':'No key selected')+' · Today: '+(h.Spend?h.Spend.Tokens+' tokens, '+currency(h.Spend.Micros):'nothing spent')+' · '+(e.Ceiling?'Daily limit: '+e.Ceiling.TokensPerDay+' tokens, '+currency(e.Ceiling.MicrosPerDay):'No daily limit');p.c2.title=h.Why||'';p.b.onclick=()=>hostEdit({edit:'remove',name:e.Name},'hosts-status','Removed '+e.Name+'.')}
+function hostStateCaption(h){
+ const e=h.Entry;
+ if(h.Why==='paired_name_conflict')return 'Name clash with a paired computer. Rename or remove this server to use the paired connection.';
+ if(h.Up)return 'Available';
+ if(e.DeclaredBy==='operator'&&!e.Hosted&&h.Why==='engine:unverified:'+e.Name){
+  const platform=document.documentElement?.getAttribute('data-platform');
+  if(platform==='macos')return "Local inference servers on macOS can't be checked yet.";
+  if(platform==='linux')return "Local inference servers on Linux can't be checked yet.";
+  if(platform==='windows')return 'Let the server register with OpenAbstractions.';
+ }
+ return 'Not reachable';
+}
+function hostRowFill(r,h){const e=h.Entry,p=r.parts;p.l.textContent=e.Name;p.l.title=hostDetails(e)+' · API: '+e.Kind+' · Key: '+(e.Credential||'none');p.c1.textContent=hostKind(e)+' · '+hostModalities(e);p.c2.textContent=hostStateCaption(h)+' · '+(e.Credential?'Key selected':'No key selected')+' · Today: '+(h.Spend?h.Spend.Tokens+' tokens, '+currency(h.Spend.Micros):'nothing spent')+' · '+(e.Ceiling?'Daily limit: '+e.Ceiling.TokensPerDay+' tokens, '+currency(e.Ceiling.MicrosPerDay):'No daily limit');p.c2.title=h.Why||'';p.b.onclick=()=>hostEdit({edit:'remove',name:e.Name},'hosts-status','Removed '+e.Name+'.')}
 // currency turns a spend figure carried on the wire in micros (millionths of
 // the account's currency) into the two-decimal amount a person reads (task
 // 2026-09-23, fourth first-time visitor: "Spend per day (in millionths of
@@ -279,7 +352,7 @@ el('host-add').onsubmit=ev=>{ev.preventDefault();const wire=el('host-wire').valu
 // "Setting revision gateway-v1:e3b0c44298fc1c149afbf4c8." sitting mid-text);
 // gateway() below puts it on the element's title instead.
 function gatewayText(s){if(s.Listening)return 'On. OpenAI apps use http://'+s.ListeningAddress+'/v1 and Anthropic apps use http://'+s.ListeningAddress+'.';if(s.Open)return 'On at '+s.Address+', but not listening'+(s.Why?': '+s.Why:'')+'.';return ''}
-async function gateway(){try{const s=await call('/inference/gateway');{const sig=JSON.stringify(s);if(sig===gatewayLast)return;gatewayLast=sig}if(s.Outcome!=='page'){gatewayRevision='';el('gateway-status').title='';show('gateway-status',outcome(s.Outcome));return}gatewayRevision=s.Revision;el('gateway-status').title='Setting revision '+s.Revision;show('gateway-status',gatewayText(s));el('gateway-switch').checked=!!s.Open;if(s.Address&&s.Address!==gatewayShown){gatewayShown=s.Address;gatewayAddressChoose(s.Address)}}catch(e){gatewayRevision='';el('gateway-status').title='';oaShowError('gateway-status',e.message)}}
+async function gateway(){try{const s=await call('/inference/gateway');{const sig=JSON.stringify(s);if(sig===gatewayLast)return;gatewayLast=sig}if(s.Outcome!=='page'){gatewayRevision='';el('gateway-status').title='';show('gateway-status',outcome(s.Outcome));return}gatewayRevision=s.Revision;el('gateway-status').title='Setting revision '+s.Revision;show('gateway-status',gatewayText(s));el('gateway-url').textContent=s.Listening?'http://'+s.ListeningAddress+'/v1':'';el('gateway-url-row').hidden=!s.Listening;el('gateway-switch').checked=!!s.Open;if(s.Address&&s.Address!==gatewayShown){gatewayShown=s.Address;gatewayAddressChoose(s.Address)}}catch(e){gatewayRevision='';el('gateway-status').title='';oaShowError('gateway-status',e.message)}}
 // gatewaySet used to refuse before the setting had ever been read; gateway()
 // below now reads it on arrival, so that precondition goes the same way
 // hostEdit's did (task 2026-09-23, fourteenth first-time visitor, findings
@@ -287,6 +360,19 @@ async function gateway(){try{const s=await call('/inference/gateway');{const sig
 async function gatewaySet(open){try{const c=await call('/inference/gateway',{revision:gatewayRevision,open,address:open?gatewayAddress():''});if(c.Outcome!=='applied'){show('gateway-status',outcome(c.Outcome,c.Reason));return}await gateway()}catch(e){oaShowError('gateway-status',e.message)}}
 el('gateway-set').onsubmit=ev=>{ev.preventDefault()};el('gateway-switch').onchange=()=>gatewaySet(!!el('gateway-switch').checked);
 var gatewayReady=gateway();
+// The standard port (inference ruling 39). The switch shows while port
+// 11434 is free, while OA holds it, or while it is on, so a switch that is on
+// can always be turned off. A web origin is never accepted: the runtime
+// refuses anything but one exact extension origin.
+let portRevision='',portOrigins=[],portStandard=false,portLast='';
+function portText(s){if(s.Listening)return 'On. Apps that look for Ollama reach your models at http://127.0.0.1:11434.';if(s.StandardPort)return 'On, but another program answers on port 11434'+(s.Why?': '+s.Why:'')+'.';return ''}
+function portRows(){const body=el('extension-origins');body.replaceChildren();for(const origin of portOrigins){const tr=document.createElement('tr');const td=document.createElement('td');td.textContent=origin;const act=document.createElement('td');const b=document.createElement('button');b.type='button';b.textContent='Remove';b.onclick=()=>portSet(portStandard,portOrigins.filter(o=>o!==origin),'extension-origins-status','Removed.');act.append(b);tr.append(td,act);body.append(tr)}el('extension-origins-row').hidden=portOrigins.length===0}
+async function standardPort(){try{const s=await call('/inference/standard-port');{const sig=JSON.stringify(s);if(sig===portLast)return;portLast=sig}if(s.Outcome!=='page'){portRevision='';el('standard-port-row').hidden=true;show('extension-origins-status',outcome(s.Outcome));return}portRevision=s.Revision;portStandard=!!s.StandardPort;if(el('extension-origins-status').dataset&&el('extension-origins-status').dataset.state==='loading')show('extension-origins-status','');portOrigins=s.ExtensionOrigins||[];el('standard-port-row').hidden=!(s.PortFree||s.Listening||s.StandardPort);el('standard-port-switch').checked=portStandard;el('standard-port-status').title='Setting revision '+s.Revision;show('standard-port-status',portText(s));portRows()}catch(e){portRevision='';oaShowError('extension-origins-status',e.message)}}
+async function portSet(standard,origins,status,done){try{const c=await call('/inference/standard-port',{revision:portRevision,standard_port:standard,extension_origins:origins});if(c.Outcome!=='applied'){show(status,c.Outcome==='invalid'&&c.Reason==='extension_origins'?'Enter one extension address: chrome-extension:// or moz-extension:// followed by its ID. Web addresses are never accepted.':outcome(c.Outcome,c.Reason));await standardPort();return false}await standardPort();if(done)show(status,done);return true}catch(e){oaShowError(status,e.message);return false}}
+el('standard-port-switch').onchange=()=>portSet(!!el('standard-port-switch').checked,portOrigins,'standard-port-status','');
+el('extension-origin-open').onclick=()=>{el('extension-origin-add').hidden=false;el('extension-origin').hidden=false;el('extension-origin').focus()};
+el('extension-origin-add').onsubmit=async ev=>{ev.preventDefault();const origin=el('extension-origin').value.trim().replace(/\/+$/,'');if(!origin){oaSetStatus('extension-origins-status','error','Enter the extension address.');return}if(await portSet(portStandard,[...new Set([...portOrigins,origin])],'extension-origins-status','Added. Its first request asks you.')){el('extension-origin').value='';el('extension-origin-add').hidden=true}};
+var portReady=standardPort();
 // time reads a raw epoch millisecond value as a local readable time; the
 // raw ISO value moves to the cell's own title (task 2026-09-23, tenth
 // first-time visitor, finding 2: "Issued 2026-09-23T15:09:12.464Z").
@@ -307,9 +393,10 @@ keyProgramChooser.rebuild();var keyDeviceHoldersReady=keyProgramChooser.ready;
 // 2026-09-23, fourteenth first-time visitor, finding 3).
 let keyShownAt=0;
 function keyClear(){keyShownAt=0;el('key-shown').textContent='';el('key-shown-row').hidden=true}
-el('key-copy').onclick=async()=>{const k=el('key-shown').textContent;if(!k){oaSetStatus('key-copy-status','ok','The key is no longer shown; issue a new one.');return}try{await navigator.clipboard.writeText(k);oaSetStatus('key-copy-status','ok','Copied the key.')}catch(e){oaSetStatus('key-copy-status','error','The key could not be copied; select it and copy it by hand.')}};
+el('key-copy').onclick=async()=>{const k=el('key-shown').textContent;if(!k){oaSetStatus('key-copy-status','ok','The key is no longer shown; issue a new one.');return}await oaCopy(k,'key-copy-status','key')};
+el('gateway-url-copy').onclick=()=>oaCopy(el('gateway-url').textContent,'gateway-url-status','address');
 if(typeof addEventListener==='function'){addEventListener('pagehide',keyClear);if(typeof document.addEventListener==='function')document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')keyClear()})}
-async function keyEdit(body){keyClear();try{const r=await call('/inference/keys',body);if(r.Outcome!=='applied'){show('keys-status',outcome(r.Outcome,r.Reason));return}if(body.edit==='issue'){el('key-shown').textContent=r.Key;el('key-shown-row').hidden=false;keyShownAt=Date.now();oaSetStatus('key-copy-status','ok','Key for '+shortName(r.Record.Program)+'.')}await keys();show('keys-status',body.edit==='issue'?'Issued.':'Revoked. The gateway refuses the key from its next request.')}catch(e){oaShowError('keys-status',e.message)}}
+async function keyEdit(body){keyClear();try{const r=await call('/inference/keys',body);if(r.Outcome!=='applied'){show('keys-status',outcome(r.Outcome,r.Reason));return}if(body.edit==='issue'){el('key-shown').textContent=r.Key;el('key-shown-row').hidden=false;keyShownAt=Date.now();oaSetStatus('key-copy-status','ok','Key for '+shortName(r.Record.Program)+'.'+(r.Warning?' '+r.Warning:''))}await keys();show('keys-status',body.edit==='issue'?'Issued.':'Revoked. The gateway refuses the key from its next request.')}catch(e){oaShowError('keys-status',e.message)}}
 var keysReady=keys();
 // Issue key used to rely on the input's own "required" attribute alone: with
 // no keys listed yet and the program path left blank, a click showed no row,
@@ -380,18 +467,21 @@ gatewayAddressChoose('');
 // forms; None is the default.
 async function loadCredentialNames(){try{const p=await call('/credentials?cursor=');if(!p||p.Outcome!=='page')return;for(const id of ['host-credential','key-credential']){const select=el(id),current=select.value;select.replaceChildren();const none=document.createElement('option');none.value='';none.textContent='None';select.append(none);for(const m of p.Records||[]){if(m.State==='revoked'||m.Kind==='openabstractions/local-key@1')continue;const o=document.createElement('option');o.value=m.Name;o.textContent=m.Name;select.append(o)}select.value=current||''}}catch(e){}}
 var credentialNamesReady=loadCredentialNames();
-// The sections update themselves while the page is visible; the Panel has
-// no Refresh buttons. serversRefresh lets a test drive one reading.
-window.serversRefresh={hosts,gateway,keys};
+// The sections read again when registryFollow's wait reports a change; the
+// Panel has no Refresh buttons. serversRefresh lets a test drive one reading.
+window.serversRefresh={hosts,gateway,keys,standardPort};
 // The page tells the screenshot tool it is ready once its first readings
 // have finished (S1's oaReady; data-ready until it exists).
 function oaPageReady(){if(typeof oaReady==='function')oaReady();else if(typeof document!=='undefined'&&document.documentElement)document.documentElement.dataset.ready='1'}
 var hostedPresetsReady=loadHostedPresets();
-Promise.all([window.registryReadReady,hostsReady,gatewayReady,keysReady,hostedPresetsReady]).then(oaPageReady,oaPageReady);
+Promise.all([window.registryReadReady,hostsReady,gatewayReady,portReady,keysReady,hostedPresetsReady]).then(oaPageReady,oaPageReady);
 function oaQuietOnce(fn){let busy=false;return async()=>{if(busy)return;busy=true;try{await fn()}finally{busy=false}}}
-const serversQuiet=oaQuietOnce(()=>{if(keyShownAt&&Date.now()-keyShownAt>60000)keyClear();return Promise.all([hosts(),gateway(),keys()])});
+const serversQuiet=oaQuietOnce(()=>{if(keyShownAt&&Date.now()-keyShownAt>60000)keyClear();return Promise.all([hosts(),gateway(),standardPort(),keys()])});
 window.serversTick=serversQuiet;
-if(typeof oaOnRuntimeBack==='function')oaOnRuntimeBack(()=>Promise.all([read(),serversQuiet()]));
-if(typeof setInterval==='function')setInterval(()=>{if(document.visibilityState!=='hidden')serversQuiet()},15000);
+if(typeof oaOnRuntimeBack==='function')oaOnRuntimeBack(serversQuiet);
 })();
 `
+
+// standardPortSwitchLabel is the standard-port switch's caption (inference ruling
+// 39, the 2026-11-22 polish ruling's wording).
+const standardPortSwitchLabel = "Answer apps that look for Ollama (port 11434)"

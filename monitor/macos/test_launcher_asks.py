@@ -64,28 +64,27 @@ extension AppDelegate {
         fixturePresentation = { frame, alert in
             shown += 1
             precondition(alert.messageText == "Pair these computers?")
-            precondition(alert.buttons.map { $0.title } == ["Pair with these permissions", "Cancel", "Close"])
-            precondition(alert.buttons.last!.keyEquivalent == "\u{1b}")
+            precondition(alert.buttons.map { $0.title } == ["Pair", "Cancel"])
+            precondition(alert.buttons.allSatisfy { $0.keyEquivalent != "\u{1b}" })
             precondition(alert.buttons.allSatisfy { !$0.isEnabled })
             let timer = Timer(timeInterval: nativeQuestionArmDelay + 0.1, repeats: false) { _ in
                 precondition(alert.window.defaultButtonCell === alert.buttons[1].cell,
-                             "Enter must select refusal, not pairing or unanswered close")
+                             "Enter must select Cancel, not Pair")
                 if frame.id == "refuse" { alert.buttons[1].performClick(nil) }
-                else if frame.id == "close" { alert.buttons[2].performClick(nil) }
                 else { alert.window.cancelOperation(nil) }
             }
             RunLoop.main.add(timer, forMode: .common)
         }
-        for id in ["refuse", "close", "escape"] {
-            let json = #"{"kind":"question","id":""# + id + #"","prompt":{"Title":"Pair these computers?","Instruction":"Pair these computers?","Content":"Full frozen agreement","PermissionContent":"Full frozen agreement","PermissionPrompt":true,"PairingPrompt":true,"Details":"Technical provenance","Footer":"Cancel refuses. Closing leaves unanswered.","Choices":[{"label":"Pair with these permissions","option":"once"},{"label":"Cancel","option":"refuse"}],"Default":"refuse"}}"#
+        for id in ["refuse", "escape"] {
+            let json = #"{"kind":"question","id":""# + id + #"","prompt":{"Title":"Pair these computers?","Instruction":"Pair these computers?","Content":"Full frozen agreement","PermissionContent":"Full frozen agreement","PermissionPrompt":true,"PairingPrompt":true,"Details":"Technical provenance","Footer":"Cancel refuses. Closing leaves unanswered.","Choices":[{"label":"Pair","option":"once"},{"label":"Cancel","option":"refuse"}],"Default":"refuse"}}"#
             let frame = try! JSONDecoder().decode(NativeAsksFrame.self, from: Data(json.utf8))
             receiveNative(frame, from: panel!)
         }
         let deadline = Date().addingTimeInterval(10)
-        while (shown < 3 || activeDialogID != nil) && Date() < deadline {
+        while (shown < 2 || activeDialogID != nil) && Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }
-        precondition(shown == 3 && activeDialogID == nil, "pairing fixture did not finish")
+        precondition(shown == 2 && activeDialogID == nil, "pairing fixture did not finish")
         try! captured.fileHandleForWriting.close()
         nativeInput = nil
         let output = String(data: captured.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)!
@@ -95,7 +94,7 @@ extension AppDelegate {
             if let id = reply["id"] as? String { replies[id] = reply }
         }
         precondition(replies["refuse"]?["kind"] as? String == "answer" && replies["refuse"]?["option"] as? String == "refuse")
-        for id in ["close", "escape"] {
+        for id in ["escape"] {
             precondition(replies[id]?["kind"] as? String == "close" && replies[id]?["option"] == nil)
         }
     }
@@ -425,9 +424,10 @@ precondition(nativePanelArguments(["app", "--background", "--runtime-endpoint", 
         "-runtime-state-dir", "/private/fixture/state"])
 var parser = NativeLineParser()
 var frames: [NativeAsksFrame] = []
+var refused: [(String?, String)] = []
 let line = Data((nativeAsksPrefix + "{\"kind\":\"dismiss\",\"id\":\"1\"}\n").utf8)
 parser.consume(Data(line.prefix(4)), onPanelURL: { _ in preconditionFailure() },
-    onNative: { frames.append($0) })
+    onNative: { frames.append($0) }, onMalformed: { refused.append(($0, $1)) })
 var data = Data(line.dropFirst(4))
 data.append(Data((nativeAsksPrefix + "{\"kind\":\"dismiss\",\"id\":\"2\",\"extra\":1}\n").utf8))
 data.append(Data(String(repeating: "x", count: maxNativeAsksLine + 1).utf8))
@@ -437,9 +437,17 @@ data.append(Data("oa-question-notification: {\"id\":\"q\",\"title\":\"t\",\"body
 data.append(line)
 // Go sends every report with its level (reportPromptLevel): it is shown.
 data.append(Data((nativeAsksPrefix + "{\"kind\":\"report\",\"id\":\"1\",\"title\":\"OpenAbstractions\",\"instruction\":\"Done\",\"level\":\"blue\"}\n").utf8))
+// A frame that is not JSON and an overlong frame are refused with no id.
+data.append(Data((nativeAsksPrefix + "{not json\n").utf8))
+data.append(Data((nativeAsksPrefix + String(repeating: "y", count: maxNativeAsksLine + 1) + "\n").utf8))
 parser.consume(data, onPanelURL: { _ in preconditionFailure() },
-    onNative: { frames.append($0) })
+    onNative: { frames.append($0) }, onMalformed: { refused.append(($0, $1)) })
 precondition(frames.count == 3 && frames.allSatisfy { $0.id == "1" })
+// The frame with an unknown key is refused under its own id, so the Go
+// side's wait for that id ends.
+precondition(refused.count == 3, "refused \(refused)")
+precondition(refused[0].0 == "2" && refused[0].1.contains("extra"), "refused \(refused)")
+precondition(refused[1].0 == nil && refused[2].0 == nil, "refused \(refused)")
 precondition(frames[2].kind == "report" && frames[2].level == "blue", "a report with its level was dropped")
 precondition(nativePanelArguments(["app", "--register-application", "/private/fixture/app.json", "--background"])
     == ["-native-asks", "-register-application", "/private/fixture/app.json"])
@@ -475,8 +483,8 @@ print("native session and framing fixture passed")
                               "CFBundleExecutable": "Native Choices Fixture", "LSUIElement": True}, metadata)
             panel, server = macos / "panel", scratch / "fixture-server"
             environment = dict(os.environ, CGO_ENABLED="1")
-            run(go, "-C", ROOT / "monitor", "build", "-o", panel, ".", env=environment, timeout=120)
-            run(go, "-C", ROOT / "monitor", "build", "-o", server, "./testdata/nativeasksfixture", env=environment, timeout=120)
+            run(go, "-C", ROOT / "monitor", "build", "-buildvcs=false", "-o", panel, ".", env=environment, timeout=120)
+            run(go, "-C", ROOT / "monitor", "build", "-buildvcs=false", "-o", server, "./testdata/nativeasksfixture", env=environment, timeout=120)
             source = fixture_source(scratch, r'''
 extension AppDelegate {
     func configureChoiceFixture() {
@@ -601,8 +609,8 @@ app.run()
             panel = macos / "panel"
             server = scratch / "fixture-server"
             environment = dict(os.environ, CGO_ENABLED="1")
-            run(go, "-C", ROOT / "monitor", "build", "-o", panel, ".", env=environment, timeout=120)
-            run(go, "-C", ROOT / "monitor", "build", "-o", server, "./testdata/nativeasksfixture",
+            run(go, "-C", ROOT / "monitor", "build", "-buildvcs=false", "-o", panel, ".", env=environment, timeout=120)
+            run(go, "-C", ROOT / "monitor", "build", "-buildvcs=false", "-o", server, "./testdata/nativeasksfixture",
                 env=environment, timeout=120)
             source = fixture_source(scratch, r'''
 extension AppDelegate {

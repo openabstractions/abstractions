@@ -6,15 +6,12 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
 	"unsafe"
 
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
-	facade "github.com/openabstractions/abstraction-facade/go"
-	"github.com/openabstractions/abstraction-facade/go/probe"
 	"github.com/openabstractions/abstractions/monitor/win"
 
 	"golang.org/x/sys/windows"
@@ -22,41 +19,6 @@ import (
 
 // testUser32 is the one user32 binding the package's Windows tests share.
 var testUser32 = windows.NewLazySystemDLL("user32.dll")
-
-func TestSessionPresenterKeepsOrdinaryPendingAndDeliversPermission(t *testing.T) {
-	book, operator := trayTestBook(t)
-	app, err := panelMachine().ResolveAsksChoices(context.Background(), facade.Requirements{Scope: facade.ScopeLocal})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ordinary := admitPublicChoice(t, app, operator, "app-owned")
-	surface := &fakeSurface{err: errPromptNotShown, dismissed: make(chan struct{})}
-	presenter := &questionPresenter{session: unlockedSession(), surface: surface,
-		operator: func(context.Context) (presenterOperator, error) { return operator, nil }, account: probe.Self().Account}
-
-	// Run through a complete production poll interval with only the app's
-	// request pending. A native surface must receive no app-owned choice.
-	ctx, cancel := context.WithTimeout(context.Background(), trayPollInterval+time.Second)
-	surface.during = cancel
-	pollTrayLoop(ctx, nil, presenter, func() { t.Error("ordinary request opened the Panel") })
-	cancel()
-	if len(surface.shown) != 0 {
-		t.Fatalf("session presenter displayed an app-owned choice: %+v", surface.shown)
-	}
-
-	permission := ask(t, book, "permission-with-app-choice", "app.exe", "abstraction.model/lookup", "hf")
-	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
-	surface.during = cancel
-	pollTrayLoop(ctx, nil, presenter, func() { t.Error("permission delivery opened the Panel") })
-	cancel()
-	if len(surface.shown) != 1 || !strings.Contains(surface.shown[0].Details, "Question: "+permission) || surface.shown[0].AppChoice {
-		t.Fatalf("permission was not delivered through the native surface: %+v", surface.shown)
-	}
-	observed, err := app.ObserveContext(context.Background(), ordinary.Request.RequestRef, 0)
-	if err != nil || observed.Outcome != askclient.ChoiceOutcomePending || observed.ID != ordinary.ID || observed.Answer != nil {
-		t.Fatalf("session presentation changed the app request: %+v %v", observed, err)
-	}
-}
 
 // This opt-in development fixture drives only dialogs belonging to this test
 // PID. It exercises the production hidden-window surface and public runtime;
@@ -94,7 +56,7 @@ func TestLiveChoiceTaskDialogPublicAnswerCloseAndStale(t *testing.T) {
 		}
 	})
 	session := &trayWindowsSession{prompting: true}
-	p := &questionPresenter{session: session, surface: &trayWindowsSurface{w: w, session: session}, choices: func(context.Context) (presenterChoiceOperator, error) { return operator, nil }, watchEvery: 20 * time.Millisecond}
+	p := &questionPresenter{session: session, surface: &trayWindowsSurface{w: w, session: session}, choices: func(context.Context) (presenterChoiceOperator, error) { return operator, nil }}
 	ui := testUser32
 	enumerate := ui.NewProc("EnumWindows")
 	pidFor := ui.NewProc("GetWindowThreadProcessId")

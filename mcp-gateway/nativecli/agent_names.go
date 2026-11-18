@@ -1,6 +1,7 @@
 package nativecli
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"runtime"
 	"strings"
@@ -8,6 +9,10 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
+
+// RuntimeOwnedOpenCodeFlag keeps a boxed helper's stdio in the runtime's
+// original process. The flag grants no OA authority.
+const RuntimeOwnedOpenCodeFlag = "runtime-owned-opencode-helper"
 
 // agentApplications are OpenAbstractions' own connector bases in routing order.
 var agentApplications = []string{
@@ -30,6 +35,17 @@ func AgentApplicationForParty(party string) string {
 	return AgentApplicationBase("oa-" + party + "-integration")
 }
 
+// AgentDeclarationName names the Apps@3 declaration of a roster base.
+// Routing labels and generation suffixes remain separate.
+func AgentDeclarationName(base string) string {
+	for _, app := range agentApplications {
+		if app == base {
+			return strings.TrimSuffix(strings.TrimPrefix(app, "oa-"), "-integration")
+		}
+	}
+	return ""
+}
+
 // AgentTitle names the agent app a connector base name connects ("Claude",
 // "Codex", "OpenCode"), and reports whether base is a connector base name.
 func AgentTitle(base string) (string, bool) {
@@ -50,16 +66,23 @@ func AgentApplicationName(leaf string) string {
 	return agentApplicationName(leaf, runtime.GOOS)
 }
 
+// VersionedAgentImages says whether this system publishes each connector
+// update as a separate immutable helper beside the previous one. macOS and
+// Linux do; Windows replaces the helper in place.
+func VersionedAgentImages() bool { return versionedAgentImages(runtime.GOOS) }
+
+func versionedAgentImages(platform string) bool { return platform == "darwin" || platform == "linux" }
+
 // DarwinAgentApplicationName validates recovery metadata for the immutable
 // Darwin transition, including when exercised by an inert cross-host fixture.
 func DarwinAgentApplicationName(leaf string) string { return agentApplicationName(leaf, "darwin") }
 
 func agentApplicationName(leaf, platform string) string {
 	for _, base := range agentApplications {
-		if (platform == "windows" && identity.SamePathName(leaf, base+".exe")) || (platform == "darwin" && leaf == base) {
+		if (platform == "windows" && identity.SamePathName(leaf, base+".exe")) || (versionedAgentImages(platform) && leaf == base) {
 			return base
 		}
-		if platform == "darwin" && strings.HasPrefix(leaf, base+"-") {
+		if versionedAgentImages(platform) && strings.HasPrefix(leaf, base+"-") {
 			digest := strings.TrimPrefix(leaf, base+"-")
 			if validAgentDigest(digest, 32) {
 				return base + "-" + digest[:32]
@@ -74,6 +97,17 @@ func validAgentDigest(text string, bytes int) bool {
 	return err == nil && len(raw) == bytes && hex.EncodeToString(raw) == text
 }
 
+// LegacyChatReplacement names the single fresh inbox for an archived chat.
+// This correlation is checked only on a typed reply from the verified runtime.
+func LegacyChatReplacement(old string) string {
+	digest, ok := strings.CutPrefix(old, "chat-")
+	if !ok || !validAgentDigest(digest, 24) {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("oa-messages-legacy-replacement@1\x00" + old))
+	return "chat-" + hex.EncodeToString(sum[:24])
+}
+
 // AgentApplicationBase classifies private routing labels. Callers retain the
 // exact label for every authorization, inbox and native enrollment operation.
 func AgentApplicationBase(application string) string {
@@ -85,7 +119,7 @@ func agentApplicationBase(application, platform string) string {
 		if application == base {
 			return base
 		}
-		if platform == "darwin" && strings.HasPrefix(application, base+"-") && validAgentDigest(strings.TrimPrefix(application, base+"-"), 16) {
+		if versionedAgentImages(platform) && strings.HasPrefix(application, base+"-") && validAgentDigest(strings.TrimPrefix(application, base+"-"), 16) {
 			return base
 		}
 	}

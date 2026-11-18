@@ -93,8 +93,8 @@ async function closeRace(kind){
   if(selection===unknown){assert(normal.includes('unrecognized target type'));assert(normal.includes('View only'));assert(!normal.includes(selection.Target),'opaque unknown target must remain advanced');}
   if(selection.Origin){assert(normal.includes('5 of 6'));assert(exact.includes(origin.Digest)&&exact.includes(origin.ID));for(const m of members)assert(exact.includes(m.Permission.Action),'frozen original member omitted');}
  }
- const savedValues=new Map(['rights-account','rights-program','rights-permit','rights-scope','rights-name','rights-ttl','rights-why','rights-origin-id'].map(id=>[id,el(id).value]));
- el('rights-account').value='account';el('rights-program').value='/apps/actual-caller';el('rights-permit').value='permit';el('rights-origin-id').value='';el('rights-ttl').value='300000';el('rights-why').value='fixture';
+ const savedValues=new Map(['rights-account','rights-program','rights-permit','rights-scope','rights-name','rights-why','rights-origin-id'].map(id=>[id,el(id).value]));
+ el('rights-account').value='account';el('rights-program').value='/apps/actual-caller';el('rights-permit').value='permit';el('rights-origin-id').value='';el('rights-why').value='fixture';
  for(const [selection,capability] of [[one,{Definition:one.Permission,Label:'Read secret value',SupportedSelectors:['one']}],[all,{Definition:all.Permission,Label:'Use',SupportedSelectors:['one','all']}],[unknown,{Definition:unknown.Permission,Label:'Unrecognized permission',SupportedSelectors:[]} ]]){
   el('rights-scope').value=selection.Scope;el('rights-name').value=selection.Name||'';el('rights-preview').replaceChildren();
   context.selectorGrantPreview(capability);
@@ -124,16 +124,16 @@ async function closeRace(kind){
  assert.equal(getCount,initialGets,'quiet/no-op does not repeatedly read all rule records');
  // Begin typing after a refresh of a clean form has already started.
  deferGet=true;take().resolve({Outcome:'changed',Revision:'intermediate'});await until(()=>pendingGet);
- el('rights-program').value='/apps/typed-draft';el('rights-account').value='typed account';el('rights-resource').value='typed resource';el('rights-action').value=typedChoice;el('rights-scope').value='one';el('rights-name').value='alpha';el('rights-permit').value='permit';el('rights-ttl').value='300000';el('rights-why').value='Initial reason';el('rights-grant').dispatch('input');
+ el('rights-program').value='/apps/typed-draft';el('rights-account').value='typed account';el('rights-resource').value='typed resource';el('rights-action').value=typedChoice;el('rights-scope').value='one';el('rights-name').value='alpha';el('rights-permit').value='permit';el('rights-why').value='Initial reason';el('rights-grant').dispatch('input');
  policy={...policy,Revision:'intermediate'};pendingGet(policy);pendingGet=null;await until(()=>observes.length===1);
  assert.equal(el('rights-program').value,'/apps/typed-draft');assert.equal(el('rights-account').value,'typed account','typing during a clean-form refresh retains the new draft');
  assert.equal(value('rightsDrafts.grant.revision'),'one');
  // Continue editing a dirty form during a second deferred policy read.
  deferGet=true;take().resolve({Outcome:'changed',Revision:'two'});await until(()=>pendingGet);
- el('rights-program').value='/apps/latest-draft';el('rights-account').value='latest account';el('rights-resource').value='latest resource';el('rights-scope').value='all';el('rights-name').value='beta';el('rights-broad-confirm').checked=true;el('rights-ttl').value='3600000';el('rights-why').value='Latest reason';el('rights-grant').dispatch('input');
+ el('rights-program').value='/apps/latest-draft';el('rights-account').value='latest account';el('rights-resource').value='latest resource';el('rights-scope').value='all';el('rights-name').value='beta';el('rights-broad-confirm').checked=true;el('rights-why').value='Latest reason';el('rights-grant').dispatch('input');
  policy={...policy,Revision:'two'};pendingGet(policy);pendingGet=null;await until(()=>observes.length===1);
  assert.equal(el('rights-program').value,'/apps/latest-draft');assert.equal(el('rights-account').value,'latest account');assert.equal(el('rights-resource').value,'latest resource');
- assert.equal(el('rights-ttl').value,'3600000');assert.equal(el('rights-why').value,'Latest reason','watch refresh preserves the lifetime and reason drafted during the read');
+ assert.equal(el('rights-why').value,'Latest reason','watch refresh preserves the reason drafted during the read');
  assert.equal(el('rights-action').value,typedChoice);assert.equal(el('rights-scope').value,'all');assert.equal(el('rights-name').value,'beta');assert(el('rights-broad-confirm').checked,'the complete typed target draft survives an automatic refresh');
  assert.equal(value('rightsDrafts.grant.revision'),'one');assert(value('rightsDrafts.grant.stale'));assert(el('rights-grant').save.disabled);
  assert(!el('rights-editor').open,'a collapsed editor remains collapsed while watch refresh preserves its stale draft');
@@ -143,12 +143,12 @@ async function closeRace(kind){
  assert(el('rights-grant').save.disabled,'an in-flight form edit disables duplicate submission');
  await el('rights-grant').onsubmit({preventDefault(){}});assert.equal(writes.length,1);
  assert.equal(writes[0].revision,'two');
- assert.equal(writes[0].ttl_ms,3600000);assert.equal(writes[0].why,'Latest reason');
+ assert(!('ttl_ms' in writes[0]),'an Allow saved from the editor lasts until removed (ruling 31(b))');assert.equal(writes[0].why,'Latest reason');
  assert.equal(writes[0].resource_profile,typedKey.ResourceProfile);assert.equal(writes[0].scope,'all');assert(!('credential_name' in writes[0]),'an All edit carries no stale individual target');
  policy={...policy,Revision:'three'};take().resolve({Outcome:'changed',Revision:'three'});await until(()=>observes.length===1);
  pendingWrite({Outcome:'conflict',Revision:'three',Current:policy.Rules[0]});pendingWrite=null;await saving;
  assert.equal(writes.length,1,'a conflicting mutation is never replayed');assert.equal(value('rightsDrafts.grant.revision'),'two');assert(value('rightsDrafts.grant.stale'));assert.equal(el('rights-program').value,'/apps/latest-draft');
- assert.equal(el('rights-ttl').value,'3600000');assert.equal(el('rights-why').value,'Latest reason','a conflict retains the complete proposed effect for explicit review');
+ assert.equal(el('rights-why').value,'Latest reason','a conflict retains the complete proposed effect for explicit review');
  assert.equal(el('rights-scope').value,'all');assert.equal(el('rights-name').value,'beta');
  await context.reviewRightsDraft('grant');
  const beforeExpiry=new URLSearchParams(observes[0].path.split('?')[1]);assert(beforeExpiry.get('after').startsWith('native-cursor-'),'the presenter retains the actual observation cursor');assert.equal(beforeExpiry.get('refresh_at'),null,'expiry belongs to the policy source');

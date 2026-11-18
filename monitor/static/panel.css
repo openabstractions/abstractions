@@ -250,11 +250,14 @@ html[data-platform="linux"] .oa-nav-item.active {
 .oa-icon-rights { --oa-icon-color: #258a75; }
 .oa-icon-inference { --oa-icon-color: #7665cc; }
 .oa-icon-work { --oa-icon-color: #bd6c31; }
+.oa-icon-downloads { --oa-icon-color: #2d86a8; }
 .oa-icon-card { --oa-icon-color: #53768d; }
+.oa-icon-storage { --oa-icon-color: #6d7f3b; }
 .oa-icon-registry { --oa-icon-color: #548349; }
 .oa-icon-credentials { --oa-icon-color: #a37a24; }
 .oa-icon-settings { --oa-icon-color: #6b7892; }
 .oa-icon-logging { --oa-icon-color: #358c9c; }
+.oa-icon-logs { --oa-icon-color: #358c9c; }
 
 /* overflow-x: hidden here, not on html/body, is the backstop for finding 5
    (task 2026-09-23, fifth first-time visitor): a <pre> or <table> cell
@@ -297,9 +300,13 @@ html[data-platform="linux"] .oa-nav-item.active {
 /* A row's checkbox leads its expander's header (Setup's ticks). */
 details.oa-expander > summary > input[type="checkbox"] { flex: 0 0 auto; }
 details.oa-expander > summary > .oa-row-text { flex: 1 1 auto; }
-/* A row's one action in its header (Setup's Prepare for llama.cpp). */
+/* A row's one action in its header (Catalog's Set up for llama.cpp). */
 details.oa-expander > summary > button { flex: 0 0 auto; margin: 0 8px; }
 details.oa-expander > summary > .oa-row-text > progress { margin-top: 6px; }
+/* A row's progress bar under its caption (Activity's units of work), and the
+   unit's Cancel in its expander header. */
+.oa-row > .oa-row-text > progress { margin-top: 6px; }
+details.oa-expander > summary > .oa-row-control { flex: 0 0 auto; margin: 0 8px; }
 .oa-content h1 {
   font-size: var(--oa-title-size);
   font-weight: var(--oa-title-weight);
@@ -460,9 +467,14 @@ div.oa-pagehead-title { font-weight: 700; font-size: 1.15em; }
 .oa-row-text { display: flex; flex-direction: column; min-width: 0; }
 /* The job a notification's Open Activity action named (work_page.go). */
 .oa-row[aria-current="true"] { background: var(--oa-nav-selected-bg); }
+/* A row a Panel search opened carries data-found: the selected-row accent, fading over 2 s. */
+[data-found] { animation: oa-found 2s ease-out; }
+@keyframes oa-found { from { background: var(--oa-nav-selected-bg); } }
+@media (prefers-reduced-motion: reduce) { [data-found] { animation-timing-function: steps(1, end); } }
 .oa-row-caption { color: var(--oa-text-secondary); font-size: .9em; line-height: 1.4; }
 .oa-row-control { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .4rem; }
 .oa-row-control > :is(button, select, input) { margin: 0; }
+.oa-row > .message-loop-stop { grid-column: 1 / -1; justify-content: space-between; }
 .oa-row > .oa-status { grid-column: 1 / -1; }
 /* A row's own Learn more (Apps' waiting registrations) spans the row. */
 .oa-row > .oa-expander { grid-column: 1 / -1; padding-bottom: 0; }
@@ -481,6 +493,7 @@ details.oa-expander > summary::-webkit-details-marker { display: none; }
 details.oa-expander > summary > .oa-row-chevron { display: inline-block; transition: transform .15s ease; }
 details.oa-expander[open] > summary > .oa-row-chevron { transform: rotate(90deg); }
 details.oa-expander[open] > summary { margin-bottom: .5rem; }
+details.oa-expander[data-oa-technical] > summary.oa-row-caption { width: fit-content; justify-content: flex-start; gap: .4rem; }
 .oa-expander-body > :first-child { margin-top: 0; }
 
 .oa-status { margin: .25rem 0 0; line-height: 1.4; }
@@ -742,12 +755,43 @@ html[data-platform="linux"] .oa-help-float {
   z-index: 10;
 }
 
+/* A narrow window stacks the shell: the navigation pane becomes a band of
+   wrapping items above the page. The selectors carry the root's data-skin
+   and data-shell so this shared layout outranks each skin's wide-window
+   pane (skin-windows.css, skin-macos.css), whose fixed 280px flex basis and
+   full-height column otherwise leave a blank band with the items scrolled
+   out of view, on every page. */
 @media (max-width: 860px) {
-  .oa-shell { flex-direction: column; }
-  .oa-nav { width: 100%; display: flex; flex-wrap: wrap; border-right: none; border-bottom: 1px solid var(--oa-card-border); position: static; height: auto; }
-  .oa-brand, .oa-nav-search, .oa-nav-hits, .oa-nav-nohits { flex: 1 1 100%; }
-  .oa-nav-group { display: flex; flex-wrap: wrap; flex: 1 1 auto; }
-  .oa-nav-sep { display: none; }
-  .oa-nav-item { flex: 1 1 auto; }
-  .oa-content { max-width: none; padding: 1.5rem; }
+  html[data-skin][data-shell] .oa-shell { flex-direction: column; }
+  html[data-skin][data-shell] .oa-shell > .oa-nav {
+    width: 100%;
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    align-self: stretch;
+    gap: 4px;
+    height: auto;
+    position: static;
+    overflow: visible;
+    padding: 8px;
+    box-sizing: border-box;
+    border-right: none;
+    border-bottom: 1px solid var(--oa-card-border);
+  }
+  html[data-skin][data-shell] .oa-shell > .oa-nav > .oa-brand { flex: 0 0 auto; padding: 4px 8px; }
+  html[data-skin][data-shell] .oa-shell > .oa-nav > .oa-nav-search { flex: 1 1 140px; padding: 0 4px; }
+  html[data-skin][data-shell] .oa-shell > .oa-nav > :is(.oa-nav-hits, .oa-nav-nohits) { flex: 1 1 100%; }
+  html[data-skin][data-shell] .oa-shell > .oa-nav > .oa-nav-group { display: flex; flex-direction: row; flex-wrap: wrap; flex: 1 1 100%; gap: 4px; }
+  html[data-skin][data-shell] .oa-shell > .oa-nav > .oa-nav-sep { display: none; }
+  html[data-skin][data-shell] .oa-shell > .oa-nav .oa-nav-item { flex: 0 1 auto; gap: 8px; min-height: 32px; margin: 0; padding: 0 10px; }
+  html[data-skin][data-shell] .oa-shell > .oa-content { max-width: none; padding: 20px 16px 32px; }
+}
+/* At phone width a row with controls puts them under its text, as a
+   Settings card does when its window narrows, so a label keeps the row's
+   width. */
+@media (max-width: 560px) {
+  .oa-row:has(> .oa-row-control) { grid-template-columns: minmax(0, 1fr); }
+  .oa-row:has(> .oa-row-control) > .oa-row-control { justify-content: flex-start; }
 }

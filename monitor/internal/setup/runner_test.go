@@ -318,3 +318,8 @@ func TestPortablePackageCompletesThroughPublicTransferAndArchive(t *testing.T) {
 		t.Fatalf("installed engine plus confirmed model not ready: %+v, %v", state, err)
 	}
 }
+
+func (f *fakeTransfer) Follow(ctx context.Context, work WorkIdentity, _ string, _ int64) (TransferObservation, string, error) {
+	observation, err := f.Observe(ctx, work)
+	return observation, "next", err
+}

@@ -47,12 +47,12 @@ def request(model, text):
 
 
 try:
-    Machine(absent, timeout=10.0).resolve_inference(scope=Scope.LOCAL)
+    Machine(absent, timeout=10.0).resolve_inference_chat(scope=Scope.LOCAL)
     raise AssertionError("a runtime without inference resolved chat@1")
 except ResolutionError as error:
     assert error.status == "unavailable", error.status
 
-chat = Machine(endpoint, timeout=10.0).resolve_inference(scope=Scope.LOCAL)
+chat = Machine(endpoint, timeout=10.0).resolve_inference_chat(scope=Scope.LOCAL)
 if mode == "refused":
     reply = chat.complete(request("fixture-chat:1b", "hi"))
     assert reply.outcome == api.ReplyOutcome.NOT_PERMITTED and reply.reason == "rights:not_granted", reply

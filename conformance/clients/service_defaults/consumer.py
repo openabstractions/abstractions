@@ -7,7 +7,7 @@ from abstraction.facade import Scope
 from abstraction.config import RunOverrides
 
 machine = Machine(sys.argv[2], deadline=time.monotonic() + 8)
-reader = machine.resolve_config(scope=Scope.LOCAL)
+reader = machine.resolve_config_reader(scope=Scope.LOCAL)
 value = reader.read(RunOverrides())
 assert value.store == "existing-store" and value.nas_store == "existing-nas"
 assert value.off == {"nas": "maintenance"}
@@ -31,12 +31,10 @@ observed_edit.values.log_sink = "observed-by-python"
 assert editor.replace_user(observed_edit.revision, observed_edit.values).outcome == "applied"
 changed = observer.observe(RunOverrides(), first.cursor, 3000)
 assert changed.outcome == "snapshot" and changed.cursor != first.cursor and changed.snapshot.log_sink == "observed-by-python", changed.outcome
-try:
-    observer.observe(RunOverrides(), changed.cursor, 30001)
-except ValueError:
-    pass
-else:
-    raise AssertionError("unbounded config wait reached the service")
+# The service refuses a wait beyond 30000 ms; the generated client sends it
+# (RULINGS-2026-11-24-generated-only-2.md, 3).
+refused = observer.observe(RunOverrides(), changed.cursor, 30001)
+assert refused.outcome == "invalid", refused.outcome
 restore = editor.read_user()
 restore.values.log_sink = "updated-by-service"
 assert editor.replace_user(restore.revision, restore.values).outcome == "applied"
@@ -58,7 +56,7 @@ assert editor.read_user().revision == current.revision, "refused edits changed s
 edit_policy("permit")
 
 from abstraction.asks.api import ApplicationQuestion
-questions = machine.resolve_asks(scope=Scope.LOCAL)
+questions = machine.resolve_asks_application(scope=Scope.LOCAL)
 operator = machine.resolve_asks_operator(scope=Scope.LOCAL)
 admitted = questions.ask(ApplicationQuestion(request_key="python-retired", key="download.reach", slots={"host": "python.example"}))
 assert admitted.outcome == "pending", admitted
@@ -72,7 +70,7 @@ assert operator.retire_question("python-never-admitted").outcome == "unknown"
 page = operator.list_questions("", 16)
 assert page.outcome == "page" and page.records == [], page
 from abstraction.model.api import Ref
-lookup = machine.resolve_model(scope=Scope.LOCAL)
+lookup = machine.resolve_model_resolver(scope=Scope.LOCAL)
 resolved = lookup.resolve(Ref(registry="fixture", repo="weights"))
 assert resolved.outcome == "resolved", resolved
 assert resolved.request.artifact.digest == "sha256:" + "b" * 64 and resolved.request.artifact.size == 7
@@ -130,8 +128,8 @@ import hashlib
 import threading
 from abstraction.logging import Record, ServiceError as LogError
 
-sink = machine.resolve_log(scope=Scope.LOCAL)
-observer = machine.resolve_log_observer(scope=Scope.LOCAL)
+sink = machine.resolve_logging_sink(scope=Scope.LOCAL)
+observer = machine.resolve_logging_observer(scope=Scope.LOCAL)
 log_cursor = ""
 while True:
     page = observer.observe(log_cursor, 256, 65536, 0)
@@ -156,15 +154,12 @@ for mode, code in (("history-forbidden", "forbidden"), ("history-unavailable", "
     else:
         raise AssertionError(mode + " observation returned records")
 edit_policy("permit")
-try:
-    observer.observe(log_cursor, 16, 65536, 30001)
-except ValueError:
-    pass
-else:
-    raise AssertionError("unbounded wait reached the service")
+# The service refuses a wait beyond 30000 ms (RULINGS-2026-11-24-generated-only-2.md, 3).
+over = observer.observe(log_cursor, 16, 65536, 30001)
+assert over.outcome == "invalid_request" and not over.records and over.next == log_cursor, over.outcome
 assert observer.observe(log_cursor, 16, 65536, 0).outcome == "page"
 
-from abstraction.storage.content.client import new_request_id
+from abstraction.storage.content import new_idempotency_key
 changes = machine.resolve_storage_changes(scope=Scope.LOCAL)
 writer = machine.resolve_storage_writer(scope=Scope.LOCAL)
 
@@ -172,7 +167,7 @@ writer = machine.resolve_storage_writer(scope=Scope.LOCAL)
 def store(text):
     data = text.encode()
     digest = "sha256:" + hashlib.sha256(data).hexdigest()
-    stored = writer.write(new_request_id(), digest, data)
+    stored = writer.write(new_idempotency_key(), digest, data)
     assert stored.digest == digest
     return digest
 
@@ -217,7 +212,7 @@ else:
 import os
 from abstraction.rights.api import Subject, PolicyRule
 
-decisions = machine.resolve_rights(scope=Scope.LOCAL)
+decisions = machine.resolve_rights_authorization(scope=Scope.LOCAL)
 administration = machine.resolve_rights_operator(scope=Scope.LOCAL)
 me = Subject(account=os.environ["OA_RIGHTS_ACCOUNT"], program=os.environ["OA_RIGHTS_PROGRAM"])
 right, target = "fixture.read", "python-resource"
@@ -258,12 +253,11 @@ for mode, outcome in (("operator-forbidden", "forbidden"), ("operator-unavailabl
     assert refused_edit.outcome == outcome and not refused_edit.revision, (mode, refused_edit.outcome)
 edit_policy("permit")
 assert decisions.decide(right, target).outcome == "not_granted", "refused edits changed policy"
-try:
-    administration.set_rule("", rule(True))
-except ValueError:
-    pass
-else:
-    raise AssertionError("edit without revision reached the service")
+# The service refuses an edit without the current revision
+# (RULINGS-2026-11-24-generated-only-2.md, 3).
+blind = administration.set_rule("", rule(True))
+assert blind.outcome != "applied", blind.outcome
+assert decisions.decide(right, target).outcome == "not_granted", "an edit without revision changed policy"
 policy_file = os.environ["OA_RIGHTS_POLICY_FILE"]
 saved = open(policy_file, "rb").read() if os.path.exists(policy_file) else None
 with open(policy_file, "wb") as f:
@@ -278,7 +272,7 @@ else:
 assert decisions.decide(right, target).outcome == "not_granted"
 
 try:
-    Machine(sys.argv[2]+"-absent", timeout=.2).resolve_config(scope=Scope.LOCAL)
+    Machine(sys.argv[2]+"-absent", timeout=.2).resolve_config_reader(scope=Scope.LOCAL)
 except ResolutionError as error:
     assert (error.status, error.contract, error.looked_for) == (
         "runtime_unavailable", "abstraction.config/reader@1", "the explicit endpoint " + sys.argv[2] + "-absent"), str(error)

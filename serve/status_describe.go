@@ -43,8 +43,8 @@ service it hosts with its readiness. <endpoint> is a platform endpoint path
 such as a provider declaration's endpoint. The program name is the provider's
 own claim and grants nothing.
 
-Exit codes: 0 described, 1 the endpoint did not answer, 2 usage, 3 a typed
-refusal (forbidden, invalid, unknown_service), 4 unavailable.
+Exit codes: 0 done (described), 1 not now (the endpoint did not answer, or
+unavailable), 2 misuse, 3 refused (forbidden, invalid, unknown_service).
 `
 
 // statusDescribe prints one endpoint's endpoint@1 Description.

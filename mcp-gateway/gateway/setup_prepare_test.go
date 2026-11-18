@@ -12,7 +12,7 @@ import (
 func TestSetupPrepareToolPassesTheOutcomeThrough(t *testing.T) {
 	b := &fixtureBackend{principal: "a", ledger: &fixtureLedger{owner: map[string]string{}, state: map[string]string{}}}
 	_, cs := connected(t, b, "client", "2025-11-25")
-	listed, err := cs.ListTools(context.Background(), nil)
+	listed, err := listAllTools(context.Background(), cs)
 	if err != nil {
 		t.Fatal(err)
 	}

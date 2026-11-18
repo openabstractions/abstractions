@@ -31,11 +31,19 @@ type agentToolAdmission struct {
 	// enrollment no longer admits it (VISION 2026-10-31, the person can revoke
 	// the direction). Nothing re-admits it, not even a later enrollment.
 	final bool
+	// parked suspends tools until the presence owner confirms a fresh
+	// admission after a verified change of runtime generation.
+	parked bool
 	// supervised marks an admission a presence supervisor keeps renewing; its
 	// tool calls wait briefly for re-admission. confirmed is closed and
 	// replaced at each confirmation.
 	supervised bool
 	confirmed  chan struct{}
+	// held marks a confirmed admission whose instance a process-bound
+	// runtime Hold keeps. The runtime ends it when this process exits or its
+	// connection closes and answers the Hold at once on revocation, so the
+	// admission needs no renewal and has no lease end while held.
+	held bool
 	// waiters counts tool calls waiting for re-admission. While any waits,
 	// the presence owner retries at its first re-admission delay instead of
 	// its slow cadence, and want asks it to try at once.
@@ -66,35 +74,35 @@ func (a *agentToolAdmission) noteLoss(err error, now time.Time) {
 	}
 }
 
-// agentToolAdmissionWait bounds how long a tool call waits for a supervised
-// connection to admit its context again before answering unavailable. A
-// model often retries at once, faster than any outage ends; the wait turns a
-// short outage into a slower success.
-var agentToolAdmissionWait = 10 * time.Second
-
-// agentEffectAdmissionFactor makes the wait of a Send or Reply three times
-// the ordinary one, 30 seconds. A runtime that stops answering for longer
-// than the presence renewal's budget, as a busy machine does, suspends
-// admission; the Send then completes once the runtime answers again rather
-// than ask the model to retry (journey J-MSG, 2026-11-10: a 14 s stall
-// answered "reconnecting" after 10 s).
-const agentEffectAdmissionFactor = 3
+// agentToolAdmissionWait is zero in the product: a tool call waits for a
+// supervised connection to admit its context again by the gateway's waiting
+// rule, the call's wait_ms when given, else the default follow time
+// (gateway.AdmissionWait), and never past the call's own deadline. A model
+// often retries at once, faster than any outage ends; the wait turns a short
+// outage into a slower success and a long one into the reconnecting answer.
+// A test sets a bound in place of the default follow time.
+var agentToolAdmissionWait time.Duration
 
 type agentAdmissionUntilKey struct{}
 
 // agentAdmissionUntil returns the one deadline every admission wait of this
 // tool call shares, the chat receiver's and the connection's own, and the
 // context that carries it.
-func agentAdmissionUntil(ctx context.Context, name string) (context.Context, time.Time) {
+func agentAdmissionUntil(ctx context.Context) (context.Context, time.Time) {
 	if until, ok := ctx.Value(agentAdmissionUntilKey{}).(time.Time); ok {
 		return ctx, until
 	}
-	wait := agentToolAdmissionWait
-	if name == gateway.ToolMessagesSend || name == gateway.ToolMessagesReply {
-		wait *= agentEffectAdmissionFactor
+	until := time.Now().Add(gateway.AdmissionWait(ctx, agentToolAdmissionWait))
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(until) {
+		until = deadline
 	}
-	until := time.Now().Add(wait)
 	return context.WithValue(ctx, agentAdmissionUntilKey{}, until), until
+}
+
+// admissionTimer fires at until.
+func admissionTimer(until time.Time) (<-chan time.Time, func()) {
+	timer := time.NewTimer(time.Until(until))
+	return timer.C, func() { timer.Stop() }
 }
 
 // wanted signals that a tool call waits for re-admission.
@@ -131,7 +139,34 @@ func (a *agentToolAdmission) current() bool {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.ready && time.Now().Before(a.deadline)
+	return a.ready && a.withinLocked(time.Now())
+}
+
+// withinLocked reports whether now is inside the confirmed admission: before
+// its lease end, or at any time while a runtime Hold keeps it.
+func (a *agentToolAdmission) withinLocked(now time.Time) bool {
+	return a.held || now.Before(a.deadline)
+}
+
+// budget is the end of one call that runs within this admission: the
+// confirmed lease end, or one lease length from now while a Hold keeps it.
+func (a *agentToolAdmission) budget() time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.held {
+		return time.Now().Add(agentPresenceLease)
+	}
+	return a.deadline
+}
+
+// setHeld records whether a process-bound runtime Hold keeps this admission.
+func (a *agentToolAdmission) setHeld(held bool) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.held = held
 }
 
 func (a *agentToolAdmission) supervise() {
@@ -167,7 +202,7 @@ func (a *agentToolAdmission) awaitAdmission(ctx context.Context, deadline time.T
 			a.mu.Unlock()
 			return false
 		}
-		if a.ready && time.Now().Before(a.deadline) {
+		if a.ready && a.withinLocked(time.Now()) {
 			a.mu.Unlock()
 			return true
 		}
@@ -189,18 +224,17 @@ func (a *agentToolAdmission) awaitAdmission(ctx context.Context, deadline time.T
 			}
 		}
 		a.mu.Unlock()
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
+		if !time.Now().Before(deadline) {
 			return false
 		}
-		timer := time.NewTimer(remaining)
+		expired, stop := admissionTimer(deadline)
 		select {
 		case <-confirmed:
-			timer.Stop()
-		case <-timer.C:
+			stop()
+		case <-expired:
 			return false
 		case <-ctx.Done():
-			timer.Stop()
+			stop()
 			return false
 		}
 	}
@@ -246,6 +280,7 @@ func (a *agentToolAdmission) confirmVersion(deadline time.Time, generation uint6
 	}
 	a.ready, a.deadline = true, deadline
 	a.admitted, a.lost, a.refused = true, nil, nil
+	a.parked = false
 	a.cause, a.lostSince = nil, time.Time{}
 	a.wakeWaiters()
 	return true
@@ -295,26 +330,90 @@ func (a *agentToolAdmission) lose(cause error) {
 // enrollment or a context another holder keeps. Tools name it until a fresh
 // admission confirms again.
 func (a *agentToolAdmission) refuse(cause error, final bool) {
-	if a == nil {
-		return
-	}
-	a.mu.Lock()
-	closed := a.closed
-	if !closed {
-		a.refused = cause
-		a.final = a.final || final
-		a.ready = false
-		a.generation++
-		for _, call := range a.active {
-			call.cancel(nil)
-		}
-		a.wakeWaiters()
-	}
-	a.mu.Unlock()
-	if final && !closed {
+	if a.recordRefusal(cause, final, false) && final {
 		// A final refusal of a current image fences any later handover
 		// (agent_handover.go).
-		observeAgentFinalRefusal()
+		observeAgentFinalRefusal(cause)
+	}
+}
+
+func (a *agentToolAdmission) recordRefusal(cause error, final, parked bool) bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.final {
+		return false
+	}
+	a.refused = cause
+	a.final = final
+	a.parked = parked
+	a.ready = false
+	a.generation++
+	for _, call := range a.active {
+		call.cancel(nil)
+	}
+	a.wakeWaiters()
+	return true
+}
+
+// waitAfterPark keeps a dependent receiver with this admission until a new
+// generation is admitted or the connection ends. It does not nudge retries.
+func (a *agentToolAdmission) waitAfterPark(ctx context.Context) (waited bool, err error) {
+	if a == nil {
+		return false, nil
+	}
+	for {
+		a.mu.Lock()
+		if !a.parked || a.closed || a.final {
+			a.mu.Unlock()
+			return waited, ctx.Err()
+		}
+		if a.confirmed == nil {
+			a.confirmed = make(chan struct{})
+		}
+		changed := a.confirmed
+		a.mu.Unlock()
+		waited = true
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return true, ctx.Err()
+		}
+	}
+}
+
+// holdAdmission keeps a call until admission is current, the connection ends
+// or is refused for good, or ctx ends. An unsupervised gate has no owner to
+// admit it again and answers at once. It waits on each confirmation and
+// refusal and does not hurry the presence owner's retries: a long outage
+// holds one call instead of repeating short ones (2026-12-05: the Claude
+// Mod's retries wrote 120 rows an hour into Claude's ledger).
+func (a *agentToolAdmission) holdAdmission(ctx context.Context) bool {
+	if a == nil {
+		return true
+	}
+	for {
+		a.mu.Lock()
+		if a.ready && time.Now().Before(a.deadline) {
+			a.mu.Unlock()
+			return true
+		}
+		if !a.supervised || a.closed || a.final {
+			a.mu.Unlock()
+			return false
+		}
+		if a.confirmed == nil {
+			a.confirmed = make(chan struct{})
+		}
+		changed := a.confirmed
+		a.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return false
+		}
 	}
 }
 
@@ -367,7 +466,15 @@ func (a *agentToolAdmission) unavailable() (state, detail string) {
 	case a.closed:
 		return agentToolEnded, "This MCP connection is closing."
 	case a.final:
-		return agentToolRefused, "OpenAbstractions no longer admits this chat (" + agentLossWord(a.refused) + "). If the person allows it again in OpenAbstractions, reconnect OpenAbstractions in this app."
+		step := agentPresenceStep(a.refused)
+		if !validAgentPresenceStep(step) {
+			step = "admission"
+		}
+		return agentToolRefused, "OpenAbstractions no longer admits this chat (" + agentPresenceVerdict(a.refused) + " at " + step + "). If the person allows this program again in OpenAbstractions, start a new chat or restart the OpenAbstractions MCP server in this app."
+	case a.parked:
+		return agentToolReconnecting, "OpenAbstractions is waiting for a verified runtime change before reopening this chat. The MCP connection stays open."
+	case a.refused != nil && agentPresenceInvalid(a.refused):
+		return agentToolRefused, "OpenAbstractions refused this connection's request as invalid input (" + agentLossWord(a.refused) + "); this connection and OpenAbstractions differ in version. OA tries again every few minutes; update the connection in OpenAbstractions."
 	case a.refused != nil && agentVersionSkew(a.refused):
 		return agentToolRefused, "OpenAbstractions was updated and this connection is older. Update the connection in OpenAbstractions, then reconnect OpenAbstractions in this app."
 	case a.refused != nil:
@@ -405,7 +512,7 @@ func (a *agentToolAdmission) beginOriginal(ctx context.Context, explicitOpen boo
 	defer a.mu.Unlock()
 	// Explicit Open may reconcile an unknown status only within a current
 	// admission: never after a definitive loss or a refusal.
-	if a.closed || a.deadline.IsZero() || !a.ready && (!explicitOpen || a.lost != nil || a.refused != nil) || ctx.Err() != nil || !time.Now().Before(a.deadline) {
+	if a.closed || a.deadline.IsZero() || !a.ready && (!explicitOpen || a.lost != nil || a.refused != nil) || ctx.Err() != nil || !a.withinLocked(time.Now()) {
 		return ctx, func() {}, false
 	}
 	// Nested admission (MCP tool plus owned Watch) retains the actual caller,
@@ -432,7 +539,7 @@ func (b *messagesBackend) BeginNativeTool(ctx context.Context, name string) (con
 	// A supervised connection that is re-admitting its context, or that this
 	// call's own proof finds lost, gets one bounded wait in total: the call
 	// runs after re-admission rather than answer unavailable at once.
-	ctx, until := agentAdmissionUntil(ctx, name)
+	ctx, until := agentAdmissionUntil(ctx)
 	for {
 		call, done, ok := b.beginNativeToolOnce(ctx, explicitOpen)
 		if ok || !b.status.admission.awaitAdmission(ctx, until) {
@@ -472,16 +579,15 @@ func (b *messagesBackend) beginNativeToolOnce(ctx context.Context, explicitOpen 
 	}
 	// Ordinary tools receive a fresh preflight within their existing budget.
 	// Explicit Open combines that proof and its requested effect in the service.
-	b.status.admission.mu.Lock()
-	deadline := b.status.admission.deadline
-	b.status.admission.mu.Unlock()
+	deadline := b.status.admission.budget()
 	if explicitOpen {
 		// This sole method performs the original-binding check and its explicit
 		// status effect atomically in the service. Do not replay a prior status.
 		call, cancel := context.WithDeadline(call, deadline)
 		return call, func() { cancel(); done() }, true
 	}
-	proof, cancel := agentPresenceCall(call, time.Now(), deadline, true)
+	// The proof runs until the end of the lease it confirms.
+	proof, cancel := context.WithDeadline(call, deadline)
 	c, err := b.native(proof)
 	if err != nil {
 		err = &agentNativeFactoryError{cause: err}

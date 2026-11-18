@@ -1,7 +1,7 @@
 # Early integration findings
 
 This page preserves the address of an early project document.
-For the current public interface and implementation status, read [adoption guide](https://openabstractions.org/adopt.html) and [OpenCode integration](../adopters/opencode/README.md).
+For the current public interface and implementation status, read the [adoption guide](https://openabstractions.org/adopt.html).
 
 The [historical document](https://github.com/openabstractions/abstractions/blob/d7471c44a03cdefa6bd6d418eb518657d0d7be8e/docs/integrating.md)
 retains the original reasoning, examples and proposals at a fixed revision.

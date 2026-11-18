@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
+	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
 )
 
 // journeyGatewayFixtureMain runs the shipped gateway main against an isolated
@@ -34,7 +36,7 @@ func journeyGatewayFixtureMain() bool {
 		os.Exit(2)
 	}
 	// Journeys start agent helpers only with a fixture home
-	// (backlog/JOURNEY-SCOPE.md): the helper never reads or wakes the
+	// (done/JOURNEY-SCOPE.md): the helper never reads or wakes the
 	// person's own Claude, Codex or OpenCode setup.
 	person := os.Getenv("OA_TEST_PERSON")
 	if person == "" || !samePath(firstSet(os.Getenv("USERPROFILE"), os.Getenv("HOME")), person) ||
@@ -50,7 +52,12 @@ func journeyGatewayFixtureMain() bool {
 	expected := listen.ServerExpectation{Principal: who, Program: identity.CanonicalProgramPath(filepath.Clean(cfg.RuntimeProgram))}
 	gatewayMachine = func() *facade.Machine { return facade.NewVerified(cfg.Endpoint, expected) }
 	_ = os.Unsetenv("OA_JOURNEY_GATEWAY")
-	os.Args = append([]string{os.Args[0]}, cfg.Args...)
+	args := append([]string{os.Args[0]}, cfg.Args...)
+	owned := "--" + nativecli.RuntimeOwnedOpenCodeFlag
+	if slices.Contains(os.Args[1:], owned) {
+		args = append(args, owned)
+	}
+	os.Args = args
 	main()
 	return true
 }

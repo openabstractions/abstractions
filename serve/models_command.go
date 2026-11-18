@@ -6,8 +6,12 @@ import (
 	"io"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-identity/listen"
+	routerwire "github.com/openabstractions/abstraction-router/go/abstraction/router"
+	routerclient "github.com/openabstractions/abstraction-router/go/client"
 	lend "github.com/openabstractions/abstraction-storage/go/abstraction/storage/lend"
 )
 
@@ -38,6 +42,8 @@ unhost" stays away until "models host" names it, or its family, again. Unhosting
 for a model host declared later as well.
 
 Commands:
+  models offers --profile chat --json
+                       read all chat model offers for this caller
   models lend <store>/<id> --to ENGINE [--copy]
                        place that object in the engine's own directory
   models unlend <entry> take one lend back: the link and the directories the
@@ -46,6 +52,8 @@ Commands:
   models host <store>/<id> --engine PATH [--as NAME] [--embeddings] [--content DIGEST]
                        declare that object as hosted: the model host serves it
                        as a model of its own, loaded once, under a lease
+  models host --engine PATH
+                       declare the hosted models again with that engine
   models host --video-model SET (--video-engine PATH | --get [--credential NAME] |
               --video-kind torch --torch-python PATH --torch-source DIR)
               [--image-model SET]
@@ -58,6 +66,8 @@ Commands:
                        stop hosting it; the last one withdraws the model host
                        and stops its engine
   models hosts         every hosted model, and the engine they are loaded with
+  models ps [--fresh]  the models loaded now: each one's host, card, size,
+                       idle time and when it unloads if nothing uses it
   models pack <file or folder> <out>
                        use the standalone modelpack tool for pack, info, verify,
                        restore and measure ("modelpack --help")
@@ -138,6 +148,13 @@ A hosted model refuses in its own words: no_engine, not_permitted when no rule
 lets the provider hold the card, insufficient and holders_refused when the card
 could not be had, and unavailable for everything else.
 
+models ps:
+  --fresh        ask every host again instead of the router's last survey
+
+A column the host does not report reads -. IDLE is the time since a request
+last used the model; UNTIL is when the host unloads it, and reads - for a
+model kept loaded with no time limit.
+
 models lend:
   --to ENGINE    the engine to lend to: lmstudio, lemonade or comfyui
   --copy         make a copy where no link can be placed; it is counted and
@@ -157,10 +174,12 @@ is in force.
 Every command accepts --endpoint, --timeout and --json. The endpoint is --endpoint if given, else ABSTRACTION_RUNTIME_ENDPOINT if set, else the installed runtime.
 
 With --endpoint, --runtime-program PATH verifies that absolute executable under this account.
+For models offers, a named endpoint from --endpoint or ABSTRACTION_RUNTIME_ENDPOINT requires --runtime-program.
 
-Exit codes: 0 done, 1 runtime not resolved or transport failure, 2 usage,
-3 typed refusal (not_permitted, unsupported_engine, link_refused, already_lent,
-unknown_object, invalid), 4 unavailable, 6 unknown.
+Exit codes: 0 done, 1 not now (runtime not resolved, transport failure or
+unavailable), 2 misuse, 3 refused (not_permitted, unsupported_engine,
+link_refused, already_lent, unknown_object, invalid), 4 unknown, 6 still
+waiting (pending: confirm it in the OpenAbstractions popup).
 `
 
 func modelsCommand(args []string, output, diagnostics io.Writer) error {
@@ -177,6 +196,10 @@ func modelsCommand(args []string, output, diagnostics io.Writer) error {
 		return commandMistake(diagnostics, "models pack is provided by the standalone modelpack tool", "modelpack --help")
 	case "host", "unhost", "hosts":
 		return modelsHostCommand(command, args[1:], output, diagnostics)
+	case "ps":
+		return modelsPsCommand(command, args[1:], output, diagnostics)
+	case "offers":
+		return modelsOffersCommand(command, args[1:], output, diagnostics)
 	case "lend", "unlend", "lends":
 	default:
 		return commandMistake(diagnostics, fmt.Sprintf("models: no command called %q", args[0]), "openabstractions models --help")
@@ -233,13 +256,13 @@ func modelsCommand(args []string, output, diagnostics io.Writer) error {
 		return err
 	}
 	call, done := w.call()
-	transport, err := machine.ResolveLending(call, client.Requirements{})
+	binding, err := machine.ResolveService(call, client.StorageLendContract, client.Requirements{})
 	done()
 	if err != nil {
 		return notResolved(command, source, err)
 	}
 	call, done = w.call()
-	lending := lend.NewLendingClient(transport.WithContext(call))
+	lending := lend.NewLendingClient(binding.Transport().WithDefaults(5*time.Minute, listen.DefaultMaxFrame).WithContext(call))
 	defer done()
 	failed := func(err error) error { return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)} }
 
@@ -298,6 +321,183 @@ func modelsCommand(args []string, output, diagnostics io.Writer) error {
 		return writeJSON(output, all)
 	}
 	return printLends(output, all)
+}
+
+// residentOutput is one loaded model as models ps prints it.
+type residentOutput struct {
+	Model    string   `json:"model"`
+	Host     string   `json:"host"`
+	Cards    []string `json:"cards,omitempty"`
+	Bytes    int64    `json:"bytes,omitempty"`
+	LastUsed string   `json:"last_used,omitempty"`
+	UnloadAt string   `json:"unload_at,omitempty"`
+}
+
+// modelsNow is the clock models ps measures idle and until against.
+var modelsNow = time.Now
+
+func modelsOffersCommand(command string, args []string, output, diagnostics io.Writer) error {
+	if containsHelp(args) {
+		_, err := io.WriteString(output, modelsUsage)
+		return err
+	}
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.Usage = func() {}
+	var options serviceOptions
+	options.bind(flags)
+	profile := flags.String("profile", "", "model use (chat)")
+	positional, err := parsePositional(flags, args)
+	if err != nil {
+		return badFlag(flags, diagnostics, command, modelsUsage, args, err)
+	}
+	if len(positional) != 0 || *profile != "chat" || !options.asJSON {
+		return flagMistake(diagnostics, command, modelsUsage, "give --profile chat and --json without positional arguments")
+	}
+	if options.budget < 0 {
+		return flagMistake(diagnostics, command, modelsUsage, "--timeout must not be negative")
+	}
+	machine, source, err := options.verifiedMachine(diagnostics, command, modelsUsage)
+	if err != nil {
+		return err
+	}
+	w := newWaiting(options.budget)
+	defer w.stop()
+	call, done := w.call()
+	routes, err := machine.ResolveRouter(call, client.Requirements{Scope: client.ScopeLocal})
+	done()
+	if err != nil {
+		return notResolved(command, source, err)
+	}
+	call, done = w.call()
+	snapshot, err := routes.OfferContext(call, routerclient.OfferRequest{Profile: *profile, Placement: routerwire.PlacementAny})
+	done()
+	if err != nil {
+		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+	}
+	switch snapshot.Outcome {
+	case routerwire.OfferOutcomeOffered:
+		return writeJSON(output, snapshot)
+	case routerwire.OfferOutcomeForbidden, routerwire.OfferOutcomeNotPermitted:
+		return &exitError{exitRefusedCall, fmt.Errorf("%s: %s", command, snapshot.Outcome)}
+	default:
+		return &exitError{exitNotResolved, fmt.Errorf("%s: %s", command, snapshot.Outcome)}
+	}
+}
+
+// modelsPsCommand prints the models each host holds loaded now, from the
+// router's Hosts (router.thrift HostState.resident and residents).
+func modelsPsCommand(command string, args []string, output, diagnostics io.Writer) error {
+	if containsHelp(args) {
+		_, err := io.WriteString(output, modelsUsage)
+		return err
+	}
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	// badFlag below prints this program's own three-line mistake shape;
+	flags.Usage = func() {} // the flag package's own per-error usage call must print nothing
+	var options serviceOptions
+	options.bind(flags)
+	fresh := flags.Bool("fresh", false, "ask every host again")
+	positional, err := parsePositional(flags, args)
+	if err != nil {
+		return badFlag(flags, diagnostics, command, modelsUsage, args, err)
+	}
+	if len(positional) > 0 {
+		return flagMistake(diagnostics, command, modelsUsage, "takes no arguments")
+	}
+	if options.budget < 0 {
+		return flagMistake(diagnostics, command, modelsUsage, "--timeout must not be negative")
+	}
+	w := newWaiting(options.budget)
+	defer w.stop()
+	machine, source, err := options.machine(diagnostics, command, modelsUsage)
+	if err != nil {
+		return err
+	}
+	endpoint, _ := resolveEndpoint(options.endpoint)
+	call, done := w.call()
+	routes, err := machine.ResolveRouter(call, client.Requirements{Scope: client.ScopeLocal})
+	done()
+	if err != nil {
+		return notResolvedEndpoint(command, endpoint, source, err)
+	}
+	call, done = w.call()
+	snapshot, err := routes.HostsContext(call, *fresh)
+	done()
+	if err != nil {
+		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+	}
+	residents := projectResidents(snapshot.Hosts)
+	if options.asJSON {
+		return writeJSON(output, residents)
+	}
+	return printResidents(output, residents, modelsNow())
+}
+
+// projectResidents lists each host's resident names in host order, each with
+// the facts its host reported for it in residents.
+func projectResidents(hosts []routerclient.HostState) []residentOutput {
+	out := []residentOutput{}
+	for _, h := range hosts {
+		for _, name := range h.Resident {
+			row := residentOutput{Model: name, Host: h.Host}
+			for _, m := range h.Residents {
+				if m.Model == name {
+					row.Cards, row.Bytes, row.LastUsed, row.UnloadAt = m.Cards, m.Bytes, m.LastUsed, m.UnloadAt
+					break
+				}
+			}
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+// printResidents writes the loaded models as a table, the way ollama ps
+// does: model, host, card, size, idle time and until.
+func printResidents(output io.Writer, residents []residentOutput, now time.Time) error {
+	if len(residents) == 0 {
+		_, err := fmt.Fprintln(output, "no model is loaded")
+		return err
+	}
+	table := tabwriter.NewWriter(output, 0, 4, 3, ' ', 0)
+	//unchecked: table buffers in memory; the write to the underlying output surfaces at Flush, which is checked below
+	fmt.Fprintln(table, "MODEL\tHOST\tCARD\tSIZE\tIDLE\tUNTIL")
+	for _, r := range residents {
+		card, size, idle, until := "-", "-", "-", "-"
+		if len(r.Cards) > 0 {
+			card = strings.Join(r.Cards, ",")
+		}
+		if r.Bytes > 0 {
+			size = gigabytes(r.Bytes)
+		}
+		if at, err := time.Parse(time.RFC3339Nano, r.LastUsed); err == nil {
+			idle = roughDuration(now.Sub(at))
+		}
+		if at, err := time.Parse(time.RFC3339Nano, r.UnloadAt); err == nil {
+			until = "now"
+			if d := at.Sub(now); d >= time.Second {
+				until = "in " + roughDuration(d)
+			}
+		}
+		//unchecked: table buffers in memory; the write to the underlying output surfaces at Flush, which is checked below
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Model, r.Host, card, size, idle, until)
+	}
+	return table.Flush()
+}
+
+// roughDuration is d in its two largest whole units: 45s, 3m 20s, 2h 5m.
+func roughDuration(d time.Duration) string {
+	d = max(d, 0).Round(time.Second)
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
+	default:
+		return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
+	}
 }
 
 // printLends writes the ledger as a table.

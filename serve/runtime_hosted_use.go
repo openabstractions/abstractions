@@ -11,16 +11,15 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	inferenceservice "github.com/openabstractions/abstraction-inference/go/service"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
 // A hosted model server spends the account its declaration names. The
 // person's one decision about a program and that account (the first-spend
 // question, P-M9 and architect ruling C, 2026-11-08) is
-// abstraction.credentials/apply on the declared credential. A program with no
-// rule of its own on complete for that server is decided by its use of the
-// account: one question, one Allow, both checks pass. An explicit complete
-// rule, a deny included, still decides first.
+// abstraction.credentials/apply on the declared credential. A selected host
+// needs its own complete decision. Credential fallback is for an absent name.
 
 // hostedServerCredential names the credential the hosted model server host
 // declares, or "" for a local server, a remote runtime (which applies its own
@@ -49,19 +48,34 @@ func (c *runtimeCredentials) hostedUseCredential(ctx context.Context, s inferenc
 	return c.hostedServerCredential(host)
 }
 
-// decideHostedUse decides complete on a hosted server through its declared
-// credential. Without a complete rule of its own, a program may use the
-// server when it may use the account; when neither is decided yet and ask is
-// set, the account's first-use question is admitted (and collected for the
-// caller's wait, INF-W10/W11). A Don't allow on the account stands as its
-// deny.
+// decideHostedUse first decides complete on the requested host. The old
+// credential fallback applies only to a name proved absent throughout that
+// decision and the following credential read.
 func (c *runtimeCredentials) decideHostedUse(ctx context.Context, bound rwire.Subject, resource, credential string, ask bool) rwire.DecisionOutcome {
+	host, _ := strings.CutPrefix(resource, "host:")
+	_, selected := enforce.ExpectedHostBinding(ctx, host)
+	var publication *hostBindingPublication
+	if !selected && c.hostBindings != nil {
+		publication = c.hostBindings.current.Load()
+	}
 	own := c.runtimeRights.decide(ctx, bound, inference.ActionComplete, resource).Outcome
-	if own != rwire.DecisionOutcomeNotGranted {
+	if own != rwire.DecisionOutcomeNotGranted || selected {
+		return own
+	}
+	if !publication.hostRightsReady() || c.hostBindings.current.Load() != publication {
+		return rwire.DecisionOutcomeUnavailable
+	}
+	if publication.view[host].serving {
+		if ask {
+			inference.AskedFrom(ctx).Add(c.askFirstUse(ctx, bound, boundPeer(ctx, bound), inference.ActionComplete, resource))
+		}
 		return own
 	}
 	account := credentials.ResourceFor(credential)
 	use := c.useDecision(ctx, bound, account)
+	if ctx.Err() != nil || c.hostBindings.current.Load() != publication {
+		return rwire.DecisionOutcomeUnavailable
+	}
 	if use == rwire.DecisionOutcomeNotGranted && ask && c.firstUse != nil {
 		inference.AskedFrom(ctx).Add(c.firstUse(bound, requesterPublisher(boundPeer(ctx, bound)), credentials.ActionApply, account))
 	}
@@ -110,10 +124,15 @@ func (c *runtimeCredentials) hostedStandingOf(ctx context.Context, s inference.S
 	}
 }
 
-// decideInference is inference.Config.Decide: complete on a hosted server
-// decides through its account (decideHostedUse); everything else is the
-// rights decision runtimeRights.decideInference makes.
+// decideInference is inference.Config.Decide. Selected hosts use their
+// exact complete decision. A name-only hosted request can use the credential
+// fallback after the serving view proves that name absent.
 func (c *runtimeCredentials) decideInference(ctx context.Context, s inference.Subject, action, resource string) (string, error) {
+	if host, ok := strings.CutPrefix(resource, "host:"); ok && action == inference.ActionComplete {
+		if _, selected := enforce.ExpectedHostBinding(ctx, host); selected {
+			return c.runtimeRights.decideInference(ctx, s, action, resource)
+		}
+	}
 	if credential := c.hostedUseCredential(ctx, s, action, resource); credential != "" {
 		bound := rwire.Subject{Account: s.Account, Program: s.Program}
 		return c.decideHostedUse(ctx, bound, resource, credential, !inference.PreloadAdmission(ctx)).String(), nil

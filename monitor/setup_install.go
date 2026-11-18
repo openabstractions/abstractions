@@ -20,21 +20,11 @@ import (
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
-// One Install (hostile critic A1): the Setup page shows the app packages,
-// the picture model, the disk need and the permissions ComfyUI gets on one
-// screen, and one Install click approves them together. The page then runs
-// every mechanical step itself; this file holds the approval record and the
-// permissions step. Native application startup is requested from Apps.
-
-// setupPermission is one app's permissions, as the screen states them. ID is
-// the digest of the exact rules; the Install click sends it back, and the
-// approval records those rules.
-type setupPermission struct {
-	App       setup.AppID `json:"app"`
-	Title     string      `json:"title"`
-	Sentences []string    `json:"sentences"`
-	ID        string      `json:"id"`
-}
+// One Install (hostile critic A1): the Setup page shows the packages, the
+// picture model and the disk need on one screen, and one Install click
+// approves them together. The page then runs every mechanical step itself;
+// this file holds the approval record. An app's permissions are its first
+// use's question. Native application startup is requested from Apps.
 
 // picturePermissionRulesFor is the same rule set on another picture engine's
 // host (setup.PictureHost), for the setup step's engine on this computer.
@@ -69,8 +59,8 @@ func pictureEngineResource(resource string) bool {
 type permissionUse int
 
 const (
-	// usePictures is ComfyUI making pictures through the local engine
-	// (grants.Picture).
+	// usePictures is an app the setup step serves for pictures, making them
+	// through the local engine (grants.Picture).
 	usePictures permissionUse = iota
 	// useChat is an app the setup step serves for code chatting with the
 	// coding model Setup included (setup.ChatHost).
@@ -94,35 +84,16 @@ func permissionSentence(rule setup.ApprovedRule, use permissionUse) (string, err
 	return "", fmt.Errorf("no sentence states %s on %s", rule.Action, rule.Resource)
 }
 
-// setupPictureRules rebuilds the picture permission ceiling from the same
-// compiled choice and engine that the approval screen presents.
-func setupPictureRules(plan setup.Plan) ([]setup.ApprovedRule, error) {
-	_, rules, err := picturePermissionSelection(setup.NewCatalog(), plan)
-	return rules, err
-}
-
-func picturePermissionSelection(catalog setup.Catalog, plan setup.Plan) (setup.Choice, []setup.ApprovedRule, error) {
-	choice, engine, ok := catalog.PicturePlanChoice(plan)
-	if !ok {
-		return setup.Choice{}, nil, nil
-	}
-	if !choice.Application || choice.ID == "" || choice.Name() == "" {
-		return setup.Choice{}, nil, errors.New("the picture permissions have no Catalog application to review")
-	}
-	rules, err := picturePermissionRulesFor(setup.PictureHost(engine))
-	return choice, rules, err
-}
-
 // setupPictureOffer is one picture model toggle of a plan review: the
 // reviewed plan with its sizes and licences, whether it is the engine's
-// recommended model, any application it requires, preparation state and
-// whether this review selects it.
+// recommended model, preparation state and whether this review selects it.
 type setupPictureOffer struct {
 	setup.ModelPlan
-	Recommended         bool        `json:"recommended"`
-	RequiredApplication setup.AppID `json:"required_application,omitempty"`
-	Prepared            bool        `json:"prepared"`
-	Selected            bool        `json:"selected"`
+	Recommended     bool   `json:"recommended"`
+	Prepared        bool   `json:"prepared"`
+	Selected        bool   `json:"selected"`
+	ReadinessState  string `json:"readiness_state,omitempty"`
+	ReadinessReason string `json:"readiness_reason,omitempty"`
 	// Caption is the toggle's one caption: what the model is for, or the
 	// trade it makes against the recommended one.
 	Caption string `json:"caption"`
@@ -162,12 +133,8 @@ func setupPictureOffers(ctx context.Context, journal setup.Journal, engine setup
 			return nil, nil, nil, nil
 		}
 		hasModel = hasModel || prepared
-		var requiredApplication setup.AppID
-		if offer.Plan.StagesPictureFilesOnly() {
-			requiredApplication = officialPictureCatalogID()
-		}
 		offers = append(offers, setupPictureOffer{
-			ModelPlan: offer.Plan, Recommended: offer.Recommended, RequiredApplication: requiredApplication,
+			ModelPlan: offer.Plan, Recommended: offer.Recommended,
 			Prepared: prepared, Caption: offer.ReviewCaption(),
 		})
 	}
@@ -192,52 +159,12 @@ func setupPictureOffers(ctx context.Context, journal setup.Journal, engine setup
 	return starter, others, offers, nil
 }
 
-// installPictureChoice is the selected picture application from the Catalog.
-func installPictureChoice(catalog setup.Catalog, plan setup.Plan) (setup.Choice, bool) {
-	for _, choice := range catalog.StepChoices() {
-		if choice.Use == setup.UseImage && len(choice.Engines) > 0 && slices.Contains(plan.Selected, choice.ID) {
-			return choice, true
-		}
-	}
-	return setup.Choice{}, false
-}
-
-// setupPermissions lists the permissions a plan's apps get at Install: the
-// picture app's rules on its engine. The coding model's chat permission is
-// the setup step's (setup_step_chat.go): this page's coding-model plan
-// selects no app, so nothing here could name a program for it.
-func setupPermissions(plan setup.Plan) ([]setupPermission, error) {
-	return setupPermissionsForCatalog(setup.NewCatalog(), plan)
-}
-
-func setupPermissionsForCatalog(catalog setup.Catalog, plan setup.Plan) ([]setupPermission, error) {
-	choice, rules, err := picturePermissionSelection(catalog, plan)
-	if err != nil || len(rules) == 0 {
-		return nil, err
-	}
-	permission := setupPermission{App: choice.ID, Title: choice.Name(), ID: setup.RulesDigest(rules)}
-	for _, rule := range rules {
-		sentence, err := permissionSentence(rule, usePictures)
-		if err != nil {
-			return nil, err
-		}
-		permission.Sentences = append(permission.Sentences, sentence)
-	}
-	return []setupPermission{permission}, nil
-}
-
 type setupInstallReply struct {
 	setupPanelStatus
 	Install setup.InstallRecord `json:"install"`
 	// ModelEngine is the engine the approved picture model is prepared in,
 	// so the page drives that engine's model steps.
 	ModelEngine setup.AppID `json:"model_engine,omitempty"`
-	// Workspace is comfyWorkspaceState for the record's plan: an install
-	// whose ComfyUI is not in Apps or the Start menu has not finished.
-	Workspace string `json:"workspace,omitempty"`
-	// WorkspaceNote is the sentence for Workspace "other": another
-	// program's entry holds ComfyUI's name and stays.
-	WorkspaceNote string `json:"workspace_note,omitempty"`
 }
 
 func newSetupInstallReply(state setupPanelStatus, record setup.InstallRecord) setupInstallReply {
@@ -248,8 +175,8 @@ func newSetupInstallReply(state setupPanelStatus, record setup.InstallRecord) se
 	return setupInstallReply{setupPanelStatus: state, Install: record, ModelEngine: engine}
 }
 
-// setupInstall approves the reviewed plan, its picture model and its
-// permissions with one click, then records the approval for the steps.
+// setupInstall approves the reviewed plan and its picture model with one
+// click, then records the approval for the steps.
 func (p *servicePanel) setupInstall(w http.ResponseWriter, r *http.Request) {
 	if !p.setupTryStart(w) {
 		return
@@ -274,7 +201,7 @@ func (p *servicePanel) setupInstall(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(request.Selected) == 0 {
 		review, reviewErr := codingOnlyReview(request.CodingModelPlanID)
-		if reviewErr != nil || request.PlanID != review.ID || request.ModelPlanID != "" || len(request.PictureModelPlanIDs) != 0 || request.PermissionsID != "" || len(request.Beside) != 0 {
+		if reviewErr != nil || request.PlanID != review.ID || request.ModelPlanID != "" || len(request.PictureModelPlanIDs) != 0 {
 			http.Error(w, "the reviewed model-only installation changed; review it again", http.StatusConflict)
 			return
 		}
@@ -294,14 +221,11 @@ func (p *servicePanel) setupInstall(w http.ResponseWriter, r *http.Request) {
 	}
 	plan, err := journal.Catalog().Plan(request.Selected)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		panelFail(w, err, http.StatusBadRequest)
 		return
 	}
 	if request.PlanID == "" || request.PlanID != plan.ID {
 		http.Error(w, "reviewed setup plan changed; review it again", http.StatusConflict)
-		return
-	}
-	if refuseOtherCopies(w, request, otherCopiesNow()) {
 		return
 	}
 	ctx, cancel := panelCall(r)
@@ -309,7 +233,7 @@ func (p *servicePanel) setupInstall(w http.ResponseWriter, r *http.Request) {
 	wantModel := ""
 	starter, pictures, _, err := setupPictureSelection(ctx, journal, plan, request.PictureModelPlanIDs)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		panelFail(w, err, http.StatusConflict)
 		return
 	}
 	if starter != nil {
@@ -323,18 +247,9 @@ func (p *servicePanel) setupInstall(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the reviewed coding model changed; review it again", http.StatusConflict)
 		return
 	}
-	rules, err := setupPictureRules(plan)
-	if err != nil {
-		panelError(w, err)
-		return
-	}
-	if request.PermissionsID != setup.RulesDigest(rules) {
-		http.Error(w, "the permissions on the screen changed; review them again", http.StatusConflict)
-		return
-	}
 	status, err := runner.Start(ctx, request.Selected)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		panelFail(w, err, http.StatusConflict)
 		return
 	}
 	if status.Plan.ID != plan.ID {
@@ -342,7 +257,7 @@ func (p *servicePanel) setupInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	record, err := journal.ApproveInstallRecord(ctx, setup.InstallRecord{PlanID: plan.ID, ModelPlanID: wantModel, PictureModelPlanIDs: pictures,
-		CodingModelPlanID: request.CodingModelPlanID, Rules: rules}, time.Now())
+		CodingModelPlanID: request.CodingModelPlanID}, time.Now())
 	if err != nil {
 		panelError(w, err)
 		return
@@ -432,12 +347,12 @@ func (p *servicePanel) setupInstallContinue(w http.ResponseWriter, r *http.Reque
 	defer cancel()
 	journal, _, err := p.approvedInstall(ctx, step.SetupPlanID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		panelFail(w, err, http.StatusConflict)
 		return
 	}
 	record, err := journal.ContinueInstall(ctx, step.SetupPlanID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		panelFail(w, err, http.StatusConflict)
 		return
 	}
 	runner, journal, err := p.setupRunnerForPanel()
@@ -472,7 +387,7 @@ func (p *servicePanel) setupInstallFailed(w http.ResponseWriter, r *http.Request
 	defer cancel()
 	record, err := journal.RecordInstallFailure(ctx, request.SetupPlanID, request.InstallFailure)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		panelFail(w, err, http.StatusConflict)
 		return
 	}
 	panelJSON(w, record)
@@ -510,18 +425,7 @@ func (p *servicePanel) writeInstallState(w http.ResponseWriter, ctx context.Cont
 		}
 	}
 	state.Actions, state.Outcomes = p.setupActionsNow(), p.setupOutcomesNow()
-	reply := newSetupInstallReply(state, record)
-	// A plan a removal approved has no install record of its own; its
-	// ComfyUI is read the same way. A release that installs no ComfyUI
-	// adds none to Apps: the OA build an earlier plan installed is only
-	// removed (setupRemoveOABuild).
-	if state.Plan.ID != "" {
-		catalog := journal.Catalog()
-		if choice, ok := installPictureChoice(catalog, state.Plan); ok && catalog.Available(choice.ID) {
-			reply.Workspace, reply.WorkspaceNote = officialPicture.workspaceState(p, ctx, journal, state.Plan)
-		}
-	}
-	panelJSON(w, reply)
+	panelJSON(w, newSetupInstallReply(state, record))
 }
 
 type setupInstallStep struct {
@@ -571,18 +475,6 @@ func (p *servicePanel) approvedInstall(ctx context.Context, planID string) (setu
 	return journal, record, nil
 }
 
-// comfyProgram is the receipt-verified program the permissions name:
-// the installed paths' Program, the program OpenAbstractions records for the
-// application's calls and the one its registration names, which the setup
-// step's picture rules (setup_step_pictures.go) also name. Tests replace it.
-var comfyProgram = func(p *servicePanel, ctx context.Context, journal setup.Journal) (string, error) {
-	paths, err := p.openInstalledComfy(ctx, journal)
-	if err != nil {
-		return "", err
-	}
-	return paths.Program(), nil
-}
-
 // grantWriter writes the approved rules for one program. Tests replace it.
 var grantWriter = func(ctx context.Context, program string, approved []setup.ApprovedRule) error {
 	caller, err := panelMachine().ObserveCaller(ctx)
@@ -597,7 +489,7 @@ var grantWriter = func(ctx context.Context, program string, approved []setup.App
 	return err
 }
 
-// approvedInSetup is the reason the picture permissions Setup writes
+// approvedInSetup is the reason the permissions the setup step writes
 // record.
 const approvedInSetup = "approved in Catalog"
 
@@ -610,71 +502,6 @@ func writeApprovedPermissions(ctx context.Context, operator grants.ProductOperat
 		rules = append(rules, grants.Rule{Action: rule.Action, Resource: rule.Resource})
 	}
 	return grants.WriteProduct(ctx, operator, subject, rules, 0, approvedInSetup)
-}
-
-// setupInstallGrants writes ComfyUI's approved picture permissions for the
-// installed, receipt-verified ComfyUI program, once.
-func (p *servicePanel) setupInstallGrants(w http.ResponseWriter, r *http.Request) {
-	if !p.setupTryStart(w) {
-		return
-	}
-	defer p.setupActionMu.Unlock()
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST required", http.StatusMethodNotAllowed)
-		return
-	}
-	step, ok := decodeInstallStep(w, r)
-	if !ok {
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Minute)
-	defer cancel()
-	journal, record, err := p.approvedInstall(ctx, step.SetupPlanID)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
-		return
-	}
-	if len(record.Rules) == 0 || setup.RulesDigest(record.Rules) != record.RulesDigest {
-		http.Error(w, "this installation approved no app permissions", http.StatusConflict)
-		return
-	}
-	// install.json is a file any program of this account can edit, digest
-	// included. The operator side rebuilds its own ceiling and writes only
-	// approved rules inside it, so a newer Panel can only narrow an approval.
-	state, err := journal.Load(ctx)
-	if err != nil {
-		panelError(w, err)
-		return
-	}
-	ceiling, err := setupPictureRules(state.Plan)
-	if err != nil {
-		panelError(w, err)
-		return
-	}
-	for _, rule := range record.Rules {
-		if !slices.Contains(ceiling, rule) {
-			http.Error(w, "the recorded permissions reach beyond what "+officialPictureAppTitle+"'s pictures need; review and install again", http.StatusConflict)
-			return
-		}
-	}
-	if !record.Granted {
-		program, err := comfyProgram(p, ctx, journal)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		// Exactly the rules the Install click approved, whatever this Panel
-		// version would compute now.
-		if err := grantWriter(ctx, program, record.Rules); err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		if record, err = journal.MarkInstall(ctx, step.SetupPlanID, func(r *setup.InstallRecord) { r.Granted = true }); err != nil {
-			panelError(w, err)
-			return
-		}
-	}
-	panelJSON(w, record)
 }
 
 // setupInstallOpen retains a finite refusal for the retired recipe URL action.

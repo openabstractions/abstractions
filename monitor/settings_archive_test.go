@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,8 +13,43 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-download/go/archive"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
+
+// memoryArchiveConfig stands in for the runtime's config service: it keeps
+// download.archive_folder and nas_store in memory.
+type memoryArchiveConfig struct {
+	folder, nasStore string
+	writes           int
+}
+
+func (m *memoryArchiveConfig) read(context.Context) (string, string, error) {
+	return m.folder, m.nasStore, nil
+}
+
+func (m *memoryArchiveConfig) write(_ context.Context, folder string) error {
+	m.folder = folder
+	m.writes++
+	return nil
+}
+
+// useMemoryArchiveConfig makes the setting this process's archive folder
+// source, as the Panel's run does, over an in-memory setting.
+func useMemoryArchiveConfig(t *testing.T) *memoryArchiveConfig {
+	t.Helper()
+	saved := panelArchiveConfig
+	m := &memoryArchiveConfig{}
+	panelArchiveConfig = m
+	panelArchiveFolder = &archiveFolderReading{}
+	useArchiveSetting()
+	t.Cleanup(func() {
+		panelArchiveConfig = saved
+		panelArchiveFolder = &archiveFolderReading{}
+		archive.UseFolderSetting(nil)
+	})
+	return m
+}
 
 func archiveRequest(t *testing.T, p *servicePanel, method, body string) (int, settingsArchiveReply) {
 	t.Helper()
@@ -39,6 +76,7 @@ func TestSettingsArchiveStateOnArrivalAndSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(setup.UseUserState)
+	settings := useMemoryArchiveConfig(t)
 	p := &servicePanel{}
 	if code, reply := archiveRequest(t, p, http.MethodGet, ""); code != http.StatusOK || reply != (settingsArchiveReply{Keep: true}) {
 		t.Fatalf("arrival %d %+v, want Not set", code, reply)
@@ -47,6 +85,9 @@ func TestSettingsArchiveStateOnArrivalAndSave(t *testing.T) {
 	body, _ := json.Marshal(map[string]string{"folder": folder})
 	if code, reply := archiveRequest(t, p, http.MethodPost, string(body)); code != http.StatusOK || reply.Folder != folder || reply.Network || reply.Reachable != nil || !reply.Keep {
 		t.Fatalf("save %d %+v", code, reply)
+	}
+	if settings.folder != folder {
+		t.Fatalf("the setting holds %q, want %q", settings.folder, folder)
 	}
 	listed := archiveListed(t, p)
 	if listed.WalkedAt == "" || listed.Found != 0 || listed.Other != 0 || listed.Incomplete || listed.Unanswered {
@@ -107,10 +148,14 @@ func TestSettingsArchiveLookAgainAndKeep(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(setup.UseUserState)
+	settings := useMemoryArchiveConfig(t)
 	p := &servicePanel{}
 	folder := t.TempDir()
 	body, _ := json.Marshal(map[string]string{"folder": folder})
 	archiveRequest(t, p, http.MethodPost, string(body))
+	if settings.writes != 1 {
+		t.Fatalf("setting writes = %d", settings.writes)
+	}
 	archiveListed(t, p)
 	if err := os.MkdirAll(filepath.Join(folder, "models", "qwen"), 0o700); err != nil {
 		t.Fatal(err)
@@ -140,4 +185,94 @@ func TestSettingsArchiveLookAgainAndKeep(t *testing.T) {
 		t.Fatalf("a silent folder lists %+v", listed)
 	}
 	archiveRequest(t, p, http.MethodPost, `{"folder":""}`)
+}
+
+// stalledArchiveConfig answers a reading only once answer closes.
+type stalledArchiveConfig struct {
+	answer  chan struct{}
+	folder  string
+	bounded chan bool
+}
+
+func (s stalledArchiveConfig) read(ctx context.Context) (string, string, error) {
+	_, bounded := ctx.Deadline()
+	s.bounded <- bounded
+	<-s.answer
+	return s.folder, "", nil
+}
+
+func (stalledArchiveConfig) write(context.Context, string) error { return nil }
+
+// The Panel's reading of the archive setting follows its caller's deadline:
+// a stalled Config read answers a short deadline when that passes, the
+// reading carries no budget of its own, and a caller that waits longer
+// gets the folder (ruling 2026-12-06).
+func TestArchiveFolderReadingFollowsTheCallersDeadline(t *testing.T) {
+	stalled := stalledArchiveConfig{answer: make(chan struct{}), folder: filepath.Join(t.TempDir(), "archive"), bounded: make(chan bool, 1)}
+	saved := panelArchiveConfig
+	panelArchiveConfig = stalled
+	t.Cleanup(func() { panelArchiveConfig = saved })
+	reading := &archiveFolderReading{}
+	short, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	if _, ok := reading.get(short); ok {
+		t.Fatal("a stalled reading answered a folder")
+	}
+	if waited := time.Since(started); waited >= archiveSettingFor {
+		t.Fatalf("the caller waited %v for a 50ms deadline", waited)
+	}
+	if <-stalled.bounded {
+		t.Fatal("the reading has a deadline of its own")
+	}
+	close(stalled.answer)
+	if got, ok := reading.get(t.Context()); !ok || got != stalled.folder {
+		t.Fatalf("the waiting caller read %q ok=%v", got, ok)
+	}
+}
+
+// heldArchiveConfig holds a save until its caller's context ends.
+type heldArchiveConfig struct {
+	saving  chan bool
+	stopped chan error
+}
+
+func (heldArchiveConfig) read(context.Context) (string, string, error) { return "", "", nil }
+
+func (h heldArchiveConfig) write(ctx context.Context, _ string) error {
+	_, bounded := ctx.Deadline()
+	h.saving <- bounded
+	<-ctx.Done()
+	h.stopped <- ctx.Err()
+	return ctx.Err()
+}
+
+// A Panel handler's service call ends with the browser's request and has
+// no deadline of its own (panelCall).
+func TestPanelServiceCallFollowsTheRequest(t *testing.T) {
+	if err := setup.UseRuntimeState(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(setup.UseUserState)
+	useMemoryArchiveConfig(t)
+	held := heldArchiveConfig{saving: make(chan bool, 1), stopped: make(chan error, 1)}
+	panelArchiveConfig = held
+	request, cancel := context.WithCancel(t.Context())
+	recorder := httptest.NewRecorder()
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		(&servicePanel{}).settingsArchive(recorder, httptest.NewRequestWithContext(request, http.MethodPost, "/settings/archive", strings.NewReader(`{"folder":""}`)))
+	}()
+	if <-held.saving {
+		t.Fatal("the service call has a deadline of its own")
+	}
+	cancel()
+	if err := <-held.stopped; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the service call ended with %v, want the request's cancellation", err)
+	}
+	<-served
+	if recorder.Code == http.StatusOK {
+		t.Fatal("a cancelled save answered OK")
+	}
 }

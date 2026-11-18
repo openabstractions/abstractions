@@ -26,6 +26,8 @@ type messagesObserveRun struct {
 	now                       *time.Time
 	self, otherSubject        rights.Subject
 	selfProgram, otherProgram string
+	// permissionEndpoint is the asks host messagePermissionFixtureFor serves.
+	permissionEndpoint string
 }
 
 func messagesObserveFixture(t *testing.T, personConsent ...bool) *messagesObserveRun {
@@ -221,7 +223,11 @@ func messagesObserveFixtureNamed(t *testing.T, other, leaf string, personConsent
 		t.Fatal(err)
 	}
 	host := &applicationsHost{directory: run.d, messages: store, messageRights: policy}
-	return &messagesObserveRun{run: run, reader: &messagesReceiver{host: host, call: call, ctx: run.ctx}, other: &messagesReceiver{host: host, call: otherCall, ctx: run.ctx}, store: store, now: &now, self: self, otherSubject: otherSubject, selfProgram: identity.NormalizeSubjectProgram(exe), otherProgram: identity.NormalizeSubjectProgram(otherImage)}
+	// A native receiver's context carries its caller's deadline, as the
+	// framed call's does; here that is the test's own.
+	calls, cancelCalls := runtimeTestContext(t, run.ctx)
+	t.Cleanup(cancelCalls)
+	return &messagesObserveRun{run: run, reader: &messagesReceiver{host: host, call: call, ctx: calls}, other: &messagesReceiver{host: host, call: otherCall, ctx: calls}, store: store, now: &now, self: self, otherSubject: otherSubject, selfProgram: identity.NormalizeSubjectProgram(exe), otherProgram: identity.NormalizeSubjectProgram(otherImage)}
 }
 
 func TestMessagesHeadersUnreadQueueBoundRefusalAndExpiry(t *testing.T) {
@@ -460,8 +466,9 @@ func TestMessagesHeadersNativeClosedContextAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(f.run.ctx)
 	pending := &messagesReceiver{host: f.reader.host, call: f.reader.call, ctx: ctx}
 	done := make(chan msg.Page, 1)
-	go func() { done <- pending.headersWait("closed", page.Revision, 1000) }()
-	deadline := time.Now().Add(2 * time.Second)
+	// The longest wait Messages admits: only the cancellation ends it.
+	go func() { done <- pending.headersWait("closed", page.Revision, 30000) }()
+	deadline := testWaitDeadline(t)
 	for !f.reader.host.messageIsWatching(f.run.ctx, f.self.Account, f.selfProgram, "closed") && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -475,7 +482,7 @@ func TestMessagesHeadersNativeClosedContextAndCancellation(t *testing.T) {
 		if len(ended.Headers) != 0 || ended.Outcome != msg.OutcomeUnavailable {
 			t.Fatal(ended)
 		}
-	case <-time.After(2 * time.Second):
+	case <-testWait(t):
 		t.Fatal("cancelled headers wait did not join")
 	}
 	if f.reader.host.messageIsWatching(f.run.ctx, f.self.Account, f.selfProgram, "closed") || f.store.gate.Waiting() != 0 {
@@ -708,12 +715,17 @@ func TestMessagesHeadersIncomingQuestionsSurviveMixedSaturation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Outgoing terminal reports publish in bounded progress slices. Observe
-	// again if that publication changes the first snapshot's revision.
+	// Outgoing terminal reports publish in bounded progress slices. Live
+	// progress publishes them after each durable change; this fixture runs
+	// no live worker, so it drives the same reconciliation pass before each
+	// read. Observe again if a publication changes the snapshot's revision.
 	var page msg.Page
 	for attempt := 0; attempt < 3; attempt++ {
+		if err := f.reader.host.progressMessages(f.run.ctx); err != nil {
+			t.Fatal(err)
+		}
 		page = f.reader.headersWait("target", "", 0)
-		if page.Outcome == msg.OutcomePage {
+		if page.Outcome == msg.OutcomePage && page.Unread != nil && *page.Unread == 100 {
 			break
 		}
 	}
@@ -902,8 +914,12 @@ func TestMessagesObserversUnknownStateAndRuntimeCloseReturnNoPartialData(t *test
 		t.Fatal(page)
 	}
 	done := make(chan msg.Page, 1)
-	go func() { done <- f.reader.headersWait("closed", page.Revision, 1000) }()
-	deadline := time.Now().Add(2 * time.Second)
+	// The longest wait Messages admits: only the runtime close ends it before
+	// its own end, which the caller set at longestHeadersWaitMs.
+	const longestHeadersWaitMs = 30000
+	ownEnd := time.After(longestHeadersWaitMs * time.Millisecond)
+	go func() { done <- f.reader.headersWait("closed", page.Revision, longestHeadersWaitMs) }()
+	deadline := testWaitDeadline(t)
 	for f.store.gate.Waiting() != 1 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -916,7 +932,7 @@ func TestMessagesObserversUnknownStateAndRuntimeCloseReturnNoPartialData(t *test
 		if ended.Outcome != msg.OutcomeUnavailable || len(ended.Headers) != 0 {
 			t.Fatal(ended)
 		}
-	case <-time.After(2 * time.Second):
+	case <-ownEnd:
 		t.Fatal("runtime close did not end headers wait")
 	}
 	if f.store.gate.Waiting() != 0 {

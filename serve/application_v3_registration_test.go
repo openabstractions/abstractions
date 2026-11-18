@@ -100,12 +100,20 @@ func TestApplicationV3DeclaredRoleProjectionCommitReloadAndRemoval(t *testing.T)
 	if err := os.WriteFile(index, []byte("corrupt"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.refreshRoles(ctx); err == nil || d.roles.Load() != nil {
+	// A corrupt index is set aside with every record; the reload grants
+	// nothing from it (registry_v3_set_aside.go).
+	if err := d.refreshRoles(ctx); err != nil || d.roles.Load() == nil || len(d.roles.Load().hosts) != 0 || len(d.v3.entries) != 0 {
 		t.Fatal("corrupt reload retained facts", err)
 	}
-	if err := os.WriteFile(index, bytes, 0600); err != nil {
+	items, _ := setAsideItems(setAsideFolder(d.v3.dir))
+	if len(items) != 1 {
+		t.Fatal("the corrupt index was not set aside", items)
+	}
+	// The version that reads the index takes it back at its start.
+	if err := os.WriteFile(filepath.Join(items[0], "index.json"), bytes, 0600); err != nil {
 		t.Fatal(err)
 	}
+	d.v3.restorePending = true
 	if err := d.refreshRoles(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -390,8 +398,15 @@ func TestApplicationV3RegistrationRetainedCorruptionAndOrphan(t *testing.T) {
 	if err := os.WriteFile(d.v3.filePath(r), []byte("corrupt"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.withRegistrationStorageLocked(ctx, func(map[string]wire.ApplicationDescriptor) error { return nil }); err == nil {
+	// The corrupt entry is set aside and the directory serves without it.
+	if err := d.withRegistrationStorageLocked(ctx, func(map[string]wire.ApplicationDescriptor) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, kept := d.v3.entries["native"]; kept {
 		t.Fatal("corrupt retained bytes accepted")
+	}
+	if b, _ := setAsideFile(t, setAsideFolder(d.v3.dir), filepath.Base(d.v3.filePath(r))); string(b) != "corrupt" {
+		t.Fatal("the corrupt bytes changed when they were set aside", string(b))
 	}
 	if got := d.changeApplicationV3(ctx, rights.Subject{Account: "account", Program: "operator"}, "native", r, "enabled"); got.Outcome == wire.ApplicationOutcomeApplied {
 		t.Fatal("corruption promoted")
@@ -492,12 +507,26 @@ func TestApplicationV3RegistrationOrphanAdmissionAndRecovery(t *testing.T) {
 			}
 			before, _ := os.ReadDir(d.v3.dir)
 			v, next := registration1459File(t, "native", registration1459Program("native.exe"), "Second")
-			if got := d.publishApplicationV3(ctx, v, next, "operator", r); got.Outcome != wire.ApplicationOutcomeUnavailable {
-				t.Fatal("unsafe inventory admitted", got)
+			got := d.publishApplicationV3(ctx, v, next, "operator", r)
+			if kind == "overbound" {
+				if got.Outcome != wire.ApplicationOutcomeUnavailable {
+					t.Fatal("unsafe inventory admitted", got)
+				}
+				if after, _ := os.ReadDir(d.v3.dir); len(before) != len(after) {
+					t.Fatal("refusal changed inventory")
+				}
+				return
 			}
-			after, _ := os.ReadDir(d.v3.dir)
-			if len(before) != len(after) {
-				t.Fatal("refusal changed inventory")
+			// A file the folder may not hold is set aside unchanged, and
+			// the registration goes on without it.
+			if got.Outcome != wire.ApplicationOutcomeApplied {
+				t.Fatal("one unsafe file refused the registration", got)
+			}
+			if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("the unsafe file stayed in the registrations folder", err)
+			}
+			if kept, _ := setAsideFile(t, setAsideFolder(d.v3.dir), filepath.Base(p)); !bytes.Equal(kept, b) {
+				t.Fatal("the unsafe file changed when it was set aside")
 			}
 		})
 	}

@@ -10,7 +10,9 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rc "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	storage "github.com/openabstractions/abstraction-storage/go"
 	oafixture "github.com/openabstractions/abstractions/conformance/clients/fixture"
 	"os"
@@ -116,6 +118,25 @@ func (s *writable) Place(d string, n int64) (storage.Ref, error) {
 	return s.ContentStore.Place(d, n)
 }
 
+// Reserve counts as a placement: both are the provider's staging effect.
+func (s *writable) Reserve(d string, n int64) (storage.Ref, error) {
+	s.places.Add(1)
+	return s.ContentStore.Reserve(d, n)
+}
+
+// reservedPath is the digest's reservation under root, or a path that does
+// not exist when it has none. Each upload reserves under a name of its own
+// (STO-W17).
+func reservedPath(root, digest string) string {
+	matches, _ := filepath.Glob(filepath.Join(root, "incoming", "sha256-"+digest[7:]+".*"))
+	for _, m := range matches {
+		if !strings.HasSuffix(m, ".owner") {
+			return m
+		}
+	}
+	return filepath.Join(root, "incoming", "sha256-"+digest[7:])
+}
+
 // TestInstalledStorageWriter drives the installed C++ writer and a separate
 // C++ reader process through the real runtime and generated rights enforcement.
 func TestInstalledStorageWriter(t *testing.T) {
@@ -151,7 +172,7 @@ func TestInstalledStorageWriter(t *testing.T) {
 		}
 		return len(entries)
 	}
-	staged := func(d string) string { return filepath.Join(root, "incoming", "sha256-"+d[7:]) }
+	staged := func(d string) string { return reservedPath(root, d) }
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(dir, "rights.json"), []string{readAction, writeAction})
 	if err != nil {
 		t.Fatal(err)
@@ -168,12 +189,12 @@ func TestInstalledStorageWriter(t *testing.T) {
 		process, err := p.Process.AtLeast(listen.Program.Process)
 		return err == nil && process.PID == os.Getpid() && (a == readAction || a == writeAction) && ctx.Err() == nil
 	}
-	decisions := rc.New(o.RightsEndpoint)
+	decisions := newIPCDecider(o.RightsEndpoint)
 	o.StoragePolicy = host.ContentPolicyFromRights(decisions, readAction)
 	enforceWrite := host.ContentPolicyFromRights(decisions, writeAction)
 	subjects := make(chan rc.Subject, 64)
 	o.StorageWritePolicy = func(ctx context.Context, p *identity.Peer, d string) error {
-		if s, err := rc.SubjectFromPeer(p); err == nil {
+		if s, err := enforce.SubjectFromPeer(p); err == nil {
 			select {
 			case subjects <- s:
 			default:
@@ -315,12 +336,12 @@ func TestInstalledStorageChanges(t *testing.T) {
 		process, err := p.Process.AtLeast(listen.Program.Process)
 		return err == nil && process.PID == os.Getpid() && (a == readAction || a == observeAction) && ctx.Err() == nil
 	}
-	decisions := rc.New(o.RightsEndpoint)
+	decisions := newIPCDecider(o.RightsEndpoint)
 	o.StoragePolicy = host.ContentPolicyFromRights(decisions, readAction)
 	observe := host.ContentPolicyFromRights(decisions, observeAction)
 	subjects := make(chan rc.Subject, 16)
 	o.StorageChangesPolicy = func(ctx context.Context, p *identity.Peer, resource string) error {
-		if s, err := rc.SubjectFromPeer(p); err == nil {
+		if s, err := enforce.SubjectFromPeer(p); err == nil {
 			select {
 			case subjects <- s:
 			default:
@@ -404,4 +425,29 @@ func TestInstalledStorageChanges(t *testing.T) {
 	}
 	t.Log(run(addedDigest, "changes-forbidden"))
 	t.Log("PASS installed C++ changes: refused observer, snapshot, external add and delete by polling, gap after overflow, revocation")
+}
+
+// ipcDecider decides through the IPC decision services: Require with
+// enforce.Require over authorization@1, and the selector checks over the
+// generated authorization@2 client.
+type ipcDecider struct {
+	c *rc.Client
+	s *rwire.SelectorAuthorizationClient
+}
+
+func newIPCDecider(endpoint string) ipcDecider {
+	transport := listen.FrameClient{Endpoint: endpoint}
+	return ipcDecider{rc.NewWithTransport(transport), rwire.NewSelectorAuthorizationClient(transport)}
+}
+
+func (d ipcDecider) Require(ctx context.Context, peer *identity.Peer, action, resource string) error {
+	return enforce.Require(ctx, d.c, peer, action, resource)
+}
+
+func (d ipcDecider) CheckBatchForContext(ctx context.Context, subject rwire.Subject, request rwire.CheckBatchRequest) (rwire.BatchDecision, error) {
+	return d.s.WithContext(ctx).CheckBatchFor(subject, request)
+}
+
+func (d ipcDecider) CheckLegacyOperationForContext(ctx context.Context, subject rwire.Subject, request rwire.LegacyOperationRequest) (rwire.Decision, error) {
+	return d.s.WithContext(ctx).CheckLegacyOperationFor(subject, request)
 }

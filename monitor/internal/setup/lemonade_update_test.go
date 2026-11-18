@@ -106,7 +106,7 @@ func newLemonadeUpdate(t *testing.T) (*updateFixture, *fakeLemonade) {
 // verbs: the health check proves the staged root, activation moves the
 // binding and records installed only on the provider's success object, and
 // the retained version stays the active one through every earlier phase.
-// Removal of the retired version asks the provider first.
+// The earlier files and their record stay after activation.
 func TestLemonadeUpdateMovesTheProviderBindingThroughItsVerbs(t *testing.T) {
 	f, l := newLemonadeUpdate(t)
 	r := f.runner()
@@ -151,11 +151,8 @@ func TestLemonadeUpdateMovesTheProviderBindingThroughItsVerbs(t *testing.T) {
 	}
 	effect = f.advance(r, Installed)
 	retires := l.verb("retire")
-	if len(effect.Retired) != 0 || len(retires) != 1 || flagValue(retires[0], "--version") != f.v1.Version {
-		t.Fatalf("removal did not retire the earlier version through the provider: %+v %q", effect, retires)
-	}
-	if _, err := os.Lstat(f.root1); !os.IsNotExist(err) {
-		t.Fatalf("the earlier version remains: %v", err)
+	if len(effect.Retired) != 1 || effect.Retired[0] != f.v1 || len(retires) != 0 || !f.installed(f.v1, f.root1) {
+		t.Fatalf("plain advance changed the earlier version: %+v %q", effect, retires)
 	}
 }
 
@@ -183,7 +180,7 @@ func TestLemonadeActivationRerunsAfterACrash(t *testing.T) {
 
 // A refused health check retires the staged version without any activation:
 // a pairing that differs from the catalog's, and a tree the provider refuses.
-func TestFailedLemonadeCheckRetiresTheStagedVersion(t *testing.T) {
+func TestFailedLemonadeCheckKeepsTheStagedVersion(t *testing.T) {
 	for name, refuse := range map[string]func(*fakeLemonade){
 		"another backend": func(l *fakeLemonade) { l.backend = strings.Repeat("2", 64) },
 		"another model":   func(l *fakeLemonade) { l.model = strings.Repeat("1", 40) },
@@ -208,8 +205,8 @@ func TestFailedLemonadeCheckRetiresTheStagedVersion(t *testing.T) {
 			if effect.Phase != Failed || f.active() != f.v1 || l.selected != f.v1.Version {
 				t.Fatalf("a refused check activated or changed the active version: %+v %q", effect, l.calls)
 			}
-			if _, err := os.Lstat(f.root2); !os.IsNotExist(err) {
-				t.Fatalf("the refused version remains: %v", err)
+			if len(effect.Retired) != 1 || effect.Retired[0] != f.v2 || !f.installed(f.v2, f.root2) || len(l.verb("retire")) != 0 {
+				t.Fatalf("a refused check did not keep the failed files and record: %+v %q", effect, l.calls)
 			}
 		})
 	}
@@ -306,9 +303,9 @@ func TestLemonadeBridgeRefusesAnUnrecognisedRetainedPin(t *testing.T) {
 
 // A definitive activation refusal (exit 2, such as a private model of another
 // revision) fails the update as a refused health check does: the staged
-// version is retired and removed, and the retained one stays active and
+// version stays on disk, and the retained one stays active and
 // selected.
-func TestRefusedLemonadeActivationRetiresTheStagedVersion(t *testing.T) {
+func TestRefusedLemonadeActivationKeepsTheStagedVersion(t *testing.T) {
 	f, l := newLemonadeUpdate(t)
 	r := f.runner()
 	for _, phase := range []Phase{Requested, Verified, Staged, Checked} {
@@ -319,22 +316,21 @@ func TestRefusedLemonadeActivationRetiresTheStagedVersion(t *testing.T) {
 		t.Fatal("a refused activation passed")
 	}
 	effect := f.effect()
-	if effect.Phase != Failed || f.active() != f.v1 || l.selected != f.v1.Version || len(effect.Retired) != 0 {
+	if effect.Phase != Failed || f.active() != f.v1 || l.selected != f.v1.Version || len(effect.Retired) != 1 || effect.Retired[0] != f.v2 {
 		t.Fatalf("a refused activation did not fail and retire the staged version: %+v, provider at %s", effect, l.selected)
 	}
-	if _, err := os.Lstat(f.root2); !os.IsNotExist(err) {
-		t.Fatalf("the refused version remains: %v", err)
+	if !f.installed(f.v2, f.root2) || len(l.verb("retire")) != 0 {
+		t.Fatalf("the refused version or its record was lost: %+v %q", effect, l.calls)
 	}
 	if !f.installed(f.v1, f.root1) {
 		t.Fatal("the retained version was touched")
 	}
 }
 
-// ReconcilePrior of an earlier plan's update interrupted after package
-// activate: the provider selects the new version while the journal keeps the
-// retained one. Removal of the never-activated version first selects the
-// retained version again, then retires the new one.
-func TestReconcilePriorRebindsTheRetainedLemonadeVersion(t *testing.T) {
+// An earlier plan interrupted after package activation can leave a provider
+// selection that differs from the journal. Reconciliation keeps both trees
+// without asking either version to become active.
+func TestReconcilePriorKeepsLemonadeFilesWithoutChangingSelection(t *testing.T) {
 	f, l := newLemonadeUpdate(t)
 	r := f.runner()
 	for _, phase := range []Phase{Requested, Verified, Staged, Checked} {
@@ -348,63 +344,12 @@ func TestReconcilePriorRebindsTheRetainedLemonadeVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var verbs []string
-	for _, call := range l.calls {
-		verbs = append(verbs, call[1]+" "+flagValue(call, "--version"))
-	}
-	if want := []string{"activate " + f.v1.Version, "retire " + f.v2.Version}; !slices.Equal(verbs, want) {
-		t.Fatalf("the provider saw %q, want %q", verbs, want)
-	}
 	effect := status.Components[0].Effect
-	if effect.Phase != Failed || len(effect.Retired) != 0 || l.selected != f.v1.Version {
-		t.Fatalf("the never-activated version was not retired behind the retained one: %+v, provider at %s", effect, l.selected)
+	if status.Ready || effect.Phase != Failed || len(effect.Retired) != 1 || effect.Retired[0] != f.v2 || l.selected != f.v2.Version || len(l.calls) != 0 {
+		t.Fatalf("reconciliation changed the selection, failed state or kept files: %+v %q", effect, l.calls)
 	}
-	if _, err := os.Lstat(f.root2); !os.IsNotExist(err) {
-		t.Fatalf("the never-activated version remains: %v", err)
-	}
-}
-
-// When the retained version can no longer be selected (its model revision
-// was replaced), removal stops with a message naming the remedy; the folder
-// and the retired entry stay.
-func TestUnselectableRetainedLemonadeVersionStopsRemoval(t *testing.T) {
-	f, l := newLemonadeUpdate(t)
-	r := f.runner()
-	for _, phase := range []Phase{Requested, Verified, Staged, Checked} {
-		f.advance(r, phase)
-	}
-	l.selected = f.v2.Version
-	third := nextRelease(*f.journal.catalogOverride, f.component, "3.0.0", f.v1, f.v2)
-	f.journal.catalogOverride = &third
-	l.activateErr = &providerExit{Engine: "Lemonade", Code: 2, Reason: "model revision differs"}
-	_, err := NewRunner(f.journal, nil).ReconcilePrior(f.ctx, f.component)
-	if err == nil || !strings.Contains(err.Error(), "cannot select "+f.v1.Version) || len(l.verb("retire")) != 0 {
-		t.Fatalf("removal went on or names no remedy: %v %q", err, l.calls)
-	}
-	if !f.installed(f.v2, f.root2) || len(f.effect().Retired) != 1 {
-		t.Fatalf("the selected version's folder or its retired entry is gone: %+v", f.effect())
-	}
-}
-
-// Removal of a retired Lemonade version waits while the provider reports it
-// held: the folder and the retired entry stay, and the next Advance retries.
-func TestHeldLemonadeVersionWaitsForRemoval(t *testing.T) {
-	f, l := newLemonadeUpdate(t)
-	r := f.runner()
-	for _, phase := range []Phase{Requested, Verified, Staged, Checked, Installed} {
-		f.advance(r, phase)
-	}
-	l.retireCode = 3
-	_, err := r.Advance(f.ctx, f.component)
-	if err == nil || !strings.Contains(err.Error(), "in use") || !f.installed(f.v1, f.root1) || len(f.effect().Retired) != 1 {
-		t.Fatalf("a held version was removed or the refusal names no retry: %v %+v", err, f.effect())
-	}
-	l.retireCode = 0
-	if effect := f.advance(r, Installed); len(effect.Retired) != 0 || len(l.verb("retire")) != 2 {
-		t.Fatalf("the retry did not remove the version: %+v", effect)
-	}
-	if _, err := os.Lstat(f.root1); !os.IsNotExist(err) {
-		t.Fatalf("the earlier version remains: %v", err)
+	if !f.installed(f.v1, f.root1) || !f.installed(f.v2, f.root2) {
+		t.Fatal("reconciliation changed one of the recorded folders")
 	}
 }
 

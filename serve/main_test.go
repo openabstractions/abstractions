@@ -376,9 +376,6 @@ func TestBadFlagShapeAcrossCommands(t *testing.T) {
 		{"resources", func(args []string, output, diagnostics *bytes.Buffer) error {
 			return resourcesCommand(args, output, diagnostics)
 		}},
-		{"resources audit", func(args []string, output, diagnostics *bytes.Buffer) error {
-			return resourcesCommand(append([]string{"audit"}, args...), output, diagnostics)
-		}},
 		{"start", func(args []string, output, diagnostics *bytes.Buffer) error {
 			return runtimeStart(args, output, diagnostics)
 		}},
@@ -468,9 +465,6 @@ func TestTakesNoArgumentsIsAThreeLineMistake(t *testing.T) {
 		{"provider list", func(o, d *bytes.Buffer) error {
 			return providerCommand([]string{"list", "extraarg"}, o, d)
 		}},
-		{"resources audit", func(o, d *bytes.Buffer) error {
-			return resourcesCommand([]string{"audit", "extraarg"}, o, d)
-		}},
 		{"resources acquire", func(o, d *bytes.Buffer) error {
 			return resourcesCommand([]string{"acquire", "card:0"}, o, d)
 		}},
@@ -542,9 +536,6 @@ func TestMalformedValuesAreSentencesNotRawErrors(t *testing.T) {
 		{"status --timeout (duration)", func(o, d *bytes.Buffer) error {
 			return runtimeStatus([]string{"--timeout", "banana"}, o, d)
 		}, exitUsage, []string{"--timeout", `"banana"`, "duration"}},
-		{"resources audit --limit (number)", func(o, d *bytes.Buffer) error {
-			return resourcesCommand([]string{"audit", "--limit", "banana"}, o, d)
-		}, exitUsage, []string{"--limit", `"banana"`, "whole number"}},
 		{"download (URL)", func(o, d *bytes.Buffer) error {
 			return downloadCommand([]string{"not-a-url", "--timeout", "2s"}, o, d)
 		}, exitUsage, []string{`"not-a-url"`, "URL"}},

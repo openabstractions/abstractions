@@ -21,41 +21,31 @@ func readmitImmediately(time.Duration) <-chan time.Time {
 	return ch
 }
 
-func TestChatSourceTerminalClassesDispatchNoDependentPresence(t *testing.T) {
+// A source proof that fails with a transport, decode, service or resolution
+// error is a loss of the canonical presence, never a verdict: neither the
+// source nor the canonical admission is refused, no dependent presence is
+// announced, and the canonical connection keeps admitting again.
+func TestChatSourceErrorClassesAreLosses(t *testing.T) {
 	for _, cause := range []error{&messages.Refusal{Word: "bad_string"}, messages.DispatchError("mismatched_response"), &client.ResolutionError{Status: client.ResolutionErrorStatus("forbidden")}, listen.ErrServerUntrusted} {
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		a := new(agentToolAdmission)
 		a.confirm(time.Now().Add(time.Minute))
 		p := &statusMessagesProbe{err: cause}
 		b := &messagesBackend{instance: "original-source", contextName: "original-context", status: &messagesInboxStatus{admission: a, chatSource: true}, native: func(context.Context) (nativeMessages, error) { return p, nil }}
-		status := &messagesInboxStatus{admission: new(agentToolAdmission), chatReceiver: true, chatSource: true, chatID: codexAttachThread, chatSourceProof: b.chatSourceProof}
+		status := &messagesInboxStatus{admission: new(agentToolAdmission), chatReceiver: true, chatSource: true, chatID: codexAttachThread, chatSourceProof: b.chatSourceProof, chatSourceClient: b.chatSourceClient}
 		directory := new(agentPresenceFixture)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			superviseAgentPresence(ctx, func(ctx context.Context, ready func(string), readmit bool, _ func()) error {
-				return agentPresenceAttempt(ctx, directory, func(context.Context) nativeMessages { return p }, "oa-codex-integration", fixtureNativeChatContext(codexAttachThread), ready, status, readmit)
-			}, status, readmitImmediately, time.Now)
-		}()
-		for {
-			status.admission.mu.Lock()
-			final := status.admission.final
-			status.admission.mu.Unlock()
-			if final || ctx.Err() != nil {
-				break
-			}
-			time.Sleep(time.Millisecond)
+		waits, after := supervisedWaits(cancel, 4)
+		superviseAgentPresence(ctx, func(ctx context.Context, ready func(string), readmit bool, _ func()) error {
+			return agentPresenceAttempt(ctx, directory, func(context.Context) nativeMessages { return p }, "oa-codex-integration", fixtureNativeChatContext(codexAttachThread), ready, status, readmit)
+		}, status, after, time.Now)
+		if status.admission.final || a.final || a.refused != nil || len(directory.announcements) != 0 || len(*waits) != 4 {
+			t.Fatal("source error class ended the chat", cause, status.admission.final, a.final, a.refused, len(directory.announcements), *waits)
 		}
-		cancel()
-		<-done
-		if !status.admission.final || len(directory.announcements) != 0 || len(p.snapshot()) != 1 {
-			t.Fatal("source refusal dispatched dependent presence", cause, status.admission.final, len(directory.announcements), len(p.snapshot()))
-		}
-		a.mu.Lock()
-		refusal := a.refused
-		a.mu.Unlock()
-		if !errors.Is(refusal, cause) {
-			t.Fatal("original source cause lost", refusal, cause)
+		status.admission.mu.Lock()
+		lost := status.admission.cause
+		status.admission.mu.Unlock()
+		if agentPresenceStep(lost) != agentStepSourceProof || agentPresenceFinal(context.Background(), lost) {
+			t.Fatal("loss step", cause, lost)
 		}
 	}
 }
@@ -190,19 +180,14 @@ func TestAgentPresenceHeldIsRefusedAndRetriedSlowly(t *testing.T) {
 
 // An enrollment refusal is final for the connection once a fresh attempt
 // confirms it: presence is never retried and tools answer refused until the
-// host closes stdio (architect review 10, B1). An announce refusal needs no
-// confirmation. A first admission that fails, for example while the runtime
+// host closes stdio (architect review 10, B1). An announce refusal is
+// confirmed the same way (ruling 2026-11-28, 2). A first admission that fails, for example while the runtime
 // is down, is retried with backoff until it succeeds.
 func TestAgentPresenceRefusalIsFinalAndInitialFailuresAreRetried(t *testing.T) {
 	for _, refusal := range []error{
 		&agentInboxOutcomeError{outcome: messages.OutcomeForbidden},
-		&agentInboxOutcomeError{outcome: messages.OutcomeInvalid},
 		&agentInboxOutcomeError{outcome: messages.OutcomeEnded},
-		establishedChatError(&messages.Refusal{Word: "bad_string"}),
-		establishedChatError(messages.DispatchError("mismatched_response")),
-		establishedChatError(&client.ResolutionError{Status: client.ResolutionErrorStatus("forbidden")}),
-		establishedChatError(listen.ErrServerUntrusted),
-		&agentPresenceTerminalError{cause: errors.New("native chat context changed")},
+		&agentPresenceTerminalError{cause: errAgentChatContextChanged},
 		&agentAnnounceOutcomeError{outcome: wire.ApplicationOutcomeForbidden},
 	} {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -238,7 +223,8 @@ func TestAgentPresenceRefusalIsFinalAndInitialFailuresAreRetried(t *testing.T) {
 		var announce *agentAnnounceOutcomeError
 		var inbox *agentInboxOutcomeError
 		var terminal *agentPresenceTerminalError
-		if errors.As(refusal, &announce) || errors.As(refusal, &inbox) && inbox.outcome == messages.OutcomeEnded || errors.As(refusal, &terminal) {
+		_ = announce
+		if errors.As(refusal, &inbox) && inbox.outcome == messages.OutcomeEnded || errors.As(refusal, &terminal) {
 			wantAttempts, want = 2, []time.Duration{time.Second}
 		}
 		if attempts != wantAttempts || !reflect.DeepEqual(waits, want) {
@@ -295,5 +281,78 @@ func TestAgentPresencePanicIsRecovered(t *testing.T) {
 	}, &messagesInboxStatus{admission: new(agentToolAdmission)}, after, time.Now)
 	if attempts != 2 {
 		t.Fatal(attempts)
+	}
+}
+
+// F53, ruling 2026-11-28, 2: one Announce forbidden is a loss the next
+// attempt, one second later, confirms or clears. Forbidden then admission
+// does not park; forbidden, a transport loss, forbidden does not park; two
+// in a row park.
+func TestAgentPresenceAnnounceForbiddenIsConfirmedOnce(t *testing.T) {
+	forbidden := &agentAnnounceOutcomeError{outcome: wire.ApplicationOutcomeForbidden}
+	renewal := &agentAnnounceOutcomeError{outcome: wire.ApplicationOutcomeForbidden, renewal: true}
+	transport := errors.New("io: read/write on closed pipe")
+	for name, c := range map[string]struct {
+		sequence []error // nil admits, then the attempt returns a loss
+		parked   bool
+	}{
+		"forbidden then admission":         {sequence: []error{forbidden, nil, transport}, parked: false},
+		"renewal forbidden then admission": {sequence: []error{nil, renewal, nil, transport}, parked: false},
+		"forbidden, transport, forbidden":  {sequence: []error{forbidden, transport, forbidden, transport}, parked: false},
+		"two forbidden in a row":           {sequence: []error{forbidden, forbidden}, parked: true},
+		"renewal forbidden then forbidden": {sequence: []error{nil, renewal, forbidden}, parked: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			status := &messagesInboxStatus{admission: new(agentToolAdmission)}
+			attempts := 0
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				superviseAgentPresence(ctx, func(_ context.Context, ready func(string), _ bool, _ func()) error {
+					i := attempts
+					attempts++
+					if i >= len(c.sequence) {
+						cancel()
+						return transport
+					}
+					if c.sequence[i] == nil {
+						ready(fmt.Sprintf("instance-%d", i))
+						return &errAgentPresenceLost{cause: transport}
+					}
+					return c.sequence[i]
+				}, status, readmitImmediately, time.Now)
+			}()
+			deadline := time.Now().Add(testBound(t))
+			for {
+				select {
+				case <-done:
+				default:
+					if state, _ := status.admission.unavailable(); !c.parked || state != agentToolRefused {
+						if time.Now().After(deadline) {
+							t.Fatal("supervisor neither parked nor ended", c.parked, state)
+						}
+						time.Sleep(5 * time.Millisecond)
+						continue
+					}
+					// Parked: no attempt follows the confirmation.
+					time.Sleep(50 * time.Millisecond)
+					cancel()
+					<-done
+				}
+				break
+			}
+			state, _ := status.admission.unavailable()
+			if c.parked {
+				if state != agentToolRefused || attempts != len(c.sequence) {
+					t.Fatal("not parked after a confirmed forbidden", state, attempts)
+				}
+				return
+			}
+			if attempts != len(c.sequence)+1 {
+				t.Fatal("parked on an unconfirmed forbidden", state, attempts)
+			}
+		})
 	}
 }

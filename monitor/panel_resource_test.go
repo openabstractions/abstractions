@@ -20,11 +20,33 @@ const testResourceOrigin = "https://panel.invalid"
 // its caller budget fixed; all other response fields must match.
 var checkedAt = regexp.MustCompile(`"checkedAt":"[^"]*"`)
 
+// pageCursor is a follow page's cursor. A source that failed carries the
+// millisecond of its failure (activityOff plus a time) so its retry rests;
+// sameReading compares that entry by its activityOff mark and every other
+// cursor exactly.
+var pageCursor = regexp.MustCompile(`"cursor":"([^"]*)"`)
+
+func sameReading(a, b string) bool {
+	a, b = checkedAt.ReplaceAllString(a, ""), checkedAt.ReplaceAllString(b, "")
+	restingMarks := func(body string) string {
+		return pageCursor.ReplaceAllStringFunc(body, func(field string) string {
+			cursors := decodeActivityToken(pageCursor.FindStringSubmatch(field)[1])
+			for name, cursor := range cursors {
+				if strings.HasPrefix(cursor, activityOff) {
+					cursors[name] = activityOff
+				}
+			}
+			return `"cursor":"` + encodeActivityToken(cursors) + `"`
+		})
+	}
+	return restingMarks(a) == restingMarks(b)
+}
+
 // resourceParityPaths is every route the Panel registers, a few with the
 // queries their pages send, plus a path no route serves.
 func resourceParityPaths() []string {
 	paths := []string{"/", "/static/panel.css", "/static/skin-windows.css", "/static/skin-macos.css", "/static/none.css",
-		"/binding", "/inventory", "/action", "/account-work", "/result", "/work", "/setup", "/setup/plan",
+		"/binding", "/inventory", "/action", "/account-work", "/result", "/work", "/downloads", "/downloads/rows", "/logs", "/setup", "/setup/plan",
 		"/setup/other-copies", "/setup/install", "/setup/install/grants", "/setup/state", "/setup/feature",
 		"/setup/model", "/settings", "/settings/observe?cursor=", "/questions", "/choices", "/rights",
 		"/rights/observe", "/rights/delegation", "/rights/assistant", "/rights/answered", "/activity/answers", "/activity/starts", "/credentials-page",
@@ -91,7 +113,7 @@ func TestPanelResourceMatchesHTTPMode(t *testing.T) {
 			httpMode.ServeHTTP(rec, req)
 			statuses[rec.Code]++
 			got := resources.serve(requestCtx, panelResourceRequest{Method: http.MethodGet, URL: testResourceOrigin + target, Header: header})
-			if path == "/runtime" && variant.name != "no key" {
+			if path == "/runtime" && variant.header != "" {
 				var view readinessView
 				if err := json.Unmarshal(got.Body, &view); err != nil {
 					t.Fatal(err)
@@ -108,7 +130,7 @@ func TestPanelResourceMatchesHTTPMode(t *testing.T) {
 				continue
 			}
 			if got.Status != rec.Code || got.Header.Get("Content-Type") != rec.Header().Get("Content-Type") ||
-				checkedAt.ReplaceAllString(string(got.Body), "") != checkedAt.ReplaceAllString(rec.Body.String(), "") {
+				!sameReading(string(got.Body), rec.Body.String()) {
 				t.Errorf("%s %s: HTTP %d %q (%d bytes); resource %d %q (%d bytes)", variant.name, target,
 					rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len(), got.Status, got.Header.Get("Content-Type"), len(got.Body))
 			}
@@ -251,7 +273,7 @@ func TestPanelRunResourcesBindNothing(t *testing.T) {
 		return previous(network, address)
 	}
 	defer func() { panelListen = previous }()
-	run, err := newPanelRun("questions")
+	run, err := newPanelRun(t.Context(), "questions")
 	if err != nil {
 		t.Fatal(err)
 	}

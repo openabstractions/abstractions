@@ -4,7 +4,8 @@ import (
 	"context"
 	"fmt"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"github.com/openabstractions/abstractions/conformance/clients/fixture"
 	"os"
 	"os/exec"
@@ -17,7 +18,7 @@ import (
 
 type writeOnly struct{}
 
-func (writeOnly) Write(logging.Record) error { return nil }
+func (writeOnly) Write(logstore.Record) error { return nil }
 func TestInstalledLogObservation(t *testing.T) {
 	probe := os.Getenv("OA_CPP_LOG_OBSERVER_PROBE")
 	if probe == "" {
@@ -28,7 +29,7 @@ func TestInstalledLogObservation(t *testing.T) {
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "private-history")
-	sink, err := logging.OpenFileSink(path)
+	sink, err := logstore.OpenFileSink(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +75,7 @@ func TestInstalledLogObservation(t *testing.T) {
 	if err := sink.Close(); err != nil {
 		t.Fatal(err)
 	}
-	sink, err = logging.OpenFileSink(path)
+	sink, err = logstore.OpenFileSink(path)
 	if err != nil {
 		t.Fatal(err)
 	}

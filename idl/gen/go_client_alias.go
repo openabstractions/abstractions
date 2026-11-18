@@ -27,8 +27,52 @@ type clientPackage struct {
 
 func clientAliasName(name string) bool { return gotoken.IsIdentifier(name) && ast.IsExported(name) }
 
+// retainClientAlias adds one published alias root: Name and import-path.Type.
+func retainClientAlias(retained map[string]clientType, name, target string) error {
+	i := strings.LastIndex(target, ".")
+	if !clientAliasName(name) || i < 1 || !strings.HasPrefix(target, "github.com/openabstractions/") || !clientAliasName(target[i+1:]) {
+		return fmt.Errorf("alias root %q=%q requires Name=import-path.Type", name, target)
+	}
+	if _, ok := retained[name]; ok {
+		return fmt.Errorf("duplicate retained client alias %s", name)
+	}
+	r := clientType{target[:i], target[i+1:]}
+	for _, existing := range retained {
+		if existing == r {
+			return fmt.Errorf("duplicate retained generated type %s", target)
+		}
+	}
+	retained[name] = r
+	return nil
+}
+
+// readClientAliasRoots reads the published alias roots of a client package:
+// one Name<TAB>import-path.Type per line, # comments and blank lines skipped.
+// A release keeps every alias it once published; only a ruling removes one.
+func readClientAliasRoots(path string, retained map[string]clientType) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	for n, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) != 2 {
+			return fmt.Errorf("%s:%d: want Name<TAB>import-path.Type", filepath.Base(path), n+1)
+		}
+		if err := retainClientAlias(retained, fields[0], fields[1]); err != nil {
+			return fmt.Errorf("%s:%d: %w", filepath.Base(path), n+1, err)
+		}
+	}
+	return nil
+}
+
 // goClientAliases derives the public record closure from the handwritten client
-// API. The generated destination is never an input, even without its banner.
+// API, and re-exports each generated client type the typed resolvers
+// (resolve.go, emitted by an earlier target) return with its transport. The
+// generated destination is never an input, even without its banner.
 func goClientAliases(root, dir, freshPath, fresh string, retained map[string]clientType) (string, error) {
 	packages := map[string]*clientPackage{}
 	load := func(path string) (*clientPackage, error) {
@@ -115,7 +159,9 @@ func goClientAliases(root, dir, freshPath, fresh string, retained map[string]cli
 		return p, nil
 	}
 	set := gotoken.NewFileSet()
-	pkgs, err := goparser.ParseDir(set, dir, func(f os.FileInfo) bool { return f.Name() != "contract.go" && !strings.HasSuffix(f.Name(), "_test.go") }, 0)
+	pkgs, err := goparser.ParseDir(set, dir, func(f os.FileInfo) bool {
+		return f.Name() != "contract.go" && f.Name() != "resolve.go" && !strings.HasSuffix(f.Name(), "_test.go")
+	}, 0)
 	if err != nil {
 		return "", err
 	}
@@ -304,6 +350,9 @@ func goClientAliases(root, dir, freshPath, fresh string, retained map[string]cli
 			return "", failure
 		}
 	}
+	if e := resolverRoots(dir, load, need); e != nil {
+		return "", e
+	}
 	for name, r := range retained {
 		p, e := load(r.path)
 		if e != nil {
@@ -423,4 +472,63 @@ func goClientAliases(root, dir, freshPath, fresh string, retained map[string]cli
 	b.WriteString(declarations.String())
 	pretty, e := format.Source([]byte(b.String()))
 	return string(pretty), e
+}
+
+// resolverRoots marks the generated client each typed resolver of resolve.go
+// returns, and that client's <Service>Transport, without following their
+// fields: a resolver's caller names the client and the transport it is built
+// over, and the records its methods take come from the generated package.
+func resolverRoots(dir string, load func(string) (*clientPackage, error), need map[clientType]bool) error {
+	source, err := os.ReadFile(filepath.Join(dir, "resolve.go"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	f, err := goparser.ParseFile(gotoken.NewFileSet(), "resolve.go", source, 0)
+	if err != nil {
+		return err
+	}
+	imports := map[string]string{}
+	for _, im := range f.Imports {
+		path, _ := strconv.Unquote(im.Path.Value)
+		name := filepath.Base(path)
+		if im.Name != nil {
+			name = im.Name.Name
+		}
+		imports[name] = path
+	}
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || !fn.Name.IsExported() || fn.Type.Results == nil {
+			continue
+		}
+		for _, result := range fn.Type.Results.List {
+			t := result.Type
+			if star, ok := t.(*ast.StarExpr); ok {
+				t = star.X
+			}
+			sel, ok := t.(*ast.SelectorExpr)
+			if !ok {
+				continue
+			}
+			id, ok := sel.X.(*ast.Ident)
+			if !ok || imports[id.Name] == "" {
+				continue
+			}
+			p, err := load(imports[id.Name])
+			if err != nil {
+				return err
+			}
+			if p == nil || p.types[sel.Sel.Name] == nil {
+				continue // a hand-written client, judged in its own package
+			}
+			need[clientType{imports[id.Name], sel.Sel.Name}] = true
+			if service, ok := strings.CutSuffix(sel.Sel.Name, "Client"); ok && p.types[service+"Transport"] != nil {
+				need[clientType{imports[id.Name], service + "Transport"}] = true
+			}
+		}
+	}
+	return nil
 }

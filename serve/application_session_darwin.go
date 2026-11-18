@@ -9,18 +9,25 @@ import (
 
 // Only a retained native occurrence supplies this session fact. Ordinary XPC
 // peers retain their existing unknown generation and audit-session values.
-func applicationSession(peer *identity.Peer) (string, bool) {
+func applicationSessionFact(peer *identity.Peer) (string, applicationSessionState) {
 	if peer == nil || peer.Platform != "darwin" {
-		return "", false
+		return "", sessionAbsent
 	}
 	u, userErr := peer.User.AtLeast(identity.ProofKernel)
 	p, processErr := peer.Process.AtLeast(identity.ProofBound)
-	if userErr != nil || processErr != nil || u.Kind != "posix" || p.Generation == 0 || p.PID <= 0 || p.Recycled || !p.StartTime.IsZero() || u.AuditSessionID == 0 {
-		return "", false
+	if userErr != nil || processErr != nil || u.Kind != "posix" || p.Generation == 0 || p.PID <= 0 || !p.StartTime.IsZero() || u.AuditSessionID == 0 {
+		return "", sessionAbsent
+	}
+	if p.Recycled {
+		return "", sessionUnreadCaller
 	}
 	self, err := identity.Self()
-	if err != nil || self.AuditSessionID == 0 || self.UID != u.UID || self.AuditSessionID != u.AuditSessionID {
-		return "", false
+	if err != nil {
+		return "", sessionUnreadRuntime
 	}
-	return "darwin:" + strconv.FormatUint(uint64(self.AuditSessionID), 10), true
+	session := "darwin:" + strconv.FormatUint(uint64(u.AuditSessionID), 10)
+	if self.AuditSessionID == 0 || self.UID != u.UID || self.AuditSessionID != u.AuditSessionID {
+		return session, sessionOther
+	}
+	return session, sessionSame
 }

@@ -6,12 +6,12 @@ Panel output contains its private bearer key and stays in the owner evidence.
 
 The optional Windows ordinary scene uses the official OpenCode native console
 and a real ComfyUI host. Native personal reviews show the verified Python or
-registered Comfy application and its finite one-hour legacy permissions.
+registered Comfy application and the lasting permissions an Allow writes.
 This example issues no typed permission request for unsupported profiles.
 """
 import dataclasses
 import base64
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -19,7 +19,6 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
 import socket
-import stat
 import struct
 import subprocess
 import sys
@@ -35,6 +34,51 @@ class InferenceAuditGap(ValueError):
     def __init__(self, next_cursor):
         super().__init__('current inference audit was evicted')
         self.next_cursor = next_cursor
+
+
+LOCAL_NETWORKS = ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10')
+SOURCE_ANNOUNCEMENT = r'example source: (http://([0-9.]+):[0-9]+) ([0-9]+) sha256:([0-9a-f]{64})'
+
+
+def local_network_source_host():
+    """The machine's local-network IPv4 address for the example source.
+
+    The installed runtime refuses loopback (download DL-G4), and admits a
+    digest-bound http origin on the local network that the person's allowed
+    local hosts list names (DL-G1, DL-G5).
+    """
+    import ipaddress
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(('192.0.2.1', 9))  # TEST-NET-1; connect on UDP sends nothing
+        host = probe.getsockname()[0]
+    finally:
+        probe.close()
+    address = ipaddress.ip_address(host)
+    if not any(address in ipaddress.ip_network(n) for n in LOCAL_NETWORKS):
+        raise ValueError('the example source needs a local-network IPv4 address; this machine routes from %s' % host)
+    return host
+
+
+def account_config_dir():
+    """Go's os.UserConfigDir for this account, where the runtime reads its download lists."""
+    if sys.platform == 'win32':
+        return Path(os.environ['APPDATA'])
+    if sys.platform == 'darwin':
+        return Path.home() / 'Library' / 'Application Support'
+    return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+
+
+def allow_local_source_host(host, note='pretend-lemonade journey example source'):
+    """Name host on the account's allowed local hosts list, keeping other entries."""
+    path = account_config_dir() / 'openabstractions' / 'download' / 'allowed-local.json'
+    hosts = json.loads(path.read_text(encoding='utf-8') or '{}') if path.is_file() else {}
+    hosts[host] = note
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + '.tmp')
+    temporary.write_text(json.dumps(hosts, indent=2) + '\n', encoding='utf-8')
+    os.replace(temporary, path)
+    return path
 
 
 def now():
@@ -139,42 +183,6 @@ def installed_payload_members(native_request, installed_chain):
         app = observed[app_id]
         if app.get('package') != package:
             raise ValueError('installed payload package differs')
-        if package.get('variant') == 'oa-comfyui-native':
-            compiled = readback[app_id]
-            native = compiled.get('native', {})
-            if (app_id != 'comfyui' or compiled.get('variant') != package['variant'] or
-                    native.get('binary') != package.get('delivery', {}).get('binary') or
-                    native.get('identity', {}).get('distribution') != package['variant']):
-                raise ValueError('installed native archive differs from original delivery')
-            version = native['identity'].get('version')
-            if not isinstance(version, str) or not re.fullmatch('[A-Za-z0-9._-]{1,64}', version) or version in ('.', '..'):
-                raise ValueError('installed native archive version differs')
-            local = absolute_path(installed_chain.get('fixture_owner', {}).get('local_app_data'))
-            root = local / 'OA' / 'a' / 'cu' / version
-            if absolute_path(app.get('root')) != root:
-                raise ValueError('installed native archive left the fixture KnownFolder root')
-            expected = inventory(compiled.get('native_files'), 'original native files')
-            actual = inventory(app.get('files'), 'observed native files')
-            if set(actual) != set(expected):
-                raise ValueError('installed native archive membership differs')
-            members = {}
-            for identity, pin in expected.items():
-                relative = PureWindowsPath(pin.get('path', ''))
-                row = actual[identity]
-                path = absolute_path(row.get('path'))
-                if (relative.drive or relative.root or not relative.parts or
-                        any(part in ('.', '..') or part.rstrip(' .') != part or any(c in part for c in ':<>"|?*') for part in relative.parts) or
-                        pin['path'] != identity or path != root / relative or str(path).casefold() in paths or
-                        row.get('plain') is not True or row.get('ancestors_plain') is not True or
-                        not isinstance(row.get('identity'), str) or not 1 <= len(row['identity']) <= 256 or
-                        not re.fullmatch('[0-9a-f]{64}', str(pin.get('sha256'))) or
-                        type(pin.get('bytes')) is not int or pin['bytes'] < 0 or
-                        any(row.get(key) != pin[key] for key in ('sha256', 'bytes'))):
-                    raise ValueError('installed native archive path/identity/bytes differs')
-                paths.add(str(path).casefold())
-                members[identity] = {key: row[key] for key in ('path', 'sha256', 'bytes', 'identity')}
-            result[app_id] = members
-            continue
         payload = readback[app_id].get('expected_payload', {})
         if (payload.get('schema') != 1 or any(payload.get('msi', {}).get(key) != package.get(key)
                                             for key in ('sha256', 'bytes'))):
@@ -573,7 +581,7 @@ class NativeCore:
                  'before': before, 'started_at': started, 'process': row}
         self.data.setdefault('personal_reviews', {})[feature] = proof
         self.progress('native-' + feature + '-review', {'program': program, 'feature': feature,
-            'native_owner_pid': process.pid, 'instruction': 'Review the application and one-hour permissions in the native window; choose Allow or Refuse.'})
+            'native_owner_pid': process.pid, 'instruction': "Review the application and its permissions in the native window; choose Allow or Don't allow."})
         previous = None
         def decision_ready():
             nonlocal previous
@@ -651,9 +659,11 @@ class NativeCore:
         cleanup.update(after=after, complete=True)
 
     def run_go(self):
-        source, _, source_log = self.start("source", [self.app, "--source"])
-        announcement = self.until(lambda: re.search(r"example source: (http://127\.0\.0\.1:[0-9]+) ([0-9]+) sha256:([0-9a-f]{64})", source_log.read_text(errors="replace")))
-        url, size, checksum = announcement.groups()
+        host = local_network_source_host()
+        allow_local_source_host(host)
+        source, _, source_log = self.start("source", [self.app, "--source", host])
+        announcement = self.until(lambda: re.search(SOURCE_ANNOUNCEMENT, source_log.read_text(errors="replace")))
+        url, _, size, checksum = announcement.groups()
         out = self.root / "go-output"
         argv = [self.app, "--out", out, url + "/fixture.bin", size, "sha256:" + checksum]
         posted, posting = self.call("go-post", [*argv[:3], "--notify-when-done", *argv[3:]])
@@ -1051,6 +1061,32 @@ def ordinary_inputs(core):
     return ordinary
 
 
+def ordinary_lemonade_selection(prepared, info):
+    reviewed = prepared['preflight']['lemonade']
+    version = reviewed['version']
+    if (not isinstance(version, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,63}', version)
+            or version.endswith('.') or version.casefold() == 'bin' or PureWindowsPath(version).is_reserved()):
+        raise ValueError('ordinary reviewed Lemonade version is not a package folder')
+    pairing = {'backend_archive_sha256': reviewed['tested_backend_sha256'],
+               'model_revision': reviewed['tested_model_revision']}
+    wanted = {'version': version, 'archive_sha256': reviewed['sha256'], **pairing}
+    packages = info.get('known_packages')
+    if not isinstance(packages, list):
+        raise ValueError('installed Lemonade known packages are missing')
+    rows = [row for row in packages if isinstance(row, dict)
+            and str(row.get('version', '')).casefold() == version.casefold()]
+    if len(rows) != 1 or any(rows[0].get(key) != value for key, value in wanted.items()):
+        raise ValueError('installed Lemonade package differs from the reviewed selection')
+    archive = prepared['assets']['lemonade_archive']
+    backend = prepared['assets']['image_backend_archive']
+    if (archive['sha256'] != reviewed['sha256'] or archive['bytes'] != reviewed['bytes']
+            or backend['sha256'] != pairing['backend_archive_sha256']):
+        raise ValueError('ordinary staged Lemonade assets differ from the reviewed selection')
+    checked(archive)
+    checked(backend)
+    return version, pairing
+
+
 def ordinary_tool_answer(export, session_id, choice_id, option):
     """Read a real official export; this helper never invokes the answer tool."""
     if export.get('info', {}).get('id') != session_id:
@@ -1153,7 +1189,7 @@ def personal_permission_targets(page, permissions, account, program):
 
 
 def personal_permission_rows(page, permissions, account, program, panel, after, observed_at, review_id):
-    """Receive every exact fresh one-hour rule from one native personal review."""
+    """Receive every exact fresh lasting rule from one native personal review."""
     rows = personal_permission_targets(page, permissions, account, program)
     instant = lambda text: datetime.fromisoformat(text.replace('Z', '+00:00'))
     if not isinstance(review_id, str) or not review_id:
@@ -1167,13 +1203,15 @@ def personal_permission_rows(page, permissions, account, program, panel, after, 
             raise ValueError('personal permission target has duplicate rules')
         row = matches[0]
         try:
-            set_at, expires = instant(row['SetAt']), instant(row['Expires'])
+            # A reviewed permission lasts until the person removes it
+            # (ruling 31(b) of 2026-11-24): the Panel lists it with no expiry.
+            set_at = instant(row['SetAt'])
             if (row.get('Permit') is not True or row.get('Expired') is not False or row.get('Selector')
+                    or row.get('Expires', '') != ''
                     or row.get('SetBy') != {'Account': account, 'Program': panel}
                     or row.get('Why') != 'personal review ' + review_id
-                    or not instant(after) <= set_at <= instant(observed_at) < expires
-                    or (expires - set_at).total_seconds() != 3600):
-                raise ValueError('personal permission is blocked, foreign, stale or outside its exact hour')
+                    or not instant(after) <= set_at <= instant(observed_at)):
+                raise ValueError('personal permission is blocked, foreign, stale or not lasting')
         except (KeyError, TypeError, AttributeError) as error:
             raise ValueError('personal permission provenance missing') from error
         found.append(row)
@@ -1220,7 +1258,7 @@ def validate_personal_review(proof, permissions, account, program, panel, contex
         decision = json.loads(proof['decision_json'])
         view, result, process = decision['review'], decision['result'], proof['process']
         instant = lambda text: datetime.fromisoformat(text.replace('Z', '+00:00'))
-        if (decision['profile'] != 'oa-personal-permission-review@1'
+        if (decision['profile'] != 'oa-personal-permission-review@2'
                 or type(decision['pid']) is not int or decision['pid'] != process['pid']
                 or process['argv'][0] != panel or process['pid'] <= 0
                 or decision['native_actor'] != {'Account': account, 'Program': panel}
@@ -1233,7 +1271,8 @@ def validate_personal_review(proof, permissions, account, program, panel, contex
                 or sorted(view['rules'], key=lambda row: (row['action'], row['resource'])) != sorted(
                     [{'action': action, 'resource': resource} for action, resource in permissions],
                     key=lambda row: (row['action'], row['resource']))
-                or view['ttl_ms'] != 3600000 or view['lifetime'] != 'One hour'
+                or 'ttl_ms' in view or 'lifetime' in view
+                or not instant(decision['decided_at']) < instant(view['link_expires'])
                 or not view['revision'] or result['outcome'] != 'applied' or not result['revision']
                 or not instant(proof['started_at']) <= instant(decision['started_at'])
                     <= instant(decision['decided_at']) <= instant(proof['observed_at'])):
@@ -1255,7 +1294,10 @@ def validate_personal_review(proof, permissions, account, program, panel, contex
             proof['started_at'], proof['observed_at'], view['id'])
         landed = [{**row['Rule'], **{key: row[key] for key in ('SetBy', 'SetAt', 'Why', 'Expires')}}
                   for row in result['landed']]
-        received = [{key: row[key] for key in landed[0]} for row in rows] if rows and landed else []
+        # The Permissions page leaves Expires out of a lasting rule; the
+        # landed record carries it empty.
+        received = [{key: row.get(key, '') if key == 'Expires' else row[key] for key in landed[0]}
+                    for row in rows] if rows and landed else []
         order = lambda row: (row['Action'], row['Resource'])
         if (not rows or len(landed) != len(permissions) or proof['rules'] != rows
                 or sorted(landed, key=order) != sorted(received, key=order)):
@@ -1576,17 +1618,18 @@ class OrdinaryScene(NativeCore):
         self.call('provider-' + name, [self.runtime, 'provider', 'add', name, *argv, '--json'])
         self.created_providers.append(name)
 
-    def place_lemonade(self, state, packages, source, info):
+    def place_lemonade(self, state, packages, source, info, version):
         # Absence was established by setup-info and the filesystem before this
         # owning record. Retain it before any mkdir or partial member move.
         if state.exists() or packages.exists():
             raise ValueError('owned normal Lemonade targets are no longer absent')
-        self.data['ordinary']['lemonade_owned'] = {'state': str(state), 'packages': str(packages), 'before': info}
+        self.data['ordinary']['lemonade_owned'] = {'state': str(state), 'packages': str(packages),
+                                                     'before': info, 'version': version}
         write(self.root / 'ordinary-result.json', self.data)
-        version = packages / 'v2026.39.1'
-        version.mkdir(parents=True)
+        target = packages / version
+        target.mkdir(parents=True)
         for member in source.iterdir():
-            shutil.move(str(member), str(version / member.name))
+            shutil.move(str(member), str(target / member.name))
 
     def setup(self):
         self.phase('provider-setup')
@@ -1600,18 +1643,23 @@ class OrdinaryScene(NativeCore):
         packages = default / 'apps/lemonade'
         if Path(info['provider_root']) != state or info['selection_present'] or state.exists() or packages.exists():
             raise ValueError('ordinary scene requires the absent fresh-account installed Lemonade setup')
-        packages.parent.mkdir(parents=True, exist_ok=True)
-        # The reviewed prepared tree is already extracted. Move the one owned
-        # copy into the installed owner's normal location on this same volume.
+        version, pairing = ordinary_lemonade_selection(self.prepared, info)
+        # The provider checks the extracted tree before the owner moves it.
         source = Path(assets['lemonade_package_directory'])
-        self.call('lemonade-package-check', [lemonade, 'package', 'check', '--version', 'v2026.39.1', '--root', source, '--json'])
-        self.place_lemonade(state, packages, source, info)
-        self.call('lemonade-configure', [lemonade, 'configure', '--activate-reviewed-package', '--package', 'v2026.39.1',
+        checked_package, _ = self.call('lemonade-package-check',
+            [lemonade, 'package', 'check', '--version', version, '--root', source, '--json'])
+        check = json.loads(checked_package)
+        if (not isinstance(check, dict) or check.get('ok') is not True
+                or any(check.get(key) != value for key, value in pairing.items())):
+            raise ValueError('checked Lemonade package pairing differs from the reviewed selection')
+        self.place_lemonade(state, packages, source, info, version)
+        self.call('lemonade-configure', [lemonade, 'configure', '--activate-reviewed-package', '--package', version,
             '--vulkan-backend-archive', assets['image_backend_archive']['path'], '--bf16-main', assets['klein_main']['path'],
             '--bf16-encoder', assets['klein_encoder']['path'], '--bf16-vae', assets['klein_vae']['path']], seconds=180)
         configured, _ = self.call('lemonade-configured', [lemonade, 'setup-info', '--json'])
         self.data['ordinary']['lemonade_setup'] = json.loads(configured)
-        if self.data['ordinary']['lemonade_setup'].get('active_package', {}).get('version') != 'v2026.39.1':
+        active = self.data['ordinary']['lemonade_setup'].get('active_package')
+        if not isinstance(active, dict) or active.get('version') != version:
             raise ValueError('installed Lemonade selected another package')
         placements = []
         for key in ('klein_main', 'klein_encoder', 'klein_vae'):
@@ -1825,9 +1873,11 @@ class OrdinaryScene(NativeCore):
 
     def go_choice(self, name):
         if not hasattr(self, 'source_url'):
-            source, _, source_log = self.start('ordinary-source', [self.app, '--source'])
-            match = self.wait(lambda: re.search(r'example source: (http://127\.0\.0\.1:[0-9]+) ([0-9]+) sha256:([0-9a-f]{64})', source_log.read_text(errors='replace')), 10)
-            self.source_url, self.source_size, self.source_digest = match.groups()
+            host = local_network_source_host()
+            allow_local_source_host(host)
+            source, _, source_log = self.start('ordinary-source', [self.app, '--source', host])
+            match = self.wait(lambda: re.search(SOURCE_ANNOUNCEMENT, source_log.read_text(errors='replace')), 10)
+            self.source_url, _, self.source_size, self.source_digest = match.groups()
         out = self.root / name
         out.mkdir()
         destination = out / 'fixture.bin'
@@ -2239,11 +2289,6 @@ def adopter_journey_session(events):
     return sessions.pop()
 
 
-def adopter_journey_image_instruction(request):
-    return ('Use openabstractions_generate_image exactly once with these exact arguments: '
-            + json.dumps(request, sort_keys=True) + '. Return the image attachment. Do not use other tools.')
-
-
 def adopter_journey_image_export(export, session, request):
     """Receive the completed official tool's actual attachment and metadata."""
     if export.get('info', {}).get('id') != session:
@@ -2500,620 +2545,6 @@ def j1_selection_observation(native, observations, program, runtime, account):
             'server': value['selected'], 'sdk_manifest': spec['sdk']['manifest']}, missing
 
 
-J1_COMFY_FRONTEND_CASES = (
-    "unsaved canvas changes go through ComfyUI's own confirmation",
-    'a frontend without a workflow store counts as unsaved: confirm, or keep the canvas',
-    'graph digest mismatch refuses the load without changing the canvas',
-    'a second click while the workflow loads reads and loads it once',
-)
-J1_COMFY_FRONTEND = 'oa-backend/ComfyUI/custom_nodes/abstraction_downloads/web/oa_downloads.js'
-
-
-def j1_native_payload_observation(native, chain, pins):
-    """Authenticate original held-file observations before using native members."""
-    spec = native.get('j1_selection')
-    sdk, manifest = validate_j1_selection_sdk(spec)
-    if spec['source_sha'] != native['core']['source_sha'] or not isinstance(pins, dict) or set(pins) != {'request', 'result', 'process'}:
-        raise ValueError('J1 native payload SDK/files differ')
-    paths = {role: checked(pin) for role, pin in pins.items()}
-    directory = paths['request'].parent
-    if (any(path.parent != directory or path.name != 'j1-native-payload-' + role + '.json' for role, path in paths.items()) or
-            paths['request'].stat().st_size > 128 * 1024**2 or paths['result'].stat().st_size > 128 * 1024**2):
-        raise ValueError('J1 native payload canonical location/bound differs')
-    request, value, process = (json.loads(paths[role].read_text(encoding='utf-8-sig')) for role in ('request', 'result', 'process'))
-    compiled = native['selected_app_readback']['comfyui']
-    root = PureWindowsPath(chain['fixture_owner']['local_app_data']) / 'OA/a/cu' / compiled['native']['identity']['version']
-    if request != {'schema': 1, 'root': str(root), 'files': compiled['native_files']}:
-        raise ValueError('J1 native payload request differs from original source/KnownFolder')
-    probe = file(sdk / 'go_probe.exe')
-    if probe['sha256'] != manifest['files'].get('go_probe.exe'):
-        raise ValueError('J1 native payload observer differs from admitted SDK')
-    if (process.get('RequestedFileName') != probe['path'] or
-            process.get('RequestedArguments') != '--payload-observation "' + str(paths['request']) + '" "' + str(paths['result']) + '"' or
-            type(process.get('ProcessId')) is not int or not process.get('CreationUtc') or process.get('CreationError') is not None or
-            process.get('Closure') != 'known' or process.get('ExitCode') != 0 or process.get('State') != 'completed' or
-            process.get('DirectExited') is not True or process.get('OutputClosed') is not True or
-            process.get('TerminationAttempted') is not False or process.get('Failure') is not None or
-            process.get('Diagnostics') or process.get('Output')):
-        raise ValueError('J1 native payload OS child/closure differs')
-    apps = [row for row in chain['apps'] if row.get('id') == 'comfyui']
-    if (set(value) != {'root', 'root_identity', 'files'} or value['root'] != str(root) or
-            not isinstance(value['root_identity'], str) or not 1 <= len(value['root_identity']) <= 256 or
-            len(apps) != 1 or apps[0].get('root') != value['root'] or apps[0].get('files') != value['files']):
-        raise ValueError('J1 native payload original journal differs from held observations')
-    members = installed_payload_members(native, chain)['comfyui']
-    return {'files': pins, 'root': str(root), 'root_identity': value['root_identity'], 'members': members}
-
-
-def j1_frontend_observation(native, chain, pins):
-    """Bind the existing gating corpus to exact independently installed bytes."""
-    spec = native.get('j1_selection')
-    sdk, manifest = validate_j1_selection_sdk(spec)
-    if spec['source_sha'] != native['core']['source_sha'] or not isinstance(pins, dict) or set(pins) != {'request', 'result', 'process'}:
-        raise ValueError('J1 frontend SDK/files differ')
-    paths = {role: checked(pin) for role, pin in pins.items()}
-    directory = paths['request'].parent
-    expected_names = {'request': 'j1-comfy-frontend-request.json', 'process': 'j1-comfy-frontend-process.json', 'result': 'j1-comfy-frontend.tap'}
-    if any(path.parent != directory or path.name != expected_names[role] or path.stat().st_size > 1024**2 for role, path in paths.items()):
-        raise ValueError('J1 frontend canonical files/location differ')
-    member = installed_payload_members(native, chain)['comfyui'][J1_COMFY_FRONTEND]
-    frontend = {key: member[key] for key in ('path', 'sha256', 'bytes')}
-    corpus = file(sdk / 'j1_comfy_frontend.test.mjs')
-    if corpus['sha256'] != manifest['files'].get('j1_comfy_frontend.test.mjs'):
-        raise ValueError('J1 frontend corpus differs from admitted source')
-    request = json.loads(paths['request'].read_text(encoding='utf-8-sig'))
-    if request != {'schema': 1, 'source_sha': native['core']['source_sha'], 'frontend': frontend,
-                   'identity': member['identity'], 'corpus': corpus, 'cases': list(J1_COMFY_FRONTEND_CASES)}:
-        raise ValueError('J1 frontend request differs from actual installed bytes/source/corpus')
-    process = json.loads(paths['process'].read_text(encoding='utf-8-sig'))
-    pattern = '^(' + '|'.join(J1_COMFY_FRONTEND_CASES) + ')$'
-    arguments = '--test --test-reporter=tap "--test-name-pattern=' + pattern + '" "' + corpus['path'] + '"'
-    if (process.get('RequestedFileName') != spec['node']['path'] or process.get('RequestedArguments') != arguments or
-            type(process.get('ProcessId')) is not int or not process.get('CreationUtc') or process.get('CreationError') is not None or
-            process.get('Closure') != 'known' or process.get('ExitCode') != 0 or process.get('State') != 'completed' or
-            process.get('DirectExited') is not True or process.get('OutputClosed') is not True or
-            process.get('TerminationAttempted') is not False or process.get('Failure') is not None or process.get('Diagnostics')):
-        raise ValueError('J1 frontend native child/closure differs')
-    output = paths['result'].read_bytes().decode('utf-8')
-    if (output != process.get('Output') or not re.search(r'^# pass 4\r?$', output, re.MULTILINE) or
-            not re.search(r'^# fail 0\r?$', output, re.MULTILINE) or
-            any(output.count('# Subtest: ' + name + '\n') != 1 for name in J1_COMFY_FRONTEND_CASES)):
-        raise ValueError('J1 installed frontend gating corpus did not execute every required case')
-    return {'files': pins, 'frontend': frontend, 'identity': member['identity'],
-            'validated_cases': ['canvas-unsaved-decline', 'canvas-unknown-decline', 'canvas-no-confirmer',
-                'canvas-accept-one-verified-load', 'canvas-saved-no-extra-confirmation', 'canvas-no-render-post-or-oa-approval']}
-
-
-def j1_application_observation(native, pins, runtime, account, operation):
-    """Replay the fixed native collector against its original SDK/OS owner.
-
-    This authenticates a collector and its protocol observations. Registration
-    still needs the independently installed native payload join before it can
-    contribute a functional receipt.
-    """
-    spec = native.get('j1_selection')
-    root, manifest = validate_j1_selection_sdk(spec)
-    if spec['source_sha'] != native['core']['source_sha'] or operation not in ('observe', 'activate', 'graph'):
-        raise ValueError('J1 application collector source/operation differs')
-    script = root / 'j1_application_probe.mjs'
-    if not script.is_file() or manifest['files'].get('j1_application_probe.mjs') != file(script)['sha256']:
-        raise ValueError('J1 application collector is absent from the admitted SDK')
-    if not isinstance(pins, dict) or set(pins) != {'request', 'result', 'process'}:
-        raise ValueError('J1 original application collector files required')
-    paths = {role: checked(pin) for role, pin in pins.items()}
-    directory = paths['request'].parent
-    if any(path.parent != directory or path.name != 'j1-application-' + operation + '-' + role + '.json'
-           for role, path in paths.items()) or paths['result'].stat().st_size > 1024**2:
-        raise ValueError('J1 application collector location/bound differs')
-    request, value, process = (json.loads(paths[role].read_text(encoding='utf-8-sig'))
-                               for role in ('request', 'result', 'process'))
-    if request != {'schema': 1, 'account': account, 'runtime': runtime, 'operation': operation}:
-        raise ValueError('J1 application request differs from installed runtime/account')
-    if (set(value) != {'schema', 'request', 'process', 'selected', 'origins', 'operations'} or
-            value['schema'] != 1 or value['request'] != pins['request'] or
-            value['selected'] != {'principalKind': 1, 'principal': account, 'program': runtime['path']} or
-            value['process'].get('image') != spec['node'] or type(value['process'].get('pid')) is not int or
-            value['process']['pid'] != process.get('ProcessId') or process.get('RequestedFileName') != spec['node']['path'] or
-            process.get('RequestedArguments') != '"' + str(root / 'j1_application_probe.mjs') + '" "' + str(paths['request']) + '" "' + str(paths['result']) + '"' or
-            process.get('Closure') != 'known' or process.get('ExitCode') != 0 or not process.get('CreationUtc') or
-            process.get('State') != 'completed' or process.get('TerminationAttempted') is not False or process.get('Failure') is not None or
-            process.get('DirectExited') is not True or process.get('OutputClosed') is not True):
-        raise ValueError('J1 application native child/server/closure differs')
-    if set(value['origins']) != {'facade', 'ipc', 'applications', 'appmodel'}:
-        raise ValueError('J1 application current SDK import origins missing')
-    for name, pin in value['origins'].items():
-        path = checked(pin, root)
-        relative = path.relative_to(root).as_posix()
-        package = name if name in ('facade', 'ipc') else 'facade'
-        if (not relative.startswith('node_modules/@openabstractions/' + package + '/') or
-                manifest['files'].get(relative) != pin['sha256']):
-            raise ValueError('J1 application imported another SDK source')
-    rows = value['operations']
-    names = {'observe': ['observe'], 'activate': ['observe', 'activate'],
-             'graph': ['observe', 'describe', 'graph.read', 'graph.edit', 'graph.read', 'graph.edit', 'graph.read']}[operation]
-    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows) or [row.get('operation') for row in rows] != names:
-        raise ValueError('J1 application fixed operation sequence differs')
-    if rows[0]['input'] != {'application': 'comfyui', 'cursor': '', 'limit': 1, 'waitMs': 0}:
-        raise ValueError('J1 application observation target differs')
-    if operation == 'activate' and rows[1]['input'] != {'application': 'comfyui', 'verb': 'open', 'payload': '{}', 'context': ''}:
-        raise ValueError('J1 application activation differs')
-    if operation == 'graph':
-        described = rows[1]['output']
-        description = described.get('answer', {})
-        if (rows[1]['input'] != {'application': 'comfyui'} or described.get('outcome') != 'applied' or description.get('outcome') != 'page' or
-                len(description.get('applications', [])) != 1 or description['applications'][0].get('application') != 'comfyui' or
-                len(description['applications'][0].get('instances', [])) != 1):
-            raise ValueError('J1 native graph instance is absent or ambiguous')
-        instance = description['applications'][0]['instances'][0]
-        contexts = [entry['context'] for entry in instance.get('contexts', [])
-                    if entry.get('context', {}).get('context') == 'graph']
-        if (instance.get('interface') != 'abstraction.facade/appmodel@1' or len(contexts) != 1 or
-                contexts[0].get('instance') != instance['instance']):
-            raise ValueError('J1 native graph contract/context differs')
-        context = contexts[0]
-
-        def command(index, args, expected_revision=''):
-            row = rows[index]
-            arguments = json.loads(row['input']['arguments'])
-            key = arguments.get('idempotency_key')
-            result = row.get('output', {}).get('answer', {}).get('result', {})
-            if (row['input'].get('application') != 'comfyui' or row['input'].get('instance') != instance['instance'] or
-                    row['input'].get('tool') != row['operation'] or
-                    (not re.fullmatch('j1-[0-9a-f]{32}', str(key)) if expected_revision else key != '') or
-                    arguments != {'context': context, 'arguments': args, 'mode': 'apply',
-                                  'expected_revision': expected_revision, 'idempotency_key': key} or
-                    row['output'].get('outcome') != 'applied' or result.get('outcome') != 'applied' or
-                    not isinstance(result.get('revision'), str) or not result['revision']):
-                raise ValueError('J1 native graph command differs')
-            effects = json.loads(result['effects'])
-            if effects.get('revision') != result['revision']:
-                raise ValueError('J1 native graph command revision differs')
-            return effects
-
-        def read(index, steps):
-            effects = command(index, {})
-            revision = effects.pop('revision')
-            if effects != {'nodes': [{'id': '7', 'type': 'KSampler', 'title': 'KSampler', 'mode': 'always',
-                                     'widgets': [{'name': 'steps', 'type': 'int', 'value': steps, 'min': 1, 'max': 10000}],
-                                     'inputs': [], 'outputs': []}], 'links': [], 'groups': []}:
-                raise ValueError('J1 source-owned graph projection differs')
-            return revision
-
-        def edit(index, steps, revision):
-            effects = command(index, {'ops': [{'op': 'set_widget', 'node': '7', 'widget': 'steps', 'value': steps}]},
-                              revision)
-            if effects != {'applied': 1, 'revision': effects['revision']} or effects['revision'] == revision:
-                raise ValueError('J1 native conditional graph edit differs')
-            return effects['revision']
-
-        before = read(2, 20)
-        edited = edit(3, 21, before)
-        after = read(4, 21)
-        if after != edited:
-            raise ValueError('J1 native graph read/edit revision differs')
-        restored = edit(5, 20, after)
-        if read(6, 20) != restored:
-            raise ValueError('J1 native graph read/edit/read/restore revision differs')
-    return value
-
-
-def adopter_gpu_execution(before, after, actor):
-    """Require measured OS compute time for the same held native process.
-
-    The lifecycle authenticates these original OS observations and its single
-    prompt interval. GPU presence and Comfy system_stats are insufficient.
-    """
-    if not all(isinstance(row, dict) for row in (before, after, actor)) or not isinstance(actor.get('image'), dict):
-        raise ValueError('J1 native GPU process observations missing')
-    keys = ('pid', 'creation_utc', 'image')
-    if (not isinstance(actor, dict) or type(actor.get('pid')) is not int or actor['pid'] < 1 or
-            not actor.get('creation_utc') or not actor.get('image', {}).get('identity') or
-            any(before.get(key) != actor.get(key) or after.get(key) != actor.get(key) for key in keys) or
-            not re.fullmatch('[0-9a-f]{64}', str(actor['image'].get('sha256'))) or
-            type(actor['image'].get('bytes')) is not int or actor['image']['bytes'] <= 0):
-        raise ValueError('J1 GPU process birth/image/native identity differs')
-    start = datetime.fromisoformat(before['observed_at'])
-    end = datetime.fromisoformat(after['observed_at'])
-    if start.tzinfo is None or end.tzinfo is None or not 0 < (end - start).total_seconds() <= 390:
-        raise ValueError('J1 GPU execution interval differs')
-    def counters(sample):
-        rows = sample.get('counters')
-        if not isinstance(rows, list) or len(rows) > 128:
-            raise ValueError('J1 GPU counter bound differs')
-        result = {}
-        pattern = 'pid_' + str(actor['pid']) + r'_luid_[0-9A-Fa-fx]+_[0-9A-Fa-fx]+_phys_[0-9]+_eng_[0-9]+_engtype_(?:Compute|Compute_[0-9]+)'
-        for row in rows:
-            if (not isinstance(row, dict) or set(row) != {'name', 'running_time', 'timestamp', 'frequency'} or
-                    not re.fullmatch(pattern, str(row.get('name'))) or row['name'] in result or
-                    any(not re.fullmatch('[0-9]{1,20}', str(row.get(key))) for key in ('running_time', 'timestamp', 'frequency')) or
-                    int(row['frequency']) <= 0):
-                raise ValueError('J1 GPU native counter differs')
-            result[row['name']] = row
-        return result
-    old, new = counters(before), counters(after)
-    measured = {}
-    for name in old.keys() & new.keys():
-        a, b = old[name], new[name]
-        if a['frequency'] != b['frequency'] or int(b['timestamp']) <= int(a['timestamp']) or int(b['running_time']) < int(a['running_time']):
-            raise ValueError('J1 GPU native counter reset or clock changed')
-        if int(b['running_time']) > int(a['running_time']):
-            measured[name] = int(b['running_time']) - int(a['running_time'])
-    if not measured:
-        raise ValueError('J1 has no measured owned-process GPU compute execution')
-    return {'actor': actor, 'engines': sorted(measured), 'running_time_delta': dict(sorted(measured.items())),
-            'started_at': before['observed_at'], 'ended_at': after['observed_at']}
-
-
-def native_comfy_setup_observation(pin, binary, root):
-    """Replay the source-owned Setup transcript, retaining actual approval."""
-    path = checked(pin, Path(root))
-    if path.name != 'j1-comfy-setup.json' or path.stat().st_size > 16 * 1024**2:
-        raise ValueError('J1 native Setup canonical transcript differs')
-    rows = json.loads(path.read_text(encoding='utf-8'))
-    if not isinstance(rows, list) or not 4 <= len(rows) <= 1024:
-        raise ValueError('J1 native Setup transcript incomplete')
-    review = rows[0].get('answer', {})
-    components = [row for row in review.get('components', []) if row.get('id') == 'comfyui-app']
-    if (rows[0].get('route') != '/setup/plan' or rows[0].get('body') != {'selected': ['comfyui', 'pytorch']} or
-            not review.get('id') or review.get('preparable') is not True or review.get('blockers') or
-            len(components) != 1 or any(components[0].get('artifact', {}).get(key) != binary.get(key) for key in ('sha256', 'bytes'))):
-        raise ValueError('J1 native Setup source archive/review differs')
-    plan, approved, installed, registered, previous = review['id'], False, False, False, None
-    for row in rows:
-        at = datetime.fromisoformat(row['observed_at'])
-        if at.tzinfo is None or (previous is not None and at < previous):
-            raise ValueError('J1 native Setup observation order differs')
-        previous = at
-    # The Panel window runs the approved steps and the registration; the
-    # transcript holds the plan and reads only (rights RIGHTS-O17).
-    for row in rows[1:]:
-        route, body, answer = row.get('route'), row.get('body'), row.get('answer', {})
-        if body is not None:
-            raise ValueError('J1 native Setup transcript contains a write after its plan')
-        if route == '/setup/install':
-            if answer.get('plan', {}).get('id') != plan:
-                raise ValueError('J1 native Setup approval read differs')
-            if answer.get('approved') is True:
-                if answer.get('install', {}).get('plan_id') != plan:
-                    raise ValueError('J1 native Setup actual approval differs')
-                approved = True
-            effects = answer.get('components', [])
-            if any(item.get('effect', {}).get('phase') in ('failed', 'uncertain') for item in effects):
-                raise ValueError('J1 native Setup has a failed or uncertain effect')
-            if effects and all(item.get('effect', {}).get('phase') == 'installed' for item in effects):
-                if not approved:
-                    raise ValueError('J1 native Setup installed without current actual approval')
-                installed = True
-        elif route == '/setup/comfy/status':
-            if not approved or not installed:
-                raise ValueError('J1 native registration read preceded approved installed payload')
-            registered = (answer.get('registered') is True and answer.get('matching') is True
-                          and answer.get('application') == 'comfyui')
-        else:
-            raise ValueError('J1 native Setup transcript contains a foreign operation')
-    if not (approved and installed and registered) or rows[-1].get('route') != '/setup/comfy/status':
-        raise ValueError('J1 native Setup has no complete approved installation/registration observation')
-    return {'plan_id': plan, 'binary': binary, 'records': pin}
-
-
-def comfy_verified_store(plan):
-    """Receive the exact recipe owner plan from an explicit verify read."""
-    assets = plan.get('assets')
-    if (not isinstance(assets, list) or not 1 <= len(assets) <= 64
-            or any(not isinstance(asset, dict) or not re.fullmatch('[0-9a-f]{64}', str(asset.get('sha256')))
-                   or type(asset.get('size_bytes')) is not int or asset['size_bytes'] <= 0 for asset in assets)
-            or len({asset['url'] for asset in assets}) != len(assets)):
-        raise ValueError('J1 verified recipe file pins differ')
-    static = {'id': plan['id'], 'title': plan['title'], 'template': plan['template'],
-              'assets': [{key: value for key, value in asset.items() if key not in ('state', 'source_path')}
-                         for asset in plan['assets']]}
-    if hashlib.sha256(json.dumps(static, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest() != plan['manifest_sha256']:
-        raise ValueError('J1 original recipe manifest does not bind asset/template bytes')
-    states = [asset.get('state') for asset in plan['assets']]
-    if any(state not in ('missing', 'ready', 'present_unverified', 'invalid') for state in states):
-        raise ValueError('J1 recipe store state is unknown')
-    store = 'warm' if all(state == 'ready' for state in states) else 'empty' if all(state == 'missing' for state in states) else 'partial'
-    if plan.get('ready') is not (store == 'warm'):
-        raise ValueError('J1 recipe ready flag differs from verified assets')
-    return store
-
-
-def comfy_recipe_response_rows(rows, root, stem, routes):
-    """Bind each recipe observation to the original bounded HTTP response."""
-    if not isinstance(rows, list) or len(rows) != len(routes) or [r.get('route') for r in rows] != routes:
-        raise ValueError('J1 recipe observation sequence differs')
-    previous = None
-    for index, row in enumerate(rows):
-        response = row['response']
-        observed = datetime.fromisoformat(row['observed_at'])
-        if (Path(response['path']) != Path(root)/('%s-%02d.response' % (stem, index))
-                or type(row.get('status')) is not int or response['sha256'] != row.get('sha256')
-                or observed.tzinfo is None or (previous is not None and observed < previous)):
-            raise ValueError('J1 recipe original response binding missing')
-        original = json.loads(checked_j1_comparison_file(response, Path(root), 16 * 1024**2, capture=True))
-        if json.dumps(original, sort_keys=True) != json.dumps(row.get('answer'), sort_keys=True):
-            raise ValueError('J1 recipe answer differs from its original response')
-        previous = observed
-
-
-def comfy_unchanged_jobs(before, after):
-    if (before['status'] != 200 or after['status'] != 200 or before['answer'].get('outcome') != 'page' or
-            before['answer'].get('complete') is not True or after['answer'].get('outcome') != 'page' or
-            after['answer'].get('complete') is not True or
-            not isinstance(before['answer'].get('operations'), list) or
-            before['answer']['operations'] != after['answer'].get('operations') or
-            not isinstance(before['answer'].get('rows'), list) or before['answer']['rows'] != after['answer'].get('rows')):
-        raise ValueError('J1 refusal checks created/changed work or lack complete caller inventory')
-
-
-def comfy_cold_refusal_observation(pin, root):
-    """Replay an empty-store graph refusal independently of the warm scene."""
-    stem = 'j1-comfy-cold-refusal'
-    if pin['path'] != str(root/(stem + '.json')):
-        raise ValueError('J1 cold refusal left its original scene')
-    rows = json.loads(checked_j1_comparison_file(pin, root, 16 * 1024**2, capture=True))
-    prefix = '/abstraction/workflows/flux2-klein-distilled'
-    comfy_recipe_response_rows(rows, root, stem,
-        ['/abstraction/jobs', prefix, prefix + '/graph', prefix, '/abstraction/jobs'])
-    before, plan, graph, later, after = rows
-    if (any(row.get('body') is not None for row in rows)
-            or plan['status'] != 200 or later['status'] != 200 or plan['answer'] != later['answer']
-            or comfy_verified_store(plan['answer']) != 'empty'
-            or graph['status'] != 409 or graph.get('graph_sha256') is not None
-            or graph['answer'] != {'detail': plan['answer'].get('detail') or 'Prepare and verify every model file first.'}):
-        raise ValueError('J1 cold graph refusal is not bound to the empty recipe')
-    comfy_unchanged_jobs(before, after)
-    return {'manifest_sha256': plan['answer']['manifest_sha256'], 'variant': plan['answer']['variant'],
-            'ended_at': after['observed_at'], 'files': [pin, *(row['response'] for row in rows)]}
-
-
-def comfy_preparation_observations(rows, root):
-    """Derive only observed store/refusal components from canonical HTTP data."""
-    prefix = '/abstraction/workflows/flux2-klein-distilled'
-    comfy_recipe_response_rows(rows, root, 'j1-comfy-preparation',
-        ['/abstraction/jobs', prefix + '?verify=1', prefix + '/prepare', prefix + '/prepare',
-         prefix + '/graph', prefix + '?verify=1', '/abstraction/jobs'])
-    plan = rows[1]['answer']
-    if (rows[1]['status'] != 200 or rows[5]['status'] != 200 or rows[5]['answer'] != plan or
-            not re.fullmatch('[0-9a-f]{64}', str(plan.get('manifest_sha256'))) or
-            not isinstance(plan.get('assets'), list) or not plan['assets'] or len(plan['assets']) > 64):
-        raise ValueError('J1 verified recipe/store changed during refusal checks')
-    store = comfy_verified_store(plan)
-    stale = '0' * 64 if plan['manifest_sha256'] != '0' * 64 else '1' * 64
-    for index, body, status in ((2, {'manifest_sha256': plan['manifest_sha256'], 'approve': False}, 400),
-                                (3, {'manifest_sha256': stale, 'approve': True}, 409)):
-        row = rows[index]
-        if row['body'] != body or row['status'] != status or row['answer'].get('outcome') != 'refused':
-            raise ValueError('J1 missing-consent or stale-manifest preparation did not refuse')
-    comfy_unchanged_jobs(rows[0], rows[6])
-    graph = rows[4]
-    if store == 'warm':
-        # The route's digest covers the served graph including its OA metadata;
-        # the template digest covers the original graph before that annotation.
-        plain = json.loads(json.dumps(graph['answer']))
-        if not isinstance(plain, dict) or not isinstance(plain.get('extra'), dict):
-            raise ValueError('J1 ready graph has no recipe annotation')
-        annotation = plain.get('extra', {}).pop('oa_workflow', None)
-        candidates = [plain]
-        if plain.get('extra') == {}:
-            candidates.append({key:value for key,value in plain.items() if key != 'extra'})
-        hashes = {hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',', ':'),ensure_ascii=False).encode()).hexdigest()
-                  for value in candidates}
-        if (graph['status'] != 200 or graph.get('graph_sha256') != graph['sha256'] or
-                annotation != {'id': plan['id'], 'manifest_sha256': plan['manifest_sha256'], 'variant': plan.get('variant')} or
-                plan.get('template', {}).get('graph_sha256') not in hashes):
-            raise ValueError('J1 ready graph bytes differ from the pinned recipe')
-    elif graph['status'] != 409:
-        raise ValueError('J1 unprepared store exposed a runnable graph')
-    if any(rows[index].get('body') is not None for index in (0, 1, 4, 5, 6)):
-        raise ValueError('J1 observation read became a mutation')
-    cases = ['missing-app-preparation-intent-refused', 'stale-preparation-plan-refused',
-             'verified-' + store + '-store', 'ready-only-graph']
-    if store != 'warm':
-        cases.append('native-picture-missing-assets-graph-refused')
-    return {'store': store, 'validated_cases': cases,
-            'pending_cases': ['explicit-app-preparation-intent', 'setup-and-sensitive-first-use-asks', 'empty-store-preparation-completed',
-                'canvas-replacement-consent', 'restart-cancel-failure-retry', 'step-comparison']}
-
-
-def native_comfy_models_root(observed, owner, backend):
-    """Bind the fixture's directory identity to the held native backend's argument."""
-    local = PureWindowsPath(owner.get('local_app_data', ''))
-    expected = str(local/'OpenAbstractions'/'ComfyUI'/'models')
-    identity = observed.get('identity_before') if isinstance(observed, dict) else None
-    if (not isinstance(observed, dict) or set(observed) != {'path', 'kind', 'identity_before', 'identity_after'}
-            or observed['kind'] != 'directory'
-            or owner.get('nonadmin') is not True or not local.is_absolute()
-            or not re.fullmatch(r'[A-Za-z]:', local.drive) or '..' in local.parts
-            or observed['path'] != expected or not isinstance(identity, str)
-            or not 0 < len(identity) <= 256 or identity != observed['identity_after']):
-        raise ValueError('native Comfy models-root differs from the disposable KnownFolder or file identity')
-
-    # Parse the actual Windows command line. Quoted values may contain
-    # spaces and flag-shaped text, so a substring match cannot admit a root.
-    import ctypes
-    from ctypes import wintypes
-    shell = ctypes.WinDLL('shell32.dll', use_last_error=True, winmode=0x800)
-    kernel = ctypes.WinDLL('kernel32.dll', use_last_error=True, winmode=0x800)
-    split = shell.CommandLineToArgvW
-    split.restype = ctypes.POINTER(wintypes.LPWSTR)
-    split.argtypes = (wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int))
-    free = kernel.LocalFree
-    free.argtypes = (ctypes.c_void_p,)
-    free.restype = ctypes.c_void_p
-    command = backend['command']
-    if len(command) > 32767 or '\x00' in command:
-        raise ValueError('native Comfy models-root command line exceeds its bound')
-    count = ctypes.c_int()
-    vector = split(command, ctypes.byref(count))
-    if not vector:
-        raise ValueError('native Comfy models-root command line could not be read')
-    try:
-        argv = [vector[index] for index in range(count.value)]
-    finally:
-        free(ctypes.cast(vector, ctypes.c_void_p))
-    positions = [index for index, argument in enumerate(argv) if argument == '--models-directory']
-    if (len(positions) != 1 or argv[positions[0]+1:positions[0]+2] != [expected]
-            or any(argument.split('=', 1)[0] in ('--base-directory', '--extra-model-paths-config')
-                   or argument.startswith('--models-directory=') for argument in argv)):
-        raise ValueError('native Comfy backend selected an alternate models-root')
-    return {'path': expected, 'identity': identity}
-
-
-def native_comfy_instance_observation(native, chain, pin, activation):
-    """Join the existing fixture's held occurrences and native listener read."""
-    path = checked(pin)
-    if path.name != 'j1-comfy-instance.json' or path.stat().st_size > 64 * 1024:
-        raise ValueError('native Comfy instance observation location/bound differs')
-    value = json.loads(path.read_text(encoding='utf-8-sig'))
-    rows = value.get('processes')
-    if not isinstance(rows, list) or len(rows) != 2 or {row.get('role') for row in rows} != {'application', 'backend'}:
-        raise ValueError('native Comfy held occurrence inventory differs')
-    owner = chain['fixture_owner']
-    pictures = PureWindowsPath(owner.get('pictures', ''))
-    if (not pictures.is_absolute() or pictures.drive.startswith('\\\\') or
-            any(part in ('.', '..') for part in pictures.parts) or value.get('pictures') != str(pictures)):
-        raise ValueError('native Comfy Pictures KnownFolder differs from fixture owner')
-    members = installed_payload_members(native, chain)['comfyui']
-    roles = {'application': native['selected_app_readback']['comfyui']['native']['identity']['programs']['application'],
-             'backend': 'oa-backend/standalone-env/python.exe'}
-    started = datetime.fromisoformat(json.loads(checked(activation['process']).read_text(encoding='utf-8-sig'))['CreationUtc'])
-    observed = datetime.fromisoformat(value['observed_at'])
-    if started.tzinfo is None or observed.tzinfo is None or not 0 <= (observed-started).total_seconds() <= 120:
-        raise ValueError('native Comfy instance observation is stale')
-    by_role = {}
-    for row in rows:
-        member = members[roles[row['role']]]
-        birth = datetime.fromisoformat(row['birth'])
-        handle_birth = datetime.fromisoformat(row['handle_birth'])
-        if (type(row.get('pid')) is not int or row['pid'] <= 0 or type(row.get('parent')) is not int or
-                row.get('sid') != owner['sid'] or row.get('session') != owner['session'] or
-                any(row.get(key) != member[key] for key in ('path', 'sha256', 'identity')) or
-                birth.tzinfo is None or handle_birth.tzinfo is None or
-                not started <= birth <= observed or not started <= handle_birth <= observed or
-                not isinstance(row.get('command'), str) or not row['command']):
-            raise ValueError('native Comfy held process/source/owner differs')
-        by_role[row['role']] = row
-    backend = by_role['backend']
-    if (backend['parent'] != by_role['application']['pid'] or backend['pid'] == by_role['application']['pid'] or
-            value.get('listener') != {'address': '127.0.0.1', 'port': 8188, 'pid': backend['pid']}):
-        raise ValueError('native Comfy backend/listener occurrence differs')
-    instance = {'files': [pin], 'base': 'http://127.0.0.1:8188', 'output_root': str(pictures/'OpenAbstractions/ComfyUI'),
-                'application': by_role['application'], 'backend': backend}
-    if 'models_root' in value:
-        instance['models_root'] = native_comfy_models_root(value['models_root'], owner, backend)
-    return instance
-
-
-def native_phase_result(pin, root, native, phase):
-    """Bind one fixed lifecycle phase to its original held parent invocation."""
-    root = Path(root);path = checked(pin, root)
-    if path != root/'adopter-journey-result.json':raise ValueError('native phase result location differs')
-    request_path, process_path = root/'core-request.json', root/'adopter-process.json'
-    if any(path.is_symlink() for path in (request_path, process_path)):
-        raise ValueError('native phase parent files redirected')
-    request = json.loads(request_path.read_text(encoding='utf-8-sig'))
-    process = json.loads(process_path.read_text(encoding='utf-8-sig'))
-    value = json.loads(path.read_text());raw = value.get('native_comfy_lifecycle', {})
-    if (request.get('core') != native['core'] or request.get('native_comfy_phase') != phase or
-            json.loads(checked(request['native_request']).read_text(encoding='utf-8-sig')) != native or
-            value.get('core') != native['core'] or value.get('native_request') != request['native_request'] or
-            value.get('request') != file(request_path) or value.get('result') != 'partial' or
-            value.get('owned_children_exited') is not True or raw.get('phase') != phase or
-            process.get('RequestedFileName') != native['core']['python']['path'] or
-            process.get('RequestedArguments') != '-B "' + native['core']['helper']['path'] + '" --adopter-journey-request "' + str(request_path) + '"' or
-            process.get('State') != 'completed' or process.get('Closure') != 'known' or process.get('ExitCode') != 0 or
-            process.get('DirectExited') is not True or process.get('OutputClosed') is not True or
-            process.get('TerminationAttempted') is not False or process.get('Failure') is not None):
-        raise ValueError('native phase original request/source/held invocation differs')
-    return value, [pin, file(request_path), file(process_path)]
-
-
-def native_comfy_components(native, chain, observations, context):
-    """Receive independently produced native components, with no J1 waiver."""
-    payload = j1_native_payload_observation(native, chain, observations.get('j1_native_payload'))
-    compiled = native['selected_app_readback']['comfyui']
-    delivery = next(row for row in native['selected_app_chain']['apps'] if row['id'] == 'comfyui')['delivery']
-    application = payload['members'][compiled['native']['identity']['programs']['application']]
-    components = {'payload': {key: payload[key] for key in ('files', 'root', 'root_identity')},
-        'member_count': len(payload['members']), 'validated_cases': ['native-original-payload-observed']}
-    lifecycle = next(row for row in chain['apps'] if row['id'] == 'comfyui')
-    if lifecycle.get('setup_result') is not None:
-        setup_path = checked(lifecycle['setup_result'])
-        directory = Path(observations['j1_native_payload']['request']['path']).parent
-        if setup_path != directory/'comfy-setup/adopter-journey-result.json':
-            raise ValueError('native Setup result left its canonical phase')
-        setup, phase_files = native_phase_result(lifecycle['setup_result'], setup_path.parent, native, 'setup')
-        raw = setup.get('native_comfy_lifecycle', {})
-        if (setup.get('core') != native['core'] or setup.get('result') != 'partial' or
-                setup.get('owned_children_exited') is not True or raw.get('phase') != 'setup'):
-            raise ValueError('native Setup source/closure differs')
-        native_comfy_setup_observation(raw['setup']['records'], delivery['binary'], setup_path.parent)
-        j1_selection_observation(native, {'j1_selection': raw['sdk']},
-            {key: context['opencode']['program'][key] for key in ('path', 'sha256', 'bytes')},
-            context['runtime_program'], context['account'])
-        commands = [row for row in setup.get('commands', []) if row.get('operation') == 'native-model-setup']
-        if (len(commands) != 1 or commands[0].get('argv') != [context['panel']['path'], '--setup'] or
-                commands[0].get('exited') is not True or commands[0].get('exit_code') != 0):
-            raise ValueError('native model Setup did not complete through its installed presenter')
-        checked(raw['model_setup'], setup_path.parent)
-        questions = native_questions_observation(raw['questions']['records'], setup_path.parent)
-        start, end = (datetime.fromisoformat(commands[0][key]) for key in ('started_at', 'ended_at'))
-        matches = [row['record'] for row in questions['records'] if row['record'].get('Key') == 'setup.models' and
-            row['record'].get('About') and row['record'].get('Option') == 'setup' and row['record'].get('Yes') is True and
-            start <= datetime.fromisoformat(row['record']['Asked']) <= datetime.fromisoformat(row['record']['Answered']) <= end]
-        components['setup'] = {'files': [*phase_files, raw['identity'], raw['model_setup'], raw['setup']['records'],
-                                        *raw['sdk'].values(), *questions['files']],
-                               'questions': [row['ID'] for row in matches]}
-        if len(matches) == 1:
-            components['validated_cases'].append('native-setup-person-question-observed')
-    applications = observations.get('j1_application', {})
-    if not isinstance(applications, dict) or not set(applications) <= {'observe', 'activate', 'graph'}:
-        raise ValueError('native Comfy application observations differ')
-    received = {}
-    for operation, pins in applications.items():
-        value = j1_application_observation(native, pins, context['runtime_program'], context['account'], operation)
-        page = value['operations'][0]['output']
-        registrations = page.get('registrations', [])
-        if (page.get('outcome') != 'page' or len(registrations) != 1 or
-                registrations[0].get('spec', {}).get('program') != application['path'] or
-                registrations[0].get('identityEvidence') != 'program' or registrations[0].get('verification') != 'verified' or
-                registrations[0].get('state') != 'enabled' or not registrations[0].get('revision')):
-            raise ValueError('native Comfy registration is not the exact installed verified program')
-        facets = registrations[0]['spec'].get('applications', [])
-        if len(facets) != 1 or facets[0].get('name') != 'comfyui' or facets[0].get('manifest', {}).get('name') != 'comfyui':
-            raise ValueError('native Comfy application facet differs from installed source')
-        if operation == 'activate':
-            answer = value['operations'][1]['output']
-            if answer.get('outcome') != 'ready' or not isinstance(answer.get('instance'), str) or not 1 <= len(answer['instance']) <= 128:
-                raise ValueError('native Comfy activation is not ready')
-        received[operation] = value
-        components.setdefault('applications', {})[operation] = {'files': pins}
-        components['validated_cases'].append('native-' + operation + '-observed')
-    if 'activate' in received and 'graph' in received:
-        instance = received['graph']['operations'][1]['output']['answer']['applications'][0]['instances'][0]['instance']
-        if received['activate']['operations'][1]['output']['instance'] != instance:
-            raise ValueError('native Comfy graph belongs to another activated occurrence')
-    if observations.get('j1_comfy_instance') is not None:
-        if 'activate' not in received:
-            raise ValueError('native Comfy instance has no current SDK activation')
-        components['instance'] = native_comfy_instance_observation(native, chain,
-            observations['j1_comfy_instance'], applications['activate'])
-        components['validated_cases'].append('native-owned-backend-listener-observed')
-    if observations.get('j1_comfy_frontend') is not None:
-        frontend = j1_frontend_observation(native, chain, observations['j1_comfy_frontend'])
-        components['frontend'] = frontend
-        components['validated_cases'].extend(frontend['validated_cases'])
-    selected = {'id': 'comfyui', 'target': 'windows-x64', 'mode': 'official-plus-extension',
-        'package_sha256': native['adopter_package']['sha256'], 'native_archive_sha256': delivery['binary']['sha256'],
-        'executable_sha256': application['sha256'], 'build_config_sha256': delivery['context']['source_policy']['sha256'],
-        'runtime_sha256': context['runtime_program']['sha256'], 'sdk_inputs_sha256': native['j1_selection']['sdk']['manifest']['sha256'],
-        'adopter_source_sha': compiled['native']['identity']['upstream_commit'],
-        'extension_source_sha': compiled['native']['identity']['producer_source_commit'],
-        'extension_sha256': delivery['context']['oa_integration']['sha256']}
-    return selected, components
-
-
 def adopter_execution_context(native_request, installed_chain, observations):
     """Reconstruct available installed observations beside immutable inputs.
 
@@ -3197,13 +2628,6 @@ def adopter_execution_context(native_request, installed_chain, observations):
             raise ValueError('original current caller codec missing')
         checked(pins[0], Path(core['directory']))
         context['caller_codec'] = pins[0]
-    if any(row.get('variant') == 'oa-comfyui-native' for row in native_request['selected_app_chain']['apps']):
-        remaining = list(context['missing_owner_inputs'])
-        context = opencode_selected_context(native_request, context, observations)
-        selected, components = native_comfy_components(native_request, installed_chain, observations, context)
-        context['selections'].append(selected)
-        context['comfy_components'] = components
-        context['missing_owner_inputs'] = remaining + ['step-comparison']
     return context
 
 
@@ -3419,183 +2843,6 @@ def opencode_adopter_observations(raw, context, *, installed=False):
                              'operation_ids': [row['Operation'] for row in received]})
     observed = {row['behavior'] for row in observations}
     return observations, [name for name in required if name not in observed]
-
-
-def opencode_e1_operations(audit, program):
-    if not isinstance(audit, list) or any(not isinstance(row, dict) for row in audit):
-        raise ValueError('OpenCode E1 native audit is malformed')
-    return [row for row in audit if row.get('Profile', '') in ('', 'chat') and row.get('Operation')
-            and os.path.normcase(row.get('Program', '')) == os.path.normcase(program)]
-
-
-def opencode_e1_local_operation(row, context, model):
-    selected = model.removeprefix('openabstractions/')
-    return (row.get('Outcome') == 'completed' and row.get('Route') == 'native'
-            and not any(row.get(name) for name in ('Credential', 'Domain', 'Claim'))
-            and any(selected in (offer['family'], *offer['names'])
-                    and row.get('Model') in (offer['family'], *offer['names'])
-                    and row.get('Host') in offer['servers']
-                    for offer in context['coding_selection']['offer']['offers']))
-
-
-def opencode_e1_reply(exported, session, row, command, loads, nonce=None, *, exact_nonce=False):
-    replies = []
-    for message in exported.get('messages', []):
-        info = message.get('info', {})
-        if info.get('role') != 'assistant' or info.get('sessionID') != session or not info.get('id'):
-            continue
-        for part in message.get('parts', []):
-            if part.get('sessionID') != session or part.get('messageID') != info['id']:
-                continue
-            if part.get('type') == 'tool' and exact_nonce:
-                return None
-            if part.get('type') != 'text' or not isinstance(part.get('text'), str) or not part['text'].strip():
-                continue
-            metadata = part.get('metadata')
-            if not isinstance(metadata, dict) or not isinstance(metadata.get('openabstractions'), dict):
-                continue
-            metadata = metadata['openabstractions']
-            if metadata.get('operation') == row['Operation']:
-                replies.append((part, metadata))
-    if len(replies) != 1:
-        return None
-    [(part, metadata)] = replies
-    if (nonce is not None and nonce not in part['text']
-            or exact_nonce and part['text'].strip() != nonce):
-        return None
-    terminal = metadata.get('chat3Terminal')
-    if not isinstance(terminal, dict) or not terminal.keys() <= {'load', 'loadMs', 'servedBy'}:
-        return None
-    raw_load_ms = terminal.get('loadMs')
-    if (metadata.get('outcome') != 'completed' or metadata.get('model') != row['Model']
-            or terminal.get('load') not in loads
-            or terminal.get('servedBy') != {'place': 'local', 'server': row['Host']}
-            or (raw_load_ms is not None and (not isinstance(raw_load_ms, str)
-                or not re.fullmatch(r'0|[1-9][0-9]{0,18}', raw_load_ms)
-                or int(raw_load_ms) > 9223372036854775807))):
-        return None
-    load_ms = int(raw_load_ms) if raw_load_ms is not None else None
-    start, end = (datetime.fromisoformat(command[key]) for key in ('started_at', 'ended_at'))
-    if any(at.tzinfo is None or at.utcoffset().total_seconds() != 0 for at in (start, end)) or start > end:
-        raise ValueError('OpenCode E1 command interval is not ordered UTC')
-    start_ms, end_ms = (round(at.timestamp() * 1000) for at in (start, end))
-    clock = part.get('time') or {}
-    received = (clock.get('start'), clock.get('end'))
-    if (any(type(at) is not int for at in (*received, row.get('UnixMs')))
-            or not start_ms <= received[0] <= received[1] <= end_ms
-            or not start_ms <= row['UnixMs'] <= end_ms
-            or (loads == {'cold'} and (not load_ms or received[1] - start_ms > 120000))):
-        return None
-    return {'operation_id': row['Operation'], 'server': row['Host'], 'load': terminal['load'],
-            'load_ms': load_ms, 'reply_at_ms': received[1]}, start_ms, received[0]
-
-
-def opencode_e1_command(value, name, pin, argv):
-    rows = [row for row in value.get('commands', []) if row.get('operation') == name]
-    if (len(rows) != 1 or rows[0].get('log') != pin or rows[0].get('exited') is not True
-            or rows[0].get('exit_code') != 0 or rows[0].get('argv') != [str(arg) for arg in argv]):
-        raise ValueError('OpenCode E1 official command or output differs: ' + name)
-    return rows[0]
-
-
-def opencode_e1_prompt(nonce):
-    return 'Reply with exactly ' + nonce + '. Use no tools and change no files.'
-
-
-def opencode_e1_probe(value, context, root, model, stage, probe):
-    prefix = 'j1-e1-' + stage
-    nonce, files = probe['nonce'], probe['files']
-    if not re.fullmatch('[0-9a-f]{32}', nonce) or set(files) != {'run', 'export', 'audit'}:
-        raise ValueError('OpenCode E1 needs one original nonce and three evidence pins')
-    originals = {}
-    for name, pin in files.items():
-        if pin['path'] != str(root / (prefix + '-' + name + '.json')):
-            raise ValueError('OpenCode E1 probe left its original scene')
-        originals[name] = checked_j1_comparison_file(pin, root, 16 * 1024**2, capture=True).decode('utf-8')
-    session = adopter_journey_session(originals['run'])
-    exported = json.loads(originals['export'])
-    if exported.get('info', {}).get('id') != session:
-        raise ValueError('OpenCode E1 export differs from its owned session')
-    program = context['opencode']['program']['path']
-    command = opencode_e1_command(value, prefix + '-run', files['run'],
-        adopter_journey_command(program, root/'opencode-project', model, 'j1-' + nonce, opencode_e1_prompt(nonce)))
-    export = opencode_e1_command(value, prefix + '-export', files['export'], [program, 'export', session])
-    if datetime.fromisoformat(export['started_at']) < datetime.fromisoformat(command['ended_at']):
-        raise ValueError('OpenCode E1 export precedes its completed run')
-    window = json.loads(originals['audit'])
-    before, after, rows = window['before'], window['next'], window['entries']
-    if (type(before) is not int or type(after) is not int or before < 0 or not isinstance(rows, list)
-            or len(rows) > 1024 or after != before + len(rows)
-            or any(not isinstance(row, dict) or type(row.get('Sequence')) is not int or row['Sequence'] != before + index
-                   for index, row in enumerate(rows))):
-        return None
-    operations = opencode_e1_operations(rows, program)
-    if len(operations) != 1 or not opencode_e1_local_operation(operations[0], context, model):
-        return None
-    received = opencode_e1_reply(exported, session, operations[0], command,
-                                {'cold'} if stage == 'cold' else {'warm', 'loaded'}, nonce, exact_nonce=True)
-    if received is None:
-        return None
-    reply, started, reply_started = received
-    return {'reply': reply, 'started': started, 'reply_started': reply_started,
-            'before': before, 'next': after, 'session': session, 'model': operations[0]['Model'],
-            'run_started_at': command['started_at'], 'export_ended_at': export['ended_at']}
-
-
-def opencode_cold_first_reply(value, context, root):
-    """Receive E1 only from the official export and the matching native audit."""
-    raw = value['adopter_journey']
-    if 'opencode_e1' in value:
-        probes = value['opencode_e1']
-        if not isinstance(probes, list) or len(probes) > 2:
-            raise ValueError('OpenCode E1 probe roster differs')
-        received = [opencode_e1_probe(value, context, root, raw['model'], stage, probe)
-                    for stage, probe in zip(('cold', 'warm'), probes)]
-        if len(received) < 2:
-            return None
-        first, following = received
-        if (first is None or following is None or first['next'] != following['before']
-                or first['session'] == following['session'] or probes[0]['nonce'] == probes[1]['nonce']
-                or first['reply']['operation_id'] == following['reply']['operation_id']
-                or first['reply']['server'] != following['reply']['server'] or first['model'] != following['model']
-                or datetime.fromisoformat(following['run_started_at']) < datetime.fromisoformat(first['export_ended_at'])):
-            return None
-        return {'first_reply_ms': first['reply']['reply_at_ms'] - first['started'],
-                'operations': [first['reply'], following['reply']],
-                'files': [pin for probe in probes for pin in probe['files'].values()]}
-
-    files = raw['files']
-    paths = {'export': 'opencode-export.json', 'events': 'opencode-run.json', 'audit': 'opencode-audit.json'}
-    if any(Path(files[name]['path']) != root / filename for name, filename in paths.items()):
-        return None
-
-    def read(name):
-        return checked_j1_comparison_file(files[name], root, 16 * 1024**2, capture=True).decode('utf-8')
-
-    exported = json.loads(read('export'))
-    session = adopter_journey_session(read('events'))
-    if exported.get('info', {}).get('id') != session:
-        raise ValueError('OpenCode E1 export differs from its owned session')
-    nonce = raw.get('nonce', '')
-    operations = opencode_e1_operations(json.loads(read('audit')), context['opencode']['program']['path'])
-    if (not re.fullmatch('[0-9a-f]{32}', nonce) or len(operations) < 2
-            or len({row['Operation'] for row in operations}) != len(operations)
-            or any(type(row.get('Sequence')) is not int for row in operations)
-            or any(a['Sequence'] >= b['Sequence'] for a, b in zip(operations, operations[1:]))):
-        return None
-    first, following = operations[:2]
-    if (not all(opencode_e1_local_operation(row, context, raw['model']) for row in (first, following))
-            or first['Host'] != following['Host']):
-        return None
-    commands = [row for row in value.get('commands', []) if row.get('operation') == 'opencode-run']
-    if len(commands) != 1 or commands[0].get('log') != files['events']:
-        raise ValueError('OpenCode E1 command and original event stream differ')
-    cold = opencode_e1_reply(exported, session, first, commands[0], {'cold'}, nonce)
-    warm = opencode_e1_reply(exported, session, following, commands[0], {'warm', 'loaded'})
-    if cold is None or warm is None or warm[2] < cold[0]['reply_at_ms']:
-        return None
-    return {'first_reply_ms': cold[0]['reply_at_ms'] - cold[1], 'operations': [cold[0], warm[0]],
-            'files': [files[name] for name in ('events', 'export', 'audit')]}
 
 
 def opencode_adopter_receiving(value, core, context, scope, *, installed=False):
@@ -3943,613 +3190,6 @@ def adopter_journey_panel_identity(identity, prepared, panel, owned_pid):
     return actual
 
 
-def native_questions_observation(pin, root, *, interval=None, authenticated=None):
-    """Replay the native operator's original bounded, complete account pages."""
-    root = Path(root)
-    path = Path(pin['path'])
-    if path.name not in ('j1-setup-questions.json', 'j1-command-questions.json', 'j1-render-questions.json'):
-        raise ValueError('native Asks transcript location/bound differs')
-    if authenticated is None:
-        path = checked(pin, root)
-        if path.stat().st_size > 16 * 1024**2:
-            raise ValueError('native Asks transcript location/bound differs')
-        rows = json.loads(path.read_text())
-    else:
-        rows = authenticated
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 64:
-        raise ValueError('native Asks page inventory incomplete')
-    cursor, previous, records, files, ids, cursors = '', None, [], [pin], set(), set()
-    for index, row in enumerate(rows):
-        response_pin = row['response']
-        response = Path(response_pin['path'])
-        if response != root/(path.stem + '-%02d.response' % index):
-            raise ValueError('native Asks original response left its scene')
-        if authenticated is None:
-            checked(response_pin, root)
-            if response.stat().st_size > 1024**2:
-                raise ValueError('native Asks original response exceeds its byte bound')
-            if json.loads(response.read_bytes()) != row['answer']:
-                raise ValueError('native Asks original response/page/order differs')
-        at = datetime.fromisoformat(row['observed_at'])
-        answer = row['answer']
-        if (not isinstance(answer, dict) or at.tzinfo is None or
-                (interval is not None and not interval[0] <= at <= interval[1]) or
-                (previous is not None and at < previous) or row['route'] != '/questions?cursor=' + urllib.parse.quote(cursor, safe='')):
-            raise ValueError('native Asks original response/page/order differs')
-        if interval is not None and answer.get('Outcome') != 'page':
-            raise J1AnswerAttributionUnavailable('J1 native question attribution is unavailable')
-        if (answer.get('Outcome') != 'page' or not isinstance(answer.get('Records'), list) or len(answer['Records']) > 64 or
-                answer.get('Complete') is not (index == len(rows)-1)):
-            raise ValueError('native Asks original response/page/order differs')
-        previous = at
-        for record in answer['Records']:
-            identifier = record.get('ID')
-            if not isinstance(identifier, str) or not identifier or identifier in ids:
-                raise ValueError('native Asks occurrence absent or repeated')
-            ids.add(identifier); records.append({'record': record, 'asker': answer.get('askers', {}).get(identifier)})
-        next_cursor = answer.get('Next')
-        if (index == len(rows)-1 and next_cursor not in (None, '')) or (index < len(rows)-1 and (
-                not isinstance(next_cursor, str) or not next_cursor or len(next_cursor.encode()) > 256 or next_cursor in cursors)):
-            raise ValueError('native Asks continuation differs')
-        if next_cursor:
-            cursors.add(next_cursor)
-        cursor = next_cursor; files.append(row['response'])
-    return {'records': records, 'files': files, 'observed_at': previous}
-
-
-def comfy_picture_jobs(answer, assets, *, include_cache=False):
-    """Join selected visible delivery rows to the service's actual operations."""
-    rows, operations = answer.get('rows'), answer.get('operations')
-    if (answer.get('outcome') != 'page' or answer.get('complete') is not True
-            or not isinstance(rows, list) or not isinstance(operations, list)
-            or max(len(rows), len(operations)) > 1024):
-        raise ValueError('native recovery retained-work page incomplete')
-    pins = {asset['url']: asset for asset in assets}
-    selected = {}
-    for row in rows:
-        if row.get('kind') != 'file' or row.get('url') not in pins:
-            continue
-        identity = row.get('identity')
-        cache = identity is None and row.get('source') == 'reused' and row.get('present') is True
-        if identity is None and not (include_cache and cache):
-            continue
-        identifier, destination = row['id'], row['destination']
-        name = Path(destination)
-        if (identifier != 'f' + hashlib.sha256(destination.encode()).hexdigest()[:16]
-                or identifier in selected or not name.is_absolute() or '..' in name.parts
-                or name.name != pins[row['url']]['filename']):
-            raise ValueError('native picture delivery destination differs')
-        if cache:
-            selected[identifier] = (row, None)
-            continue
-        if (not isinstance(identity, dict)
-                or not all(isinstance(identity.get(key), str) and identity[key] for key in ('key', 'history_epoch'))
-                or type(identity.get('attempt')) is not int or identity['attempt'] < 0):
-            raise ValueError('native picture delivery identity differs')
-        matches = [operation for operation in operations
-                   if (operation.get('receipt') or {}).get('identity') == identity]
-        if len(matches) > 1 or (matches and (
-                not row.get('operation_id') or not matches[0]['receipt'].get('logical_owner')
-                or matches[0]['receipt']['operation_id'] != row['operation_id']
-                or (row.get('source') != 'reused' and (row.get('state'), row.get('failure'))
-                    != (matches[0].get('state'), matches[0].get('failure'))))):
-            raise ValueError('native picture delivery differs from its service operation')
-        selected[identifier] = (row, matches[0] if matches else None)
-    return selected
-
-
-def comfy_recovery_observations(pin, root, before, plan):
-    """Replay bounded read-only Jobs and verified store observations."""
-    root = Path(root)
-    limit = 16 * 1024**2
-    if Path(pin['path']) != root/'j1-comfy-recovery.json':
-        raise ValueError('native recovery transcript location differs')
-    rows = json.loads(checked_j1_comparison_file(pin, root, limit, capture=True))
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 128 or rows[0].get('route') != '/abstraction/jobs':
-        raise ValueError('native recovery transcript incomplete')
-    initial = comfy_picture_jobs(before, plan['assets'])
-    known = initial
-    files, previous, total, stores, observed, retries = [pin], None, 0, [], {}, set()
-    fresh, retired, pages, store_pages = {}, {}, {}, {}
-    retired_visible = True
-    cases = ['native-retained-selected-work-after-restart-observed'] if initial else []
-    verify = '/abstraction/workflows/flux2-klein-distilled?verify=1'
-    for index, row in enumerate(rows):
-        response = row['response']
-        total += response['bytes']
-        at = datetime.fromisoformat(row['observed_at'])
-        if (Path(response['path']) != root/('j1-comfy-recovery-%02d.response' % index)
-                or total > limit or row['status'] != 200 or row.get('body') is not None
-                or at.tzinfo is None or (previous is not None and at < previous)):
-            raise ValueError('native recovery original response/order differs')
-        answer = json.loads(checked_j1_comparison_file(response, root, limit, capture=True))
-        if json.dumps(answer, sort_keys=True) != json.dumps(row['answer'], sort_keys=True):
-            raise ValueError('native recovery original response differs from retained answer')
-        previous = at
-        files.append(response)
-        if row['route'] == verify:
-            if rows[index-1]['route'] != '/abstraction/jobs':
-                raise ValueError('native verified store read lacks its Jobs inventory')
-            if (answer.get('manifest_sha256'), answer.get('variant')) != (plan['manifest_sha256'], plan['variant']):
-                raise ValueError('native recovery changed the pinned recipe')
-            store = comfy_verified_store(answer)
-            if not stores or stores[-1] != store:
-                stores.append(store)
-                store_pages[store] = index
-            continue
-        if row['route'] != '/abstraction/jobs':
-            raise ValueError('native recovery permits only the held Jobs and recipe reads')
-        current = comfy_picture_jobs(answer, plan['assets'])
-        if not known.keys() <= current.keys():
-            raise ValueError('native recovery lost retained work')
-        for identifier, (job, operation) in current.items():
-            previous_job, previous_operation = known.get(identifier, (job, None))
-            identity, original = job['identity'], previous_job['identity']
-            if any(job[key] != previous_job[key] for key in ('destination', 'url')):
-                raise ValueError('native recovery rebound retained work')
-            attempt, prior_attempt = identity['attempt'], original['attempt']
-            if identity['key'] != original['key']:
-                prior_id = previous_job['operation_id']
-                if (index == 0 or prior_attempt != 0 or attempt != 0 or operation is None or previous_operation is None
-                        or ('native-picture-transfer-cancelled-observed', identifier, prior_id) not in observed
-                        or previous_operation.get('state') != 'cancelled' or job['operation_id'] == prior_id
-                        or identity['history_epoch'] != original['history_epoch']):
-                    raise ValueError('native fresh preparation has no observed cancelled predecessor')
-                retired[prior_id] = previous_operation
-                fresh[(identifier, identity['key'])] = prior_id
-            elif identity['history_epoch'] != original['history_epoch']:
-                raise ValueError('native recovery rebound retained work')
-            elif attempt != prior_attempt:
-                if (index == 0 or attempt != prior_attempt + 1 or previous_operation is None
-                        or previous_operation.get('state') != 'failed' or not job['operation_id']
-                        or job['operation_id'] == previous_job['operation_id']):
-                    raise ValueError('native recovery has no eligible preceding retry attempt')
-                retries.add((identifier, identity['key'], attempt))
-            elif previous_job.get('operation_id') and job['operation_id'] != previous_job['operation_id']:
-                raise ValueError('native recovery replaced its retained operation')
-            if operation is None:
-                continue
-            receipt = operation['receipt']
-            state = operation.get('state')
-            if previous_operation is not None:
-                prior_state = previous_operation.get('state')
-                if (receipt['logical_owner'] != previous_operation['receipt']['logical_owner']
-                        or (identity['key'] == original['key'] and attempt == prior_attempt
-                            and prior_state in ('failed', 'cancelled', 'complete')
-                            and state != prior_state)):
-                    raise ValueError('native recovery changed a retained owner or terminal attempt')
-            case, detail = None, {}
-            if state == 'cancelled' and previous_operation is not None and previous_operation.get('state') == 'running':
-                progress = previous_operation.get('progress') or {}
-                if (type(progress.get('done')) is int and type(progress.get('total')) is int
-                        and 0 < progress['done'] < progress['total']):
-                    case = 'native-picture-transfer-cancelled-observed'
-            elif state == 'failed':
-                failure = operation.get('failure') or {}
-                if (failure.get('cause') == 'transport' and failure.get('classification') == 'retryable'
-                        and isinstance(failure.get('message'), str) and failure['message']):
-                    case, detail = 'native-picture-transport-failure-observed', {'failure': failure}
-            elif state == 'complete' and job.get('source') == 'fetched':
-                # These are service terminals. Neither proves the selected
-                # destination bytes merely because the row reports presence.
-                if attempt == 0 and (identifier, identity['key']) in fresh:
-                    case = 'native-picture-fresh-delivery-native-terminal-observed'
-                    detail['cancelled_operation_id'] = fresh[(identifier, identity['key'])]
-                elif (identifier, identity['key'], attempt) in retries:
-                    case = 'native-picture-retained-retry-native-terminal-observed'
-            if case:
-                token = (case, identifier, receipt['operation_id'])
-                pages.setdefault(token, index)
-                observed.setdefault(token, dict(behavior=case, id=identifier, identity=identity,
-                    operation_id=receipt['operation_id'], destination=job['destination'], **detail))
-        for old in retired.values():
-            receipt = old['receipt']
-            original = receipt['identity']
-            matches = [snapshot for snapshot in answer['operations']
-                       if (snapshot.get('receipt') or {}).get('logical_owner') == receipt['logical_owner']
-                       and (snapshot['receipt'].get('identity') or {}).get('key') == original['key']
-                       and (snapshot['receipt'].get('identity') or {}).get('history_epoch') == original['history_epoch']]
-            if not matches:
-                retired_visible = False
-                continue
-            if (len(matches) != 1 or matches[0].get('state') != 'cancelled'
-                    or matches[0]['receipt']['identity'] != original
-                    or matches[0]['receipt']['operation_id'] != receipt['operation_id']):
-                raise ValueError('native fresh preparation changed or retried the cancelled operation')
-            if not any(row.get('kind') == 'operation' and row.get('state') == 'cancelled'
-                       and row.get('identity') == original and row.get('operation_id') == receipt['operation_id']
-                       for row in answer['rows']):
-                retired_visible = False
-        known = current
-    cases.extend(dict.fromkeys(row['behavior'] for row in observed.values()))
-    if stores == ['empty', 'partial', 'warm']:
-        cases.append('native-picture-verified-empty-partial-warm-observed')
-        names = ('native-picture-transfer-cancelled-observed', 'native-picture-fresh-delivery-native-terminal-observed',
-                 'native-picture-transport-failure-observed', 'native-picture-retained-retry-native-terminal-observed')
-        groups = [[token for token in observed if token[0] == name] for name in names]
-        if retired_visible and all(len(group) == 1 for group in groups):
-            cancel, new, failed, retry = (group[0] for group in groups)
-            before, after = observed[failed], observed[retry]
-            if (len({token[2] for token in (cancel, new, failed, retry)}) == 4
-                    and cancel[1] == new[1] != failed[1] == retry[1]
-                    and observed[new]['cancelled_operation_id'] == cancel[2]
-                    and before['identity']['attempt'] == 0 and after['identity']['attempt'] == 1
-                    and all(before['identity'][key] == after['identity'][key] for key in ('key', 'history_epoch'))
-                    and store_pages['empty'] < pages[cancel] < store_pages['partial'] < pages[new]
-                    < pages[failed] < pages[retry] < store_pages['warm']):
-                cases.append('native-picture-ordered-delivery-terminals-observed')
-    return {'files': files, 'validated_cases': cases, 'selected': list(initial), 'stores': stores,
-            'job_observations': list(observed.values())}
-
-
-def native_comfy_recovery_observation(value, context, native, chain):
-    lifecycle = next(row for row in chain['apps'] if row['id'] == 'comfyui')
-    root = Path(value['request']['path']).resolve().parent
-    pin = lifecycle['recovery_result'];path = checked(pin, root)
-    if path != root/'comfy-recovery/adopter-journey-result.json':
-        raise ValueError('native recovery result left its canonical parent')
-    phase, phase_files = native_phase_result(pin, path.parent, native, 'recovery')
-    raw = phase.get('native_comfy_lifecycle', {})
-    request = path.parent/'core-request.json';process = path.parent/'adopter-process.json'
-    observed_process = json.loads(process.read_text(encoding='utf-8-sig'))
-    if (phase.get('core') != native['core'] or phase.get('native_request') != value['native_request'] or
-            phase.get('request') != file(request) or phase.get('result') != 'partial' or
-            phase.get('owned_children_exited') is not True or raw.get('phase') != 'recovery' or
-            raw.get('original') != file(root/'adopter-journey-result.json') or
-            observed_process.get('State') != 'completed' or observed_process.get('Closure') != 'known' or
-            observed_process.get('ExitCode') != 0 or observed_process.get('DirectExited') is not True or
-            observed_process.get('OutputClosed') is not True or observed_process.get('TerminationAttempted') is not False):
-        raise ValueError('native recovery source/parent/closure differs')
-    activation = j1_application_observation(native, raw['activation'], context['runtime_program'], context['account'], 'activate')
-    if activation['operations'][1]['output'].get('outcome') != 'ready':
-        raise ValueError('native recovery activation is not ready')
-    instance = native_comfy_instance_observation(native, chain, raw['instance'], raw['activation'])
-    registrations = activation['operations'][0]['output'].get('registrations', [])
-    if (len(registrations) != 1 or registrations[0].get('spec', {}).get('program') != instance['application']['path'] or
-            registrations[0].get('verification') != 'verified' or registrations[0].get('state') != 'enabled'):
-        raise ValueError('native recovery registration differs from the held installed application')
-    original = context['comfy_components']['instance']
-    if (instance['base'] != original['base'] or instance['output_root'] != original['output_root'] or
-            any(instance[role]['pid'] == original[role]['pid'] and instance[role]['birth'] == original[role]['birth']
-                for role in ('application', 'backend'))):
-        raise ValueError('native recovery did not replace both original occurrences')
-    before_pin = value['comfy_preparation']['records']
-    if Path(before_pin['path']) != root/'j1-comfy-preparation.json':
-        raise ValueError('native recovery preparation transcript left its original scene')
-    before_rows = json.loads(checked_j1_comparison_file(before_pin, root, 16 * 1024**2, capture=True))
-    comfy_preparation_observations(before_rows, root)
-    received = comfy_recovery_observations(raw['recovery']['records'], path.parent, before_rows[6]['answer'], before_rows[1]['answer'])
-    if any(raw['recovery'].get(key) != received[key] for key in ('selected', 'stores', 'job_observations')):
-        raise ValueError('native recovery supplied labels differ from original work')
-    received['validated_cases'].insert(0, 'native-source-owned-app-and-backend-restart-observed')
-    received['files'].extend([*phase_files, raw['original'], raw['instance'], *raw['activation'].values()])
-    return received
-
-
-def native_comfy_image_observation(value, context, terminal, *, warm_plan):
-    """Replay adopted image delivery and the parent's terminal GPU interval."""
-    root = Path(value['request']['path']).resolve().parent
-    raw = value['comfy_image']
-    instance = context['comfy_components']['instance']
-    files = {name: checked(pin, root) for name, pin in raw['files'].items()}
-    if set(files) != {'hosts', 'events', 'export', 'history_before', 'history_after', 'audit', 'saved_image', 'project_image'}:
-        raise ValueError('J1 native image originals incomplete')
-    request = raw['request']
-    model = warm_plan.get('id') if warm_plan else None
-    if not isinstance(model, str) or not model or request.get('model') != model:
-        raise ValueError('J1 image model differs from the checked warm recipe')
-    prefix = 'A blue square. Evidence nonce '
-    nonce = request.get('prompt', '').removeprefix(prefix)
-    if (not re.fullmatch('[0-9a-f]{32}', nonce) or request != {
-            'model': model, 'prompt': prefix + nonce, 'size': '512x512', 'save_to': 'j1-image.png'}):
-        raise ValueError('J1 image request differs from the fixed adopted scene')
-    session = adopter_journey_session(files['events'].read_text(encoding='utf-8'))
-    program = context['opencode']['program']['path']
-    project = root/'opencode-project'
-    expected = {
-        'j1-opencode-run': adopter_journey_command(program, project, value['adopter_journey']['model'],
-            'j1-' + nonce, adopter_journey_image_instruction(request)),
-        'j1-opencode-export': [program, 'export', session],
-    }
-    commands = {}
-    for operation, argv in expected.items():
-        rows = [row for row in value.get('commands', []) if row.get('operation') == operation]
-        role = 'events' if operation == 'j1-opencode-run' else 'export'
-        if (len(rows) != 1 or rows[0].get('argv') != argv or rows[0].get('exited') is not True or
-                rows[0].get('exit_code') != 0 or rows[0].get('log') != raw['files'][role]):
-            raise ValueError('actual installed image command/output differs: ' + operation)
-        commands[operation] = rows[0]
-    if files['project_image'] != project/request['save_to']:
-        raise ValueError('J1 image output left the exact official project')
-    hosts = json.loads(files['hosts'].read_text())
-    matches = [row for row in hosts.get('Hosts', []) if row.get('Entry', {}).get('Kind') == 'comfyui' and
-               row['Entry'].get('Base', '').rstrip('/') == instance['base'] and row.get('Up') is True]
-    if hosts.get('Outcome') != 'page' or len(matches) != 1 or matches[0]['Entry'].get('Name') != raw['host']:
-        raise ValueError('J1 image host differs from the held native listener')
-    def unique_history_object(items):
-        obj = dict(items)
-        if len(obj) != len(items):
-            raise ValueError('J1 stock Comfy history contains a repeated key')
-        return obj
-    before, after = (json.loads(files[name].read_text(), object_pairs_hook=unique_history_object)
-                     for name in ('history_before', 'history_after'))
-    if not isinstance(before, dict) or not isinstance(after, dict):
-        raise ValueError('J1 stock Comfy history must contain prompt records')
-    if len(set(after) - set(before)) != 1:
-        raise ValueError('J1 GPU interval requires exactly one new stock prompt')
-    result = adopter_journey_image_correlation(json.loads(files['export'].read_text()),
-        session, raw['request'], before, after,
-        json.loads(files['audit'].read_text()), context['opencode']['program']['path'], context['account'],
-        raw['host'], raw['files']['saved_image'], stock_assets=warm_plan['assets'])
-    if result != raw.get('correlation') or files['project_image'].read_bytes() != files['saved_image'].read_bytes():
-        raise ValueError('J1 image originals differ from actual attachment/output correlation')
-    if not isinstance(terminal, dict) or set(terminal) != {'before', 'after'}:
-        raise ValueError('J1 held-parent terminal GPU observations missing')
-    samples = {}
-    for name, pin in terminal.items():
-        path = checked(pin, root)
-        if path != root/('j1-gpu-' + name + '.json') or path.stat().st_size > 64 * 1024:
-            raise ValueError('J1 GPU observation left its canonical native parent')
-        samples[name] = json.loads(path.read_text(encoding='utf-8-sig'))
-    actor = samples['before']
-    backend = instance['backend']
-    if (actor.get('pid') != backend['pid'] or
-            datetime.fromisoformat(actor['creation_utc']) != datetime.fromisoformat(backend['handle_birth']) or
-            any(actor.get('image', {}).get(key) != backend[key] for key in ('path', 'identity', 'sha256'))):
-        raise ValueError('J1 GPU actor differs from held original backend')
-    execution = adopter_gpu_execution(samples['before'], samples['after'],
-        {key: actor[key] for key in ('pid', 'creation_utc', 'image')})
-    command = commands['j1-opencode-run']
-    if (not datetime.fromisoformat(execution['started_at']) <= datetime.fromisoformat(command['started_at']) <
-            datetime.fromisoformat(command['ended_at']) <= datetime.fromisoformat(execution['ended_at'])):
-        raise ValueError('J1 GPU parent interval does not enclose the actual single image command')
-    return {'correlation': result, 'gpu': execution, 'render_interval': (command['started_at'], command['ended_at']),
-            'files': [*raw['files'].values(), *terminal.values()]}
-
-
-J1_COLD_FIRST_REPLY = 'Exact installed official OpenCode plus OA plugin uses a fast local coding model through OA.'
-J1_IMAGE_OUTCOMES = (
-    'The existing OpenCode plugin requests the supported real ComfyUI GPU workflow through its OA extension.',
-    'Record prompt_id, GPU execution, saved output and returned visible OpenCode attachment bytes/hash.',
-)
-J1_STEP_COMPARISON = 'Count steps against the same app without OA and the retained MuseTree comparison; OA adds no step.'
-J1_CANVAS_CONFIRMATION = 'comfy-canvas-confirmation'
-
-
-def checked_j1_comparison_file(pin, root, limit, *, capture=False):
-    """Check the same ordinary name and one held stream through bounded hashing."""
-    if not isinstance(pin, dict) or type(pin.get('bytes')) is not int or not 0 < pin['bytes'] <= limit:
-        raise ValueError('J1 comparison input is outside its byte bound')
-    path = checked_core_path(pin, root)
-    if str(path.resolve()) != pin['path'] or ':' in path.name or path.name.endswith(('.', ' ')):
-        raise ValueError('J1 comparison input is not its canonical ordinary path')
-    parent = root.lstat()
-    def check_parent():
-        named = path.parent.lstat()
-        if (not stat.S_ISDIR(parent.st_mode) or not stat.S_ISDIR(named.st_mode)
-                or any(getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT for info in (parent, named))
-                or not os.path.samestat(parent, root.lstat()) or not os.path.samestat(parent, named)):
-            raise ValueError('J1 comparison input has a different physical parent')
-    check_parent()
-    expected = pin['bytes']
-    remaining = expected + 1
-    digest = hashlib.sha256()
-    raw = bytearray() if capture else None
-    with path.open('rb') as stream:
-        original = os.fstat(stream.fileno())
-        def check_name(current):
-            check_parent()
-            named = path.stat()
-            if (path.is_symlink() or str(path.resolve()) != pin['path'] or not os.path.samestat(original, current)
-                    or not os.path.samestat(current, named) or
-                    any(not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                        or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-                        or (info.st_size, info.st_mtime_ns) != (expected, original.st_mtime_ns)
-                        for info in (original, current, named))):
-                raise ValueError('J1 comparison input size or held identity differs from its pin')
-        check_name(original)
-        while remaining and (chunk := stream.read(min(remaining, 1024 * 1024))):
-            remaining -= len(chunk)
-            digest.update(chunk)
-            if capture:
-                raw.extend(chunk)
-        check_name(os.fstat(stream.fileno()))
-    if remaining != 1 or digest.hexdigest() != pin['sha256']:
-        raise ValueError('J1 comparison input changed during bounded read')
-    return raw
-
-
-class J1AnswerAttributionUnavailable(ValueError):
-    """The genuine same-account observations cannot establish this run's floor."""
-
-
-def native_j1_asks_originals(pin, root):
-    """Authenticate every submitted original before interpreting attribution."""
-    stem = Path(pin['path']).stem
-    pages = json.loads(checked_j1_comparison_file(pin, root, 16 * 1024**2, capture=True))
-    if not isinstance(pages, list) or not 1 <= len(pages) <= 64:
-        raise ValueError('J1 native Asks original pages incomplete')
-    for index, page in enumerate(pages):
-        if not isinstance(page, dict) or set(page) != {'route', 'observed_at', 'answer', 'response'}:
-            raise ValueError('J1 native Asks original page record differs')
-        response = page['response']
-        if Path(response.get('path', '')) != root/(stem + '-%02d.response' % index):
-            raise ValueError('J1 native Asks original response left its scene')
-        raw = json.loads(checked_j1_comparison_file(response, root, 1024**2, capture=True))
-        if not isinstance(raw, dict) or raw != page['answer']:
-            raise ValueError('J1 native Asks original response differs from its retained page')
-        pages[index] = dict(page, answer=raw)
-    return pages
-
-
-def native_j1_operator_answers(evidence, value, prepared, image, ready_at):
-    """Join complete typed Activity attribution to this same-account scene."""
-    root = Path(value['request']['path']).resolve().parent
-    if not isinstance(evidence, dict) or set(evidence) != {'identity', 'questions', 'answers'}:
-        raise ValueError('J1 native answer audit input differs')
-    start, render_start, end = (datetime.fromisoformat(text) for text in (ready_at, *image['render_interval']))
-    if not datetime.fromisoformat(image['gpu']['started_at']) <= start <= render_start < end:
-        raise ValueError('J1 answer interval differs from the checked warm render')
-    panels = [row for row in value['commands'] if row.get('operation') == 'panel-readback']
-    panel = prepared['panel']
-    if (len(panels) != 1 or panels[0].get('argv') != [panel['path'], '-native=false', '-open=false', '-addr', '127.0.0.1:0']
-            or panels[0].get('exited') is not True):
-        raise ValueError('J1 answer audit requires the owned Panel occurrence')
-    panel_start, panel_end = (datetime.fromisoformat(panels[0][key]) for key in ('started_at', 'ended_at'))
-    if not panel_start <= start < end <= panel_end:
-        raise ValueError('J1 answer audit left its owned Panel interval')
-    if {name: Path(pin.get('path', '')) for name, pin in evidence.items()} != {
-            'identity': root/'j1-render-answer-identity.json', 'questions': root/'j1-render-questions.json',
-            'answers': root/'j1-render-answers.json'}:
-        raise ValueError('J1 answer audit left its canonical scene files')
-    identity = json.loads(checked_j1_comparison_file(evidence['identity'], root, 1024**2, capture=True))
-    native_panel_observation(identity, panel, panels[0]['pid'], prepared['account'], prepared.get('caller_codec'))
-    selection = identity.get('selection', {})
-    if selection.get('account') != prepared['account'] or selection.get('program') != prepared['runtime_program']['path']:
-        raise ValueError('J1 answer audit Panel selected another account or runtime')
-
-    pin = evidence['answers']
-    question_pages = native_j1_asks_originals(evidence['questions'], root)
-    pages = native_j1_asks_originals(pin, root)
-    questions = native_questions_observation(evidence['questions'], root, interval=(end, panel_end),
-                                             authenticated=question_pages)
-    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
-    def millis(at):
-        return (at - epoch) // timedelta(milliseconds=1)
-    start_ms, end_ms = millis(start), millis(end)
-    previous_at, previous_ms, coverage, cursor = questions['observed_at'], None, None, ''
-    typed_seen, joined = False, {}
-    cursors, ids = set(), set()
-    files = [evidence['identity'], *questions['files'], pin]
-    known = {PureWindowsPath(prepared['opencode']['program']['path'])}
-    known.update(PureWindowsPath(prepared['comfy_components']['instance'][role]['path']) for role in ('application', 'backend'))
-    records = {row['record']['ID']: row for row in questions['records']}
-    for index, page in enumerate(pages):
-        response = page['response']
-        original = page['answer']
-        at = datetime.fromisoformat(page['observed_at'])
-        if (page['route'] != '/activity/answers?cursor=' + urllib.parse.quote(cursor, safe='')
-                or at.tzinfo is None or not previous_at <= at <= panel_end):
-            raise ValueError('J1 original answer audit page/order differs')
-        if original.get('outcome') != 'page':
-            raise J1AnswerAttributionUnavailable('J1 native answer attribution is unavailable')
-        if (not isinstance(original.get('events'), list)
-                or len(original['events']) > 64 or original.get('complete') is not (index == len(pages)-1)):
-            raise ValueError('J1 original answer audit page/order differs')
-        previous_at = at
-        since = original.get('completeSince', 0)
-        if type(since) is not int or since < 0:
-            raise ValueError('J1 native answer audit coverage field differs')
-        if since >= start_ms or (coverage is not None and since != coverage):
-            raise J1AnswerAttributionUnavailable('J1 native answer audit lacks stable coverage before ready start')
-        coverage = since
-        for event in original['events']:
-            if not isinstance(event, dict):
-                raise ValueError('J1 native answer audit event differs')
-            answer_ms = event.get('at')
-            if type(answer_ms) is not int or not 0 < answer_ms <= millis(at) or (previous_ms is not None and answer_ms > previous_ms):
-                raise ValueError('J1 native answer audit time/order differs')
-            previous_ms = answer_ms
-            identifier, actor = event.get('questionId'), event.get('answeredBy')
-            typed = isinstance(identifier, str) and bool(identifier) and actor in ('operator', 'responder')
-            if typed:
-                if identifier in ids:
-                    raise J1AnswerAttributionUnavailable('J1 native answer audit repeats an occurrence')
-                typed_seen = True
-                ids.add(identifier)
-            if not start_ms <= answer_ms <= end_ms:
-                continue
-            if not typed or identifier not in records:
-                raise J1AnswerAttributionUnavailable('J1 answer audit has missing or ambiguous typed question attribution')
-            row = records[identifier]
-            record = row['record']
-            answered = datetime.fromisoformat(record['Answered'])
-            asked = datetime.fromisoformat(record['Asked'])
-            if (answered.tzinfo is None or asked.tzinfo is None or not record.get('Option')
-                    or millis(answered) != answer_ms or asked > answered):
-                raise ValueError('J1 answer audit timestamp differs from its native occurrence')
-            if not start <= answered <= end:
-                continue
-            asker = (row.get('asker') or {}).get('program')
-            if asked < start or not isinstance(asker, str) or PureWindowsPath(asker) not in known:
-                raise J1AnswerAttributionUnavailable('J1 answer audit has a stale or foreign native occurrence')
-            joined[identifier] = actor
-        cursor = original.get('next', '')
-        if (not isinstance(cursor, str) or len(cursor.encode()) > 256 or cursor in cursors
-                or bool(cursor) is not (index < len(pages)-1)):
-            raise ValueError('J1 native answer audit continuation differs')
-        cursors.add(cursor)
-        files.append(response)
-    for identifier, row in records.items():
-        answered = row['record'].get('Answered')
-        if answered:
-            at = datetime.fromisoformat(answered)
-            if at.tzinfo is None:
-                raise ValueError('J1 native question answer timestamp lacks an offset')
-            if start <= at <= end and identifier not in joined:
-                raise J1AnswerAttributionUnavailable('J1 same-run native question has no exact typed answer')
-    if not typed_seen:
-        return None, files
-    return tuple(identifier for identifier, actor in joined.items() if actor == 'operator'), files
-
-
-def native_j1_owner_relay(pin, value, *, operator_answer_ids):
-    """Validate an installed-owner relay after replay of its original image scene."""
-    if operator_answer_ids is not None and (not isinstance(operator_answer_ids, tuple) or len(operator_answer_ids) > 512
-            or any(not isinstance(answer, str) or not answer for answer in operator_answer_ids)
-            or len(set(operator_answer_ids)) != len(operator_answer_ids)):
-        raise ValueError('J1 typed same-run operator answer identities differ')
-    relay_path = Path(pin.get('path', '')) if isinstance(pin, dict) else Path()
-    if relay_path.name != 'j1-owner-relay.json' or not relay_path.is_absolute():
-        raise ValueError('J1 owner relay left its installed acceptance input')
-    raw = checked_j1_comparison_file(pin, relay_path.parent, 64 * 1024, capture=True)
-    def unique(items):
-        result = dict(items)
-        if len(result) != len(items):
-            raise ValueError('duplicate J1 owner relay field')
-        return result
-    relay = json.loads(raw, object_pairs_hook=unique)
-    request = value['comfy_image']['request']
-    routes = {'oa', 'same_app', 'musetree'}
-    if (not isinstance(relay, dict) or set(relay) - {'canvas'} != {'channel', 'words', 'build_sha', 'app_versions',
-            'counts', 'prompt', 'target', 'recording'}
-            or relay['channel'] != 'chat-relay' or not isinstance(relay['words'], str) or not relay['words'].strip()
-            or not re.fullmatch('[0-9a-f]{40}', str(relay['build_sha'])) or relay['build_sha'] != value['core']['source_sha']
-            or relay['prompt'] != request['prompt'] or relay['target'] != request['size']):
-        raise ValueError('J1 owner relay differs from the actual build, prompt or target')
-    versions, counts = relay['app_versions'], relay['counts']
-    if (not isinstance(versions, dict) or set(versions) != routes
-            or any(not isinstance(version, str) or not version.strip() for version in versions.values())
-            or not isinstance(counts, dict) or set(counts) != routes
-            or any(type(count) is not int or not 0 < count <= 512 for count in counts.values())):
-        raise ValueError('J1 owner relay needs all three app versions and positive bounded counts')
-    steps, canvas_provenance = None, None
-    if operator_answer_ids is not None:
-        if counts['oa'] < len(operator_answer_ids) or counts['oa'] > min(counts['same_app'], counts['musetree']):
-            raise ValueError('J1 OA count is below the observed operator answers or exceeds a baseline')
-        steps = {'baseline': 'owner-attested', 'channel': 'chat-relay', 'oa_steps': counts['oa'],
-                 'same_app_steps': counts['same_app'], 'musetree_steps': counts['musetree']}
-    if 'canvas' in relay:
-        canvas = relay['canvas']
-        if (not isinstance(canvas, dict) or set(canvas) != {'words', 'dialog', 'accept', 'decline'}
-                or not isinstance(canvas['words'], str) or not canvas['words'].strip() or canvas['dialog'] != 'comfyui'):
-            raise ValueError('J1 canvas relay needs the owner words and ComfyUI confirmation')
-        for decision, after in (('accept', 'prepared-workflow'), ('decline', 'unchanged')):
-            case = canvas[decision]
-            if (not isinstance(case, dict) or set(case) != {'before', 'after', 'oa_ask', 'prompt_queued'}
-                    or case['before'] != 'unsaved-canvas' or case['after'] != after
-                    or case['oa_ask'] is not False or case['prompt_queued'] is not False):
-                raise ValueError('J1 canvas relay lacks the exact owner-observed ' + decision + ' case')
-        canvas_provenance = {'source': 'owner-attested', 'channel': 'chat-relay'}
-
-    recording = relay['recording']
-    recording_path = Path(recording.get('path', '')) if isinstance(recording, dict) else Path()
-    if recording_path == relay_path:
-        raise ValueError('J1 walkthrough recording left its installed acceptance owner')
-    checked_j1_comparison_file(recording, relay_path.parent, 2 * 1024**3)
-    return steps, canvas_provenance, [pin, recording]
-
-
 def validate_adopter_journey_result(value, core, selected_context, scope, terminal=None):
     """Receive this owner's real partial execution, preserving every missing case.
 
@@ -4558,120 +3198,6 @@ def validate_adopter_journey_result(value, core, selected_context, scope, termin
     data. This slice never turns a happy image correlation into aggregate PASS.
     """
     prepared = selected_context
-    if prepared.get('comfy_components'):
-        # The existing OpenCode observer remains independently receivable in a
-        # mixed chain. Native component observations do not stand in for its
-        # official command/plugin execution or a complete Comfy/J1 receipt.
-        normalized = opencode_adopter_receiving(value, core, prepared, scope)
-        normalized['validated_cases'].extend({'behavior': name, 'result': 'pass', 'component': True}
-            for name in prepared['comfy_components']['validated_cases'])
-        if prepared['comfy_components'].get('setup'):
-            normalized['receiver_files'].extend(prepared['comfy_components']['setup']['files'])
-        warm_plan, warm_ready_at = None, None
-        cold = None
-        if value.get('comfy_cold_refusal') is not None:
-            if 'instance' not in prepared['comfy_components']:
-                raise ValueError('J1 cold refusal has no held native backend/listener')
-            cold = comfy_cold_refusal_observation(value['comfy_cold_refusal'], Path(value['request']['path']).resolve().parent)
-            normalized['receiver_files'].extend(cold['files'])
-            normalized['validated_cases'].append({'behavior': 'native-picture-missing-assets-graph-refused',
-                                                 'result': 'pass', 'component': True})
-        if value.get('comfy_preparation') is not None:
-            if 'instance' not in prepared['comfy_components']:
-                raise ValueError('Comfy recipe observation has no held native backend/listener')
-            root = Path(value['request']['path']).resolve().parent
-            pin = value['comfy_preparation']['records']
-            path = checked(pin, root)
-            if path != root/'j1-comfy-preparation.json' or path.stat().st_size > 16 * 1024**2:
-                raise ValueError('Comfy recipe transcript left the actual scene')
-            rows = json.loads(path.read_text(encoding='utf-8'))
-            observed = comfy_preparation_observations(rows, root)
-            if cold is not None:
-                if ((cold['manifest_sha256'], cold['variant']) !=
-                        (rows[1]['answer']['manifest_sha256'], rows[1]['answer']['variant'])
-                        or datetime.fromisoformat(cold['ended_at']) > datetime.fromisoformat(rows[0]['observed_at'])):
-                    raise ValueError('J1 cold refusal differs from or follows the ordinary recipe scene')
-                if 'native-picture-missing-assets-graph-refused' in observed['validated_cases']:
-                    observed['validated_cases'].remove('native-picture-missing-assets-graph-refused')
-            if observed['store'] == 'warm':
-                warm_plan = rows[1]['answer']
-                warm_ready_at = rows[5]['observed_at']
-            for name in observed['validated_cases']:
-                case = {'behavior': name, 'result': 'pass', 'component': True}
-                if name == 'ready-only-graph' and warm_plan is not None:
-                    case['annotated_ready_graph_sha256'] = rows[4]['response']['sha256']
-                normalized['validated_cases'].append(case)
-            normalized['receiver_files'].extend([pin, *(row['response'] for row in rows)])
-        verified_j1 = set()
-        if 'opencode_e1' in value or any(row['behavior'] == 'model-completion' for row in normalized['validated_cases']):
-            root = Path(value['request']['path']).resolve().parent
-            cold_reply = opencode_cold_first_reply(value, prepared, root)
-            if cold_reply is not None:
-                normalized['receiver_files'].extend(cold_reply.pop('files'))
-                normalized['validated_cases'].append({'behavior': J1_COLD_FIRST_REPLY, 'result': 'pass',
-                    'component': True, 'cold_first_reply': cold_reply})
-                verified_j1.add(J1_COLD_FIRST_REPLY)
-        if value.get('comfy_image') is not None:
-            terminal = terminal or {}
-            gpu = {name: row for name, row in terminal.items() if name != 'step_comparison'}
-            image = native_comfy_image_observation(value, prepared, gpu, warm_plan=warm_plan)
-            normalized['receiver_files'].extend(image['files'])
-            correlation = image['correlation']
-            normalized['validated_cases'].extend([
-                {'behavior': 'native-stock-image-visible-in-opencode', 'result': 'pass', 'component': True,
-                 'prompt_id': correlation['prompt_id'], 'attachment_sha256': correlation['attachment_sha256'],
-                 'saved_image_sha256': correlation['saved_image']['sha256']},
-                {'behavior': 'owned-backend-gpu-compute-observed', 'result': 'pass', 'component': True,
-                 'prompt_id': correlation['prompt_id'], 'gpu': image['gpu']},
-            ])
-            normalized['validated_cases'].extend({'behavior': behavior, 'result': 'pass', 'component': True}
-                for behavior in J1_IMAGE_OUTCOMES)
-            verified_j1.update(J1_IMAGE_OUTCOMES)
-            relay, audit = terminal.get('step_comparison'), value.get('j1_answer_audit')
-            operator_ids = None
-            if audit is not None:
-                try:
-                    operator_ids, files = native_j1_operator_answers(audit, value, prepared, image, warm_ready_at)
-                except J1AnswerAttributionUnavailable:
-                    pass
-                else:
-                    normalized['receiver_files'].extend(files)
-            if relay is not None:
-                steps, canvas, files = native_j1_owner_relay(relay, value, operator_answer_ids=operator_ids)
-                normalized['receiver_files'].extend(files)
-                if steps is not None:
-                    normalized['validated_cases'].append({'behavior': J1_STEP_COMPARISON, 'result': 'pass',
-                        'component': True, 'step_comparison': steps})
-                    verified_j1.add(J1_STEP_COMPARISON)
-                if canvas is not None:
-                    normalized['validated_cases'].append({'behavior': J1_CANVAS_CONFIRMATION, 'result': 'pass',
-                        'component': True, 'canvas_confirmation': canvas})
-        if value.get('comfy_questions') is not None:
-            questions = native_questions_observation(value['comfy_questions']['records'],
-                Path(value['request']['path']).resolve().parent)
-            normalized['receiver_files'].extend(questions['files'])
-            # The native command owner admits this catalogue key only for its
-            # bound one-call receipt and dispatches after the person's Once.
-            graph = prepared['comfy_components'].get('applications', {}).get('graph')
-            if graph is not None:
-                process = json.loads(checked(graph['files']['process']).read_text(encoding='utf-8-sig'))
-                start, end = (datetime.fromisoformat(process[key]) for key in ('CreationUtc', 'FinishedUtc'))
-                matches = [row['record'] for row in questions['records'] if
-                    row['record'].get('Key') == 'application.command.once' and row['record'].get('Option') == 'once' and
-                    row['record'].get('Yes') is True and (row.get('asker') or {}).get('program') ==
-                    process['RequestedFileName'] and
-                    start <= datetime.fromisoformat(row['record']['Asked']) <= datetime.fromisoformat(row['record']['Answered']) <= end]
-                if len(matches) == 2:
-                    normalized['validated_cases'].append({'behavior': 'native-person-once-records-observed-during-graph-edit',
-                        'result': 'pass', 'component': True, 'questions': [row['ID'] for row in matches]})
-        observed = {'opencode'} if normalized['adopter_receipts'] else set()
-        normalized['pending_cases'] = [{'kind': 'adopters', 'id': row['id'], 'target': target, 'behavior': behavior}
-            for row in scope['adopters'] if row['id'] not in observed for target in row['targets'] for behavior in row['behavior']]
-        normalized['pending_cases'] += [{'kind': 'journeys', 'id': row['id'], 'target': target, 'outcome': outcome}
-            for row in scope['journeys'] if row['id'] == 'J-1' for target in row['targets'] for outcome in row['outcomes']
-            if outcome not in verified_j1]
-        normalized['pending_provenance'] = 'The installed journey still requires every pending observation.'
-        return normalized
     require_adopter_execution_context(prepared)
     identity = ('source_sha', 'version', 'inputs_sha256', 'probe_source_sha256', 'candidate_artifacts_sha256', 'scope_sha256', 'account')
     if (not isinstance(selected_context, dict) or any(prepared.get(k) != selected_context.get(k) for k in identity)
@@ -4761,197 +3287,6 @@ class AdopterJourneyScene(NativeCore):
             cursor = next_cursor
         raise ValueError('native question inventory exceeds page bound')
 
-    def collect_j1_answer_audit(self, context, panel_pid):
-        """Keep read-only originals while the existing same-account Panel is held."""
-        identity = self.api('/identity')
-        native_panel_observation(identity, context['panel'], panel_pid, context['account'], context.get('caller_codec'))
-        path = self.root/'j1-render-answer-identity.json'
-        write(path, identity)
-        questions = self.collect_native_questions('j1-render-questions.json')
-        answers = self.collect_native_asks_pages('j1-render-answers.json', '/activity/answers',
-                                               ('outcome', 'events', 'complete', 'next'))
-        return {'identity': file(path), 'questions': questions['records'], 'answers': answers['records']}
-
-    def collect_comfy_recovery(self, base, before, plan):
-        """Observe retained work without cancelling, retrying or preparing it."""
-        records = []
-        deadline = time.monotonic() + min(240, self.remaining())
-        verify = '/abstraction/workflows/flux2-klein-distilled?verify=1'
-
-        def request(route, timeout):
-            remaining = min(timeout, self.remaining(), deadline - time.monotonic())
-            if remaining <= 0:
-                raise TimeoutError('native recovery read window closed')
-            request = urllib.request.Request(base.rstrip('/') + route)
-            with self.http.open(request, timeout=remaining) as response:
-                limit = 16 * 1024**2 - sum(row['response']['bytes'] for row in records)
-                raw = response.read(limit + 1)
-                status = response.code
-            if len(raw) > limit:
-                raise ValueError('native recovery response exceeds aggregate bound')
-            path = self.root/('j1-comfy-recovery-%02d.response' % len(records))
-            with path.open('xb') as output:
-                output.write(raw)
-            row = {'route': route, 'body': None, 'status': status, 'answer': json.loads(raw),
-                   'response': file(path), 'observed_at': now()}
-            records.append(row)
-            write(self.root/'j1-comfy-recovery.json', records)
-            return row['answer']
-
-        request('/abstraction/jobs', 3)
-        if comfy_verified_store(plan) == 'empty':
-            store = comfy_verified_store(request(verify, 120))
-            if store == 'empty':
-                self.progress('native-comfy-picture-recovery', {
-                    'instruction': 'Use the existing ComfyUI preparation and Jobs controls during the owner walkthrough.'})
-                for _ in range(64):
-                    if deadline - time.monotonic() <= 3:
-                        break
-                    time.sleep(1)
-                    try:
-                        page = request('/abstraction/jobs', 3)
-                        jobs = comfy_picture_jobs(page, plan['assets'], include_cache=True)
-                        present = {row['url'] for row, _ in jobs.values() if row.get('present') is True}
-                        if (store == 'empty' and present) or (store == 'partial' and len(present) == len(plan['assets'])):
-                            store = comfy_verified_store(request(verify, 120))
-                    except TimeoutError:
-                        break
-                    if store == 'warm':
-                        break
-        pin = file(self.root/'j1-comfy-recovery.json')
-        received = comfy_recovery_observations(pin, self.root, before, plan)
-        return {'records': pin, **{key: received[key] for key in ('selected', 'stores', 'job_observations')}}
-
-    def collect_native_comfy_setup(self, binary):
-        """Observe the person's approved Setup in the installed Panel window.
-
-        The installed Panel's developer page only reads (rights RIGHTS-O17).
-        The person approves the plan in the Panel window, whose Setup page
-        runs the approved steps and registers ComfyUI. This method reads the
-        plan and its progress; it never authors a consent answer, a Setup step
-        or a registration, and accepts no caller-provided installation root.
-        """
-        records = []
-        def call(route, body=None):
-            if route not in ('/setup/plan', '/setup/install', '/setup/comfy/status') or (
-                    route != '/setup/plan' and body is not None):
-                raise ValueError('J1 permits only its fixed Setup plan and reads')
-            request = urllib.request.Request(self.base + route,
-                None if body is None else json.dumps(body).encode(),
-                headers={'X-Panel-Key': self.key, 'Content-Type': 'application/json'})
-            with self.http.open(request, timeout=min(3, self.remaining())) as response:
-                raw = response.read(16 * 1024**2 + 1)
-            if len(raw) > 16 * 1024**2:
-                raise ValueError('J1 Setup observation exceeds bound')
-            answer = json.loads(raw)
-            records.append({'route': route, 'body': body, 'answer': answer, 'observed_at': now()})
-            write(self.root / 'j1-comfy-setup.json', records)
-            return answer
-        def poll(read):
-            # Setup runs for minutes; a read every two seconds keeps the
-            # transcript inside its row bound.
-            while True:
-                found = read()
-                if found:
-                    return found
-                time.sleep(min(2, self.remaining()))
-        review = call('/setup/plan', {'selected': ['comfyui', 'pytorch']})
-        components = [row for row in review.get('components', []) if row.get('id') == 'comfyui-app']
-        if (review.get('preparable') is not True or review.get('blockers') or not review.get('id') or
-                len(components) != 1 or any(components[0].get('artifact', {}).get(key) != binary.get(key)
-                                            for key in ('sha256', 'bytes'))):
-            raise ValueError('J1 native Setup review differs from authenticated archive')
-        self.progress('native-comfy-setup-review', {'plan_id': review['id'],
-            'instruction': 'Review and approve this exact picture setup in the installed Panel window, '
-                           'and keep its Setup page open until ComfyUI is registered.'})
-        def installed():
-            state = call('/setup/install')
-            if state.get('plan', {}).get('id') != review['id']:
-                raise ValueError('J1 native Setup plan changed before installation')
-            if state.get('approved') is not True or state.get('install', {}).get('plan_id') != review['id']:
-                return None
-            rows = state.get('components', [])
-            if any(row.get('effect', {}).get('phase') in ('failed', 'uncertain') for row in rows):
-                raise ValueError('J1 approved native Setup stopped; retain its original journal')
-            return state if rows and all(row.get('effect', {}).get('phase') == 'installed' for row in rows) else None
-        poll(installed)
-        def registered():
-            status = call('/setup/comfy/status')
-            return status if (status.get('registered') is True and status.get('matching') is True
-                              and status.get('application') == 'comfyui') else None
-        poll(registered)
-        return {'plan_id': review['id'], 'records': file(self.root / 'j1-comfy-setup.json')}
-
-    def collect_comfy_preparation(self, base, *, cold_refusal=False):
-        """Observe the real recipe store and no-consent/stale-plan refusals.
-
-        This collector starts no preparation. Explicit app intent, completed
-        empty-store preparation, canvas replacement and recovery remain separate
-        observations; a warm store cannot supply them.
-        """
-        parsed = urllib.parse.urlsplit(base)
-        if (parsed.scheme != 'http' or parsed.hostname != '127.0.0.1' or not parsed.port or
-                parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ('', '/')):
-            raise ValueError('J1 requires the independently owned loopback Comfy instance')
-        prefix = '/abstraction/workflows/flux2-klein-distilled'
-        verify_route = prefix + '?verify=1'
-        graph_route = prefix + '/graph'
-        # Both routes can read and hash the 12.45 GB pinned FP8 plan.
-        # Allow roughly 100 MiB/s while respecting the native owner deadline.
-        full_scan_timeout = 120
-        records = []
-        stem = 'j1-comfy-cold-refusal' if cold_refusal else 'j1-comfy-preparation'
-        transcript = self.root/(stem + '.json')
-        def request(route, body=None):
-            allowed = (('/abstraction/jobs', prefix, graph_route) if cold_refusal else
-                       ('/abstraction/jobs', verify_route, graph_route, prefix + '/prepare'))
-            if route not in allowed or (body is not None and route != prefix + '/prepare'):
-                raise ValueError('J1 fixed recipe observation required')
-            req = urllib.request.Request(base.rstrip('/') + route,
-                None if body is None else json.dumps(body).encode(),
-                headers={'Content-Type': 'application/json', 'Origin': base.rstrip('/')})
-            try:
-                timeout = full_scan_timeout if not cold_refusal and route in (verify_route, graph_route) else 3
-                response = self.http.open(req, timeout=min(timeout, self.remaining()))
-            except urllib.error.HTTPError as error:
-                response = error
-            with response:
-                raw = response.read(16 * 1024**2 + 1)
-                status, headers = response.code, dict(response.headers)
-            if len(raw) > 16 * 1024**2:
-                raise ValueError('J1 recipe observation exceeds bound')
-            response_path = self.root / ('%s-%02d.response' % (stem, len(records)))
-            with response_path.open('xb') as output:
-                output.write(raw)
-            row = {'route': route, 'body': body, 'status': status,
-                'answer': json.loads(raw), 'sha256': hashlib.sha256(raw).hexdigest(),
-                'response': file(response_path), 'graph_sha256': headers.get('X-OA-Graph-SHA256'), 'observed_at': now()}
-            records.append(row)
-            write(transcript, records)
-            return row
-        request('/abstraction/jobs')
-        if cold_refusal:
-            plan = request(prefix)
-            if plan['status'] != 200 or comfy_verified_store(plan['answer']) != 'empty':
-                return None
-            request(graph_route)
-            request(prefix)
-            request('/abstraction/jobs')
-            pin = file(transcript)
-            comfy_cold_refusal_observation(pin, self.root)
-            return pin
-        plan = request(verify_route)['answer']
-        if not re.fullmatch('[0-9a-f]{64}', str(plan.get('manifest_sha256'))):
-            raise ValueError('J1 current recipe manifest missing')
-        request(prefix + '/prepare', {'manifest_sha256': plan['manifest_sha256'], 'approve': False})
-        stale = '0' * 64 if plan['manifest_sha256'] != '0' * 64 else '1' * 64
-        request(prefix + '/prepare', {'manifest_sha256': stale, 'approve': True})
-        request(graph_route)
-        request(verify_route)
-        request('/abstraction/jobs')
-        observations = comfy_preparation_observations(records, self.root)
-        return {'records': file(transcript), **observations}
-
     def isolated_app_environment(self, config):
         # Same operating-system allowlist as the app's config-lifecycle owner.
         allowed = {'systemroot', 'windir', 'comspec', 'pathext', 'processor_architecture'}
@@ -5011,8 +3346,6 @@ class AdopterJourneyScene(NativeCore):
             native = json.loads(checked(self.request['native_request']).read_text(encoding='utf-8-sig'))
             if native.get('core') != self.core:
                 raise ValueError('canonical core differs from immutable original native request')
-            if self.request.get('native_comfy_phase') is not None:
-                return self._run_native_comfy_phase(native)
             constructor = opencode_adopter_context if native.get('adopter_case') == 'opencode' else adopter_execution_context
             context = constructor(native, self.request.get('installed_chain', {}), self.request.get('observations', {}))
             self.request['execution_context'] = context
@@ -5020,8 +3353,6 @@ class AdopterJourneyScene(NativeCore):
             self.data.update(request=file(self.request_path), execution_context=context)
             if native.get('adopter_case') == 'opencode':
                 return self._run_opencode(context)
-            if native.get('adopter_case') == 'j1' and context.get('comfy_components'):
-                return self._run_opencode(context, j1=True)
             require_adopter_execution_context(context)
             return self._run_prepared(context)
         except BaseException as caught:
@@ -5031,166 +3362,7 @@ class AdopterJourneyScene(NativeCore):
             write(self.root / 'adopter-journey-result.json', self.data)
         raise error
 
-    def _run_native_comfy_phase(self, native):
-        """Existing lifecycle's setup/removal child; never a functional PASS."""
-        phase = self.request['native_comfy_phase']
-        if phase not in ('setup', 'recovery', 'remove') or native.get('adopter_case') != 'j1':
-            raise ValueError('fixed native Comfy lifecycle phase required')
-        adopter_journey_inputs(self.core)
-        chain = self.request.get('installed_chain', {})
-        observations = self.request.get('observations', {})
-        owner = chain.get('fixture_owner', {})
-        if (owner != observations.get('fixture_owner') or owner.get('nonadmin') is not True or
-                not re.fullmatch(r'S-1-[0-9-]+', str(owner.get('sid')))):
-            raise ValueError('actual disposable native lifecycle owner required')
-        selected = [row for row in native['selected_app_chain']['apps'] if row.get('id') == 'comfyui']
-        observed = [row for row in chain['apps'] if row.get('id') == 'comfyui']
-        compiled = native['selected_app_readback']['comfyui']
-        if (len(selected) != 1 or len(observed) != 1 or observed[0].get('package') != selected[0] or
-                selected[0].get('variant') != 'oa-comfyui-native' or compiled.get('variant') != selected[0]['variant'] or
-                selected[0]['delivery']['binary'] != compiled['native']['binary']):
-            raise ValueError('original native Comfy delivery/lifecycle differs')
-        version = compiled['native']['identity']['version']
-        if not re.fullmatch('[A-Za-z0-9._-]{1,64}', version) or version in ('.', '..'):
-            raise ValueError('native Comfy source version differs')
-        expected_root = PureWindowsPath(owner['local_app_data']) / 'OA/a/cu' / version
-        if observed[0].get('root') != str(expected_root):
-            raise ValueError('native Comfy lifecycle root differs from KnownFolder/source')
-        # Pending native files are not represented as installed MSI members.
-        # Existing MSI roles authenticate the actual OpenCode SDK target before
-        # this source-owned setup phase; the accepted scope remains unchanged.
-        msi_ids = {row['id'] for row in native['selected_app_chain']['apps'] if row.get('variant') != 'oa-comfyui-native'}
-        msi_native = dict(native, selected_app_chain=dict(native['selected_app_chain'], apps=[row for row in native['selected_app_chain']['apps'] if row['id'] in msi_ids]),
-            selected_app_readback={key: value for key, value in native['selected_app_readback'].items() if key in msi_ids})
-        msi_chain = dict(chain, apps=[row for row in chain['apps'] if row['id'] in msi_ids])
-        members = installed_payload_members(msi_native, msi_chain)
-        if 'opencode' not in members:
-            raise ValueError('installed OpenCode integration members required')
-        cli = fixture_opencode_program(native)
-        sdk, missing = j1_selection_observation(native, observations, cli, self.request['runtime'], owner['sid'])
-        if missing and phase != 'setup':
-            raise ValueError('native Comfy lifecycle current SDK/server owner input missing: ' + ', '.join(missing))
-        if phase == 'setup' and Path(str(expected_root)).exists():
-            raise ValueError('preexisting native Comfy installation is protected')
-        error = None
-        try:
-            process, _, log = self.start('panel-readback', [self.panel, '-native=false', '-open=false', '-addr', '127.0.0.1:0'])
-            self.base, self.key = self.until(lambda: panel_url(log.read_text(errors='replace')))
-            identity = self.api('/identity')
-            # This is observed diagnostic data. Current SDK peer selection and
-            # this owned process/image remain separate receiving prerequisites.
-            codec_path = Path(self.core['pythonpath']) / 'abstraction/facade/_codec.py'
-            codecs = [pin for pin in self.core['python_files'] if Path(pin['path']) == codec_path]
-            if len(codecs) != 1:
-                raise ValueError('admitted current caller record codec missing')
-            native_panel_observation(identity, self.request['panel'], process.pid, owner['sid'], codecs[0])
-            if identity.get('selection', {}).get('account') != sdk['server']['principal'] or identity['selection'].get('program') != sdk['server']['program']:
-                raise ValueError('native Comfy Panel selection differs from current SDK peer')
-            write(self.root / 'native-phase-identity.json', identity)
-            raw = {'phase': phase, 'identity': file(self.root / 'native-phase-identity.json'), 'sdk': sdk['files']}
-            self.data['native_comfy_lifecycle'] = raw
-            if phase == 'setup':
-                raw['setup'] = self.collect_native_comfy_setup(compiled['native']['binary'])
-                # The installed presenter owns setup.models and every resulting
-                # model/policy effect. Its native question receives the person's
-                # answer; this fixture submits no Asks answer or resource grant.
-                self.app_env = dict(self.env)
-                raw['model_setup'] = file(self.command('native-model-setup', [self.panel, '--setup']))
-                raw['questions'] = self.collect_native_questions('j1-setup-questions.json')
-            elif phase == 'recovery':
-                recovery = observations.get('j1_recovery', {})
-                resumed = dict(observations, j1_application={'activate': recovery['activate']},
-                               j1_comfy_instance=recovery['instance'])
-                context = adopter_execution_context(native, chain, resumed)
-                instance = context['comfy_components']['instance']
-                original_path = self.root.parent/'adopter-journey-result.json'
-                original = json.loads(original_path.read_text())
-                if (original.get('core') != self.core or original.get('native_request') != self.request['native_request'] or
-                        original.get('result') != 'partial' or original.get('owned_children_exited') is not True):
-                    raise ValueError('native recovery requires its completed original scene')
-                before_pin = original['comfy_preparation']['records']
-                if Path(before_pin['path']) != self.root.parent/'j1-comfy-preparation.json':
-                    raise ValueError('native recovery preparation transcript left its original scene')
-                rows = json.loads(checked_j1_comparison_file(before_pin, self.root.parent, 16 * 1024**2, capture=True))
-                comfy_preparation_observations(rows, self.root.parent)
-                prior = original['execution_context']['comfy_components']['instance']
-                if (instance['base'] != prior['base'] or instance['output_root'] != prior['output_root'] or
-                        any(instance[role]['pid'] == prior[role]['pid'] and instance[role]['birth'] == prior[role]['birth']
-                            for role in ('application', 'backend'))):
-                    raise ValueError('native recovery did not replace both closed occurrences at the same source location')
-                raw.update(original=file(original_path), activation=recovery['activate'], instance=recovery['instance'])
-                raw['recovery'] = self.collect_comfy_recovery(instance['base'], rows[6]['answer'], rows[1]['answer'])
-            else:
-                setup_root = self.root.parent / 'comfy-setup'
-                setup_path = checked(observed[0]['setup_result'], setup_root)
-                if setup_path.name != 'adopter-journey-result.json':
-                    raise ValueError('original native setup result required before removal')
-                setup = json.loads(setup_path.read_text())
-                if (setup.get('core') != self.core or setup.get('native_request') != self.request['native_request'] or
-                        setup.get('result') != 'partial' or setup.get('owned_children_exited') is not True or
-                        setup.get('native_comfy_lifecycle', {}).get('phase') != 'setup'):
-                    raise ValueError('native removal differs from original setup/source')
-                original = native_comfy_setup_observation(setup['native_comfy_lifecycle']['setup']['records'],
-                    compiled['native']['binary'], setup_root)
-                body = {'plan_id': original['plan_id'], 'component_id': 'comfyui-app', 'confirm': True}
-                request = urllib.request.Request(self.base + '/setup/uninstall', json.dumps(body).encode(),
-                    headers={'X-Panel-Key': self.key, 'Content-Type': 'application/json'})
-                with self.http.open(request, timeout=min(3, self.remaining())) as response:
-                    raw_response = response.read(16 * 1024**2 + 1)
-                if len(raw_response) > 16 * 1024**2:
-                    raise ValueError('native Comfy removal response exceeds bound')
-                removed = json.loads(raw_response)
-                rows = [row for row in removed.get('components', []) if row.get('id') == 'comfyui-app']
-                if removed.get('plan', {}).get('id') != original['plan_id'] or len(rows) != 1 or rows[0].get('effect', {}).get('phase') != 'removed':
-                    raise ValueError('native Comfy uninstall did not confirm its exact approved component')
-                write(self.root / 'j1-comfy-removal.json', {'body': body, 'answer': removed})
-                raw['removal'] = file(self.root / 'j1-comfy-removal.json')
-        except BaseException as caught:
-            error = caught
-            self.data['failure'] = str(caught)
-        finally:
-            for process, row in reversed(self.children):
-                if process.poll() is None:
-                    process.kill(); process.wait(timeout=5)
-                row.update(exited=True, exit_code=process.returncode, ended_at=row.get('ended_at', now()))
-            self.data.update(result='failed' if error else 'partial', ended_at=now(),
-                owned_children_exited=all(process.poll() is not None for process, _ in self.children))
-            write(self.root / 'adopter-journey-result.json', self.data)
-        if error:
-            raise error
-        return self.root / 'adopter-journey-result.json'
-
-    def collect_opencode_e1(self, context, program, model, project, cursor):
-        probes = self.data['opencode_e1']
-        # Preserve time for the independent tool and image legs under the
-        # existing owner deadline. This probe cannot extend the scene.
-        deadline = time.monotonic() + max(0, self.remaining() - 72)
-
-        def budget(seconds):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError('OpenCode E1 probe window closed')
-            return min(remaining, seconds)
-
-        for stage, timeout in (('cold', 120), ('warm', 30)):
-            prefix = 'j1-e1-' + stage
-            nonce = os.urandom(16).hex()
-            event = self.command(prefix + '-run',
-                adopter_journey_command(program, project, model, 'j1-' + nonce, opencode_e1_prompt(nonce)),
-                timeout=budget(timeout))
-            session = adopter_journey_session(event.read_text(encoding='utf-8'))
-            export = self.command(prefix + '-export', [program, 'export', session], timeout=budget(10))
-            rows, following = self.audit(cursor, pages=1, deadline=deadline)
-            path = self.root / (prefix + '-audit.json')
-            write(path, {'before': cursor, 'next': following, 'entries': rows})
-            probe = {'nonce': nonce, 'files': {'run': file(event), 'export': file(export), 'audit': file(path)}}
-            probes.append(probe)
-            cursor = following
-            if opencode_e1_probe(self.data, context, self.root, model, stage, probe) is None:
-                break
-        return cursor
-
-    def _run_opencode(self, context, *, j1=False):
+    def _run_opencode(self, context):
         """Existing native entry, installed official CLI and read-only OA tool."""
         error = None
         try:
@@ -5226,29 +3398,6 @@ class AdopterJourneyScene(NativeCore):
             panel_process, _, log = self.start('panel-readback', [self.panel, '-native=false', '-open=false', '-addr', '127.0.0.1:0'])
             self.base, self.key = self.until(lambda: panel_url(log.read_text(errors='replace')))
             _, cursor = self.audit(0)
-            if j1:
-                instance = context['comfy_components'].get('instance')
-                if instance is not None:
-                    try:
-                        cold = self.collect_comfy_preparation(instance['base'], cold_refusal=True)
-                    except (OSError, ValueError):
-                        cold = None
-                    if cold is not None:
-                        self.data['comfy_cold_refusal'] = cold
-                self.data['opencode_e1'] = []
-                try:
-                    cursor = self.collect_opencode_e1(context, program, model, project, cursor)
-                except (OSError, ValueError, subprocess.TimeoutExpired) as failure:
-                    # Take a new audit boundary for the ordinary run. Never
-                    # replay a probe or use the evicted cursor as that boundary.
-                    seed = failure.next_cursor if isinstance(failure, InferenceAuditGap) else 0
-                    deadline = time.monotonic() + min(12, max(0, self.remaining() - 60))
-                    try:
-                        _, cursor = self.audit(seed, pages=66, fresh=True, deadline=deadline)
-                    except (OSError, ValueError):
-                        # The ordinary scenario can still run once. Neither
-                        # this partial scan nor the old cursor binds its calls.
-                        cursor = None
             nonce = os.urandom(16).hex()
             messages = self.core.get('opencode_messages') is True
             tiny = private_upgrade_completion(self.core,context)
@@ -5296,20 +3445,6 @@ class AdopterJourneyScene(NativeCore):
             receiver = self.root / 'opencode-receiver.json'
             write(receiver, opencode_adopter_proof(context, observations, missing))
             self.data.update(receiver_evidence=file(receiver), pending=missing)
-            instance = context.get('comfy_components', {}).get('instance')
-            if instance is not None:
-                self.data['comfy_preparation'] = self.collect_comfy_preparation(instance['base'])
-                self.data['comfy_questions'] = self.collect_native_questions('j1-command-questions.json')
-                # A verified cold refusal is an observation. Only the ready
-                # store can proceed to the separately checked image render.
-                if self.data['comfy_preparation']['store'] == 'warm':
-                    self.data['comfy_image'] = self.collect_native_image(context, program, model, project, cursor=cursor)
-                    if self.data['comfy_image'] is not None:
-                        try:
-                            self.data['j1_answer_audit'] = self.collect_j1_answer_audit(context, panel_process.pid)
-                        except (OSError, ValueError):
-                            # No comparison can use a missing or incomplete audit.
-                            pass
         except BaseException as caught:
             error = caught; self.data['failure'] = str(caught)
         finally:
@@ -5323,67 +3458,6 @@ class AdopterJourneyScene(NativeCore):
         if error:
             raise error
         return self.root / 'adopter-journey-result.json'
-
-    def collect_native_image(self, context, program, coding_model, project, *, cursor=0):
-        """Run the adopted image tool once against the held stock backend."""
-        instance = context['comfy_components']['instance']
-        preparation = self.data['comfy_preparation']
-        if preparation['store'] != 'warm':
-            raise ValueError('J1 image needs completed explicit recipe preparation')
-        plan_rows = json.loads(checked(preparation['records'], self.root).read_text())
-        plan = plan_rows[1]['answer']
-        hosts = self.api('/inference/hosts')
-        write(self.root/'j1-image-hosts.json', hosts)
-        matches = [row for row in hosts.get('Hosts', [])
-                   if row.get('Entry', {}).get('Kind') == 'comfyui' and
-                   row['Entry'].get('Base', '').rstrip('/') == instance['base'] and row.get('Up') is True]
-        if hosts.get('Outcome') != 'page' or len(matches) != 1 or not matches[0]['Entry'].get('Name'):
-            raise ValueError('one current registered held Comfy image host required')
-        before = self.local(instance['base'], '/history')
-        write(self.root/'j1-history-before.json', before)
-        if cursor is not None:
-            _, cursor = self.audit(cursor)
-        nonce = os.urandom(16).hex()
-        request = {'model': plan['id'], 'prompt': 'A blue square. Evidence nonce ' + nonce,
-                   'size': '512x512', 'save_to': 'j1-image.png'}
-        instruction = adopter_journey_image_instruction(request)
-        events = self.command('j1-opencode-run', adopter_journey_command(program, project, coding_model, 'j1-' + nonce, instruction))
-        session = adopter_journey_session(events.read_text(encoding='utf-8'))
-        exported = self.command('j1-opencode-export', [program, 'export', session])
-        export = json.loads(exported.read_text(encoding='utf-8'))
-        _, image = adopter_journey_image_export(export, session, request)
-        after = self.local(instance['base'], '/history')
-        write(self.root/'j1-history-after.json', after)
-        audit = self.audit(cursor)[0] if cursor is not None else []
-        write(self.root/'j1-image-audit.json', audit)
-        output_root = Path(instance['output_root']).resolve()
-        candidates = []
-        for identity in set(after) - set(before):
-            for output in after[identity].get('outputs', {}).values():
-                for row in output.get('images', []):
-                    if row.get('type') != 'output' or not isinstance(row.get('filename'), str):
-                        continue
-                    path = (output_root/row.get('subfolder', '')/row['filename']).resolve()
-                    if (path.is_relative_to(output_root) and path.is_file() and not path.is_symlink()
-                            and path.stat().st_size <= 8 * 1024**2 and path.read_bytes() == image):
-                        candidates.append(path)
-        if len(candidates) != 1:
-            raise ValueError('one saved held Comfy output must match the official attachment')
-        saved = self.root/'j1-images'/candidates[0].name
-        saved.parent.mkdir(); saved.write_bytes(image); ordinary_png(saved)
-        project_image = project/request['save_to']
-        if project_image.is_symlink() or project_image.read_bytes() != image:
-            raise ValueError('official project image differs from returned attachment')
-        files = {name: file(path) for name, path in {
-            'hosts': self.root/'j1-image-hosts.json', 'events': events, 'export': exported,
-            'history_before': self.root/'j1-history-before.json', 'history_after': self.root/'j1-history-after.json',
-            'audit': self.root/'j1-image-audit.json', 'saved_image': saved, 'project_image': project_image}.items()}
-        if cursor is None:
-            return None  # Raw files remain private; no native image correlation is receivable.
-        result = {'request': request, 'host': matches[0]['Entry']['Name'], 'files': files}
-        result['correlation'] = adopter_journey_image_correlation(export, session, request, before, after, audit,
-            str(program), context['account'], result['host'], files['saved_image'], stock_assets=plan['assets'])
-        return result
 
     def _run_prepared(self, prepared):
         # The existing lifecycle authenticates the producer before invoking this

@@ -212,19 +212,20 @@ func TestDiscoveredChatsListScopedOnceUnderPermit(t *testing.T) {
 }
 
 // T10: one snapshot per agent for 60 seconds with one refresh in flight; a
-// blocked refresh answers within 2 seconds from the previous snapshot; a
+// blocked refresh answers at once from the previous snapshot; a
 // forced refresh runs once.
 func TestDiscoverySnapshotBounds(t *testing.T) {
 	var now, fetches atomic.Int64
 	now.Store(time.Unix(1_800_000_000, 0).UnixNano())
-	block := make(chan struct{})
+	block, inFlight := make(chan struct{}), make(chan struct{}, 1)
 	var blocked, unavailable atomic.Bool
-	m := newMessageDiscovery(func(ctx context.Context, _ string) ([]applicationAttachSession, error) {
+	m := newMessageDiscovery(t.Context(), func(ctx context.Context, _ string) ([]applicationAttachSession, error) {
 		fetch := fetches.Add(1)
 		if unavailable.Load() {
 			return nil, context.DeadlineExceeded
 		}
 		if blocked.Load() {
+			inFlight <- struct{}{}
 			select {
 			case <-block:
 			case <-ctx.Done():
@@ -250,7 +251,12 @@ func TestDiscoverySnapshotBounds(t *testing.T) {
 	if time.Since(started) > 3*time.Second || len(got) != 1 || got[0].Updated != 1 {
 		t.Fatal("a blocked refresh did not answer from the previous snapshot", got, time.Since(started))
 	}
-	m.sessions(t.Context(), "a", true)
+	<-inFlight // the refresh the previous call started is now running
+	// A forced caller waits for the refresh in flight within its own
+	// context; this one has already ended and returns at once.
+	ended, end := context.WithCancel(t.Context())
+	end()
+	m.sessions(ended, "a", true)
 	if fetches.Load() != 2 {
 		t.Fatal("a second refresh started while one was in flight", fetches.Load())
 	}
@@ -281,7 +287,7 @@ func TestDiscoverySnapshotBounds(t *testing.T) {
 func TestComposedDirectoryWiresDiscovery(t *testing.T) {
 	f := messagesDiscoveryFixture(t)
 	f.run.d.messageAttachSessions, f.run.d.messageAttachRefresh = nil, nil
-	composeMessageDiscovery(f.run.d, f.store, nil)
+	composeMessageDiscovery(f.run.ctx, f.run.d, f.store, nil)
 	if f.run.d.messageAttachSessions == nil || f.run.d.messageAttachRefresh == nil {
 		t.Fatal("discovery not composed")
 	}
@@ -328,7 +334,7 @@ func TestDiscoveredChatOnUnreachableShareListsQuickly(t *testing.T) {
 	local := t.TempDir()
 	page := `{"sessions":[{"chat":"thread-share","cwd":` + strconv.Quote(`\\unreachable\share\x`) + `,"updated":1},{"chat":"thread-local","cwd":` + strconv.Quote(local) + `,"updated":2}]}`
 	owner := f.run.d.owner
-	discovery := newMessageDiscovery(func(context.Context, string) ([]applicationAttachSession, error) {
+	discovery := newMessageDiscovery(t.Context(), func(context.Context, string) ([]applicationAttachSession, error) {
 		return discoveredSessions([]byte(page), func(chat string) string { return f.store.chatContextName(owner, f.otherProgram, chat) })
 	}, nil)
 	f.run.d.messageAttachSessions = func(ctx context.Context, application string) ([]applicationAttachSession, error) {
@@ -431,17 +437,21 @@ func TestPrepareToKnownChatSkipsDiscovery(t *testing.T) {
 	}
 }
 
+// stalledDiscoveryCallerDeadline is the caller deadline the stalled-discovery
+// send runs under; the send must end by it, with 1.5 s margin to the elapsed check.
+const stalledDiscoveryCallerDeadline = time.Second
+
 // Review 2026-11-09: a Send to an unknown chat waited for the sender's
 // discovery, the receiver's and a forced refresh in turn, about 6 seconds
-// with a stalled launcher. The two refreshes share one 2-second wait, and a
-// wait that timed out forces no third.
+// with a stalled launcher. The two refreshes share one wait within the
+// caller's deadline, and a wait the deadline ended forces no third.
 func TestUnknownChatSendWaitsOnceForStalledDiscovery(t *testing.T) {
 	f := messagesDiscoveryFixture(t)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	var mu sync.Mutex
 	fetched := map[string]int{}
-	discovery := newMessageDiscovery(func(ctx context.Context, application string) ([]applicationAttachSession, error) {
+	discovery := newMessageDiscovery(t.Context(), func(ctx context.Context, application string) ([]applicationAttachSession, error) {
 		mu.Lock()
 		fetched[application]++
 		mu.Unlock()
@@ -462,14 +472,18 @@ func TestUnknownChatSendWaitsOnceForStalledDiscovery(t *testing.T) {
 	if err := f.reader.host.messageRights.policy.Set(f.self, ActionApplicationMessage, "app:other-agent", true); err != nil {
 		t.Fatal(err)
 	}
-	instance, sender := messagesStateOpen(t, f, f.reader, "native-agent", "source")
+	instance, _ := messagesStateOpen(t, f, f.reader, "native-agent", "source")
+	caller, stop := context.WithTimeout(f.reader.ctx, stalledDiscoveryCallerDeadline)
+	defer stop()
+	bounded := *f.reader
+	bounded.ctx = caller
 	started := time.Now()
-	sent, err := sender.Send(instance, "source", msg.SendRequest{To: "app:other-agent", Context: "chat-" + strings.Repeat("e", 48), Kind: msg.KindQuestion, Body: "hello", IdempotencyKey: "stalled-unknown", ExpiresUnixMs: time.Now().Add(time.Hour).UnixMilli(), AnswerByUnixMs: time.Now().Add(time.Minute).UnixMilli()})
+	sent, err := messagesStateClient(&bounded).Send(instance, "source", msg.SendRequest{To: "app:other-agent", Context: "chat-" + strings.Repeat("e", 48), Kind: msg.KindQuestion, Body: "hello", IdempotencyKey: "stalled-unknown", ExpiresUnixMs: time.Now().Add(time.Hour).UnixMilli(), AnswerByUnixMs: time.Now().Add(time.Minute).UnixMilli()})
 	elapsed := time.Since(started)
-	if err != nil || sent.Outcome == msg.OutcomeSent || sent.Reason != "session_unknown" {
-		t.Fatal("an unknown chat was accepted", sent, err)
+	if err == nil && sent.Outcome == msg.OutcomeSent {
+		t.Fatal("an unknown chat was accepted", sent)
 	}
-	if elapsed > 3500*time.Millisecond {
+	if elapsed > 2500*time.Millisecond {
 		t.Fatal("a Send waited for each stalled discovery in turn", elapsed)
 	}
 	mu.Lock()

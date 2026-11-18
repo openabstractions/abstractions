@@ -73,36 +73,39 @@ func TestPanelOwnedResourceScopeAndVisibility(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		url  string
+		key  string
 		want int
 	}{
-		{"https://foreign.invalid/native-host/bootstrap?k=fixture-key", 403},
-		{"https://panel.invalid/native-host/bootstrap?k=foreign", 403},
-		{"https://panel.invalid/native-host/bootstrap?k=fixture-key", 200},
-		{"https://panel.invalid/native-host/visible?k=fixture-key", 503},
+		{"https://foreign.invalid/native-host/bootstrap", "fixture-key", 403},
+		{"https://panel.invalid/native-host/bootstrap", "foreign", 403},
+		{"https://panel.invalid/native-host/bootstrap?k=fixture-key", "", 403},
+		{"https://panel.invalid/native-host/bootstrap", "fixture-key", 200},
+		{"https://panel.invalid/native-host/visible", "fixture-key", 503},
 	} {
-		out := resources.serve(context.Background(), panelResourceRequest{URL: tc.url})
+		out := resources.serve(context.Background(), panelResourceRequest{URL: tc.url, Header: http.Header{"X-Panel-Key": {tc.key}}})
 		if out.Status != tc.want {
 			t.Fatalf("%s got%d want%d", tc.url, out.Status, tc.want)
 		}
 	}
 	host.bindVisible(func(context.Context) bool { return true })
-	out := resources.serve(context.Background(), panelResourceRequest{URL: "https://panel.invalid/native-host/visible?k=fixture-key"})
+	headers := http.Header{"X-Panel-Key": {"fixture-key"}}
+	out := resources.serve(context.Background(), panelResourceRequest{URL: "https://panel.invalid/native-host/visible", Header: headers})
 	if out.Status != 204 {
 		t.Fatalf("visible %d", out.Status)
 	}
 	// Reloading the retained root cannot construct a replacement Core under the
 	// same directory handle. The existing GUI remains independent of retirement.
-	out = resources.serve(context.Background(), panelResourceRequest{URL: "https://panel.invalid/native-host/bootstrap?k=fixture-key"})
+	out = resources.serve(context.Background(), panelResourceRequest{URL: "https://panel.invalid/native-host/bootstrap", Header: headers})
 	if out.Status != 410 || frames.ctx.Err() == nil {
 		t.Fatalf("second Core bootstrap %d", out.Status)
 	}
 	frames.retire()
-	out = resources.serve(context.Background(), panelResourceRequest{URL: "https://panel.invalid/native-host/visible?k=fixture-key"})
+	out = resources.serve(context.Background(), panelResourceRequest{URL: "https://panel.invalid/native-host/visible", Header: headers})
 	if out.Status != 503 {
 		t.Fatalf("retired visible %d", out.Status)
 	}
 	// Normal HTTP routes never receive the native-only wrapper.
-	run, err := newPanelRun("credentials")
+	run, err := newPanelRun(t.Context(), "credentials")
 	if err != nil {
 		t.Fatal(err)
 	}

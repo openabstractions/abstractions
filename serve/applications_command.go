@@ -17,6 +17,9 @@ Commands:
   list                 permission-filtered registered applications and current instances
   activate <name>      request one separately authorized bounded activation
   remove <name>        delete one registered application and its live instances
+  commands <name>      the commands a live instance serves that its manifest declares
+  call <name> <command> [<json>]
+                       call one command of a live instance with your own rights
 
 list omits executable paths, start guidance and activation recipes. An instance
 lists application-claimed interfaces and contexts; these grant no invocation
@@ -26,13 +29,29 @@ opens a document, terminates or restarts an application. remove needs the
 application.manage permission on account; it deletes the registered descriptor
 and its instances and leaves a running application process alone.
 
+commands and call go through applications@3 with your own rights. A served
+command the kept manifest does not declare is not listed and cannot be called.
+--instance names a live instance; without it the application's only live
+instance is used, and several instances refuse, listing them. call takes the
+arguments as one JSON object, or --args-file FILE, and these options:
+  --context NAME             a context of the instance (default: its current one)
+  --propose                  ask for a proposal instead of applying
+  --expected-revision REV    the revision the call applies to (default: current)
+  --idempotency-key KEY      reuse it to retry the same call; the gateway
+                             makes one when it is empty and prints it
+  --proposal ID              apply this earlier proposal; arguments are {}
+Omitted values take the gateway's defaults.
+
 Every command accepts --endpoint, --timeout and --json. The endpoint is --endpoint if given, else ABSTRACTION_RUNTIME_ENDPOINT if set, else the installed runtime.
 
 With --endpoint, --runtime-program PATH verifies that absolute executable under this account.
 
-Exit codes: 0 listed, ready or removed, 1 runtime not resolved or transport failure,
-2 usage, 3 typed refusal (disabled, forbidden, invalid, launch_refused,
-identity_refused), 4 unavailable, 6 unknown, 7 not ready.
+Exit codes: 0 done (listed, ready, removed, applied, proposed or accepted),
+1 not now (runtime not resolved, transport failure, unavailable or no live
+instance), 2 misuse, 3 refused (disabled, forbidden, invalid, not_found,
+launch_refused, identity_refused, or the application refused the call),
+4 unknown, 5 failed (the accepted command failed), 6 still waiting (not
+ready).
 `
 
 type applicationInterfaceOutput struct {
@@ -90,7 +109,11 @@ func applicationsCommand(args []string, output, diagnostics io.Writer) error {
 		return commandMistake(diagnostics, "applications: a command is required", "openabstractions applications --help")
 	}
 	command := "applications " + args[0]
-	if args[0] != "list" && args[0] != "activate" && args[0] != "remove" {
+	switch args[0] {
+	case "list", "activate", "remove":
+	case "commands", "call":
+		return applicationsV3Command(args, output, diagnostics)
+	default:
 		return commandMistake(diagnostics, fmt.Sprintf("applications: no command called %q", args[0]), "openabstractions applications --help")
 	}
 	if containsHelp(args[1:]) {
@@ -114,7 +137,7 @@ func applicationsCommand(args []string, output, diagnostics io.Writer) error {
 		return flagMistake(diagnostics, command, applicationsUsage, "takes no arguments")
 	}
 	// The name's own format is not checked here: an unregistered or
-	// mis-typed name is the server's own "unknown" outcome (exit 6), not a
+	// mis-typed name is the server's own "unknown" outcome (exit 4), not a
 	// usage mistake this command decides client-side.
 	if (command == "applications activate" || command == "applications remove") && len(positional) != 1 {
 		return flagMistake(diagnostics, command, applicationsUsage, "name exactly one application ID")
@@ -127,7 +150,7 @@ func applicationsCommand(args []string, output, diagnostics io.Writer) error {
 		return err
 	}
 	call, done := w.call()
-	applications, err := machine.ResolveApplications(call, client.Requirements{Scope: client.ScopeLocal})
+	applications, err := machine.ResolveApplicationsV2(call, client.Requirements{Scope: client.ScopeLocal})
 	done()
 	if err != nil {
 		return notResolved(command, source, err)
@@ -136,7 +159,7 @@ func applicationsCommand(args []string, output, diagnostics io.Writer) error {
 
 	if command == "applications list" {
 		call, done = w.call()
-		page, err := applications.Observe(call, "", 0)
+		page, err := applications.WithContext(call).Observe("", 0)
 		done()
 		if err != nil {
 			return transport(err)
@@ -154,7 +177,7 @@ func applicationsCommand(args []string, output, diagnostics io.Writer) error {
 	name := positional[0]
 	if command == "applications remove" {
 		call, done = w.call()
-		change, err := applications.Remove(call, name)
+		change, err := applications.WithContext(call).Remove(name)
 		done()
 		if err != nil {
 			return transport(err)
@@ -175,7 +198,7 @@ func applicationsCommand(args []string, output, diagnostics io.Writer) error {
 		return err
 	}
 	call, done = w.call()
-	result, err := applications.Activate(call, name)
+	result, err := applications.WithContext(call).Activate(name)
 	done()
 	if err != nil {
 		return transport(err)

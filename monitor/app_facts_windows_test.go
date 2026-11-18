@@ -136,7 +136,7 @@ func TestAppFactsMatchProgramsByIdentityThroughAShortAlias(t *testing.T) {
 			hosts: []iclient.HostState{{Entry: iclient.HostEntry{Name: "engine-host", DeclaredBy: factsShortPath(t, engine)}}},
 		}, nil
 	}
-	rec := appPageGet(t, p, "/app/example/facts?k="+appPageKey)
+	rec := appPageRead(t, p, "/app/example/facts")
 	if rec.Code != 200 {
 		t.Fatalf("facts: %d %s", rec.Code, rec.Body)
 	}
@@ -157,7 +157,7 @@ func TestAppFactsMatchProgramsByIdentityThroughAShortAlias(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "10.0.0.7") || strings.Contains(rec.Body.String(), "engine-host") {
 		t.Error("a raw host reached the page")
 	}
-	if rec := appPageGet(t, p, "/app/nothing/facts?k="+appPageKey); !strings.Contains(rec.Body.String(), `"outcome":"missing"`) {
+	if rec := appPageRead(t, p, "/app/nothing/facts"); !strings.Contains(rec.Body.String(), `"outcome":"missing"`) {
 		t.Errorf("a missing app: %s", rec.Body)
 	}
 	if rec := appPageGet(t, p, "/app/example/facts"); rec.Code != 403 {

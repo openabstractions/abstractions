@@ -1,14 +1,32 @@
 #include <abstraction/logging/client.hpp>
+#include <cstdlib>
 #include <iostream>
+
+// One version-1 record of msg at level 0, as an application's handler builds it.
+static abstraction::logging::Record record_of(std::string msg, std::map<std::string, std::string> attrs = {}) {
+    abstraction::logging::Record record;
+    record.schema = 1;
+    record.time = "2026-09-11T12:00:00.000000Z";
+    record.level = 0;
+    record.msg = std::move(msg);
+    record.attrs = std::move(attrs);
+    abstraction::logging::Attestation self;
+    self.by = "self";
+    self.uid = self.gid = self.pid = -1;
+    record.identity.push_back(std::move(self));
+    return record;
+}
 
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
-    // This capability fixture supplies its provider explicitly. The separate
-    // facade fixture proves runtime resolution.
-    auto client = abstraction::logging::Logger(abstraction::logging::default_endpoint());
+    // This capability fixture supplies its provider explicitly, from the
+    // endpoint its runner hands it. The separate facade fixture proves runtime
+    // resolution.
+    const char* endpoint = std::getenv("ABSTRACTION_LOG_ENDPOINT");
+    auto client = abstraction::logging::Logger(endpoint ? endpoint : "");
     const std::string mode = argv[1];
     if (mode == "write") {
-        client.log(0, "from cpp\nsecond line \xE2\x98\x83", {{"language", "cpp"}, {"empty", ""}});
+        client.write(record_of("from cpp\nsecond line \xE2\x98\x83", {{"language", "cpp"}, {"empty", ""}}));
     } else if (mode == "bad-schema") {
         abstraction::logging::Record record;
         record.schema = 2;
@@ -19,7 +37,7 @@ int main(int argc, char** argv) {
         if (!refused) return 1;
     } else if (mode == "absent") {
         bool refused = false;
-        try { client.log(0, "must not create local state"); } catch (const std::exception&) { refused = true; }
+        try { client.write(record_of("must not create local state")); } catch (const std::exception&) { refused = true; }
         if (!refused) return 1;
     } else return 2;
     std::cout << "PASS: C++ " << mode << '\n';

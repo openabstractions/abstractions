@@ -1,0 +1,61 @@
+type Raw string
+type CorePin struct
+  Schema int32
+  Version string
+  Release string
+  Setup PinnedSetup
+  Modules []PinnedModule
+  Assets []PinnedAsset
+type PinnedSetup struct
+  Name string
+  URL string
+  SHA256 string
+  Bytes int64
+  Signer SetupSigner
+type SetupSigner struct
+  Subject string
+  SHA1 string
+  SHA256 string
+  Issuer string
+type PinnedModule struct
+  Module string
+  Version string
+  Sum string
+  Gomodsum string
+type PinnedAsset struct
+  Name string
+  Kind string
+  URL string
+  SHA256 string
+  Bytes int64
+  Package string
+  Version string
+  Surface string
+func Encode(v *CorePin) []byte
+type Refusal struct
+  Word string
+  Offset int
+func (Refusal) Error() string
+func Decode(in []byte) (*CorePin, error)
+func ToJSON(v any) (out []byte, err error)
+func FromJSON(data []byte, v any) error
+func DecodeCorePinAt(in []byte, depth, limit int) (*CorePin, int, error)
+func EncodeCorePinAt(v *CorePin, depth int) []byte
+func EncodeCorePin(v *CorePin) []byte
+func DecodeCorePin(in []byte) (*CorePin, error)
+func DecodePinnedSetupAt(in []byte, depth, limit int) (*PinnedSetup, int, error)
+func EncodePinnedSetupAt(v *PinnedSetup, depth int) []byte
+func EncodePinnedSetup(v *PinnedSetup) []byte
+func DecodePinnedSetup(in []byte) (*PinnedSetup, error)
+func DecodeSetupSignerAt(in []byte, depth, limit int) (*SetupSigner, int, error)
+func EncodeSetupSignerAt(v *SetupSigner, depth int) []byte
+func EncodeSetupSigner(v *SetupSigner) []byte
+func DecodeSetupSigner(in []byte) (*SetupSigner, error)
+func DecodePinnedModuleAt(in []byte, depth, limit int) (*PinnedModule, int, error)
+func EncodePinnedModuleAt(v *PinnedModule, depth int) []byte
+func EncodePinnedModule(v *PinnedModule) []byte
+func DecodePinnedModule(in []byte) (*PinnedModule, error)
+func DecodePinnedAssetAt(in []byte, depth, limit int) (*PinnedAsset, int, error)
+func EncodePinnedAssetAt(v *PinnedAsset, depth int) []byte
+func EncodePinnedAsset(v *PinnedAsset) []byte
+func DecodePinnedAsset(in []byte) (*PinnedAsset, error)

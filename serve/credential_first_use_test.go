@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"github.com/openabstractions/abstraction-asks/go/typedpermission"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,7 +11,6 @@ import (
 	"testing"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	credentials "github.com/openabstractions/abstraction-credentials/go"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-facade/go/grants"
@@ -77,7 +77,7 @@ func TestNativeCallerMissingNamedUseAsksThenRetriesOnlyThatCredential(t *testing
 	}
 	store := func(name, target, consumer string) {
 		t.Helper()
-		err := command(testCredentialSecret+"\n", "add", name, "--target", target, "--for", consumer, "--from-stdin", "--endpoint", options.endpoint, "--timeout", "30s")
+		err := command(testCredentialSecret+"\n", "add", name, "--target", target, "--for", consumer, "--from-stdin", "--endpoint", options.endpoint, "--runtime-program", exe, "--timeout", "30s")
 		requireUserScopeAdd(t, err, transcript.String())
 	}
 	store("demo-secret", "127.0.0.1", "abstraction.download/http-execution@1")
@@ -115,7 +115,7 @@ func TestNativeCallerMissingNamedUseAsksThenRetriesOnlyThatCredential(t *testing
 	resource := credentials.ResourceFor("demo-secret")
 	var id string
 	for _, record := range pendingFirstUse(t, options) {
-		details, err := askclient.ReadDetailsContext(ctx, questions, probeSelf().Account, record.ID)
+		details, err := typedpermission.ReadDetailsContext(ctx, questions, probeSelf().Account, record.ID, typedPermissionValidators())
 		if err != nil || details.Permission == nil {
 			t.Fatal("current question lacks structured permission")
 		}
@@ -210,7 +210,7 @@ func TestNativeCallerMissingNamedUseAsksThenRetriesOnlyThatCredential(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if log, err := os.ReadFile(options.out); err == nil && bytes.Contains(log, []byte(testCredentialSecret)) {
+	if log, _ := readStoredLog(options.out); bytes.Contains(log, []byte(testCredentialSecret)) {
 		t.Fatal("fixture secret appeared in runtime log")
 	}
 }

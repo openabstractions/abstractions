@@ -64,6 +64,9 @@ func (d *applicationDirectory) expiredAgentQuestion(ctx context.Context, request
 
 func (a *runtimeAsks) keepAgentEnrollments(ctx context.Context, d *applicationDirectory) {
 	k := &agentEnrollmentQuestions{a: a, d: d, ctx: ctx, following: map[string]bool{}}
+	if a.book.ApplicationProfile() {
+		d.startAgentAdmissionBookFollow(ctx, a.book)
+	}
 	d.mu.Lock()
 	d.agentQuestions = k
 	names := []string{}

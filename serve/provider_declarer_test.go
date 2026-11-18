@@ -44,7 +44,10 @@ func newDeclarerFixture(t *testing.T) declarerFixture {
 	p.installation = filepath.Join(tools, installationDeclarationsDir)
 	// The runtime admits the installed Panel image alone.
 	panel := f.program("Abstraction Panel.exe")
-	p.admittedPanel = func(program string) bool { return samePrograms(program, panel) }
+	presenter := f.program("OpenAbstractions Presenter.exe")
+	p.admittedOperator = func(component, program string) bool {
+		return component == "oa:panel" && samePrograms(program, panel) || component == "oa:presenter" && samePrograms(program, presenter)
+	}
 	return declarerFixture{tools: tools, r: r, p: p, registry: &runtimeRegistry{providers: p, operator: o}}
 }
 
@@ -228,7 +231,7 @@ func TestDeclarerStandingFollowsTheRecordedComponent(t *testing.T) {
 		if product.DeclarerComponent(copyOfPanel, standingInstallFolders(), []string{user}, standingSameSigner, standingOriginalName) != "oa:panel" {
 			t.Fatal("the fixture's copy does not resolve to oa:panel by file identity alone")
 		}
-		f.p.admittedPanel = func(string) bool { return false }
+		f.p.admittedOperator = func(string, string) bool { return false }
 		f.declare(t, f.program("Abstraction Panel.exe"), setupDeclaration(product.Diffusers, f.program("pytorchd.exe"), t.TempDir()))
 		if standing, _ := f.listed(t, product.Diffusers); standing != wire.ProductStandingThirdParty {
 			t.Fatalf("an unadmitted Panel path reads %v", standing)
@@ -271,7 +274,7 @@ func TestRuntimeReconcileKeepsThePanelDeclarer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.admittedPanel = f.p.admittedPanel
+	p.admittedOperator = f.p.admittedOperator
 	panel := f.program("Abstraction Panel.exe")
 	programs, err := modelHostRuntimePrograms()
 	if err != nil {
@@ -309,5 +312,38 @@ func TestRuntimeReconcileKeepsThePanelDeclarer(t *testing.T) {
 	after := standing("after the runtime's reconcile")
 	if !samePrograms(after.DeclaredBy, panel) || slices.Equal(after.Declaration.Arguments, before.Declaration.Arguments) {
 		t.Fatalf("the reconcile wrote %v declared by %s", after.Declaration.Arguments, after.DeclaredBy)
+	}
+}
+
+// RULING-2026-12-06-presenter-declarer item 2 and its security review: the
+// Presenter's declarer standing needs the Presenter image this runtime
+// admits. With admittedOperator refusing oa:presenter, as for an OA-signed
+// copy outside the roster or the installed image reached through a link,
+// the Presenter's residency reads third_party and the composed change gate
+// holds it for the person, with the registry unchanged; with no hook at all
+// the same holds.
+func TestPresenterOutsideTheRosterHasNoStanding(t *testing.T) {
+	f := newPresenterFixture(t)
+	residency := presenterResidency(f)
+	declared := providerFile{Version: providerFileVersion, Source: declarationSourceOperator, Declaration: declarationOf(residency), DeclaredBy: f.presenter}
+	if f.p.standing(declared) != wire.ProductStandingProduct {
+		t.Fatal("the admitted Presenter's residency has no standing")
+	}
+	admitted := f.p.admittedOperator
+	for _, refuse := range []func(string, string) bool{
+		func(component, program string) bool {
+			return component != "oa:presenter" && admitted(component, program)
+		},
+		nil,
+	} {
+		f.p.admittedOperator = refuse
+		if got := f.p.standing(declared); got != wire.ProductStandingThirdParty {
+			t.Fatalf("an unadmitted Presenter's residency reads %v", got)
+		}
+		_, revision, err := f.p.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.waits(t, "an unadmitted Presenter's residency", f.edit(t, residency), revision)
 	}
 }

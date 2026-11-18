@@ -9,6 +9,7 @@ R1	openabstractions-flat/abstraction-config/config.thrift	ConfigEditor.ReadUser	
 R1	openabstractions-flat/abstraction-config/config.thrift	ConfigEditor.ReplaceUser	UserReplaceOutcome lacks invalid
 R1	openabstractions-flat/abstraction-config/config.thrift	ConfigObserver.Observe	ConfigObservationOutcome lacks forbidden
 R1	openabstractions-flat/abstraction-config/config.thrift	ConfigReader.Read	returns Snapshot without an outcome enum
+R1	openabstractions-flat/abstraction-job/acceptance.thrift	OperationControl.Children	InventoryOutcome lacks unknown
 R1	openabstractions-flat/abstraction-job/acceptance.thrift	RecoverableAcceptance.CancelWork	CancellationOutcome lacks invalid
 R1	openabstractions-flat/abstraction-job/acceptance.thrift	RecoverableAcceptance.GetHistoryWindow	returns HistoryWindow without an outcome enum
 R1	openabstractions-flat/abstraction-logging/logging.thrift	HistoryObserver.Observe	PageOutcome lacks forbidden, invalid
@@ -376,6 +377,30 @@ R9	openabstractions-flat/abstraction-facade/appmodel.thrift	Selection.view	unbou
 R9	openabstractions-flat/abstraction-facade/appmodel.thrift	UndoRequest.expected_revision	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-facade/appmodel.thrift	UndoRequest.idempotency_key	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-facade/appmodel.thrift	UndoRequest.undo_group	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+# CorePin (RULING-2026-11-29-distribution-r9): published document shape.
+# Bounds stated in prose, enforced by CorePin schema 2.
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	CorePin.assets	unbounded list<PinnedAsset>: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	CorePin.modules	unbounded list<PinnedModule>: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	CorePin.release	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	CorePin.version	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	PinnedAsset.kind	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	PinnedAsset.name	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	PinnedAsset.package	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	PinnedAsset.sha256	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	PinnedAsset.surface	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	PinnedAsset.url	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	PinnedAsset.version	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	PinnedModule.gomodsum	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	PinnedModule.module	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	PinnedModule.sum	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	PinnedModule.version	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	PinnedSetup.name	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	PinnedSetup.sha256	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	PinnedSetup.url	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	SetupSigner.issuer	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	SetupSigner.sha1	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	SetupSigner.sha256	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-facade/distribution.thrift	SetupSigner.subject	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-facade/facade.thrift	ApplicationActivationRecipe.arguments	unbounded list<string>: declare length (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-facade/facade.thrift	ApplicationActivationResult.instance	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-facade/facade.thrift	ApplicationActivationResult.reason	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
@@ -1172,20 +1197,24 @@ R9	openabstractions-flat/abstraction-storage/storage.thrift	Ref.store	unbounded 
 R9	openabstractions-flat/abstraction-storage/storage.thrift	Store.Find(digest)	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-storage/storage.thrift	Store.Place(digest)	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-watch/watch.thrift	Stamp.value	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	adopters/opencode/opencode_session.thrift	ProjectCompletion.message_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	adopters/opencode/opencode_session.thrift	ProjectCompletion.part_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	adopters/opencode/opencode_session.thrift	ProjectCompletion.receipt	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	adopters/opencode/opencode_session.thrift	ProjectCompletion.request_key	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	adopters/opencode/opencode_session.thrift	ProjectCompletion.session_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	adopters/opencode/opencode_session.thrift	ProjectCompletion.tool_call_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	adopters/opencode/opencode_session.thrift	ProjectReceipt.message	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	adopters/opencode/opencode_session.thrift	ProjectReceipt.question_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	adopters/opencode/opencode_session.thrift	ProjectReceipt.receipt	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	adopters/opencode/opencode_session.thrift	ProjectReceipt.request_key	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	adopters/opencode/opencode_session.thrift	ProjectRequest.folder	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	adopters/opencode/opencode_session.thrift	ProjectRequest.message_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	adopters/opencode/opencode_session.thrift	ProjectRequest.request_key	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	adopters/opencode/opencode_session.thrift	ProjectRequest.session_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	serve/idl/opencode_session.thrift	ProjectCompletion.message_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	serve/idl/opencode_session.thrift	ProjectCompletion.part_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	serve/idl/opencode_session.thrift	ProjectCompletion.receipt	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	serve/idl/opencode_session.thrift	ProjectCompletion.request_key	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	serve/idl/opencode_session.thrift	ProjectCompletion.session_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	serve/idl/opencode_session.thrift	ProjectCompletion.tool_call_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	serve/idl/opencode_session.thrift	ProjectReceipt.message	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	serve/idl/opencode_session.thrift	ProjectReceipt.question_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	serve/idl/opencode_session.thrift	ProjectReceipt.receipt	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	serve/idl/opencode_session.thrift	ProjectReceipt.request_key	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	serve/idl/opencode_session.thrift	ProjectRequest.folder	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	serve/idl/opencode_session.thrift	ProjectRequest.message_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	serve/idl/opencode_session.thrift	ProjectRequest.request_key	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+R9	serve/idl/opencode_session.thrift	ProjectRequest.session_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
+# Frozen contract: bound stated in prose (decisions/RULING-2026-11-28-r9-bounds.md,
+# point 2). A length on Reserve(digest) needs bad_value in storage's refusal
+# block, which renumbers trailing_bytes; storage CONTRACT.md Divergences.
+R9	openabstractions-flat/abstraction-storage/storage.thrift	Reserving.Reserve(digest)	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
 # R9 elements (DEF-A12): every list or map whose elements carry an unbounded
 # string, json or binary when the element rule was introduced. The language
 # declares no element bound yet (TODO.md, W1-23a follow-ups), so a line
@@ -1240,7 +1269,15 @@ R9	openabstractions-flat/abstraction-inference/inference.thrift	VideoRequest.req
 R9	openabstractions-flat/abstraction-inference/job.thrift	ImageRequest.extensions[]	unbounded string elements: the language declares no element bound (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-inference/job.thrift	ImageRequest.required_extensions[]	unbounded string elements: the language declares no element bound (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-job/acceptance.thrift	Receipt.accepted_guarantees[]	unbounded string elements: the language declares no element bound (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-provider-kit/engine.thrift	EngineManifest.profile[]	unbounded json elements: the language declares no element bound (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-provider-kit/engine.thrift	EngineResources.costs[]	unbounded json elements: the language declares no element bound (idl/LANGUAGE.md DEF-A12)
+# JOB-A20 (decisions/RULINGS-2026-11-23-downloads-d2.md ruling 1, amended by
+# decisions/RULINGS-2026-11-23-downloads-d2-amend.md §1): a json map value has
+# no element bound in the language; keys are bounded by ExtensionName and the
+# provider refuses a value over 1024 encoded bytes as invalid.
+R9	openabstractions-flat/abstraction-job/acceptance.thrift	SetMember.extensions[]	unbounded json elements: the language declares no element bound (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-job/acceptance.thrift	Submission.required_guarantees[]	unbounded string elements: the language declares no element bound (idl/LANGUAGE.md DEF-A12)
+R9	openabstractions-flat/abstraction-job/acceptance.thrift	SubmissionWithExtensions.extensions[]	unbounded json elements: the language declares no element bound (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-job/job.thrift	Envelope.actions[]	unbounded string elements: the language declares no element bound (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-job/job.thrift	Record.content[]	unbounded string elements: the language declares no element bound (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-job/job.thrift	Record.critical[]	unbounded string elements: the language declares no element bound (idl/LANGUAGE.md DEF-A12)
@@ -1333,32 +1370,11 @@ R10	openabstractions-flat/abstraction-storage/lend.thrift	Lending.Unlend	declare
 # R11 (abstraction-ipc IPC-E2): every declared error code without a status
 # mapping row when the rule was introduced. A row, or a code moved to the call's
 # typed outcome (IPC-E4), removes its line.
-R11	openabstractions-flat/abstraction-config/config.thrift	ConfigEditor:caller_unavailable	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-config/config.thrift	ConfigEditor:identity_required	error code without a row in abstraction-ipc IPC-E2
 R11	openabstractions-flat/abstraction-config/config.thrift	ConfigEditor:invalid_revision	error code without a row in abstraction-ipc IPC-E2
 R11	openabstractions-flat/abstraction-config/config.thrift	ConfigEditor:storage_unavailable	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-config/config.thrift	ConfigEditor:wrong_user	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-config/config.thrift	ConfigReader:caller_unavailable	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-config/config.thrift	ConfigReader:identity_required	error code without a row in abstraction-ipc IPC-E2
 R11	openabstractions-flat/abstraction-config/config.thrift	ConfigReader:storage_unavailable	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-config/config.thrift	ConfigReader:wrong_user	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-logging/logging.thrift	ApplicationHistoryObserver:caller_unavailable	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-logging/logging.thrift	ApplicationHistoryObserver:identity_required	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-logging/logging.thrift	ApplicationHistoryObserver:wrong_user	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-logging/logging.thrift	ApplicationHistoryReader:caller_unavailable	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-logging/logging.thrift	ApplicationHistoryReader:identity_required	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-logging/logging.thrift	ApplicationHistoryReader:wrong_user	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-logging/logging.thrift	HistoryObserver:caller_unavailable	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-logging/logging.thrift	HistoryObserver:identity_required	error code without a row in abstraction-ipc IPC-E2
 R11	openabstractions-flat/abstraction-logging/logging.thrift	HistoryObserver:policy_unavailable	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-logging/logging.thrift	HistoryObserver:wrong_user	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-logging/logging.thrift	HistoryReader:caller_unavailable	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-logging/logging.thrift	HistoryReader:identity_required	error code without a row in abstraction-ipc IPC-E2
 R11	openabstractions-flat/abstraction-logging/logging.thrift	HistoryReader:policy_unavailable	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-logging/logging.thrift	HistoryReader:wrong_user	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-logging/logging.thrift	SourceReader:caller_unavailable	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-logging/logging.thrift	SourceReader:identity_required	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-logging/logging.thrift	SourceReader:wrong_user	error code without a row in abstraction-ipc IPC-E2
 R11	openabstractions-flat/abstraction-resource/resource.thrift	Leases:caller_refused	error code without a row in abstraction-ipc IPC-E2
 R11	openabstractions-flat/abstraction-resource/resource.thrift	Leases:invalid_request	error code without a row in abstraction-ipc IPC-E2
 R11	openabstractions-flat/abstraction-resource/resource.thrift	Leases:policy_unavailable	error code without a row in abstraction-ipc IPC-E2
@@ -1370,10 +1386,6 @@ R11	openabstractions-flat/abstraction-resource/resource.thrift	Table:unknown_res
 R11	openabstractions-flat/abstraction-router/router.thrift	Router:caller_refused	error code without a row in abstraction-ipc IPC-E2
 R11	openabstractions-flat/abstraction-router/router.thrift	Router:invalid_request	error code without a row in abstraction-ipc IPC-E2
 R11	openabstractions-flat/abstraction-router/router.thrift	Router:unknown_operation	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-storage/content.thrift	InventorySource:caller_unavailable	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-storage/content.thrift	InventorySource:identity_required	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-storage/lend.thrift	Lending:caller_unavailable	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-storage/lend.thrift	Lending:identity_required	error code without a row in abstraction-ipc IPC-E2
 R9	openabstractions-flat/abstraction-asks/asks.thrift	ApplicationQuestion.request_key	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-asks/asks.thrift	QuestionApplication.Observe(request_key)	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-credentials/credentials.thrift	Holder.Revoke(expected_revision)	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)

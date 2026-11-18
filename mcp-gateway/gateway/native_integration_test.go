@@ -1,7 +1,6 @@
 package gateway_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -63,7 +62,7 @@ func fixtureStderr(t *testing.T, cmd *exec.Cmd, stderr *os.File, started time.Ti
 
 func callFixture[Out any](t *testing.T, binary, endpoint, state, claimedClient, tool string, args any) (*mcp.CallToolResult, Out) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := fixture.TestContext(t)
 	defer cancel()
 	stderr, err := os.Create(filepath.Join(t.TempDir(), "fixture-stderr.log"))
 	if err != nil {
@@ -100,7 +99,7 @@ func callFixture[Out any](t *testing.T, binary, endpoint, state, claimedClient, 
 
 func dropSubmitReply(t *testing.T, binary, endpoint, state string, args any) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := fixture.TestContext(t)
 	defer cancel()
 	stderr, err := os.Create(filepath.Join(t.TempDir(), "fixture-stderr.log"))
 	if err != nil {

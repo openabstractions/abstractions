@@ -16,8 +16,12 @@ type LegacyPackageRoutes struct {
 }
 
 // LegacyPackageDisplay is plain Catalog card copy for a historical adapter.
+// Integration names the app's own OpenAbstractions installer and
+// IntegrationDownload its download page: the installer that adds the
+// integration once the core is installed.
 type LegacyPackageDisplay struct {
 	Publisher, License, Source, Finish, RetainedTitle, RetainedRemovalTitle string
+	Integration, IntegrationDownload                                        string
 }
 
 // LegacyPackageCopy is plain text already presented by Setup's compatibility path.

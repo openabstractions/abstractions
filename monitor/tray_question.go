@@ -3,9 +3,11 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	"github.com/openabstractions/abstraction-asks/go/catalogue"
@@ -30,6 +32,7 @@ type trayQuestionChoice struct {
 // reserved pairing keeps its human agreement in Content and exact original in Details.
 type trayQuestionPresentation struct {
 	presentation nativeQuestionFamily
+	panelOnly    bool
 	Title        string
 	Instruction  string
 	Content      string
@@ -481,12 +484,31 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 		if record.Key == asks.AgentEnrollmentKey {
 			heading = enrollmentWords(heading)
 		}
+		worded := false
 		if retained != nil && name != "" {
 			if words, ok := asks.QuestionPresentation(record.Key, name, retained.Slots); ok {
-				heading, content = words.Heading, words.Body
+				heading, content, worded = words.Heading, words.Body, true
 				if words.Details != "" {
 					details = append(details, strings.Split(words.Details, "\n")...)
 				}
+			}
+		}
+		if _, known := asks.Find(record.Key); known && !worded && record.Key != asks.PairingKey {
+			// A catalogue question read without its retained slots keeps its
+			// request code and expiry in Details (architect ruling 2026-11-22,
+			// popup-style-and-asks).
+			line, request, cut := cutRequestSentence(heading)
+			// Its statement line reads as a question naming the app and
+			// the act; the statement's facts move to Details.
+			if question, body, moved, ok := slotlessQuestionLine(record.Key, name, line); ok {
+				line, content = question, body
+				if moved != "" {
+					details = append(details, moved)
+				}
+			}
+			heading = line
+			if cut {
+				details = append(details, request)
 			}
 		}
 		if asker != "" {
@@ -508,7 +530,7 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 			Title:        popupTitle,
 			Instruction:  heading,
 			Content:      content,
-			Details:      strings.Join(details, "\n"),
+			Details:      strings.Join(distinctDetailLines(details), "\n"),
 			Choices:      choices,
 			Default:      notNow,
 			// Escape and the close box mean Not now; no Cancel duplicates it.
@@ -523,19 +545,29 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 			view.Default = "refuse"
 			view.Dismiss = "" // closing a pairing leaves it unanswered
 			for i := range view.Choices {
-				switch view.Choices[i].Option {
-				case "once":
-					view.Choices[i].Label = "Pair with these permissions"
-				case "refuse":
-					view.Choices[i].Label = "Cancel"
+				if label, ok := pairingChoiceLabels[view.Choices[i].Option]; ok {
+					view.Choices[i].Label = label
 				}
 			}
 			// This runtime-only key already binds the exact frozen text and
 			// occurrence. Reuse native consent appearance without constructing
 			// a typed Rights request or deriving facts from question prose.
+			// Architect ruling 2026-11-22 (popup-style-and-asks): the
+			// question keeps one line naming the other computer, and both
+			// allows lists, the keys and the sources sit in Details. The
+			// check code is the comparison the person makes against the
+			// other computer and stays on the body (coordinator reading of
+			// that ruling, 2026-11-23). A shape this build does not
+			// recognize stays wholly visible.
 			body, rest, technical, canonical := pairingDisplayText(record.Text)
 			view.Content = body
-			if canonical {
+			binding := pairingBindingName(technical)
+			check, allows, checked := pairingCheck(body)
+			if canonical && binding != "" && checked {
+				view.Instruction = "Pair this computer with " + binding + "?"
+				view.Content = "Check that " + binding + " shows " + check + "."
+				view.Details = allows + "\n\n" + rest + "\n\n" + technical + "\n\n" + view.Details
+			} else if canonical {
 				view.Details += "\n\n" + rest + "\n\n" + technical
 			}
 			view.Details += "\n\nEach computer approves separately. A lost reply can leave the outcome uncertain. Cancel refuses this pairing attempt. Closing this question leaves it unanswered."
@@ -569,6 +601,29 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 	// question, the body only the inline publisher and script-host lines,
 	// and everything else sits behind Show details.
 	name := programDisplayName(publisher, program)
+	// A question about a box names the app and the folder it works in, as
+	// the runtime pinned them when it admitted the question (ASK-B1).
+	var box asks.BoxDisplay
+	boxed := false
+	if retained != nil {
+		box, boxed = asks.BoxDisplayOf(retained.Slots)
+		boxed = boxed && box.AppSubject() == program
+	}
+	if boxed {
+		name = box.App
+	}
+	// A browser extension's question names the extension beside its
+	// browser, as the runtime pinned them when it admitted the question:
+	// "Page Assist in Chrome" (inference ruling 39). The question's target
+	// is the browser program.
+	var extension asks.ExtensionDisplay
+	extended := false
+	if retained != nil && !boxed && !remoteMessage {
+		extension, extended = asks.ExtensionDisplayOf(retained.Slots)
+	}
+	if extended {
+		name = extension.Name()
+	}
 	remoteDisplay := ""
 	if remoteMessage {
 		name = "Paired computer"
@@ -583,6 +638,11 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 		}
 	}
 	question := "Allow " + name + " to " + firstUseHeadingPhrase(names, action, resource) + "?"
+	// The enrollment names the app that answers: a connector's launcher
+	// (RULING-2026-11-28-asks-answering-over-mcp).
+	if action == asks.AnswerAction {
+		question = enrollmentHeading(name)
+	}
 	// OpenAbstractions' own programs, the agent connectors included, carry no
 	// Publisher line (architect ruling C, 2026-11-08).
 	ownProgram := !remoteMessage && names.oaOwnProgram(program)
@@ -590,14 +650,32 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 	if remoteDisplay != "" {
 		visible = append(visible, remoteDisplay)
 	}
-	if line := promptPublisherSummary(publisher); line != "" && !ownProgram {
+	if boxed && box.Working() != "" {
+		visible = append(visible, box.Working())
+	}
+	if extended {
+		visible = append(visible, extension.Unverified())
+	}
+	// A box's body is its one sentence; its publisher stays in the details.
+	if line := promptPublisherSummary(publisher); line != "" && !ownProgram && !boxed {
 		visible = append(visible, line)
 	}
 	scriptSentence := scriptHostSentence(publisher, program)
-	if scriptSentence != "" {
+	// A question that lets a script host use the person's models asks the
+	// script-host warning (architect ruling 40, 2026-11-24).
+	if warning, sentence, ok := scriptHostModelWarning(permission, publisher); ok && !remoteMessage && !boxed {
+		question = warning
+		visible = append(visible, sentence)
+	} else if scriptSentence != "" {
 		visible = append(visible, promptScriptHostLine)
 	}
 	details = append(details, "Request: "+firstUseRequestNamed(names, action, resource)+".", "", "Program: "+program)
+	if boxed && box.Workspace != "" {
+		details = append(details, "Workspace: "+box.Workspace)
+	}
+	if extended {
+		details = append(details, "Extension: "+extension.Origin)
+	}
 	if !ownProgram {
 		details = append(details, promptPublisherDetail(publisher))
 	}
@@ -645,7 +723,14 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 	if record.Asked != "" {
 		details = append(details, "Asked: "+record.Asked)
 	}
-	details = append(details, "Question: "+record.ID, "", "Scope: Applies to this app, this action and this resource.")
+	scopeLine := "Scope: Applies to this app, this action and this resource."
+	if boxed {
+		scopeLine = box.FirstUseScope()
+	}
+	if extended {
+		scopeLine = extension.FirstUseScope()
+	}
+	details = append(details, "Question: "+record.ID, "", scopeLine)
 	if remoteMessage {
 		details = append(details, "This question concerns this paired computer and this local receiver.")
 	}
@@ -723,6 +808,12 @@ func messageStartDisplay(names *programTitler, action, resource string) (string,
 // words for it, so no internal server, host or registry name reaches the
 // heading (architect popup ruling 2026-11-10). The complete request stays
 // in the details.
+// enrollmentHeading is the enrollment question's heading (asks ASK-R10),
+// naming the app that will answer.
+func enrollmentHeading(name string) string {
+	return "Let " + name + " answer routine questions for you?"
+}
+
 func firstUseHeadingPhrase(names *programTitler, action, resource string) string {
 	verb, object := plainFirstUseNamed(names, action, resource)
 	switch action {
@@ -735,6 +826,119 @@ func firstUseHeadingPhrase(names *programTitler, action, resource string) string
 		}
 	}
 	return verb
+}
+
+// requestSentence is the catalogue's closing "Request <code>." or "Request
+// <code> expires <time>." sentence.
+var requestSentence = regexp.MustCompile(`^(.*\S)\s+(Request \S+(?: expires \S+)?\.)$`)
+
+// cutRequestSentence splits a catalogue question's closing request sentence
+// from its question line. ok is false when the text has none.
+func cutRequestSentence(text string) (line, request string, ok bool) {
+	m := requestSentence.FindStringSubmatch(text)
+	if m == nil {
+		return text, "", false
+	}
+	return m[1], m[2], true
+}
+
+// slotlessQuestionActs names the act of each catalogue question whose text is
+// a statement, for a popup read without its retained slots. body is the one
+// short sentence the worded popup also shows; facts says whether the
+// statement carries values (a target, folder, host or permission list) that
+// Details keep.
+var slotlessQuestionActs = map[string]struct {
+	act, body string
+	facts     bool
+}{
+	asks.SystemSecurityLogKey: {"read one page of the Windows Security log", "Windows asks for administrator approval next.", false},
+	"content.replace":         {"replace a saved item once", "", true},
+	"rights.register":         {"use these permissions", "", true},
+	"download.reach":          {"download from a website", "", true},
+	asks.FirstUseKey:          {"use an OpenAbstractions service", "", true},
+}
+
+// slotlessQuestionLine words a catalogue question line read without its
+// retained slots as one question naming the app and the act, in the style of
+// the worded popups. moved is the remainder of the line that Details keep. ok
+// is false when the line needs no change or name is empty.
+func slotlessQuestionLine(key, name, line string) (question, body, moved string, ok bool) {
+	if name == "" || line == "" {
+		return "", "", "", false
+	}
+	if act, found := slotlessQuestionActs[key]; found && !strings.Contains(line, "?") {
+		// "{asker} wants to fetch from {host}": the host is the catalogue's
+		// closing slot and names the site as the worded popup does.
+		if at := strings.LastIndex(line, " wants to fetch from "); key == "download.reach" && at > 0 {
+			host := line[at+len(" wants to fetch from "):]
+			if host != "" && strings.IndexFunc(host, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) || r == '?' }) < 0 {
+				return "Allow " + name + " to download from " + host + "?", "", "", true
+			}
+		}
+		if act.facts {
+			moved = line
+		}
+		return "Allow " + name + " to " + act.act + "?", act.body, moved, true
+	}
+	first, rest, found := strings.Cut(line, "? ")
+	if !found || first == "" || strings.Contains(first, "?") {
+		return "", "", "", false
+	}
+	switch key {
+	case asks.ApplicationCommandOnceKey:
+		// "<Operation>? <program> requests this once. Command <command>."
+		return "Allow " + name + " to " + lowerOperationInitial(first) + " this once?", "", rest, true
+	case asks.RightsChangeKey:
+		// "Let <requester> <change>? Program <p>. Action <a>. Resource <r>."
+		return first + "?", "", rest, true
+	case asks.MessagesFullToolsKey:
+		// "Let <sender>'s messages use all of <receiver>'s tools in this
+		// conversation? Request <code> expires <until>."
+		return first + "?", "", rest, true
+	}
+	return "", "", "", false
+}
+
+// lowerOperationInitial lowers an operation's first letter and keeps a
+// leading acronym ("OA build"), as the worded command popup does.
+func lowerOperationInitial(s string) string {
+	r, size := utf8.DecodeRuneInString(s)
+	if size == 0 || !unicode.IsUpper(r) {
+		return s
+	}
+	if next, _ := utf8.DecodeRuneInString(s[size:]); unicode.IsUpper(next) {
+		return s
+	}
+	return string(unicode.ToLower(r)) + s[size:]
+}
+
+// pairingBindingName is the name this computer gives the other one, read
+// from the technical part of the known pairing template ("Local binding
+// <name>."). It is empty for any other shape.
+func pairingBindingName(technical string) string {
+	_, rest, found := strings.Cut(technical, ". Local binding ")
+	if !found {
+		return ""
+	}
+	name, _, found := strings.Cut(rest, ". This computer's source: ")
+	name = strings.TrimSpace(name)
+	if !found || name == "" || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return ""
+	}
+	return name
+}
+
+// pairingCheck splits the known pairing body into its six-digit check code,
+// grouped "123 456" as both computers show it, and the allows lists after
+// it. ok is false for any other shape, which then stays wholly visible.
+func pairingCheck(body string) (check, allows string, ok bool) {
+	sentence, allows, found := strings.Cut(body, "\n\n")
+	code, prefixed := strings.CutPrefix(sentence, "Check that both computers show ")
+	code, suffixed := strings.CutSuffix(code, ".")
+	if !found || !prefixed || !suffixed || len(code) != 6 || strings.TrimLeft(code, "0123456789") != "" {
+		return "", "", false
+	}
+	return code[:3] + " " + code[3:], allows, true
 }
 
 // pairingDisplayText only formats the runtime's known question template. It
@@ -794,6 +998,28 @@ func questionChoices(options []string) []trayQuestionChoice {
 	return choices
 }
 
+// pairingChoiceLabels are the pairing popup's button words by option.
+var pairingChoiceLabels = map[string]string{"once": "Pair", "refuse": "Cancel"}
+
+// popupChoiceLabels maps each option the native popup shows for a question
+// to that popup button's label. The Questions page labels the same options
+// with these words; an option the popup leaves out keeps its page label.
+func popupChoiceLabels(key string, options []string) map[string]string {
+	choices, _ := projectCataloguePopupChoices(key, options, questionChoices(options))
+	labels := make(map[string]string, len(choices))
+	for _, choice := range choices {
+		labels[choice.Option] = choice.Label
+	}
+	if key == asks.PairingKey {
+		for option, label := range pairingChoiceLabels {
+			if _, ok := labels[option]; ok {
+				labels[option] = label
+			}
+		}
+	}
+	return labels
+}
+
 // projectCataloguePopupChoices applies catalogue display policy to the
 // options present in this occurrence, retaining their order.
 func projectCataloguePopupChoices(key string, options []string, choices []trayQuestionChoice) ([]trayQuestionChoice, string) {
@@ -811,12 +1037,6 @@ func projectCataloguePopupChoices(key string, options []string, choices []trayQu
 		return append(out, trayQuestionChoice{Label: policy.CloseLabel, Option: trayNotNow}), trayNotNow
 	}
 	return out, policy.DefaultOption
-}
-
-// firstUseRequest words what a first-use question asks for: plainFirstUse's
-// verb and, when the resource is a plain name, its object.
-func firstUseRequest(action, resource string) string {
-	return firstUseRequestNamed(nil, action, resource)
 }
 
 // firstUseRequestNamed is firstUseRequest with registered names at hand, so
@@ -928,15 +1148,37 @@ func scriptHostSentence(publisher trayPublisher, program string) string {
 	return asks.ScriptHostSentence(program, evidence)
 }
 
-// trayLendAction is serve's ActionLend (runtime_lending.go), named by its exact
-// string because serve is a main package the monitor cannot import.
-const trayLendAction = "abstraction.storage/lend"
+// scriptHostModelWarning is the script-host warning (asks.ScriptHostWarning)
+// for a permission that lets a script host complete on a model server, the
+// same rule asks.PersonOnly reads for the person-only answer.
+func scriptHostModelWarning(permission *askclient.PermissionRequest, publisher trayPublisher) (question, sentence string, ok bool) {
+	for _, target := range permission.Targets {
+		if target.Action != grants.CompleteAction {
+			continue
+		}
+		if question, sentence, ok := asks.ScriptHostWarning(target.Program, publisher.asksPublisher()); ok {
+			return question, sentence, true
+		}
+	}
+	return "", "", false
+}
 
 // plainFirstUseNamed fills a start permit's receiver in by its registered
 // display name, at the moment the question is shown (review 31): "ask Codex
 // to read any of your Codex conversations ...". Without a registered title it
 // is plainFirstUse.
 func plainFirstUseNamed(names *programTitler, action, resource string) (verb, object string) {
+	// Using a host's models reads as the kinds of models it serves, in the
+	// Panel row's words (rule_words.go); a host OpenAbstractions did not
+	// ship keeps the app it goes through.
+	if host, ok := strings.CutPrefix(resource, "host:"); ok && action == grants.CompleteAction && names != nil && len(names.providers) > 0 {
+		label, caption := names.modelHostWords(host)
+		verb = "use" + strings.TrimPrefix(label, "Use")
+		if owner, ok := strings.CutPrefix(caption, "Through "); ok {
+			return verb, "through " + quoteName(owner)
+		}
+		return verb, ""
+	}
 	if action == grants.ApplicationMessageStartAction {
 		if application, ok := grants.MessageStartResource(resource); ok {
 			if title, ok := names.applicationTitle(application); ok {
@@ -1053,4 +1295,19 @@ func trayDialogText(value string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// distinctDetailLines drops a details line that repeats an earlier one, such
+// as the program path both the catalogue words and the asker row carry.
+func distinctDetailLines(lines []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if line != "" && seen[line] {
+			continue
+		}
+		seen[line] = true
+		out = append(out, line)
+	}
+	return out
 }

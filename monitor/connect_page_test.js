@@ -34,7 +34,8 @@ function ceiling(name, budget) {
 const posts = [];
 let credentialReads=0;
 let hostFailure='',gatewayFailure='',presetFailure=false,gatewayListening=true,connectFailure='';
-const context = {URLSearchParams, location:{search:'?k=test'}, console, Promise,
+const copied = [];
+const context = {URLSearchParams, location:{search:'?k=test'}, console, Promise, navigator:{clipboard:{writeText:async t=>{copied.push(t)}}},
  document:{getElementById:element, createElement:t=>Object.assign(node(),{tagName:String(t).toUpperCase()})},
  fetch: async (path, opts) => {
   if (path === '/connect' && !(opts && opts.body)) {if(presetFailure)throw Error('preset source unavailable');return {ok:true, json:async()=>presets};}
@@ -75,6 +76,11 @@ vm.runInNewContext(script, context);
  assert.deepEqual(budget.children.map(o => o.textContent), ['No daily token limit', '100,000 tokens a day', '1,000,000 tokens a day', '5,000,000 tokens a day', '20,000,000 tokens a day']);
  assert.equal(element('connect-gateway').textContent, 'http://127.0.0.1:8793/v1', 'the gateway address is shown as text');
  assert.equal(element('connect-gateway-status').textContent, 'Give an app this address as its base URL and any text as its key.');
+ // Copy puts the shown address on the clipboard (ZERO-CODE-OPENAI-ENDPOINT).
+ assert.equal(element('connect-gateway-copy').hidden, false, 'a listening gateway offers Copy');
+ await element('connect-gateway-copy').onclick();
+ assert.deepEqual(copied, ['http://127.0.0.1:8793/v1']);
+ assert.equal(element('connect-gateway-status').textContent, 'Copied the address.');
 
  // Choosing a budget replaces it and the row reads it back.
  budget.value = '5000000';
@@ -155,7 +161,7 @@ vm.runInNewContext(script, context);
   assert.equal(element('connect-gateway').hidden,true);assert(!element('connect-gateway-status').textContent.includes('gateway is off'),'unreadable does not mean off');
   gatewayFailure='';await context.connectChanged();assert.equal(element('connect-gateway').textContent,'http://127.0.0.1:8793/v1');
  }
- gatewayListening=false;await context.connectChanged();assert(element('connect-gateway-status').textContent.includes('gateway is off'),'a successful off observation remains distinct');
+ gatewayListening=false;await context.connectChanged();assert(element('connect-gateway-status').textContent.includes('gateway is off'),'a successful off observation remains distinct');assert.equal(element('connect-gateway-copy').hidden,true,'an off gateway offers nothing to copy');
  for(const hostName of ['example.com','deepseek']){
   hosts=[{Entry:{Name:hostName,Hosted:true,DeclaredBy:'operator',Kind:'openai-compatible',Base:hostName==='deepseek'?'https://api.deepseek.com/v1':'https://example.com/v1',Credential:'openrouter',Ceiling:{TokensPerDay:123}}}];
   await context.connectChanged();const classified=element('connect-rows').children;

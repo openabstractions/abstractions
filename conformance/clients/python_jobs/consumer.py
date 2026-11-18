@@ -18,7 +18,7 @@ assert importlib.util.find_spec("abstraction.config") is None, "unrelated config
 
 library=Library()
 machine=Machine(sys.argv[2],library,timeout=3)
-client=machine.resolve_jobs(scope=Scope.LOCAL)
+client=machine.resolve_job_acceptance(scope=Scope.LOCAL)
 window=client.get_history_window()
 identity=job.RequestIdentity(key="retained-python-key",history_epoch=window.history_epoch)
 request=download.Request(artifact=download.Artifact(digest=sys.argv[4],size=int(sys.argv[5])),

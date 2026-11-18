@@ -12,10 +12,33 @@ import (
 
 // messageInboxStart is when OA first saw a listed chat, and the word the
 // listing uses for that time. A row with no word is a new chat that a
-// question would start.
+// question would start. first is when OA first bound the chat, from its
+// durable start record; a host title shared by several chats carries it,
+// so the listed name stays through reconnects and restarts.
 type messageInboxStart struct {
-	at   time.Time
-	word string
+	at    time.Time
+	word  string
+	first time.Time
+}
+
+// named is the time a host title shared by several chats carries.
+func (s messageInboxStart) named() time.Time {
+	if !s.first.IsZero() {
+		return s.first
+	}
+	return s.at
+}
+
+// messageNativeInboxStart is a live chat's listed start: when OA first bound
+// the chat, else when this runtime opened its inbox.
+func messageNativeInboxStart(store *messageStore, row nativeInbox) messageInboxStart {
+	s := messageInboxStart{at: row.opened, word: messageStartedWord}
+	if row.chatID != "" {
+		if first, ok := store.chatStartedAt(row.context); ok {
+			s.at, s.first = first, first
+		}
+	}
+	return s
 }
 
 const (
@@ -62,6 +85,9 @@ func messageListedInboxNames(rows []msg.Inbox, starts map[string]messageInboxSta
 		if s.at.UnixMilli() <= 0 {
 			s.at = time.Time{}
 		}
+		if s.first.UnixMilli() <= 0 {
+			s.first = time.Time{}
+		}
 		return s
 	}
 	plain := make([]string, len(out))
@@ -101,11 +127,11 @@ func messageListedInboxNames(rows []msg.Inbox, starts map[string]messageInboxSta
 				return messageFallbackTitle(start(i), now, seconds)
 			}
 			s := start(i)
-			if s.at.IsZero() {
+			if s.named().IsZero() {
 				return plain[i]
 			}
-			facts[i].fixed = s.word == messageStartedWord
-			return messageSuffixedTitle(plain[i], " · "+messageListedTime(s.at, now, seconds))
+			facts[i].fixed = s.word == messageStartedWord || !s.first.IsZero()
+			return messageSuffixedTitle(plain[i], " · "+messageListedTime(s.named(), now, seconds))
 		}
 		names := map[int]string{}
 		for _, seconds := range []bool{false, true} {
@@ -122,7 +148,7 @@ func messageListedInboxNames(rows []msg.Inbox, starts map[string]messageInboxSta
 		}
 		// Chats that still share a name are counted in the order they started.
 		sort.SliceStable(members, func(a, b int) bool {
-			x, y := start(members[a]).at, start(members[b]).at
+			x, y := start(members[a]).named(), start(members[b]).named()
 			if !x.Equal(y) {
 				return x.Before(y)
 			}

@@ -1,5 +1,5 @@
 // Run with node monitor/integrations_page_test.js. Catalog lists every
-// integration (ComfyUI, OpenCode, Claude, Codex) as one row of the same
+// integration (OpenCode, Claude, Codex) as one row of the same
 // shape in each state; Apps lists the ones on this computer and connected,
 // in that shape (setup_integrations.go, owner report 2026-11-22).
 const fs = require('fs'), assert = require('assert'), vm = require('./panel_record_test_helper.js').vm;
@@ -7,21 +7,18 @@ const h = require('./testdata/setup_page_test_helper.js');
 const {assertPanelRules} = require('./static/panel_rules.js');
 const {allowlistedClasses} = require('./panel_fake_dom_test_helper.js');
 
-const ids = ['comfyui', 'opencode', 'claude', 'codex'];
-const titles = {comfyui: 'ComfyUI', opencode: 'OpenCode', claude: 'Claude', codex: 'Codex'};
+const ids = ['opencode', 'claude', 'codex'];
+const titles = {opencode: 'OpenCode', claude: 'Claude Code', codex: 'Codex'};
+const downloads = {opencode: 'https://opencode.ai/download',
+  claude: 'https://claude.com/download', codex: 'https://chatgpt.com/download/'};
 // integration is one overview row as setupIntegrations writes it.
 function integration(id, state) {
   const installed = state !== 'get', connected = state === 'open' || state === 'manage';
-  const row = {id, title: titles[id], caption: id === 'comfyui' ? 'Create pictures' : 'Coding assistant', state, installed, connected,
-    page: id === 'comfyui' ? '/app/comfyui' : '/connections/' + id};
-  if (id === 'comfyui') row.download = 'https://www.comfy.org/download';
-  if (id === 'opencode') row.download = 'https://opencode.ai/download';
-  if (state === 'open') row.open = '/setup/comfy/open';
-  row.registrations = id === 'comfyui' ? ['comfyui'] : ['oa-' + id + '-integration'];
+  const row = {id, title: titles[id], caption: 'Coding assistant', state, installed, connected, page: '/connections/' + id};
+  row.download = downloads[id];
+  row.registrations = ['oa-' + id + '-integration'];
   return row;
 }
-// pictureFor is ComfyUI's Catalog card for the same state.
-const pictureFor = state => h.comfy(state === 'get' ? {} : state === 'connect' ? {state: 'connect'} : {state: 'connected', open: state === 'open'});
 // desktopFor is OpenCode's desktop facts for the same state: its
 // integration package installed and current (Repair).
 const desktopFor = state => state === 'get'
@@ -30,14 +27,13 @@ const desktopFor = state => state === 'get'
 const visibleButtons = row => row.children[0].children.filter(n => n.tagName === 'BUTTON' && !n.hidden);
 
 async function catalogPage(states, extra = {}, reply = () => undefined) {
-  const over = h.ownerOverview({picture_application: pictureFor(states.comfyui), desktop_integration: desktopFor(states.opencode),
+  const over = h.ownerOverview({desktop_integration: desktopFor(states.opencode),
     integrations: ids.map(id => integration(id, states[id])), ...extra});
   const opened = [];
   const p = await h.page(path => {
     if (path === '/setup/catalog') return h.catalog;
     if (path === '/setup/overview') return over;
     if (path === '/setup/state') return h.ownerState();
-    if (path === '/setup/other-copies') return {copies: []};
     if (path === '/setup/modelhost/coding') return {status: {plan: over.coding_model, assets: []}};
     if (path === '/setup/modelhost/chat') return {available: true, feature: {installed: true}, engine: {staged: true}, pin: {}};
     if (path === '/setup/install') return {current_catalog: true, approved: false, install: {}};
@@ -48,10 +44,9 @@ async function catalogPage(states, extra = {}, reply = () => undefined) {
 }
 
 const wantCatalog = {
-  comfyui: {get: 'Get ComfyUI', connect: 'Connect', open: 'Open', manage: 'Manage'},
   opencode: {get: 'Get OpenCode', connect: 'Connect', manage: 'Manage'},
-  claude: {connect: 'Connect', manage: 'Manage'},
-  codex: {connect: 'Connect', manage: 'Manage'},
+  claude: {get: 'Get Claude Code', connect: 'Connect', manage: 'Manage'},
+  codex: {get: 'Get Codex', connect: 'Connect', manage: 'Manage'},
 };
 const states4 = ['get', 'connect', 'open', 'manage'];
 
@@ -61,7 +56,7 @@ const states4 = ['get', 'connect', 'open', 'manage'];
     const states = {};
     for (const id of ids) states[id] = wantCatalog[id][state] ? state : 'connect';
     const {p, opened} = await catalogPage(states);
-    assert.deepStrictEqual(p.rowIDs('setup-app-rows'), ids.map(id => 'setup-row-' + id), state + ': Catalog lists all four integrations');
+    assert.deepStrictEqual(p.rowIDs('setup-app-rows'), ids.map(id => 'setup-row-' + id), state + ': Catalog lists every integration');
     for (const id of ids) {
       const parts = p.parts(id), buttons = visibleButtons(parts.details), want = wantCatalog[id][states[id]];
       assert.strictEqual(parts.box, null, id + ' has no tick');
@@ -81,12 +76,8 @@ const states4 = ['get', 'connect', 'open', 'manage'];
       }
       if (states[id] === 'get') {
         await button.onclick({preventDefault() {}});
-        assert.deepStrictEqual(opened.at(-1), ['https://opencode.ai/download', '_blank'], 'Get OpenCode opens its publisher\'s download page');
+        assert.deepStrictEqual(opened.at(-1), [downloads[id], '_blank'], 'Get opens the publisher download page for ' + id);
       }
-    }
-    if (states.comfyui === 'manage') {
-      await visibleButtons(p.parts('comfyui').details)[0].onclick({preventDefault() {}});
-      assert.strictEqual(p.context.location.href, '/app/comfyui?k=panel-key', 'Manage opens the picture app\'s page');
     }
     assert(!p.posts('/setup/plan').some(r => (r.body.selected || []).some(x => ['claude', 'codex', 'opencode'].includes(x))), 'an integration row never enters a package plan');
     assertPanelRules({tagName: 'MAIN', children: [{tagName: 'SECTION', children: [p.get('setup-app-rows')]}]}, 'Catalog ' + state, {naming: true, allowClasses: allowlistedClasses('setup')});
@@ -129,7 +120,7 @@ const states4 = ['get', 'connect', 'open', 'manage'];
     assert.deepStrictEqual(visibleButtons(p.parts('claude').details).map(b => b.textContent), ['Connect'], 'Connect opens the page that says what to do');
     assert.notStrictEqual(p.parts('codex').line, p.parts('claude').line, 'an agent without a failure keeps its own line');
   }
-  console.log('PASS: Catalog lists ComfyUI, OpenCode, Claude and Codex in one row shape in every state');
+  console.log('PASS: Catalog lists OpenCode, Claude and Codex in one row shape in every state');
 
   // --- Apps: the integrations on this computer and connected. ---
   const source = (file, name) => { const s = fs.readFileSync(__dirname + '/' + file, 'utf8'), m = 'const ' + name + ' = `', i = s.indexOf(m) + m.length; assert(i >= m.length, name); return s.slice(i, s.indexOf('`', i)); };
@@ -149,7 +140,6 @@ const states4 = ['get', 'connect', 'open', 'manage'];
         if (path === '/runtime') return {ok: true, json: async () => ({capabilities: []})};
         if (path === '/setup/desktop-integration') return {ok: true, json: async () => ({})};
         if (path === '/setup/integrations') return list instanceof Error ? {ok: false, text: async () => list.message} : {ok: true, json: async () => ({integrations: list})};
-        if (path === '/setup/comfy/open') return {ok: true, json: async () => ({opened: true})};
         if (path === '/apps/pending') return {ok: true, json: async () => ({outcome: 'page', entries: []})};
         if (path.startsWith('/apps/registrations?')) {
           const q = new URLSearchParams(path.split('?')[1]); if (q.get('wait_ms') !== '0') return new Promise(() => {});
@@ -170,7 +160,7 @@ const states4 = ['get', 'connect', 'open', 'manage'];
     const {context, rows, posts} = await appsPage(ids.map(id => integration(id, states[id])));
     const connected = ids.filter(id => ['open', 'manage'].includes(states[id]));
     const registered = el('apps').children.map(r => r.label.textContent);
-    assert.deepStrictEqual(registered, ['comfyui', 'oa-claude-integration', 'notes'].filter(name => !(name === 'comfyui' && connected.includes('comfyui')) && !(name === 'oa-claude-integration' && connected.includes('claude'))).map(name => registeredTitles[name]).sort(),
+    assert.deepStrictEqual(registered, ['comfyui', 'oa-claude-integration', 'notes'].filter(name => !(name === 'oa-claude-integration' && connected.includes('claude'))).map(name => registeredTitles[name]).sort(),
       state + ': the row of a connected integration stands in for its registered entries');
     if (!connected.length) assert.strictEqual(rows().length, 0, state + ': nothing connected shows no integration row');
     else assert.deepStrictEqual(rows().map(r => r.label.textContent), connected.map(id => titles[id]), state + ': Apps lists the connected integrations only');
@@ -181,16 +171,11 @@ const states4 = ['get', 'connect', 'open', 'manage'];
       assert.ok(row.caption.textContent.endsWith(' · Connected to OpenAbstractions'), id + ': ' + row.caption.textContent);
       assert.strictEqual(row.button.textContent, states[id] === 'open' ? 'Open' : 'Manage');
       assert.strictEqual(row.button.disabled, false, id + ': the state button acts');
-      assert.strictEqual(row.link.href, id === 'comfyui' ? '/app/comfyui?k=key' : '/connections/' + id + '?k=key');
+      assert.strictEqual(row.link.href, '/connections/' + id + '?k=key');
       if (states[id] === 'manage') {
         await row.button.onclick();
         assert.strictEqual(context.location.href, row.link.href, id + ': Manage opens its page');
       }
-    }
-    const comfy = rows().find(r => r.integration && r.integration.id === 'comfyui');
-    if (comfy && states.comfyui === 'open') {
-      await comfy.button.onclick();
-      assert.deepStrictEqual(posts, [['/setup/comfy/open', {confirm: true}]], 'Open runs the picture app\'s Open route');
     }
     assertPanelRules({tagName: 'MAIN', children: [{tagName: 'SECTION', children: [el('apps-integrations'), el('apps')]}]}, 'Apps ' + state, {naming: true, allowClasses: allowlistedClasses('status')});
     context.appsRun.abort();

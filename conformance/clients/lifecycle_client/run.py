@@ -2,7 +2,7 @@
 
 Runs on Windows (MSVC, named pipes) and Linux (GCC, Unix sockets). The
 application is conformance/clients/linux_lifecycle/client.cpp, built against a
-fresh source-derived jobs+request SDK exactly as the Linux lifecycle builds it.
+fresh source-derived aggregate SDK exactly as the Linux lifecycle builds it.
 No runtime is installed or started. `absent` runs twice with the endpoint
 override: once naming a foreign listener (a production Go runtime host that is
 never the selected installation) and once naming an endpoint nobody serves.
@@ -79,7 +79,7 @@ def main():
         return result.stdout
 
     with build_tree('lc-', args.keep, build_root()) as base:
-        with installed_sdk(cmake, 'jobs+request', env, keep=base / 'sdk' if args.keep else None) as prefix:
+        with installed_sdk(cmake, 'aggregate', env, keep=base / 'sdk' if args.keep else None) as prefix:
             app = base / 'app'
             run([cmake, '-S', APPLICATION, '-B', app, '-DCMAKE_PREFIX_PATH=' + str(prefix), '-DCMAKE_BUILD_TYPE=Release'])
             certify_compiler(app)
@@ -88,7 +88,7 @@ def main():
         if not executable.is_file():
             raise RuntimeError('lifecycle application not built: ' + str(executable))
         host = host_program(base, 'host')
-        run(['go', 'build', '-o', host, HERE.parent / 'rust_services' / 'host.go'])
+        run(['go', 'build', '-buildvcs=false', '-o', host, HERE.parent / 'rust_services' / 'host.go'])
         home = base / 'home'
         home.mkdir(exist_ok=True)
         child_env = {k: v for k, v in env.items() if not k.upper().startswith('ABSTRACTION_')}

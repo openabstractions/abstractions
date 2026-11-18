@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	asks "github.com/openabstractions/abstraction-asks/go"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	identity "github.com/openabstractions/abstraction-identity"
 	iclient "github.com/openabstractions/abstraction-inference/go/client"
@@ -49,7 +51,8 @@ Commands:
 server add:
   --base URL           a local server's address (http://127.0.0.1:11434), or a
                        hosted API root (https://openrouter.ai/api/v1); plain
-                       http only on loopback
+                       http only on loopback; a local URL alone records an
+                       unverified entry
   --api KIND           makes the server hosted: openai-compatible,
                        anthropic-messages, openai-realtime,
                        deepgram-prerecorded, elevenlabs-stream,
@@ -110,9 +113,9 @@ installed runtime. --timeout D is a deadline for the whole command.
 
 With --endpoint, --runtime-program PATH verifies that absolute executable under this account.
 
-Exit codes: 0 done, 1 runtime not resolved or transport failure, 2 usage,
-3 typed refusal (forbidden, conflict, invalid, no_secure_store), 4 unavailable,
-6 unknown.
+Exit codes: 0 done, 1 not now (runtime not resolved, transport failure or
+unavailable), 2 misuse, 3 refused (forbidden, conflict, invalid,
+no_secure_store), 4 unknown.
 `
 
 func inferenceCommand(args []string, output, diagnostics io.Writer) error {
@@ -240,7 +243,15 @@ func inferenceCommand(args []string, output, diagnostics io.Writer) error {
 			}
 			up := "up"
 			if !h.Up {
-				up = "down: " + h.Why
+				why := h.Why
+				if h.Entry.DeclaredBy == declaredByOperator && !h.Entry.Hosted && why == "engine:unverified:"+h.Entry.Name {
+					if platform := localHostPlatformRefusal(); platform != "" {
+						why = platform
+					} else if runtime.GOOS == "windows" {
+						why = "Let the server register with OpenAbstractions."
+					}
+				}
+				up = "down: " + why
 			}
 			//unchecked: table buffers in memory; the write to the underlying output surfaces at Flush, which is checked below
 			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", h.Entry.Name, class, h.Entry.Kind, h.Entry.Base, h.Entry.Credential,
@@ -281,7 +292,7 @@ func inferenceCommand(args []string, output, diagnostics io.Writer) error {
 		if change.Outcome != iclient.EditOutcomeApplied {
 			// A host add from the command line is a request the person
 			// confirms (architect ruling (3) of 2026-11-22).
-			if handled, err := followPendingEdit(machine, command, change.Reason, timeoutOf(w.callFunc())); handled {
+			if handled, err := followPendingEdit(w.ctx, machine, command, change.Reason); handled {
 				if err == nil {
 					return credentialReport(output, options.asJSON, change, fmt.Sprintf("%s %s; allowed", strings.TrimPrefix(command, "inference server "), name))
 				}
@@ -349,10 +360,25 @@ func inferenceCommand(args []string, output, diagnostics io.Writer) error {
 		if issued.Outcome != iclient.EditOutcomeApplied {
 			return refusal(command, issued.Outcome.String(), issued.Reason)
 		}
+		// A key minted for a script host shows the script-host warning
+		// (architect ruling 40, 2026-11-24).
+		warning, scriptHost := "", false
+		if issued.Record != nil {
+			_, warning, scriptHost = asks.ScriptHostWarning(issued.Record.Program, asks.Publisher{})
+		}
 		if options.asJSON {
+			if scriptHost {
+				return writeJSON(output, struct {
+					iclient.KeyIssued
+					Warning string
+				}{issued, warning})
+			}
 			return writeJSON(output, issued)
 		}
 		_, err = fmt.Fprintf(output, "%s\n\nThis key is shown once. Give it to %s as its API key (OPENAI_API_KEY, ANTHROPIC_API_KEY or its own setting), with the window's base URL as its base URL.\n", issued.Key, issued.Record.Program)
+		if err == nil && scriptHost {
+			_, err = fmt.Fprintln(output, warning)
+		}
 		return err
 	case "inference key revoke":
 		call, done := w.call()

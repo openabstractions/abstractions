@@ -87,7 +87,7 @@ func runInstalledAgentConnection(readOnly bool) (err error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	owner, err := installedAgentConnectionOwnerFor(ctx, false)
+	owner, err := installedAgentConnectionOwnerFor(ctx, false, &servicePanel{})
 	if err != nil {
 		return err
 	}
@@ -101,12 +101,13 @@ func runInstalledAgentConnection(readOnly bool) (err error) {
 	if err := owner.close(); err != nil {
 		return err
 	}
-	owner, err = installedAgentConnectionOwnerFor(ctx, true)
+	panel := &servicePanel{}
+	owner, err = installedAgentConnectionOwnerFor(ctx, true, panel)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, owner.close()) }()
-	view, err = owner.connect(ctx, "")
+	view, err = owner.connectFirstUse(ctx, panel)
 	if err != nil {
 		return err
 	}

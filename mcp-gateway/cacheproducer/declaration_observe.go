@@ -1,10 +1,10 @@
 package cacheproducer
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -284,9 +284,11 @@ func observeDeclaredCodexSnapshot(ctx context.Context, d companionDeclaration, m
 	}
 	found := 0
 	for _, row := range markets.Marketplaces {
-		a, _ := canonicalCompanion(json.RawMessage(row))
-		b, _ := canonicalCompanion(receipt.Market)
-		if bytes.Equal(a, b) {
+		same, err := canonicalEqual(json.RawMessage(row), receipt.Market)
+		if err != nil {
+			return fmt.Errorf("Codex native marketplace: %w", err)
+		}
+		if same {
 			found++
 			if snapshot != nil {
 				snapshot.Market = append([]byte(nil), row...)
@@ -308,9 +310,11 @@ func observeDeclaredCodexSnapshot(ctx context.Context, d companionDeclaration, m
 	}
 	found = 0
 	for _, row := range plugins.Installed {
-		a, _ := canonicalCompanion(row)
-		b, _ := canonicalCompanion(receipt.Plugin)
-		if bytes.Equal(a, b) {
+		same, err := canonicalEqual(row, receipt.Plugin)
+		if err != nil {
+			return fmt.Errorf("Codex native plugin: %w", err)
+		}
+		if same {
 			found++
 			if snapshot != nil {
 				snapshot.Plugin = append([]byte(nil), row...)

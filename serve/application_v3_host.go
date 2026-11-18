@@ -7,6 +7,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	"time"
@@ -47,32 +48,53 @@ func (h *applicationsHost) exchangeApplicationFrame(ctx context.Context, call *l
 		waiting, end = context.WithDeadline(waiting, deadline)
 		defer end()
 	}
-	wait := rights.WithBoundPeer(waiting, peer)
+	wait := context.WithValue(rights.WithBoundPeer(waiting, peer), hostLifetimeKey{}, h.ctx)
+	// Applications@2, applications@3, Messages and the Panel offer methods use
+	// wait and any timeout_ms the caller supplies (IPC-A1). Existing operator
+	// changes finish within the call's server budget. A caller past its
+	// deadline reads no reply.
+	directory := &legacy.ApplicationsDispatcher{HandlerFor: func(ctx context.Context) legacy.Applications {
+		return &applicationsReceiver{host: h, call: call, ctx: ctx}
+	}}
+	messages := &msg.MessagesDispatcher{HandlerFor: func(ctx context.Context) msg.Messages {
+		return &messagesReceiver{host: h, call: call, ctx: ctx}
+	}}
 	if contract, _, err := legacy.ServiceMethod(call.Frame); err == nil && (contract == "abstraction.facade/endpoint@1" || contract == "abstraction.facade/endpoint@2") {
-		services := []legacy.DescribedService{&legacy.ApplicationsDispatcher{Handler: &applicationsReceiver{host: h, call: call, ctx: ctx}}}
+		services := []legacy.DescribedService{directory}
 		if h.v3 != nil {
 			services = append(services, &applications.ApplicationsDispatcher{Handler: &applicationV3Receiver{host: h, call: call, ctx: wait}},
 				&applications.ApplicationsOperatorDispatcher{Handler: &applicationsOperatorReceiver{host: h, call: call, ctx: ctx}})
 		}
 		if h.messages != nil {
-			services = append(services, &msg.MessagesDispatcher{Handler: &messagesReceiver{host: h, call: call, ctx: wait}})
+			messages.Handler = &messagesReceiver{host: h, call: call, ctx: wait}
+			services = append(services, messages)
 		}
 		return legacy.DescribeEndpoint(call.Frame, "", "", services...)
 	}
 	if h.messages != nil {
 		contract, _, err := legacy.ServiceMethod(call.Frame)
 		if err == nil && contract == "abstraction.facade/messages@1" {
-			return (&msg.MessagesDispatcher{Handler: &messagesReceiver{host: h, call: call, ctx: wait}}).ExchangeFrame(call.Frame)
+			return messages.ExchangeFrameContext(wait, call.Frame)
 		}
 	}
 	if h.v3 != nil {
-		if contract, _, err := legacy.ServiceMethod(call.Frame); err == nil && contract == applicationsOperatorContract {
+		if contract, method, err := legacy.ServiceMethod(call.Frame); err == nil && contract == applicationsOperatorContract {
+			if method == "ReadModelOffer" || method == "ListModelOffers" || method == "ReserveOfferDownload" {
+				dispatcher := &applications.ApplicationsOperatorDispatcher{HandlerFor: func(readCtx context.Context) applications.ApplicationsOperator {
+					return &applicationsOperatorReceiver{host: h, call: call, ctx: readCtx}
+				}}
+				return dispatcher.ExchangeFrameContext(wait, call.Frame)
+			}
 			return (&applications.ApplicationsOperatorDispatcher{Handler: &applicationsOperatorReceiver{host: h, call: call, ctx: ctx}}).ExchangeFrame(call.Frame)
 		}
 		contract, method, err := legacy.ServiceMethod(call.Frame)
 		if err == nil && contract == "abstraction.facade/applications@3" {
 			r := &applicationV3Receiver{host: h, call: call, ctx: wait}
-			reply, dispatchErr := (&applications.ApplicationsDispatcher{Handler: r}).ExchangeFrame(call.Frame)
+			dispatcher := &applications.ApplicationsDispatcher{HandlerFor: func(ctx context.Context) applications.Applications {
+				r.ctx = ctx
+				return r
+			}}
+			reply, dispatchErr := dispatcher.ExchangeFrameContext(wait, call.Frame)
 			if method == "Call" && !r.called {
 				// The strict shared header identifies this attempt; no unread key,
 				// tool, arguments or caller-provided identity is recovered by hand.
@@ -90,7 +112,7 @@ func (h *applicationsHost) exchangeApplicationFrame(ctx context.Context, call *l
 			return reply, dispatchErr
 		}
 	}
-	return (&legacy.ApplicationsDispatcher{Handler: &applicationsReceiver{host: h, call: call, ctx: ctx}}).ExchangeFrame(call.Frame)
+	return directory.ExchangeFrameContext(wait, call.Frame)
 }
 
 type applicationV3Receiver struct {
@@ -131,7 +153,7 @@ func (r *applicationV3Receiver) ReceiveSetupRequest(after string) (applications.
 	if r.call == nil {
 		return applications.SetupRequestRead{Outcome: applications.OutcomeForbidden}, nil
 	}
-	return r.host.setup.read(r.ctx, r.host.directory, r.caller().subject, after), nil
+	return r.host.setup.read(r.ctx, r.host.directory, r.caller().subject, after, r.call.Recheck), nil
 }
 func (r *applicationV3Receiver) ReportSetupStep(receipt applications.SetupPresenterReceipt) (applications.SetupStepReport, error) {
 	if r.call == nil {
@@ -166,6 +188,9 @@ func (r *applicationV3Receiver) Withdraw(application, instance string) (legacy.A
 func (r *applicationV3Receiver) Observe(query applications.Query) (applications.Page, error) {
 	return r.host.v3.observe(r.ctx, r.caller(), query), nil
 }
+func (r *applicationV3Receiver) ObserveOwn(cursor string, waitMs int64) (applications.OwnRegistrationPage, error) {
+	return r.host.v3.observeOwn(r.ctx, r.caller(), cursor, waitMs), nil
+}
 func (r *applicationV3Receiver) Activate(key string, request applications.ActivateRequest) (applications.ActivationResult, error) {
 	return r.host.v3.activate(r.ctx, r.caller(), key, request), nil
 }
@@ -183,7 +208,17 @@ func (r *applicationV3Receiver) Commands(query appmodel.CommandsQuery) (applicat
 }
 func (r *applicationV3Receiver) Call(key string, call appmodel.GatewayCall) (applications.CallResult, error) {
 	r.called = true
-	return r.host.v3.call(r.ctx, r.caller(), key, call), nil
+	return r.host.v3.call(r.ctx, r.caller(), key, call, nil), nil
+}
+
+// CallWithDetail is Call with the application's sentence beside an app:
+// reason (architect ruling 2026-11-27). Receipt, key, admission and replay
+// are Call's.
+func (r *applicationV3Receiver) CallWithDetail(key string, call appmodel.GatewayCall) (applications.CallWithDetailResult, error) {
+	r.called = true
+	var detail string
+	result := r.host.v3.call(r.ctx, r.caller(), key, call, &detail)
+	return applications.CallWithDetailResult{Outcome: result.Outcome, Answer: result.Answer, Reason: result.Reason, Detail: detail}, nil
 }
 
 // applicationsOperatorContract is the operator-only applications service
@@ -209,7 +244,7 @@ func (r *applicationsOperatorReceiver) ExpectConnect(expectation applications.Co
 	subject := (&applicationsReceiver{host: r.host, call: r.call, ctx: r.ctx}).caller()
 	directory := r.host.directory
 	peer, err := r.call.Peer()
-	if subject.Program == "" || err != nil || directory.connectPeer == nil ||
+	if subject.Program == "" || identity.ValidOneBoxSubject(subject.Program) || err != nil || directory.connectPeer == nil ||
 		!directory.connectPeer(r.ctx, peer) || r.call.Recheck() != nil {
 		return refused, nil
 	}

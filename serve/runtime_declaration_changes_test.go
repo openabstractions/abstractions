@@ -1,15 +1,29 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	credentials "github.com/openabstractions/abstraction-credentials/go"
+	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	facade "github.com/openabstractions/abstraction-facade/go/client"
+	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstraction-identity/go/privatedir/privatetest"
+	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
+	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -20,9 +34,13 @@ import (
 
 func shortPendingEditWait(t *testing.T) {
 	t.Helper()
-	saved := pendingEditWait
-	pendingEditWait = 0
-	t.Cleanup(func() { pendingEditWait = saved })
+	saved := followPendingEdit
+	followPendingEdit = func(caller context.Context, machine *facade.Machine, command, reason string) (bool, error) {
+		ctx, cancel := context.WithDeadline(caller, time.Time{})
+		defer cancel()
+		return saved(ctx, machine, command, reason)
+	}
+	t.Cleanup(func() { followPendingEdit = saved })
 }
 
 // ruleRead reads one rule as the policy holds it.
@@ -84,6 +102,106 @@ func TestCommandLineProviderAddWaitsForThePerson(t *testing.T) {
 	}
 }
 
+func TestProviderDeclarationObservationOutlivesFramingBudget(t *testing.T) {
+	shortPendingEditWait(t)
+	var following atomic.Bool
+	admitted := make(chan string, 1)
+	g := startChangeGateWithObserve(t, 0, func(id string, wait time.Duration) {
+		if following.Load() && wait > 0 {
+			select {
+			case admitted <- id:
+			default:
+			}
+		}
+	})
+	const name = "localai"
+	program := probeBinary(t)
+	_, err := runProvider(t, "add", name, "--program", program, "--provider-endpoint", name, "--contract", inference.Contract,
+		"--card", "0", "--endpoint", g.options.endpoint)
+	id := pendingID(t, err)
+	const (
+		observationWaitMS = 20_000
+		callerBudget      = observationWaitMS*time.Millisecond + listen.DefaultFrameTimeout
+		shortCaller       = 200 * time.Millisecond
+		allowWakeBudget   = 7 * time.Second
+	)
+	ctx, cancel := context.WithTimeout(t.Context(), callerBudget)
+	defer cancel()
+	machine := facade.New(g.options.endpoint)
+	operator, err := machine.ResolveRightsOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, err := operator.ObserveChangeRequestContext(ctx, id, 0); err != nil || state.Outcome != rightswire.ChangeRequestOutcomePending {
+		t.Fatalf("immediate pending observation: %+v, %v", state, err)
+	}
+	short, stopShort := context.WithTimeout(ctx, shortCaller)
+	handled, err := followPendingEditFromCaller(short, machine, "provider add", "pending:"+id)
+	stopShort()
+	if !handled || pendingID(t, err) != id {
+		t.Fatalf("the caller's deadline did not leave the same pending request: %v", err)
+	}
+	interrupted, stopInterrupted := context.WithCancel(ctx)
+	defer stopInterrupted()
+	interruptedResult := make(chan error, 1)
+	following.Store(true)
+	go func() {
+		_, err := followPendingEditFromCaller(interrupted, machine, "provider add", "pending:"+id)
+		interruptedResult <- err
+	}()
+	select {
+	case got := <-admitted:
+		if got != id {
+			t.Fatalf("native Observe entered for %s, want %s", got, id)
+		}
+	case err := <-interruptedResult:
+		t.Fatalf("caller completed before native Observe admitted the request: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	following.Store(false)
+	stopInterrupted()
+	select {
+	case err := <-interruptedResult:
+		if exitCode(err) != exitInterrupted || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "--follow "+id) {
+			t.Fatalf("interruption did not leave the same pending request: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	type observation struct {
+		state rightswire.ChangeRequestState
+		err   error
+	}
+	result := make(chan observation, 1)
+	go func() {
+		state, err := operator.ObserveChangeRequestContext(ctx, id, observationWaitMS)
+		result <- observation{state, err}
+	}()
+	beyondFraming := time.NewTimer(listen.DefaultFrameTimeout + time.Second)
+	defer beyondFraming.Stop()
+	select {
+	case got := <-result:
+		t.Fatalf("the observation ended before the person's answer: %+v, %v", got.state, got.err)
+	case <-beyondFraming.C:
+	}
+	if decision := g.asPanel(t, id, "allow"); decision.Outcome.String() != "answered" {
+		t.Fatalf("the person's Allow: %+v", decision)
+	}
+	select {
+	case got := <-result:
+		if got.err != nil || got.state.Outcome != rightswire.ChangeRequestOutcomeApplied || got.state.ID != id {
+			t.Fatalf("the allowed declaration: %+v, %v", got.state, got.err)
+		}
+	case <-time.After(allowWakeBudget):
+		t.Fatal("the person's Allow did not wake the pending observation")
+	}
+	if !g.declared(t, name) || g.ruleRead(t, program, resourceservice.ActionHold, ResourceCard("0")) != "found" {
+		t.Fatal("the observed receipt did not apply the declaration and its rule")
+	}
+}
+
 // An elevated caller's declaration applies at once, with its Activity line.
 func TestElevatedProviderAddIsExempt(t *testing.T) {
 	shortPendingEditWait(t)
@@ -99,6 +217,55 @@ func TestElevatedProviderAddIsExempt(t *testing.T) {
 	}
 }
 
+func TestPanelRemovedCardPermissionSurvivesRuntimeRestarts(t *testing.T) {
+	state := filepath.Join(privatetest.Dir(t), "private")
+	program := probeBinary(t)
+	const name = "localai"
+	action, resource := resourceservice.ActionHold, ResourceCard("0")
+	scope := []string{"--program", program, "--action", action, "--resource", resource}
+	for _, phase := range []string{"Declare and Remove", "restart and Allow", "restart after second Remove"} {
+		t.Run(phase, func(t *testing.T) {
+			g := &changeGate{}
+			g.panel.Store(true)
+			g.options = gatedRuntimeIn(t, state, func(o *runtimeFlags) {
+				o.composedRights = func(r *runtimeRights) { r.operatorDirect = func(*identity.Peer) bool { return g.panel.Load() } }
+			})
+			if phase == "Declare and Remove" {
+				out, err := runProvider(t, "add", name, "--program", program, "--provider-endpoint", name, "--contract", "abstraction.inference/chat@1",
+					"--card", "0", "--endpoint", g.options.endpoint)
+				if err != nil {
+					t.Fatalf("declare inert provider: %v\n%s", err, out)
+				}
+			}
+			if !g.declared(t, name) {
+				t.Fatal("the provider is no longer declared")
+			}
+			want := "unknown"
+			if phase == "Declare and Remove" {
+				want = "found"
+			}
+			if got := g.ruleRead(t, program, action, resource); got != want {
+				t.Fatalf("card permission: %s, want %s", got, want)
+			}
+			if got := g.ruleRead(t, program, action, resourceservice.ResourceAwake); got != "found" {
+				t.Fatalf("unchanged awake permission: %s", got)
+			}
+			if phase == "restart and Allow" {
+				if reply, err := g.rights(t, append([]string{"grant"}, scope...)...); err != nil || reply.Outcome != "applied" ||
+					g.ruleRead(t, program, action, resource) != "found" {
+					t.Fatalf("explicit Panel Allow did not restore the card permission: %+v %v", reply, err)
+				}
+			}
+			if phase != "restart after second Remove" {
+				reply, err := g.rights(t, append([]string{"revoke"}, scope...)...)
+				if err != nil || reply.Outcome != "applied" || reply.Matched == nil || !*reply.Matched || g.ruleRead(t, program, action, resource) != "unknown" {
+					t.Fatalf("the Panel did not remove the exact card permission: %+v %v", reply, err)
+				}
+			}
+		})
+	}
+}
+
 // A declaration that repeats OA's shipped declaration (its name and program
 // pair has product standing, and its arguments, endpoint and resources match),
 // as Setup and the installer make them, applies without a question. The same
@@ -111,34 +278,117 @@ func TestProductStandingDeclarationIsExempt(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		program += ".exe"
 	}
-	if err := os.WriteFile(program, []byte("shipped"), 0o700); err != nil {
+	image := []byte("shipped")
+	if err := os.WriteFile(program, image, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeBundledDeclaration(t, dir, product.ModelHost, filepath.Base(program), "modelhost", []string{"serve"})
 	saved := standingInstallFolders
 	standingInstallFolders = func() []string { return []string{tools} }
 	t.Cleanup(func() { standingInstallFolders = saved })
-	g := startChangeGate(t, 0)
+	state := filepath.Join(privatetest.Dir(t), "private")
+	var directory *applicationDirectory
+	composed := runtimeApplicationsComposed
+	runtimeApplicationsComposed = func(dir string, host *applicationsHost) {
+		if dir == state {
+			directory = host.directory
+		}
+	}
+	t.Cleanup(func() { runtimeApplicationsComposed = composed })
+	g := &changeGate{}
+	g.options = gatedRuntimeIn(t, state, func(o *runtimeFlags) {
+		o.composedRights = func(r *runtimeRights) {
+			r.operatorDirect = func(*identity.Peer) bool { return false }
+			r.peerElevated = func(*identity.Peer) bool { return false }
+		}
+	})
+	if directory == nil {
+		t.Fatal("runtime did not compose its registration directory")
+	}
+	// This exercise is about the declaration's standing. Introduce the bundled
+	// input after startup adoption, so redeclaring it is a first held image
+	// write and never treats an unsigned legacy image without a digest as kept.
+	writeBundledDeclaration(t, dir, product.ModelHost, filepath.Base(program), "modelhost", []string{"serve"})
+	offFile := runtimeProviders{disabledPath: filepath.Join(g.options.stateDir, disabledDeclarationsFile)}
+	key := identity.NormalizeSubjectProgram(program)
+	checkRow := func(stage, declarer string, disabled bool) {
+		t.Helper()
+		row, found := providerStates(t, []string{"--endpoint", g.options.endpoint})[product.ModelHost]
+		matchesDeclarer := row.DeclaredBy == declarer || declarer != declaredByInstallation && samePrograms(row.DeclaredBy, declarer)
+		if !found || !matchesDeclarer || !samePrograms(row.Declaration.Program, program) ||
+			!slices.Equal(row.Declaration.Arguments, []string{"serve"}) || row.Declaration.Endpoint != "modelhost" ||
+			row.Declaration.Transport != wire.DeclarationTransportNative || row.Declaration.Activation != wire.ActivationOnDemand ||
+			!slices.Equal(row.Declaration.Contracts, []string{inference.Contract}) || len(row.Declaration.Resources) != 0 ||
+			(row.Readiness == wire.DeclarationReadinessDisabled) != disabled ||
+			disabled && row.Why != "operator" {
+			t.Fatalf("%s: wrong provider state: %+v", stage, row)
+		}
+		off, _, err := offFile.disabledDeclarations()
+		if err != nil || off[product.ModelHost] != disabled || len(off) > 1 || !disabled && len(off) != 0 {
+			t.Fatalf("%s: wrong saved off choice: %v, %v", stage, off, err)
+		}
+	}
+	checkRegistration := func(stage string, declared bool, source string) {
+		t.Helper()
+		ctx, cancel := runtimeTestContext(t, t.Context())
+		defer cancel()
+		rows, removals, _, err := directory.programProviderSnapshot(ctx)
+		if err != nil {
+			t.Fatalf("%s: read saved registrations: %v", stage, err)
+		}
+		for _, removal := range removals {
+			if removal.Facet.Name == product.ModelHost {
+				t.Fatalf("%s: installation withdrawal created an operator removal receipt: %+v", stage, removal)
+			}
+		}
+		row := slices.IndexFunc(rows, func(row providerFile) bool { return row.Declaration.Name == product.ModelHost })
+		if declared != (row >= 0) || declared && (rows[row].Source != source || rows[row].Disabled) {
+			t.Fatalf("%s: wrong saved declaration: %+v", stage, rows)
+		}
+		if runtime.GOOS != "windows" {
+			return
+		}
+		proof, revision, err := directory.programImage(ctx, key)
+		if err != nil || declared != (revision != "" && proof != nil) || !declared && (revision != "" || proof != nil) {
+			t.Fatalf("%s: wrong saved image presence: %+v, %q, %v", stage, proof, revision, err)
+		}
+		if declared {
+			fileKey, err := fileid.FileKey(program)
+			if err != nil || fileKey == "" || proof.Program != key || proof.FileKey != fileKey || proof.Proof != identity.ProofUnsigned ||
+				proof.ImageSHA256 != fmt.Sprintf("%x", sha256.Sum256(image)) || proof.MachineCore {
+				t.Fatalf("%s: first-image proof does not match the fixture file: %+v, %v", stage, proof, err)
+			}
+		}
+	}
 	add := func(name string, args ...string) error {
 		t.Helper()
 		_, err := runProvider(t, append([]string{"add", name, "--program", program, "--provider-endpoint", "modelhost", "--contract", inference.Contract, "--endpoint", g.options.endpoint}, args...)...)
 		return err
 	}
+	checkRow("bundled input", declaredByInstallation, false)
+	checkRegistration("bundled input", false, "")
 	pendingID(t, add(product.ModelHost, "--arg", "serve", "--arg", "--debug-port=9222"))
-	// The person removed OA's declaration; declaring it again as shipped asks
-	// nothing.
+	checkRow("after the altered declaration asks", declaredByInstallation, false)
+	checkRegistration("after the altered declaration asks", false, "")
+	// OA's declaration is removed; declaring it again as shipped asks nothing.
+	// The exact repeat records as the installation's own, and the off list
+	// keeps it off until the person turns it on (provider turn-on ruling,
+	// addendum 3).
 	if out, err := runProvider(t, "remove", product.ModelHost, "--endpoint", g.options.endpoint); err != nil {
 		t.Fatalf("remove: %v %s", err, out)
 	}
-	if err := add(product.ModelHost, "--arg", "serve"); err != nil || !g.declared(t, product.ModelHost) {
+	checkRow("after the person removes the bundled declaration", declaredByInstallation, true)
+	checkRegistration("after the person removes the bundled declaration", false, "")
+	if err := add(product.ModelHost, "--arg", "serve"); err != nil {
 		t.Fatalf("OA's shipped declaration was asked about: %v", err)
 	}
-	if n := len(g.activity(t, 0)); n != 0 {
-		t.Fatalf("a product-standing declaration wrote a change line: %d", n)
-	}
+	checkRow("after the exact redeclaration", declaredByInstallation, true)
+	checkRegistration("after the exact redeclaration", true, declarationSourceInstallation)
 	pendingID(t, add("localai", "--arg", "serve"))
 	if g.declared(t, "localai") {
 		t.Fatal("a shipped program under a name it does not ship was declared without a question")
+	}
+	if n := len(g.activity(t, 0)); n != 0 {
+		t.Fatalf("a product-standing declaration wrote a change line: %d", n)
 	}
 }
 

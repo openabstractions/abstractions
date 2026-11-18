@@ -91,3 +91,8 @@ func TestCatalogInstallOfAnUnpublishedReleaseSaysSo(t *testing.T) {
 		}
 	})
 }
+
+func (f *notFoundTransfer) Follow(ctx context.Context, work WorkIdentity, _ string, _ int64) (TransferObservation, string, error) {
+	observation, err := f.Observe(ctx, work)
+	return observation, "next", err
+}

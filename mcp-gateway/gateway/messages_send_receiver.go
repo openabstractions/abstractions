@@ -65,7 +65,8 @@ func messageSendUncertain(out wire.SendResult) bool {
 	return out.Outcome == wire.OutcomeUnknown || out.Outcome == wire.OutcomeUnavailable
 }
 
-// The one plain next step of each receiver_form refusal.
+// The one plain next step of each receiver_form refusal, after the field it
+// names (architect ruling 2026-11-28, 7).
 const (
 	receiverFormReply    = "Nothing was sent. Answer a question with oa_messages_reply, passing its message_id and body."
 	receiverFormWithdraw = "Nothing was sent. Add the context the question was sent to, then call oa_messages_send again with receiver, context and withdraw."
@@ -73,15 +74,31 @@ const (
 	receiverFormTo       = "Nothing was sent. Leave out to, or make it name the same agent as receiver, and call oa_messages_send again."
 )
 
-// receiverFormRefusal answers a receiver send whose other fields ask for a
-// reply, a paired peer, a withdrawal without its chat or a different
-// receiver. step says what the caller does next.
-func receiverFormRefusal(step string) *mcp.CallToolResult {
+// receiverFormRefusal answers a receiver send whose field asks for a reply,
+// a paired peer, a withdrawal without its chat or a different receiver. The
+// step names that field, then what the caller does next. The reason stays
+// receiver_form, one of the closed set hosts match.
+func receiverFormRefusal(field, step string) *mcp.CallToolResult {
 	out := wire.SendResult{Outcome: wire.OutcomeInvalid, Reason: "receiver_form"}
 	r := messageEncodedContent(wire.EncodeSendResult(&out))
-	r.Content = append(r.Content, assistantText(step))
+	lead := field + " is not allowed with receiver. "
+	if field == "context" {
+		lead = "withdraw needs context with receiver. "
+	}
+	r.Content = append(r.Content, assistantText(lead+step))
 	return r
 }
+
+// receiverLifetimeRefusal answers an expires_unix_ms outside the send bound.
+func receiverLifetimeRefusal() *mcp.CallToolResult {
+	out := wire.SendResult{Outcome: wire.OutcomeInvalid, Reason: "lifetime"}
+	r := messageEncodedContent(wire.EncodeSendResult(&out))
+	r.Content = append(r.Content, assistantText("Nothing was sent. Set expires_unix_ms from 1 second to 7 days ahead, or leave it out for 24 hours, and call oa_messages_send again."))
+	return r
+}
+
+// messagesSendLifetime is the furthest expiry Send accepts.
+const messagesSendLifetime = 7 * 24 * time.Hour
 
 // receiverWithdraw builds the withdrawal of an earlier question by receiver
 // and context (2026-11-22: withdraw with receiver app:oa-codex-integration and
@@ -113,30 +130,54 @@ func receiverNamesSame(to, receiver, prepared string) bool {
 // adoptCallerFields keeps the prepared-form fields a model fills in beside
 // receiver (2026-11-19: "Codex" and "app:oa-codex-integration" were refused
 // with receiver_form). The caller's idempotency key makes a retry of the
-// same message idempotent; an earlier expiry or answer-by within the prepared
-// bounds narrows the request. Anything else keeps the prepared value.
+// same message idempotent. The caller's expiry, 1 second to 7 days ahead,
+// replaces the prepared one, longer or shorter (architect ruling 2026-11-28,
+// 7), and a question's answer-by stays within it. An earlier answer-by
+// narrows the request. Anything else keeps the prepared value.
 func adoptCallerFields(args *MessagesSendInput, in MessagesSendInput, now time.Time) {
 	if in.IdempotencyKey != "" && len(in.IdempotencyKey) <= 128 {
 		args.IdempotencyKey = in.IdempotencyKey
 	}
-	if in.ExpiresUnixMs > now.UnixMilli() && in.ExpiresUnixMs < args.ExpiresUnixMs {
+	if receiverExpiryValid(in.ExpiresUnixMs, now) {
 		args.ExpiresUnixMs = in.ExpiresUnixMs
+		if args.AnswerByUnixMs > args.ExpiresUnixMs {
+			args.AnswerByUnixMs = args.ExpiresUnixMs
+		}
 	}
-	if args.Kind == "question" && in.AnswerByUnixMs > now.UnixMilli() && in.AnswerByUnixMs < args.ExpiresUnixMs && (args.AnswerByUnixMs == 0 || in.AnswerByUnixMs < args.AnswerByUnixMs) {
+	if args.Kind == "question" && in.AnswerByUnixMs > now.UnixMilli() && in.AnswerByUnixMs <= args.ExpiresUnixMs && (args.AnswerByUnixMs == 0 || in.AnswerByUnixMs < args.AnswerByUnixMs) {
 		args.AnswerByUnixMs = in.AnswerByUnixMs
 	}
 }
 
+// receiverExpiryValid is a caller expiry the one-call form adopts.
+func receiverExpiryValid(expires int64, now time.Time) bool {
+	return expires >= now.Add(time.Second).UnixMilli() && expires <= now.Add(messagesSendLifetime).UnixMilli()
+}
+
+// keylessPreparedForm is a local send that names to and no idempotency_key
+// and is no reply. The key serves only the caller's retries, so the one-call
+// form prepares it and mints one; the same arguments again on this
+// connection reconcile an uncertain outcome as they do for receiver.
+func keylessPreparedForm(in MessagesSendInput) bool {
+	return in.Receiver == "" && in.To != "" && in.IdempotencyKey == "" && in.Kind != "reply" && in.ReplyTo == "" && in.PeerKey == "" && in.ReplyReference == nil && in.WithdrawReference == nil
+}
+
 func sendByReceiver(ctx context.Context, b MessagesBackend, in MessagesSendInput, pending *messagesSendPending) (*mcp.CallToolResult, error) {
 	switch {
-	case in.ReplyTo != "" || in.ReplyReference != nil || in.Kind == "reply":
-		return receiverFormRefusal(receiverFormReply), nil
-	case in.PeerKey != "" || in.WithdrawReference != nil:
-		return receiverFormRefusal(receiverFormPaired), nil
+	case in.ReplyTo != "":
+		return receiverFormRefusal("reply_to", receiverFormReply), nil
+	case in.ReplyReference != nil:
+		return receiverFormRefusal("reply_reference", receiverFormReply), nil
+	case in.Kind == "reply":
+		return receiverFormRefusal("kind reply", receiverFormReply), nil
+	case in.PeerKey != "":
+		return receiverFormRefusal("peer_key", receiverFormPaired), nil
+	case in.WithdrawReference != nil:
+		return receiverFormRefusal("withdraw_reference", receiverFormPaired), nil
 	case in.Withdraw != "" && in.Context == "":
-		return receiverFormRefusal(receiverFormWithdraw), nil
+		return receiverFormRefusal("context", receiverFormWithdraw), nil
 	case in.Withdraw != "" && !receiverNamesSame(in.To, in.Receiver, ""):
-		return receiverFormRefusal(receiverFormTo), nil
+		return receiverFormRefusal("to", receiverFormTo), nil
 	case in.Withdraw != "":
 		args := receiverWithdraw(in, time.Now())
 		out, err := b.MessagesSend(ctx, args)
@@ -145,7 +186,11 @@ func sendByReceiver(ctx context.Context, b MessagesBackend, in MessagesSendInput
 		}
 		return sendResultContent(out, args), nil
 	}
-	args, reconcile := pending.take(in, time.Now())
+	now := time.Now()
+	args, reconcile := pending.take(in, now)
+	if !reconcile && in.ExpiresUnixMs != 0 && !receiverExpiryValid(in.ExpiresUnixMs, now) {
+		return receiverLifetimeRefusal(), nil
+	}
 	var prepared MessagesPrepareOutput
 	if !reconcile {
 		native, ok := b.(MessagesPrepareBackend)
@@ -159,7 +204,10 @@ func sendByReceiver(ctx context.Context, b MessagesBackend, in MessagesSendInput
 			return nil, err
 		}
 		if prepared.Outcome != "prepared" || prepared.SendArguments == nil {
-			prepared.Next = "Nothing was sent. Follow guidance; when it is resolved, call oa_messages_send again with the same receiver, body and idempotency_key, adding the chosen choice's context when guidance lists choices."
+			prepared.Next = "Nothing was sent. Follow guidance; when it is resolved, call oa_messages_send again with the same receiver and body, and the same idempotency_key if you passed one."
+			if prepared.Outcome == "ambiguous_receiver" && len(prepared.Choices) != 0 {
+				prepared.Next = "Nothing was sent. Call oa_messages_send again with the same receiver, body and kind plus the chosen choice's context."
+			}
 			raw, err := json.Marshal(prepared)
 			if err != nil {
 				return nil, err
@@ -169,9 +217,9 @@ func sendByReceiver(ctx context.Context, b MessagesBackend, in MessagesSendInput
 		args = *prepared.SendArguments
 		args.NotifyDelivered = in.NotifyDelivered
 		if !receiverNamesSame(in.To, in.Receiver, args.To) {
-			return receiverFormRefusal(receiverFormTo), nil
+			return receiverFormRefusal("to", receiverFormTo), nil
 		}
-		adoptCallerFields(&args, in, time.Now())
+		adoptCallerFields(&args, in, now)
 	}
 	out, err := b.MessagesSend(ctx, args)
 	if err != nil {
@@ -196,7 +244,7 @@ const SendUncertainLead = "The send may or may not have been accepted"
 func sendResultContent(out wire.SendResult, args MessagesSendInput) *mcp.CallToolResult {
 	r := messageReceiptContent(out)
 	if out.Outcome == wire.OutcomeInvalid && out.Reason != "" {
-		r.Content = append(r.Content, assistantText("Nothing was sent. Correct the field the reason names and call oa_messages_send again, or call it with receiver and body alone."))
+		r.Content = append(r.Content, assistantText("Nothing was sent. Correct the field the reason names and call oa_messages_send again, or call it with receiver, body and any context you chose."))
 	}
 	if !messageSendUncertain(out) {
 		return r
@@ -214,8 +262,20 @@ func sendResultContent(out wire.SendResult, args MessagesSendInput) *mcp.CallToo
 
 func messageReceiptContent(out wire.SendResult) *mcp.CallToolResult {
 	r := messageEncodedContent(wire.EncodeSendResult(&out))
-	if out.Outcome == wire.OutcomeSent && out.Reason == CodexClosedReason {
-		r.Content = append(r.Content, assistantText(CodexClosedText))
+	if out.Outcome == wire.OutcomeForbidden && out.Reason == "loop" {
+		count := "too many"
+		if out.LoopReplies > 0 {
+			count = strconv.FormatInt(out.LoopReplies, 10)
+		}
+		r.Content = append(r.Content, assistantText("This conversation has gone "+count+" replies without a question. Send a new message if there is new work."))
+	}
+	if out.Outcome == wire.OutcomeSent {
+		switch out.Reason {
+		case CodexClosedReason:
+			r.Content = append(r.Content, assistantText(CodexClosedText))
+		case "opencode_closed":
+			r.Content = append(r.Content, assistantText("OpenCode is closed; messages wait until it opens."))
+		}
 	}
 	if out.Outcome == wire.OutcomeSent && out.ChatTitle != "" {
 		r.Content = append(r.Content, assistantText("Tell the person the chat title the result names: "+strconv.Quote(out.ChatTitle)+"."))

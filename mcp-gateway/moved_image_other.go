@@ -2,15 +2,25 @@
 
 package main
 
-// ownMovedImageSentence is empty off Windows: a Darwin update publishes a new
-// helper path and leaves the running image's name alone.
-func ownMovedImageSentence() string { return "" }
+import (
+	"context"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// routeMovedImageCall serves every call locally off Windows: a Darwin update
+// publishes a new helper path and leaves the running image's name alone.
+func routeMovedImageCall(ctx context.Context, _ mcp.Request, local func(context.Context) (mcp.Result, error)) (mcp.Result, error) {
+	return local(ctx)
+}
 
 // ownImageMoved is false off Windows for the same reason.
 func ownImageMoved() bool { return false }
 
+func ownImagePath() string { return "" }
+
 // agentSuccessorLauncher is nil off Windows: a running helper keeps its
 // admitted image there, so no handover is needed.
-func agentSuccessorLauncher(string, string, []string, []string, agentEnrollmentRead) func() (*agentSuccessor, error) {
+func agentSuccessorLauncher(string, string, []string, []string, agentEnrollmentRead) func(context.Context) (*agentSuccessor, error) {
 	return nil
 }

@@ -42,18 +42,16 @@ const settingsFields=[
  ['LogService','Logging service'],
 ];
 // settingsJobFields are the job stores, under Advanced › Job folders: Store
-// is the local job store, NasStore a job store on a share that a supervisor
-// elsewhere watches. Both are deprecated mechanisms most people never set.
+// is the local job store, a deprecated mechanism most people never set.
 const settingsJobFields=[
  ['Store','Job folder'],
- ['NasStore','Network job folder'],
 ];
 // settingsDelegates names the download delegates this build registers
-// (abstraction-download/go/nas and .../bits, each an init() RegisterTier
-// call). A key Off already carries that names neither keeps its row, labelled
-// by the raw name, so a value nothing here recognizes is never dropped.
-// The NAS delegate stays hidden (owner, 2026-11-01: the NAS is not ready for
-// models or setup); its Off value is still sent back as read.
+// (abstraction-download/go/bits, an init() RegisterTier call). A key Off
+// already carries that names none keeps its row, labelled by the raw name,
+// so a value nothing here recognizes is never dropped. The retired job-folder
+// delegate's name stays hidden; its Off value is still sent back as read.
+// The download archive is the one network folder downloads use.
 const settingsDelegates=[['bits','Windows Background Transfer (BITS)']];
 const settingsHiddenDelegates=['nas'];
 // Reserved for locations that a future reader exposes without editing.
@@ -138,7 +136,7 @@ function renderSettingsRows(){
 // shown with a folder.
 let archiveState=null,archiveBusy=false,archiveProbeRun=0,archiveFollowRun=0;
 function archiveNumber(n){return Number(n||0).toLocaleString('en-US')}
-function archiveCaption(s){if(!s||!s.folder)return 'Not set';let c=s.network?'Network folder':'Folder on this PC';if(s.looking)c+=' · looking…';else if(s.walked_at)c+=s.found?' · '+archiveNumber(s.found)+(s.found===1?' model found':' models found'):' · no models found';if(s.reachable===false)c+=' · not reachable now';return c}
+function archiveCaption(s){if(!s||!s.folder)return s&&s.offer?'Not set · Use takes the share your network job folder was on':'Not set';let c=s.network?'Network folder':'Folder on this PC';if(s.looking)c+=' · looking…';else if(s.walked_at)c+=s.found?' · '+archiveNumber(s.found)+(s.found===1?' model found':' models found'):' · no models found';if(s.reachable===false)c+=' · not reachable now';return c}
 function archiveKeepSentence(s){return s&&s.keep===false?'Downloads check this folder first.':'Downloads check this folder first and keep a copy there.'}
 function archiveFoundSentence(s){
  if(s.unanswered)return 'The folder did not answer. Open it once in File Explorer, then Look again.';
@@ -149,14 +147,14 @@ function archiveFoundSentence(s){
 function archiveRow(){
  let row=el('settings-archive').children[0];if(row)return row;
  const button=(text,onclick)=>{const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=onclick;return b};
- const choose=button('Choose folder…',archiveChoose),look=button('Look again',archiveLook),stop=button('Stop using',()=>archiveSave(''));
+ const choose=button('Choose folder…',archiveChoose),look=button('Look again',archiveLook),stop=button('Stop using',()=>archiveSave('')),use=button('Use',()=>archiveState&&archiveState.offer&&archiveSave(archiveState.offer));use.hidden=true;
  const keepBox=document.createElement('input');keepBox.type='checkbox';keepBox.className='switch';if(keepBox.setAttribute)keepBox.setAttribute('aria-label','Keep a copy of new downloads here');keepBox.onchange=()=>archiveKeep(keepBox.checked);
  const keep=settingsRowShell('Keep a copy of new downloads here','',null,[keepBox],'settings-archive-keep-status');keep.children[0].children[1].hidden=true;
  const input=document.createElement('input');input.type='text';input.hidden=true;if(input.setAttribute){input.setAttribute('aria-label','Download archive folder');input.setAttribute('data-oa-other','')}
  const save=button('Save',()=>{const v=input.value.trim();if(!v){oaSetStatus('settings-archive-status','error','Enter a folder for the download archive.');return}return archiveSave(v)});save.hidden=true;
- row=settingsRowShell('Download archive','',null,[choose,look,stop,input,save],'settings-archive-status');Object.assign(row,{choose,look,stop,keep,keepBox,input,save});
+ row=settingsRowShell('Download archive','',null,[use,choose,look,stop,input,save],'settings-archive-status');Object.assign(row,{use,choose,look,stop,keep,keepBox,input,save});
  el('settings-archive').append(row,keep);return row}
-function renderArchive(){const row=archiveRow(),c=row.children[0].children[1],s=archiveState||{},set=!!s.folder;c.textContent=archiveCaption(s);c.title=s.folder||'';row.look.hidden=row.stop.hidden=row.keep.hidden=!set;row.look.disabled=!!s.looking;row.keepBox.checked=s.keep!==false}
+function renderArchive(){const row=archiveRow(),c=row.children[0].children[1],s=archiveState||{},set=!!s.folder;c.textContent=archiveCaption(s);c.title=s.folder||s.offer||'';row.use.hidden=set||!s.offer;row.look.hidden=row.stop.hidden=row.keep.hidden=!set;row.look.disabled=!!s.looking;row.keepBox.checked=s.keep!==false}
 async function archiveProbe(){const run=++archiveProbeRun;if(!archiveState||!archiveState.folder)return;try{const probed=await call('/settings/archive?probe=1');if(run===archiveProbeRun&&archiveState&&probed.folder===archiveState.folder){archiveState=probed;renderArchive()}}catch(e){}}
 // archiveFollow rereads the row each second while a listing runs; say
 // writes what the listing found once it ends.

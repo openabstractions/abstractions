@@ -44,11 +44,11 @@ func TestOwnedApplicationSessionIdleReaderFailureRetiresBeforeDispatch(t *testin
 			t.Cleanup(func() { s.Close() })
 			select {
 			case <-s.done:
-			case <-time.After(time.Second):
+			case <-testWait(t):
 				t.Fatal("idle reader failure not retired")
 			}
 			s.protocol = "2025-11-25"
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			ctx, cancel := testWaitContext(t, context.Background())
 			defer cancel()
 			if _, err := s.call(ctx, ownedFixtureCall(), ownedFixtureResult, ownedFixtureAuthorize); err == nil {
 				t.Fatal("terminal channel dispatched")
@@ -119,7 +119,7 @@ func TestOwnedApplicationSessionCanonicalTextOwnsReply(t *testing.T) {
 				}
 				ownedFixtureReply(server, request["id"], map[string]any{"structuredContent": map[string]any{"outcome": "accepted"}, "content": content, "isError": true})
 			}()
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			ctx, cancel := testWaitContext(t, context.Background())
 			defer cancel()
 			raw, err := s.call(ctx, ownedFixtureCall(), ownedFixtureResult, ownedFixtureAuthorize)
 			if kind != "authoritative" {
@@ -146,7 +146,7 @@ func TestOwnedApplicationSessionCatalogueChangeDuringAuthorizationWritesNothing(
 	r := ownedFixtureInitialize(t, s, server, "2025-11-25")
 	entered, release := make(chan struct{}), make(chan struct{})
 	result := make(chan error, 1)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
 	go func() {
 		_, err := s.call(ctx, ownedFixtureCall(), ownedFixtureResult, func(context.Context, ownedApplicationBinding, *appmodel.GatewayCall) error {
@@ -202,7 +202,7 @@ func TestOwnedApplicationSessionRetainsRPCErrorCodeWithoutResend(t *testing.T) {
 				frame := []byte(`{"jsonrpc":"2.0","id":` + string(request["id"]) + `,"error":` + body + `}`)
 				_ = listen.WriteFrameTo(server, frame, ownedApplicationFrameLimit)
 			}()
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			ctx, cancel := testWaitContext(t, context.Background())
 			defer cancel()
 			_, err := s.call(ctx, ownedFixtureCall(), ownedFixtureResult, ownedFixtureAuthorize)
 			var answer *ownedApplicationRPCError
@@ -240,6 +240,10 @@ func ownedFixtureInitialize(t *testing.T, s *ownedApplicationSession, server net
 		request := ownedFixtureRequest(t, r)
 		var method string
 		_ = json.Unmarshal(request["method"], &method)
+		// The gateway reads an application's detail (FAC-M11).
+		if !strings.Contains(string(request["params"]), `"org.openabstractions/appmodel":{"extensions":["detail"]}`) {
+			t.Errorf("the gateway's %s lists no detail extension: %s", method, request["params"])
+		}
 		if revision == "2026-07-28" {
 			if method != "server/discover" || !strings.Contains(string(request["params"]), revision) {
 				t.Errorf("discover request %s", request)
@@ -264,7 +268,7 @@ func ownedFixtureInitialize(t *testing.T, s *ownedApplicationSession, server net
 			}
 		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
 	if err := s.initialize(ctx, revision); err != nil {
 		t.Fatal(err)
@@ -300,7 +304,7 @@ func TestOwnedApplicationSessionCanonicalReplyAndRevisions(t *testing.T) {
 				}
 				ownedFixtureReply(server, request["id"], map[string]any{"structuredContent": json.RawMessage(result)})
 			}()
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			ctx, cancel := testWaitContext(t, context.Background())
 			defer cancel()
 			result, err := s.call(ctx, ownedFixtureCall(), ownedFixtureResult, ownedFixtureAuthorize)
 			wantChecks := int32(2)
@@ -324,7 +328,7 @@ func TestOwnedApplicationSessionRechecksBeforeEveryDispatch(t *testing.T) {
 	})
 	ownedFixtureInitialize(t, s, server, "2025-11-25")
 	revoked.Store(true)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
 	if _, err := s.call(ctx, ownedFixtureCall(), ownedFixtureResult, ownedFixtureAuthorize); err == nil || errors.Is(err, errOwnedApplicationUncertain) {
 		t.Fatalf("pre-dispatch refusal %v", err)
@@ -346,7 +350,7 @@ func TestOwnedApplicationSessionUncertaintyNeverResends(t *testing.T) {
 			s, server := ownedSessionFixture(t, nil)
 			r := ownedFixtureInitialize(t, s, server, "2025-11-25")
 			var requests atomic.Int32
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			ctx, cancel := testWaitContext(t, context.Background())
 			defer cancel()
 			go func() {
 				request := ownedFixtureRequest(t, r)
@@ -389,14 +393,14 @@ func TestOwnedApplicationSessionNotificationMovesCatalogueAndCloseOnlyEndsPipes(
 			t.Fatal(err)
 		}
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := testWaitDeadline(t)
 	for s.catalogue.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 	if s.catalogue.Load() != 1 {
 		t.Fatalf("catalogue count %d after one tools/list_changed", s.catalogue.Load())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
 	var before uint64
 	if _, err := s.callAt(ctx, &before, ownedFixtureCall(), ownedFixtureResult, ownedFixtureAuthorize); !errors.Is(err, errOwnedApplicationCatalogue) {
@@ -446,7 +450,7 @@ func TestOwnedApplicationSessionPreservesCanonicalRefusal(t *testing.T) {
 		}
 		ownedFixtureReply(server, request["id"], map[string]any{"isError": true, "structuredContent": json.RawMessage(result)})
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
 	raw, err := s.call(ctx, ownedFixtureCall(), ownedFixtureResult, ownedFixtureAuthorize)
 	if err != nil {
@@ -464,7 +468,7 @@ func TestOwnedApplicationSessionPerCallAuthoritySeesOriginalContext(t *testing.T
 	ownedFixtureInitialize(t, s, server, "2025-11-25")
 	call := ownedFixtureCall()
 	seen := false
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
 	_, err := s.call(ctx, call, ownedFixtureResult, func(_ context.Context, b ownedApplicationBinding, c *appmodel.GatewayCall) error {
 		seen = true
@@ -521,7 +525,7 @@ func TestOwnedApplicationSessionPreservesOpaqueArgumentBytes(t *testing.T) {
 				frame = append(frame, '}', '}')
 				_ = listen.WriteFrameTo(server, frame, ownedApplicationFrameLimit)
 			}()
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			ctx, cancel := testWaitContext(t, context.Background())
 			defer cancel()
 			raw, err := s.call(ctx, call, ownedFixtureResult, ownedFixtureAuthorize)
 			if err != nil {
@@ -549,7 +553,7 @@ func TestOwnedApplicationSessionCompleteFrameBoundAndPartialWrite(t *testing.T) 
 		ownedFixtureInitialize(t, s, server, "2025-11-25")
 		call := ownedFixtureCall()
 		call.Arguments = `{"padding":"` + strings.Repeat("x", ownedApplicationFrameLimit-32) + `"}`
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := testWaitContext(t, context.Background())
 		defer cancel()
 		if _, err := s.call(ctx, call, ownedFixtureResult, ownedFixtureAuthorize); err == nil {
 			t.Fatal("oversized wrapper accepted")
@@ -569,7 +573,7 @@ func TestOwnedApplicationSessionCompleteFrameBoundAndPartialWrite(t *testing.T) 
 		ownedFixtureInitialize(t, s, server, "2025-11-25")
 		w := &ownedPartialWriter{}
 		s.in = w
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := testWaitContext(t, context.Background())
 		defer cancel()
 		if _, err := s.call(ctx, ownedFixtureCall(), ownedFixtureResult, ownedFixtureAuthorize); !errors.Is(err, errOwnedApplicationUncertain) {
 			t.Fatalf("partial delivery %v", err)

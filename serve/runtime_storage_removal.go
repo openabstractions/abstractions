@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -18,7 +19,7 @@ import (
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	storage "github.com/openabstractions/abstraction-storage/go"
 	api "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
@@ -41,10 +42,11 @@ func (r *runtimeInference) configureStorageRemoval(o *host.Options, questions *r
 	cancel()
 	o.StorageRemoval = &storageservice.RemovalOptions{
 		Gate: rights.storageRemovalGate,
+		Read: rights.storageRemovalRead,
 		Holds: func(ctx context.Context, peer *identity.Peer, resource string) error {
 			// The contract default is the bound owning program on self.
 			// The component independently binds that same native scope.
-			subject, err := rightsclient.SubjectFromPeer(peer)
+			subject, err := enforce.SubjectFromPeer(peer)
 			if err != nil || subject.Account != rights.owner || resource != storageservice.HoldsSelf {
 				return errors.New("storage: hold caller unavailable")
 			}
@@ -52,7 +54,7 @@ func (r *runtimeInference) configureStorageRemoval(o *host.Options, questions *r
 			switch {
 			case decision.Outcome == rwire.DecisionOutcomeUnavailable:
 				return storageservice.ErrPolicyUnavailable
-			case rightsclient.PermittedOrNotGranted(decision.Outcome):
+			case enforce.PermittedOrNotGranted(decision.Outcome):
 				return nil
 			default:
 				return errors.New("storage: hold refused")
@@ -114,8 +116,8 @@ func (r *runtimeContent) recoverStorageRemovals(ctx context.Context, questions *
 }
 
 func (a *runtimeAsks) answerStorageRemoval(ctx context.Context, rights *runtimeRights, peer *identity.Peer, store, digest, observation, occurrence string, size int64) error {
-	subject, err := rightsclient.SubjectFromPeer(peer)
-	if err != nil || subject.Account != rights.owner || !rights.isPanelPeer(ctx, peer) || store != runtimeContentStore {
+	subject, err := enforce.SubjectFromPeer(peer)
+	if err != nil || subject.Account != rights.owner || !rights.isPanelPeer(ctx, peer) || store != runtimeContentStore && store != packageStoreName {
 		return storageservice.ErrInlineRemovalRefused
 	}
 	answer := asks.InlineStorageRemoval{Account: subject.Account, Program: subject.Program, Store: store, Digest: digest, Observation: observation, Occurrence: occurrence, Size: size}
@@ -128,26 +130,52 @@ func (a *runtimeAsks) answerStorageRemoval(ctx context.Context, rights *runtimeR
 	return a.book.CheckInlineStorageRemoval(ctx, answer)
 }
 
+// storageRemovalGate decides a removal by the bound Panel (storage
+// STO-W16; rulings 2026-11-22, STORAGE-HOLDS-AND-QUOTA). The person's
+// lasting answer to "Allow OpenAbstractions Panel to remove models and
+// files?" is the exact rule on the account resource; without one, the
+// removal asks that question once and is refused until it is answered. A
+// store's own rule refuses only when the person denied it.
 func (r *runtimeRights) storageRemovalGate(ctx context.Context, peer *identity.Peer, resource string) error {
-	subject, err := rightsclient.SubjectFromPeer(peer)
+	subject, err := enforce.SubjectFromPeer(peer)
 	if err != nil || !r.isPanelPeer(ctx, peer) {
 		return errors.New("storage: only the Panel operator may remove content")
 	}
-	return r.storageRemovalGateFor(ctx, subject, resource)
+	return r.storageRemovalGateFor(ctx, subject, peer, resource, true)
 }
 
-func (r *runtimeRights) storageRemovalGateFor(ctx context.Context, subject rwire.Subject, resource string) error {
-	if subject.Account != r.owner || !r.isPanel(subject.Program) ||
-		(resource != storageservice.RemovalAccount && resource != ResourceStore(runtimeContentStore)) {
+// ask admits the first-use question on a missing answer; a check that is
+// not a removal, such as the restore listing, passes false and asks nothing.
+func (r *runtimeRights) storageRemovalGateFor(ctx context.Context, subject rwire.Subject, peer *identity.Peer, resource string, ask bool) error {
+	if subject.Account != r.owner || !r.isPanel(subject.Program) || !storageRemovalResource(resource) {
 		return errors.New("storage: only the Panel operator may remove content")
 	}
-	rule := r.policy.ReadRule(subject, contentRemoveAction, resource)
-	if rule.Outcome == rwire.RuleReadOutcomeUnavailable {
-		return storageservice.ErrPolicyUnavailable
+	if resource != storageservice.RemovalAccount {
+		switch outcome := r.decide(ctx, subject, contentRemoveAction, resource).Outcome; {
+		case enforce.PermittedOrNotGranted(outcome):
+			return nil
+		case outcome == rwire.DecisionOutcomeUnavailable:
+			return storageservice.ErrPolicyUnavailable
+		default:
+			return errors.New("storage: removal from this store was refused")
+		}
 	}
-	if rule.Outcome != rwire.RuleReadOutcomeFound || rule.Record == nil || !rule.Record.Rule.Permit ||
+	rule := r.policy.ReadRule(subject, contentRemoveAction, resource)
+	switch {
+	case rule.Outcome == rwire.RuleReadOutcomeUnavailable:
+		return storageservice.ErrPolicyUnavailable
+	case rule.Outcome == rwire.RuleReadOutcomeUnknown || rule.Outcome == rwire.RuleReadOutcomeExpired:
+		// The first removal asks; the answer writes the exact rule.
+		if !ask {
+			return errors.New("storage: the person has not allowed removal yet")
+		}
+		if r.decideAskingFor(ctx, subject, peer, contentRemoveAction, resource).Outcome == rwire.DecisionOutcomeUnavailable {
+			return storageservice.ErrPolicyUnavailable
+		}
+		return errors.New("storage: the person has not allowed removal yet")
+	case rule.Outcome != rwire.RuleReadOutcomeFound || rule.Record == nil || !rule.Record.Rule.Permit ||
 		rule.Record.Rule.Resource != resource || rule.Record.Rule.Subject.Account != subject.Account ||
-		!identity.SameSubjectProgram(rule.Record.Rule.Subject.Program, subject.Program) {
+		!identity.SameSubjectProgram(rule.Record.Rule.Subject.Program, subject.Program):
 		return errors.New("storage: exact removal permission is required")
 	}
 	switch r.decide(ctx, subject, contentRemoveAction, resource).Outcome {
@@ -158,6 +186,20 @@ func (r *runtimeRights) storageRemovalGateFor(ctx context.Context, subject rwire
 	default:
 		return errors.New("storage: removal permission refused")
 	}
+}
+
+// storageRemovalRead admits the bound Panel to list removal candidates and
+// usage. Reading removes nothing and asks nothing.
+func (r *runtimeRights) storageRemovalRead(ctx context.Context, peer *identity.Peer, resource string) error {
+	subject, err := enforce.SubjectFromPeer(peer)
+	if err != nil || subject.Account != r.owner || !r.isPanelPeer(ctx, peer) || !r.isPanel(subject.Program) || !storageRemovalResource(resource) {
+		return errors.New("storage: only the Panel operator may list removal candidates")
+	}
+	return nil
+}
+
+func storageRemovalResource(resource string) bool {
+	return resource == storageservice.RemovalAccount || resource == ResourceStore(runtimeContentStore) || resource == ResourceStore(packageStoreName)
 }
 
 // Unlike public Inventory, removal retains admitted sources that cannot
@@ -183,6 +225,15 @@ func (p *runtimeProviders) storageRemovalSources(ctx context.Context) []storages
 				}
 			}
 		}
+		accepted = s.filterPictureInventory(ctx, accepted)
+		for _, store := range d.resources("store") {
+			if reservedPictureStore(store) && !slices.Contains(accepted, ResourceStore(store)) {
+				// Removal treats a source without a reader as unresolved.
+				// The refusing source supplies no inventory records.
+				sources = append(sources, storageservice.DesignatedSource{Program: d.Program, Stores: []string{setupPictureStore}})
+				break
+			}
+		}
 		if len(accepted) == 0 {
 			continue
 		}
@@ -200,18 +251,70 @@ func (p *runtimeProviders) storageRemovalSources(ctx context.Context) []storages
 	return sources
 }
 
-func (r *runtimeRights) installStorageRemovalRules(options host.Options) error {
-	if options.StorageRemoval == nil {
+// installedRemovalRule reports a permit the runtime wrote at installation,
+// or carried when the installation moved, never a rule the person wrote:
+// content.remove asked no question before this release, so no answer can
+// carry these reasons.
+func (r *runtimeRights) installedRemovalRule(record rwire.RuleRecord) bool {
+	if !record.Rule.Permit || record.SetBy.Account != r.owner {
+		return false
+	}
+	switch record.Why {
+	case installationWhy:
+		return identity.SameSubjectProgram(record.SetBy.Program, r.self().Program)
+	case installMovedWhy:
+		return r.isOperator(record.SetBy.Program)
+	}
+	return false
+}
+
+// withdrawInstalledRemovalRules removes the removal rules an earlier
+// installation wrote for the Panel without asking, once: the person answers
+// the removal question instead (rulings 2026-11-22,
+// STORAGE-HOLDS-AND-QUOTA). A rule the person wrote or answered stays.
+func (r *runtimeRights) withdrawInstalledRemovalRules(options host.Options) error {
+	if options.StorageRemoval == nil || r.marker == "" {
 		return nil
 	}
-	var panels []string
+	// The pass runs once: a rule carried by a later installation move may be
+	// the person's own answer.
+	done := filepath.Join(filepath.Dir(r.marker), "removal-rules-withdrawn")
+	if _, err := os.Stat(done); err == nil {
+		return nil
+	}
+	var errs []error
+	panels := 0
 	for _, program := range r.operators {
-		if r.isPanel(program) {
-			panels = append(panels, program)
+		if !r.isPanel(program) {
+			continue
+		}
+		panels++
+		subject := rwire.Subject{Account: r.owner, Program: program}
+		for _, resource := range []string{storageservice.RemovalAccount, ResourceStore(runtimeContentStore)} {
+			rule := r.policy.ReadRule(subject, contentRemoveAction, resource)
+			switch rule.Outcome {
+			case rwire.RuleReadOutcomeFound:
+			case rwire.RuleReadOutcomeUnknown, rwire.RuleReadOutcomeExpired:
+				continue
+			default:
+				// A rule that could not be read was not checked: the pass
+				// runs again at the next start.
+				errs = append(errs, fmt.Errorf("rights: the removal rule on %s read %s", resource, rule.Outcome))
+				continue
+			}
+			if rule.Record == nil || !r.installedRemovalRule(*rule.Record) {
+				continue
+			}
+			if err := r.policy.Revoke(subject, contentRemoveAction, resource); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			slog.Info("The Panel's installed removal rule was withdrawn; the first removal asks the person", "resource", resource)
 		}
 	}
-	return r.installFor(panels, []installationRule{
-		{contentRemoveAction, storageservice.RemovalAccount},
-		{contentRemoveAction, ResourceStore(runtimeContentStore)},
-	})
+	// Only a pass that found the Panel and read every rule is the one pass.
+	if len(errs) == 0 && panels > 0 {
+		errs = append(errs, os.WriteFile(done, []byte("withdrawn\n"), 0o600))
+	}
+	return errors.Join(errs...)
 }

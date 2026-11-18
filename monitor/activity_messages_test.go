@@ -8,15 +8,14 @@ import (
 
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
-	logclient "github.com/openabstractions/abstraction-logging/go/client"
 )
 
 type messageHistoryFake struct {
-	page    logclient.ApplicationLogPage
+	page    logwire.ApplicationLogPage
 	cursors []string
 }
 
-func (f *messageHistoryFake) ReadContext(_ context.Context, target logclient.ApplicationLogTarget, cursor string, records, bytes int64) (logclient.ApplicationLogPage, error) {
+func (f *messageHistoryFake) Read(target logwire.ApplicationLogTarget, cursor string, records, bytes int64) (logwire.ApplicationLogPage, error) {
 	if target.Selection != logwire.ApplicationLogSelectionOneApp || target.Program != "native-runtime" || records != 64 || bytes != 65536 {
 		panic("changed attributed history selection")
 	}
@@ -43,7 +42,7 @@ func (f *messagePersonFake) StopForPerson(id string) (msg.StopResult, error) {
 }
 
 func TestActivityMessagesOnlyAttributedMetadataAndExplicitBody(t *testing.T) {
-	history := &messageHistoryFake{page: logclient.ApplicationLogPage{Outcome: logwire.HistoryPageOutcomePage, Next: "owner-next", AtEnd: true, Records: []logwire.Record{
+	history := &messageHistoryFake{page: logwire.ApplicationLogPage{Outcome: logwire.HistoryPageOutcomePage, Next: "owner-next", AtEnd: true, Records: []logwire.Record{
 		{Msg: "Application message", Attrs: map[string]string{"oa_message": "1", "message_id": "sender-1", "from": "sender\u202ex", "to": "app:receiver", "to_context": "target", "kind": "question", "outcome": "sent", "accepted_at": "1000", "expires_at": "2000", "subject": "NEVER_COPY_SUBJECT", "body": "NEVER_COPY_BODY"}},
 		{Msg: "Other event", Attrs: map[string]string{"message_id": "unrelated"}},
 	}}}
@@ -51,9 +50,9 @@ func TestActivityMessagesOnlyAttributedMetadataAndExplicitBody(t *testing.T) {
 	person := &messagePersonFake{page: msg.Page{Outcome: msg.OutcomePage, Headers: []msg.Header{}, Messages: []msg.Message{{Header: msg.Header{MessageID: "sender-1", Subject: "<script>quoted</script>", ExpiresUnixMs: expires}, Body: "exact\né 9007199254740993"}}}}
 	oldHistory, oldPerson := messageActivityHistory, messagePersonOperator
 	t.Cleanup(func() { messageActivityHistory = oldHistory; messagePersonOperator = oldPerson })
-	messageActivityHistory = func(context.Context) (messageHistoryReader, logclient.ApplicationLogTarget, error) {
+	messageActivityHistory = func(context.Context) (messageHistoryReader, logwire.ApplicationLogTarget, error) {
 		program := "native-runtime"
-		return history, logclient.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: program}, nil
+		return history, logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: program}, nil
 	}
 	messagePersonOperator = func(context.Context) (messagePersonReader, error) { return person, nil }
 	panel := (&servicePanel{}).handler("test-key")
@@ -106,6 +105,16 @@ func TestActivityMessagesOnlyAttributedMetadataAndExplicitBody(t *testing.T) {
 	denied := decodePanel[activityMessagesPage](t, r.Code, r.Body.Bytes())
 	if denied.Events[0].ToChat != "Unnamed chat" {
 		t.Fatal("refused operator inventory leaked title", denied.Events)
+	}
+	history.page.Records = append(history.page.Records, logwire.Record{Msg: "Application message", Attrs: map[string]string{
+		"oa_message": "1", "message_id": "loop-stop", "outcome": "loop", "kind": "reply",
+		"metadata_only": "1", "stopped_at": "1600", "conversation": "thread-one", "from_context": "source", "to_context": "target",
+	}})
+	r = panelRequest(t, namedPanel.handler("test-key"), "/activity/messages", nil)
+	stopped := decodePanel[activityMessagesPage](t, r.Code, r.Body.Bytes()).Events
+	if len(stopped) != 2 || stopped[1].At != 1600 || stopped[1].Outcome != "loop" || !stopped[1].MetadataOnly ||
+		stopped[1].ExpiresUnixMs != 0 || stopped[1].Technical["conversation"] != "thread-one" || len(person.ids) != 0 {
+		t.Fatal("loop refusal lacked exact body-free Activity", stopped, person.ids)
 	}
 	r = panelRequest(t, panel, "/activity/message?id=sender-1", nil)
 	body := decodePanel[activityMessageBody](t, r.Code, r.Body.Bytes())

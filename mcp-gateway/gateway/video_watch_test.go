@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,6 +27,8 @@ type scriptedJob struct {
 	mu      sync.Mutex
 	answers []scriptedRead
 	reads   atomic.Int32
+	// next is the answer the next follow read gives.
+	next int
 }
 
 type scriptedRead struct {
@@ -40,6 +43,37 @@ func (j *scriptedJob) read(context.Context, JobHandleInput) (JobStatusOutput, *j
 	n := int(j.reads.Add(1)) - 1
 	a := j.answers[min(n, len(j.answers)-1)]
 	return a.out, a.result, a.err
+}
+
+// follow is FollowWork's read over the script: each answer is one change,
+// given by one read. With the script spent, an empty cursor answers the last
+// state and any other waits out its wait with no change.
+func (j *scriptedJob) follow(ctx context.Context, _ JobHandleInput, after string, waitMS int64) (JobStatusOutput, *jobwire.JobResult, string, bool, error) {
+	j.mu.Lock()
+	n := j.next
+	spent := n >= len(j.answers)
+	if spent && after == "" {
+		n = len(j.answers) - 1
+	} else if !spent {
+		j.next++
+	}
+	j.mu.Unlock()
+	j.reads.Add(1)
+	if spent && after != "" {
+		timer := time.NewTimer(time.Duration(waitMS) * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return JobStatusOutput{}, nil, after, false, nil
+		case <-ctx.Done():
+			return JobStatusOutput{}, nil, after, false, ctx.Err()
+		}
+	}
+	a := j.answers[n]
+	if a.err != nil {
+		return JobStatusOutput{}, nil, "", false, a.err
+	}
+	return a.out, a.result, strconv.Itoa(n + 1), true, nil
 }
 
 func testClip(t *testing.T) ([]byte, jobwire.Delivery) {
@@ -57,12 +91,11 @@ func running(waiting string, done, total int64) scriptedRead {
 
 // A local video job's clip is saved when the job ends, with no status call
 // from any agent: a gateway that starts follows the unsaved local video job
-// its state names, through a runtime restart that left reads failing and
-// the job sent again, and saves the clip once. A later status read answers
-// the same path without reading the clip again.
+// its state names, through a runtime restart that failed a read and sent the
+// job again, and saves the clip once. Each change costs one follow read, and
+// the failed read waits once for the runtime to answer. A later status read
+// answers the same path without reading the clip again.
 func TestFinishedVideoIsSavedWithoutAStatusCallAcrossARestart(t *testing.T) {
-	videoWatchPoll, videoWatchErrorPause = 5*time.Millisecond, 20*time.Millisecond
-	t.Cleanup(func() { videoWatchPoll, videoWatchErrorPause = 5*time.Second, 60*time.Second })
 	clip, delivery := testClip(t)
 	folder, state := t.TempDir(), t.TempDir()
 	handle := strings.Repeat("A", 32)
@@ -79,7 +112,6 @@ func TestFinishedVideoIsSavedWithoutAStatusCallAcrossARestart(t *testing.T) {
 	job := &scriptedJob{answers: []scriptedRead{
 		running("model:loading:40", 0, 0),
 		{err: errors.New("the runtime is restarting")},
-		{err: errors.New("the runtime is restarting")},
 		running(restartingWord, 0, 0),
 		running("", 3, 8),
 		{out: JobStatusOutput{Outcome: "observed", State: "complete", Phase: "done"}, result: result},
@@ -87,14 +119,17 @@ func TestFinishedVideoIsSavedWithoutAStatusCallAcrossARestart(t *testing.T) {
 	var clipReads atomic.Int32
 	var mu sync.Mutex
 	var seen []string
+	var waits atomic.Int32
 	o := &OA{stateDir: state, videosAt: func() (string, error) { return folder, nil },
-		statusAt: func(ctx context.Context, in JobHandleInput) (JobStatusOutput, *jobwire.JobResult, error) {
+		followAt: func(ctx context.Context, in JobHandleInput, after string, waitMS int64) (JobStatusOutput, *jobwire.JobResult, string, bool, error) {
 			mu.Lock()
 			seen = append(seen, in.Handle)
 			mu.Unlock()
-			return job.read(ctx, in)
+			return job.follow(ctx, in, after, waitMS)
 		},
-		readClipAt: func(context.Context, jobwire.Delivery) ([]byte, error) { clipReads.Add(1); return clip, nil }}
+		statusAt:    job.read,
+		runtimeBack: func(context.Context) error { waits.Add(1); return nil },
+		readClipAt:  func(context.Context, jobwire.Delivery) ([]byte, error) { clipReads.Add(1); return clip, nil }}
 	o.WatchUnsavedVideos()
 	saved := filepath.Join(folder, pictureFolderName)
 	var path string
@@ -110,6 +145,9 @@ func TestFinishedVideoIsSavedWithoutAStatusCallAcrossARestart(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(path); !bytes.Equal(data, clip) {
 		t.Fatal("the saved file is not the clip")
+	}
+	if reads := job.reads.Load(); reads != int32(len(job.answers)) || waits.Load() != 1 {
+		t.Fatalf("%d follow reads for %d changes, %d waits for the runtime", reads, len(job.answers), waits.Load())
 	}
 	mu.Lock()
 	for _, h := range seen {
@@ -173,6 +211,11 @@ func (b *videoBackend) Status(ctx context.Context, in JobHandleInput) (JobStatus
 	return out, err
 }
 
+func (b *videoBackend) FollowStatus(ctx context.Context, in JobHandleInput, after string, wait time.Duration) (JobStatusOutput, string, bool, error) {
+	out, _, next, changed, err := b.job.follow(ctx, in, after, wait.Milliseconds())
+	return out, next, changed, err
+}
+
 func (b *videoBackend) VideoModel(context.Context) (string, string, error) {
 	b.listReads.Add(1)
 	if b.model == "" {
@@ -192,7 +235,8 @@ func TestVideoToolIsListedWhileVideoIsServed(t *testing.T) {
 	for _, model := range []string{"ltx-2.5", ""} {
 		b := newVideoBackend(model, running("", 0, 0))
 		_, cs := connected(t, b, "video-list-client", "2026-07-28")
-		listed, err := cs.ListTools(context.Background(), nil)
+		waitForToolVisibility(t, cs, ToolVideoGenerate, model != "", func() bool { return b.listReads.Load() > 0 })
+		listed, err := listAllTools(context.Background(), cs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -310,5 +354,74 @@ func TestJobStatusWaitEndsAtCompletionOrAtTheCap(t *testing.T) {
 	_, submitted := call[JobSubmitOutput](t, cs, ToolJobSubmit, map[string]any{"request_key": "k", "profile": "video", "model": "ltx-2.5", "prompt": "a fox", "hosting": "local", "duration_ms": 1000, "wait_ms": 1000})
 	if submitted.Outcome != "accepted" || submitted.Status == nil || submitted.Status.Phase != "generating: step 2 of 8" {
 		t.Fatalf("%+v", submitted)
+	}
+}
+
+// A status read for a handle with no readable record answers outcome
+// unknown with reason handle_gone, and the watch ends on it. A clip another
+// process is saving answers reason clip_saving; the watch leaves it to that
+// process, and a status read after that process let go saves it.
+func TestVideoStatusReasonsDecideTheWatch(t *testing.T) {
+	state, folder := t.TempDir(), t.TempDir()
+	missing, invalid := strings.Repeat("D", 32), strings.Repeat("E", 32)
+	if err := os.WriteFile(filepath.Join(state, invalid+".json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := &OA{stateDir: state, videosAt: func() (string, error) { return folder, nil }}
+	follow := func(step, handle string) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() { defer close(done); o.followVideo(t.Context(), handle) }()
+		select {
+		case <-done:
+		case <-time.After(testBound(t)):
+			t.Fatalf("%s: the watch did not end", step)
+		}
+	}
+	for _, handle := range []string{missing, invalid} {
+		out, err := o.Status(context.Background(), JobHandleInput{Handle: handle})
+		if err != nil || out.Outcome != "unknown" || out.Reason != JobReasonHandleGone {
+			t.Fatalf("handle %s answered %+v (%v)", handle, out, err)
+		}
+		follow("handle gone", handle)
+	}
+
+	clip, delivery := testClip(t)
+	saving := strings.Repeat("F", 32)
+	record, _ := json.Marshal(handleRecord{Version: handleRecordVersion, Schema: jobSchema, LocalVideo: true})
+	if err := os.WriteFile(filepath.Join(state, saving+".json"), record, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claim := filepath.Join(state, saving+".video.saving")
+	if err := os.WriteFile(claim, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	complete := func() (JobStatusOutput, *jobwire.JobResult) {
+		return JobStatusOutput{Outcome: "observed", State: "complete", Phase: "done"}, &jobwire.JobResult{Profile: jobwire.ProfileVideo, Deliveries: []jobwire.Delivery{delivery}}
+	}
+	o.statusAt = func(context.Context, JobHandleInput) (JobStatusOutput, *jobwire.JobResult, error) {
+		out, result := complete()
+		return out, result, nil
+	}
+	o.followAt = func(context.Context, JobHandleInput, string, int64) (JobStatusOutput, *jobwire.JobResult, string, bool, error) {
+		out, result := complete()
+		return out, result, "1", true, nil
+	}
+	o.readClipAt = func(context.Context, jobwire.Delivery) ([]byte, error) { return clip, nil }
+	if out, err := o.Status(context.Background(), JobHandleInput{Handle: saving}); err != nil || out.Path != "" || out.Reason != JobReasonClipSaving {
+		t.Fatalf("a clip being saved answered %+v (%v)", out, err)
+	}
+	follow("clip saving", saving)
+	if entries, _ := os.ReadDir(filepath.Join(folder, pictureFolderName)); len(entries) != 0 {
+		t.Fatalf("the watch saved past another process's claim: %d clips", len(entries))
+	}
+	if err := os.Remove(claim); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := o.Status(context.Background(), JobHandleInput{Handle: saving}); err != nil || out.Path == "" {
+		t.Fatalf("a status read after the claim answered %+v (%v)", out, err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(folder, pictureFolderName)); len(entries) != 1 {
+		t.Fatalf("%d clips saved", len(entries))
 	}
 }

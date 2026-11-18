@@ -1,17 +1,20 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"sync"
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 
 	"github.com/openabstractions/abstraction-facade/go/grants"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -34,11 +37,36 @@ func (e classedError) Unwrap() error      { return e.cause }
 func (e classedError) ErrorClass() string { return e.class }
 
 // useLogs gives the runtime's Asks its diagnostic record sink.
-func (a *runtimeAsks) useLogs(sink logging.Sink) {
+func (a *runtimeAsks) useLogs(sink logstore.Sink) {
 	if a != nil {
 		a.logs = sink
 		a.logQuestions(sink)
 	}
+}
+
+// pinPermissionEdit reports the policy change after the Book pin returns.
+// A panicking edit still unwinds the Book pin before running the report.
+func (a *runtimeAsks) pinPermissionEdit(ctx context.Context, id string, use func(context.Context, asks.Record, string, []string) error) (bool, error) {
+	return a.pinPreparedPermissionEdit(ctx, id, nil, use)
+}
+
+// Prepared holds outlive the Book pin and end before the deferred report.
+func (a *runtimeAsks) pinPreparedPermissionEdit(ctx context.Context, id string, release func(), use func(context.Context, asks.Record, string, []string) error) (unsaved bool, err error) {
+	policy := a.rights.policy
+	ctx, report := policy.DeferOnChange(ctx)
+	defer func() {
+		if reportErr := report(); reportErr != nil {
+			err = errors.Join(err, reportErr)
+		}
+		unsaved = policy.DeferredUnsaved(ctx)
+	}()
+	if release != nil {
+		defer release()
+	}
+	_, err = a.book.WithApplicationRecordContext(ctx, id, func(record asks.Record, scope string, retained []string) error {
+		return use(ctx, record, scope, retained)
+	})
+	return
 }
 
 // allowNotSaved is a save attempt that failed. A conflict is a stale
@@ -55,6 +83,10 @@ func allowNotSaved(outcome rwire.PolicyEditOutcome, err error) bool {
 // what was saved; an Allow with a receipt stays. The operator must still be admitted. It reports
 // whether the answer was released.
 func (a *runtimeAsks) releaseUnsavedAllow(id string, by rwire.Subject, outcome string, cause error, authorize func() error) bool {
+	return a.releasePermissionAllow(id, by, outcome, cause, authorize, false)
+}
+
+func (a *runtimeAsks) releasePermissionAllow(id string, by rwire.Subject, outcome string, cause error, authorize func() error, recheckOperator bool) bool {
 	if a == nil || a.book == nil || a.rights == nil || a.rights.policy == nil || by.Account != a.rights.owner || authorize == nil {
 		return false
 	}
@@ -65,6 +97,11 @@ func (a *runtimeAsks) releaseUnsavedAllow(id string, by rwire.Subject, outcome s
 	// Read under the Book lock: a recheck that saved this Allow meanwhile
 	// left its receipt, and the Allow stays.
 	released, err := a.book.ReleaseUnsavedAllow(id, func() (bool, error) {
+		if recheckOperator {
+			if err := authorize(); err != nil {
+				return true, err
+			}
+		}
 		if typed, err := a.rights.policy.AppliedPermissionEffect(id); err != nil || typed {
 			return true, err
 		}
@@ -83,11 +120,47 @@ func (a *runtimeAsks) releaseUnsavedAllow(id string, by rwire.Subject, outcome s
 		if class := grants.PermissionErrorClass(cause); class != "" {
 			attrs["permission.error"] = class
 		}
-		if err := a.logs.Write(logging.Record{Schema: logging.SchemaVersion, Time: logging.At(time.Now()), Level: logging.LevelWarn, Msg: "Permission not saved", Attrs: attrs}); err != nil {
+		if err := a.logs.Write(logstore.Record{Schema: logstore.SchemaVersion, Time: logstore.At(time.Now()), Level: logstore.LevelWarn, Msg: "Permission not saved", Attrs: attrs}); err != nil {
 			a.reportPermission(err)
 		}
 	}
 	return true
+}
+
+// releaseStrandedAllows repairs the Book at start, before any request: a
+// first-use Allow an earlier run answered whose permit was never saved is
+// released under the same rule (releaseUnsavedAllow), so the app's next
+// request asks afresh. Preview 0.9.0-preview.20261206.5 left an app's
+// Allow answered and unsaved, and every later request read not_granted with
+// no question waiting. An Allow with a completion receipt, a saved permit
+// carrying the answer, or a provider pair's own retry stays.
+func (a *runtimeAsks) releaseStrandedAllows() {
+	if a == nil || a.book == nil || a.rights == nil || a.rights.policy == nil {
+		return
+	}
+	records, _, err := a.book.ApplicationHistory()
+	if err != nil {
+		a.reportPermission(fmt.Errorf("asks: read answered Allows at start: %w", err))
+		return
+	}
+	ctx := context.Background()
+	owner := rwire.Subject{Account: a.rights.owner}
+	for _, record := range records {
+		if record.Key != asks.FirstUseKey || record.Pending() || record.Option != "allow" || record.AnsweredBy != asks.AnsweredByOperator {
+			continue
+		}
+		permission, ok := asks.PermissionForRecord(a.rights.owner, record)
+		if !ok {
+			continue
+		}
+		if _, pair := asks.ProviderPermissionName(permission); pair {
+			continue
+		}
+		if carried, err := a.rights.policy.PermitCarriesAnswer(ctx, record.ID); err != nil || carried {
+			continue
+		}
+		a.releasePermissionAllow(record.ID, owner, "unavailable", nil, func() error { return nil }, false)
+	}
 }
 
 // unsavedReaskInterval bounds re-asks after an unsaved Allow: one re-ask per

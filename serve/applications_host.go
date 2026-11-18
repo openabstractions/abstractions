@@ -6,7 +6,9 @@ import (
 	"fmt"
 	asks "github.com/openabstractions/abstraction-asks/go"
 	credservice "github.com/openabstractions/abstraction-credentials/go/service"
+	facadecore "github.com/openabstractions/abstraction-facade/go-core/go/abstraction/facade"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"io"
@@ -16,28 +18,46 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
 )
 
 type applicationsHost struct {
-	listener             listen.Listener
-	directory            *applicationDirectory
-	v3                   *applicationV3Gateway
-	messages             *messageStore
-	messageRights        *runtimeRights
-	stopMessageRecheck   func()
+	listener           listen.Listener
+	directory          *applicationDirectory
+	v3                 *applicationV3Gateway
+	registrationRights *runtimeRights
+	messages           *messageStore
+	messageRights      *runtimeRights
+	stopMessageRecheck func()
+	// stopProviderConfig stops the provider config grant worker.
+	stopProviderConfig   func()
 	messageStartSettings func(context.Context, string) (messageStartSettings, error)
+	messageStartConfig   messageStartConfigSource
 	messagePairing       *runtimePairingState
 	messageAudit         *messageAudit
 	messageAuditMu       sync.Mutex
+	// abandoned counts calls whose caller left before their reply. A presence
+	// caller waits until the end of the lease it renews, so on a healthy
+	// runtime none of its calls are abandoned.
+	abandoned atomic.Int64
+	// unreadCaller limits the log of presence calls whose caller facts
+	// could not be read (ruling 2026-11-28, 1).
+	unreadCaller callerUnreadLog
 	// messageStarts counts claimed receiver starts running as their own
 	// tasks, so a caller that must observe their outcome can wait for them.
 	messageStarts  messageStartTasks
 	messageNotices *runtimeAsks
-	messageWatchMu sync.Mutex
-	messageWatches map[*nativeMessageWatch]struct{}
+	// Close seals personStops through personStopMu after cancelling ctx.
+	personStopMu sync.Mutex
+	personStops  sync.WaitGroup
+	// messageFullTools keeps the person's S5 promotion answers per thread
+	// (messages_full_tools.go); nil answers unavailable.
+	messageFullTools *messageFullTools
+	messageWatchMu   sync.Mutex
+	messageWatches   map[*nativeMessageWatch]struct{}
 	// messageWatchEnds keeps when each program/context's last watch ended,
 	// so a waker between two watches still counts as watching.
 	messageWatchEnds map[string]time.Time
@@ -47,61 +67,107 @@ type applicationsHost struct {
 	ctx              context.Context
 	cancel           context.CancelFunc
 	once             sync.Once
+	admissionMu      sync.Mutex
+	ingressClosed    bool
 	workers          sync.WaitGroup
 	slots            listen.CallAdmission
 	// signIn is the installed runtime's sign-in read (ReadSignInStart).
 	signIn signInReader
 	// setup holds the one pending setup request (RequestSetup).
 	setup setupController
-
-	// messageProgressStarts lets each progress pass resume within its slice.
-	messageProgressStarts messageProgressStarts
-	// messageProgressSettled lets an idle pass skip unchanged records.
-	messageProgressSettled messageProgressSettled
+	// offerDownload is the runtime Job owner's offer admission, stored once
+	// the runtime host listens (ReserveOfferDownload).
+	offerDownload atomic.Pointer[offerAdmission]
 }
 
 func listenApplications(endpoint string, directory *applicationDirectory, owner string, report func(error)) (*applicationsHost, error) {
+	h, err := openApplicationsListener(endpoint, directory, owner, report)
+	if err != nil {
+		return nil, err
+	}
+	h.startApplicationSessions()
+	return h, nil
+}
+
+func openApplicationsListener(endpoint string, directory *applicationDirectory, owner string, report func(error)) (*applicationsHost, error) {
 	l, err := listen.ListenFramed(endpoint, listen.Program)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &applicationsHost{listener: listen.Sessions(l, listen.SessionOptions{MaxSessions: 64}), directory: directory, owner: owner, report: report, ctx: ctx, cancel: cancel, slots: listen.NewCallAdmission(64)}
+	h := &applicationsHost{listener: l, directory: directory, owner: owner, report: report, ctx: ctx, cancel: cancel, slots: listen.NewCallAdmission(64)}
 	if filepath.IsAbs(directory.dir) {
 		h.setup.receiptPath = filepath.Join(directory.dir, "setup-receipt.json")
 	}
 	return h, nil
 }
 
+// Start hello negotiation after the runtime has composed its complete wait
+// roster. Hosts without the native application or message owners use timed waits.
+func (h *applicationsHost) startApplicationSessions() {
+	opts := listen.SessionOptions{MaxSessions: 64, Capabilities: listen.CapabilityTimeout}
+	if h.v3 != nil && h.registrationRights != nil && h.messages != nil && h.messageRights != nil {
+		h.listener = listen.SessionsWithParkedWait(h.listener, opts)
+		return
+	}
+	h.listener = listen.Sessions(h.listener, opts)
+}
+
 func (h *applicationsHost) Close() error {
 	var err error
 	h.once.Do(func() {
+		h.admissionMu.Lock()
+		h.ingressClosed = true
+		h.admissionMu.Unlock()
 		h.cancel()
+		// Join any stop admitted before cancellation. The audit and directory
+		// stay open until its continuation has left them.
+		h.personStopMu.Lock()
+		h.personStopMu.Unlock()
+		h.personStops.Wait()
+		err = h.listener.Close()
+		h.workers.Wait()
 		if h.stopMessageRecheck != nil {
 			h.stopMessageRecheck()
 		}
-		err = h.listener.Close()
+		if h.stopProviderConfig != nil {
+			h.stopProviderConfig()
+		}
 		h.directory.closeNativeInboxes()
+		h.directory.agentImages.forget()
 		h.messageAudit.close()
 	})
 	return err
 }
 
+// Every worker reserves its place before the Close owner can start joining.
+func (h *applicationsHost) reserveWorker() bool { return h.reserveWorkers(1) }
+
+func (h *applicationsHost) reserveWorkers(n int) bool {
+	h.admissionMu.Lock()
+	defer h.admissionMu.Unlock()
+	if h.ingressClosed {
+		return false
+	}
+	h.workers.Add(n)
+	return true
+}
+
 func (h *applicationsHost) Serve(ctx context.Context) error {
-	if h.messages != nil {
-		h.workers.Add(1)
+	if h.messages != nil && h.reserveWorkers(2) {
 		go func() {
 			defer h.workers.Done()
-			ticker := time.NewTicker(time.Second)
-			defer ticker.Stop()
-			h.runMessageProgress(ticker.C)
+			h.runMessageChanges()
+		}()
+		go func() {
+			defer h.workers.Done()
+			h.runMessageExpiry()
 		}()
 	}
 	//unchecked: Close is idempotent (sync.Once); this async cancellation callback has no caller to report the error to, and Serve's own deferred Close below is the same no-op afterward
 	stop := context.AfterFunc(ctx, func() { h.Close() })
 	defer stop()
 	defer func() {
-		h.workers.Wait()
 		if h.v3 != nil {
 			if err := h.v3.close(); err != nil && h.report != nil {
 				h.report(err)
@@ -109,6 +175,9 @@ func (h *applicationsHost) Serve(ctx context.Context) error {
 		}
 	}()
 	defer h.Close()
+	// Parked waits occupy both a handler and a kept session. Leave room
+	// in both budgets for an ordinary request that can make a wait ready.
+	parkedSlots := make(chan struct{}, cap(h.slots)/2)
 	for {
 		conn, err := h.listener.Accept()
 		if err != nil {
@@ -121,7 +190,12 @@ func (h *applicationsHost) Serve(ctx context.Context) error {
 		if !admitted {
 			continue
 		}
-		h.workers.Add(1)
+		if !h.reserveWorker() {
+			//unchecked: release an accepted transport that lost the race with Close
+			conn.Close()
+			release()
+			return nil
+		}
 		go func() {
 			defer h.workers.Done()
 			defer release()
@@ -131,27 +205,55 @@ func (h *applicationsHost) Serve(ctx context.Context) error {
 			// call keeps the ordinary budget.
 			callCtx, cancel := context.WithTimeout(h.ctx, applicationsCommandCeiling)
 			defer cancel()
-			receiving := time.AfterFunc(applicationsCallBudget, func() { conn.Close() })
+			readClosed := make(chan struct{})
+			receiving := time.AfterFunc(applicationsCallBudget, func() {
+				//unchecked: the read reports the transport failure or deadline
+				conn.Close()
+				close(readClosed)
+			})
+			left := false
 			call, err := listen.ReceiveFramed(callCtx, conn, listen.Program, 1<<20)
 			if call != nil {
 				defer call.Close()
 			}
-			if !receiving.Stop() && err == nil {
-				err = context.DeadlineExceeded
+			if !receiving.Stop() {
+				<-readClosed
+				if err == nil {
+					err = context.DeadlineExceeded
+				}
 			}
+			var contract, method string
+			var parked bool
 			if err == nil {
+				contract, method, parked, err = facadecore.ParkedServiceMethod(call.Frame)
+			}
+			if err == nil && parked {
+				err = h.exchangeParkedApplicationFrame(call, contract, method, parkedSlots)
+				left = errors.Is(err, context.DeadlineExceeded)
+			}
+			if err == nil && !parked {
 				budget := callCtx
-				if !applicationsCallerTimed(call.Frame) {
+				if !applicationsCallerTimed(contract, method) {
 					var end context.CancelFunc
 					budget, end = context.WithTimeout(callCtx, applicationsCallBudget)
 					defer end()
 				}
+				// A caller gone or past its timeout_ms reads no reply.
+				caller, done := wire.CallContext(call.WaitContext(), call.Frame)
 				var reply []byte
 				if reply, err = h.exchangeApplicationFrame(budget, call); err == nil {
-					err = call.Reply(reply)
+					// Check the absolute deadline even if its timer has yet to cancel the context.
+					deadline, bounded := caller.Deadline()
+					left = caller.Err() != nil || bounded && !time.Now().Before(deadline)
+					if !left {
+						err = call.Reply(reply)
+					}
 				}
+				done()
 			}
-			if err != nil && h.report != nil && h.ctx.Err() == nil && !applicationsCallerLeft(err) {
+			if left || err != nil && applicationsCallerLeft(err) {
+				h.abandoned.Add(1)
+			} else if err != nil && h.report != nil && h.ctx.Err() == nil {
 				h.report(fmt.Errorf("applications: %w", err))
 			}
 		}()
@@ -162,6 +264,40 @@ func (h *applicationsHost) Serve(ctx context.Context) error {
 // command call, and of reading any request. Tests shorten it.
 var applicationsCallBudget = (maxObserveWait + 5000) * time.Millisecond
 
+// durableFinishBudget is the least time the rest of a durable change has once
+// its first write has committed: local record writes, question retirement,
+// permit invalidation and the audit flush.
+const durableFinishBudget = 10 * time.Second
+
+// durableFinish is the context the rest of a durable change runs under once
+// its first write has committed. It keeps ctx's values and drops the caller's
+// cancellation: a caller who leaves mid-change leaves no record half-written,
+// and the caller's deadline governs only waiting. It ends at ctx's deadline or
+// durableFinishBudget from now, whichever is later, or when the host that
+// serves the call closes.
+func durableFinish(ctx context.Context) (context.Context, context.CancelFunc) {
+	return durableFinishWithin(ctx, durableFinishBudget)
+}
+
+// durableFinishWithin is durableFinish with least in place of
+// durableFinishBudget.
+func durableFinishWithin(ctx context.Context, least time.Duration) (context.Context, context.CancelFunc) {
+	end := time.Now().Add(least)
+	if deadline, ok := ctx.Deadline(); ok && deadline.After(end) {
+		end = deadline
+	}
+	finish, cancel := context.WithDeadline(context.WithoutCancel(ctx), end)
+	if lifetime, ok := ctx.Value(hostLifetimeKey{}).(context.Context); ok {
+		stop := context.AfterFunc(lifetime, cancel)
+		return finish, func() { stop(); cancel() }
+	}
+	return finish, cancel
+}
+
+// hostLifetimeKey carries the serving host's lifetime on each call's context
+// for durableFinish. The stores recover a change a shutdown cuts.
+type hostLifetimeKey struct{}
+
 // applicationsCommandCeiling bounds a command call or an open, whose caller
 // sets its own wait (the MCP gateway's wait_ms) and ends the call by leaving.
 const applicationsCommandCeiling = 24 * time.Hour
@@ -169,9 +305,8 @@ const applicationsCommandCeiling = 24 * time.Hour
 // applicationsCallerTimed reports a call that waits on the application:
 // applications@3 Call and Activate. Activate bounds the person's answer and
 // the start itself (applicationV3AnswerWait, the readiness deadline).
-func applicationsCallerTimed(frame []byte) bool {
-	contract, method, err := wire.ServiceMethod(frame)
-	return err == nil && contract == "abstraction.facade/applications@3" && (method == "Call" || method == "Activate")
+func applicationsCallerTimed(contract, method string) bool {
+	return contract == "abstraction.facade/applications@3" && (method == "Call" || method == "Activate")
 }
 
 // applicationsCallerLeft reports a reply that failed because its caller had
@@ -181,47 +316,73 @@ func applicationsCallerLeft(err error) bool {
 	return errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.EPIPE) || errors.Is(err, context.Canceled)
 }
 
-// The existing bounded worker retries ordinary storage/native-policy outages
-// on its next tick. Cancellation still terminates the one owned worker.
-func (h *applicationsHost) runMessageProgress(ticks <-chan time.Time) {
+// Expiry has its own next-due timer. A publication wakes it to incorporate
+// new hints. Neither live progress nor foreground calls drive this worker.
+func (h *applicationsHost) runMessageExpiry() {
+	timer := time.NewTimer(0)
+	timer.Stop()
+	defer timer.Stop()
 	failing := ""
-	for {
+	for h.ctx.Err() == nil {
+		var due <-chan time.Time
+		if at, ok := h.messages.nextExpiry(); ok {
+			timer.Reset(max(0, at.Sub(h.messages.now())))
+			due = timer.C
+		}
 		select {
 		case <-h.ctx.Done():
 			return
-		case <-ticks:
-			failing = h.messageProgressTick(failing)
+		case <-h.messages.expiry.wake:
+		case <-due:
+			failing = h.messageExpiryTick(failing)
 		}
+		timer.Stop()
 	}
 }
 
-// messageProgressBudget bounds one background progress pass.
+// messageProgressBudget retains the existing expiry cleanup pass bound.
 const messageProgressBudget = 2 * time.Second
 
-// messageProgressTick runs one bounded pass. failing is the failure class the
-// previous pass reported, or "" after a success. A failure is reported once
-// per class until the class changes or a pass succeeds, and the first success
-// after a failure is reported once.
-func (h *applicationsHost) messageProgressTick(failing string) string {
+func (h *applicationsHost) messageExpiryTick(failing string) string {
+	return h.reportMessageTick(failing, "expiry cleanup", func(ctx context.Context) error {
+		h.messages.sweepMessageLoops(ctx)
+		return h.messages.runExpiryStep(ctx, h.recoverLegacyMessageStart)
+	})
+}
+
+// reportMessageTick bounds one pass of the expiry owner.
+func (h *applicationsHost) reportMessageTick(failing, owner string, pass func(context.Context) error) string {
 	work, done := context.WithTimeout(h.ctx, messageProgressBudget)
-	err := h.progressMessages(work)
+	err := pass(work)
 	if err != nil && work.Err() != nil {
-		// Owners below map an expired budget to their own unavailable outcome.
+		// Expiry can map an expired budget to its own unavailable outcome.
 		err = errors.Join(err, work.Err())
 	}
 	done()
+	return h.reportMessageResult(failing, owner, err)
+}
+
+// reportMessageResult reports a failure once per class and the first
+// recovery. The caller owns the operation and its lifetime.
+func (h *applicationsHost) reportMessageResult(failing, owner string, err error) string {
 	if h.ctx.Err() != nil {
 		return failing
 	}
+	if err != nil {
+		err = messageProgressReportable(err)
+		if err == nil {
+			return failing
+		}
+	}
 	if err == nil {
 		if failing != "" && h.report != nil {
-			h.report(errors.New("messages: expiry cleanup recovered"))
+			h.report(fmt.Errorf("messages: %s recovered", owner))
 		}
 		return ""
 	}
 	class := messageProgressFailureClass(err)
 	if class != failing && h.report != nil {
-		h.report(fmt.Errorf("messages: expiry cleanup unavailable: %s", class))
+		h.report(fmt.Errorf("messages: %s unavailable: %s", owner, class))
 	}
 	return class
 }
@@ -259,7 +420,10 @@ func messageProgressFailureClass(err error) string {
 	return class
 }
 
-// applicationsReceiver binds each call's caller from the connection's Program proof.
+// applicationsReceiver binds each call's caller from the connection's Program
+// proof. Its ctx ends when the caller leaves, at the caller's timeout_ms, or
+// at the call's budget. A presence call's deadline is the end of the lease it
+// renews, and work after it holds the directory lock for nobody.
 type applicationsReceiver struct {
 	host *applicationsHost
 	call *listen.FramedCall
@@ -271,6 +435,10 @@ func (r *applicationsReceiver) caller() rights.Subject {
 	if err != nil {
 		return rights.Subject{}
 	}
+	return r.verifiedCaller(peer)
+}
+
+func (r *applicationsReceiver) verifiedCaller(peer *identity.Peer) rights.Subject {
 	subject, err := credservice.SubjectFromPeer(peer)
 	if err != nil || subject.Account != r.host.owner || r.call.Recheck() != nil {
 		return rights.Subject{}
@@ -282,11 +450,18 @@ func (r *applicationsReceiver) Register(v wire.ApplicationDescriptor) (wire.Appl
 	// The publisher is the code signer of the peer this call bound; the
 	// question about a self-registration shows it.
 	var publisher asks.Publisher
+	var caller rights.Subject
 	if peer, err := r.call.Peer(); err == nil {
 		publisher = peerPublisher(peer)
+		caller = r.verifiedCaller(peer)
 	}
-	return r.host.directory.registerFrom(r.ctx, r.caller(), publisher, v), nil
+	change, created := r.host.directory.registerWithCreationChecked(r.ctx, caller, publisher, v, r.call.Recheck)
+	if created && change.Outcome == wire.ApplicationOutcomeApplied && r.host.registrationRights != nil {
+		r.addPanelRegistrationPermissions(caller, v.Name)
+	}
+	return change, nil
 }
+
 func (r *applicationsReceiver) Remove(name string) (wire.ApplicationChange, error) {
 	return r.host.directory.remove(r.ctx, r.caller(), name), nil
 }
@@ -295,30 +470,33 @@ func (r *applicationsReceiver) AskConfirmation(name string) (wire.ApplicationCha
 }
 func (r *applicationsReceiver) Announce(v wire.ApplicationPresence) (wire.ApplicationChange, error) {
 	defer r.host.reportSlowPresence("announce", time.Now())
-	caller := r.caller()
 	peer, err := r.call.Peer()
-	var session string
-	var ok bool
-	if err == nil {
-		session, ok = applicationSession(peer)
+	caller, session, err := presenceCaller(r.ctx, peer, err, r.call.Recheck, r.host.owner)
+	if err != nil {
+		// A fact this call could not read decides nothing about the
+		// program's authority; an established fact the runtime does not
+		// accept is refused (ruling 2026-11-28, 1).
+		r.host.reportUnreadCaller("announce", err)
+		if presenceCallerOutcome(err) == "unavailable" {
+			return appChange(wire.ApplicationOutcomeUnavailable, ""), nil
+		}
+		return appChange(wire.ApplicationOutcomeForbidden, ""), nil
 	}
-	if !ok {
-		caller = rights.Subject{}
-		session = ""
+	var process *identity.Process
+	if proc, proof := peer.Process.Get(); proof >= identity.ProofKernel && proc.PID > 0 && !proc.Recycled {
+		process = &proc
 	}
-	return r.host.directory.announceInSession(r.ctx, caller, session, v), nil
+	return r.host.directory.announceFromProcess(r.ctx, caller, session, process, v), nil
 }
 func (r *applicationsReceiver) Withdraw(name, instance string) (wire.ApplicationChange, error) {
-	caller := r.caller()
 	peer, err := r.call.Peer()
-	var session string
-	var ok bool
-	if err == nil {
-		session, ok = applicationSession(peer)
-	}
-	if !ok {
-		caller = rights.Subject{}
-		session = ""
+	caller, session, err := presenceCaller(r.ctx, peer, err, r.call.Recheck, r.host.owner)
+	if err != nil {
+		r.host.reportUnreadCaller("withdraw", err)
+		if presenceCallerOutcome(err) == "unavailable" {
+			return appChange(wire.ApplicationOutcomeUnavailable, ""), nil
+		}
+		caller, session = rights.Subject{}, ""
 	}
 	return r.host.directory.withdrawInSession(r.ctx, caller, session, name, instance), nil
 }

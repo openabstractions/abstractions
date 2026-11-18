@@ -178,6 +178,16 @@ func runCredentials(t *testing.T, stdin string, args ...string) (string, string,
 	return out.String(), diagnostics.String(), err
 }
 
+// The in-process fixture runtime is served by this independently named image.
+func runCredentialsWithRuntimeProof(t *testing.T, stdin string, args ...string) (string, string, error) {
+	t.Helper()
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runCredentials(t, stdin, append(args, "--runtime-program", program)...)
+}
+
 func assertCredentialAuditOutcome(t *testing.T, endpoint, want string) {
 	t.Helper()
 	audit, _, err := runCredentials(t, "", "audit", "--endpoint", endpoint, "--json", "--timeout", "30s")
@@ -222,10 +232,10 @@ func TestDownloadAppliesARegisteredCredential(t *testing.T) {
 		return err
 	}
 
-	if err := record(runCredentials(t, "", "add", "hf", "--target", "127.0.0.1", "--for", "abstraction.download/http-execution@1", "--endpoint", endpoint, "--timeout", "30s")); err == nil {
+	if err := record(runCredentialsWithRuntimeProof(t, "", "add", "hf", "--target", "127.0.0.1", "--for", "abstraction.download/http-execution@1", "--endpoint", endpoint, "--timeout", "30s")); err == nil {
 		t.Fatal("add without --from-stdin and without a terminal read a secret")
 	}
-	err = record(runCredentials(t, testCredentialSecret+"\n", "add", "hf", "--target", "127.0.0.1", "--for", "abstraction.download/http-execution@1", "--from-stdin", "--use-by", exe, "--endpoint", endpoint, "--timeout", "30s"))
+	err = record(runCredentialsWithRuntimeProof(t, testCredentialSecret+"\n", "add", "hf", "--target", "127.0.0.1", "--for", "abstraction.download/http-execution@1", "--from-stdin", "--use-by", exe, "--endpoint", endpoint, "--timeout", "30s"))
 	requireUserScopeAdd(t, err, transcript.String())
 	if items := storeItems(t, namespace+"/"); len(items) != 0 {
 		t.Fatalf("Credential Manager items under the test namespace of a fresh state: %v", items)
@@ -333,7 +343,7 @@ func TestDownloadAppliesARegisteredCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if log, err := os.ReadFile(options.out); err == nil && bytes.Contains(log, []byte(testCredentialSecret)) {
+	if log, _ := readStoredLog(options.out); bytes.Contains(log, []byte(testCredentialSecret)) {
 		t.Fatal("the runtime log carries the secret")
 	}
 }
@@ -366,7 +376,7 @@ func TestCredentialsAddForInferenceNamesEveryHostedConsumer(t *testing.T) {
 		t.Skip("Program proof unavailable on current shared transport")
 	}
 	options, _ := credentialsRuntime(t)
-	out, diag, err := runCredentials(t, testCredentialSecret+"\n", "add", "openrouter", "--target", "openrouter.ai", "--for", "inference", "--from-stdin", "--endpoint", options.endpoint, "--timeout", "30s")
+	out, diag, err := runCredentialsWithRuntimeProof(t, testCredentialSecret+"\n", "add", "openrouter", "--target", "openrouter.ai", "--for", "inference", "--from-stdin", "--endpoint", options.endpoint, "--timeout", "30s")
 	requireUserScopeAdd(t, err, out+diag)
 	listed, _, err := runCredentials(t, "", "list", "--endpoint", options.endpoint, "--json", "--timeout", "30s")
 	if err != nil {

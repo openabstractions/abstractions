@@ -8,14 +8,17 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
+	inference "github.com/openabstractions/abstraction-inference/go"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 // Inputs retain their authored spelling; expected records use identity's
@@ -36,6 +39,92 @@ func firstUseBook(t *testing.T) (*runtimeAsks, *asks.Book) {
 	}
 	return &runtimeAsks{book: book, rights: &runtimeRights{owner: owner.Uid}, scope: "asks-owner-program@1:runtime", display: "runtime.exe",
 		report: func(err error) { t.Error(err) }}, book
+}
+
+type firstUseChatCallerContext struct {
+	context.Context
+	current bool
+}
+
+func (c firstUseChatCallerContext) ChatDecisionCallerCurrent() bool { return c.current }
+
+type pairedChatCaptureFixture struct {
+	context.Context
+	current func() bool
+	stale   bool
+}
+
+func (c *pairedChatCaptureFixture) ChatPermissionProofGuard() func() bool { return c.current }
+func (c *pairedChatCaptureFixture) NoteStaleChatPermissionProof()         { c.stale = true }
+
+func TestPairedChatInputKeepsItsPermissionCapture(t *testing.T) {
+	r, a, book := inputAsks(t)
+	subject := inference.Subject{Account: r.owner, Program: filepath.Join(t.TempDir(), "fixture.exe")}
+	var newest atomic.Uint64
+	newest.Store(1)
+	var retire bool
+	r.pairedInputWithContext = func(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, resource string) string {
+		if retire {
+			// Both paired Rights reads have returned. Replace the caller
+			// capture before entering the real Book edit.
+			newest.Add(1)
+		}
+		return a.admitPairedInputWithContext(ctx, subject, publisher, resource)
+	}
+	resource := inference.InputResource(inference.InputImage)
+	retire = true
+	stale := &pairedChatCaptureFixture{Context: t.Context(), current: func() bool { return newest.Load() == 1 }}
+	if id := r.askPairedQuestion(stale, subject, resource); id != "" || !stale.stale {
+		t.Fatalf("superseded paired input returned %q, stale=%t", id, stale.stale)
+	}
+	if records, _, err := book.ApplicationHistory(); err != nil || len(records) != 0 {
+		t.Fatalf("superseded paired input wrote records: %+v %v", records, err)
+	}
+	retire = false
+	fresh := &pairedChatCaptureFixture{Context: t.Context(), current: func() bool { return newest.Load() == 2 }}
+	id := r.askPairedQuestion(fresh, subject, resource)
+	records, _, err := book.ApplicationHistory()
+	if err != nil || id == "" || fresh.stale || len(records) != 1 || records[0].ID != id || records[0].Permission == nil ||
+		len(records[0].Permission.Targets) != 2 || !records[0].Pending() {
+		t.Fatalf("current paired input lost its question: %q %+v %v", id, records, err)
+	}
+}
+
+func TestFirstUseRequiresCurrentMarkedChatCaller(t *testing.T) {
+	for _, name := range []string{"superseded", "current", "unmarked"} {
+		t.Run(name, func(t *testing.T) {
+			policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), firstUseActions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, book := firstUseBook(t)
+			r := &runtimeRights{policy: policy, owner: a.rights.owner, firstUse: a.admitFirstUse}
+			a.rights = r
+			subject := inference.Subject{Account: r.owner, Program: filepath.Join(t.TempDir(), "fixture.exe")}
+			asked := &inference.Asked{}
+			ctx := enforce.WithExpectedHostBinding(inference.WithAsked(t.Context(), asked), "fixture", "committed-binding")
+			if name != "unmarked" {
+				ctx = firstUseChatCallerContext{Context: ctx, current: name == "current"}
+			}
+			decision, err := r.decideInference(ctx, subject, inference.ActionComplete, inference.ResourceHost("fixture"))
+			if err != nil || decision != rwire.DecisionOutcomeNotGranted.String() {
+				t.Fatalf("decision = %q, %v", decision, err)
+			}
+			records, _, err := book.ApplicationHistory()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "superseded" {
+				if len(asked.IDs()) != 0 || len(records) != 0 {
+					t.Fatalf("superseded caller created a question: %v, %d records", asked.IDs(), len(records))
+				}
+				return
+			}
+			if ids := asked.IDs(); len(ids) != 1 || len(records) != 1 || records[0].ID != ids[0] {
+				t.Fatalf("question %v must match the one Book record: %+v", ids, records)
+			}
+		})
+	}
 }
 
 // TestFirstUseAdmissionRecordsRequesterPublisher: the runtime records the

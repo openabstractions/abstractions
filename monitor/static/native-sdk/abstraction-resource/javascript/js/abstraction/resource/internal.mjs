@@ -119,6 +119,14 @@ export const AcquireOutcome = Object.freeze({
   Forbidden: "forbidden",
 });
 
+export const PendingOutcome = Object.freeze({
+  Waiting: "waiting",
+  None: "none",
+  Invalid: "invalid",
+  Forbidden: "forbidden",
+  Unavailable: "unavailable",
+});
+
 export const AcquireFreeOutcome = Object.freeze({
   Acquired: "acquired",
   Insufficient: "insufficient",
@@ -141,6 +149,17 @@ export const ProcessBindOutcome = Object.freeze({
   Invalid: "invalid",
   Forbidden: "forbidden",
   Unavailable: "unavailable",
+});
+
+export const GroupChangeOutcome = Object.freeze({
+  Applied: "applied",
+  UnknownLease: "unknown_lease",
+  NotPermitted: "not_permitted",
+  OtherPool: "other_pool",
+  Full: "full",
+  Invalid: "invalid",
+  Unavailable: "unavailable",
+  Forbidden: "forbidden",
 });
 
 export const ServiceErrorCode = Object.freeze({
@@ -424,6 +443,35 @@ function writeAcquireResult(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writePendingAcquire(out, v, depth) {
+  { const n = ENC.encode(v.word).length; if (n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.word)) throw new Refusal("bad_value",0);
+  if (v.revision < 0n || v.revision > 9223372036854775807n) throw new Refusal("bad_value",0);
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "waiting" && v.outcome !== "none" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "word");
+  out.ascii(": ");
+  esc(out, v.word);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "revision");
+  out.ascii(": ");
+  num(out, v.revision);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeAcquireFreeResult(out, v, depth) {
     if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
     if (v.outcome !== "acquired" && v.outcome !== "insufficient" && v.outcome !== "not_permitted" && v.outcome !== "unavailable" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "held") { throw new Refusal("bad_enum",0); }
@@ -624,6 +672,27 @@ function writeProcessBindResult(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeGroupChangeResult(out, v, depth) {
+  if (v.borrowers < 0n || v.borrowers > 16n) throw new Refusal("bad_value",0);
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "applied" && v.outcome !== "unknown_lease" && v.outcome !== "not_permitted" && v.outcome !== "other_pool" && v.outcome !== "full" && v.outcome !== "invalid" && v.outcome !== "unavailable" && v.outcome !== "forbidden") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "borrowers");
+  out.ascii(": ");
+  num(out, v.borrowers);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOATableResourcesArguments(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x7d);
@@ -694,6 +763,70 @@ function writeOALeasesAcquireArguments(out, v, depth) {
   esc(out, "amount");
   out.ascii(": ");
   num(out, v.amount);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOALeasesAcquireRequestArguments(out, v, depth) {
+  { const n = ENC.encode(v.request).length; if (n < 16 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[^ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]/.test(v.request)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.resource).length; if (n < 1 || n > 1024) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.resource)) throw new Refusal("bad_value",0);
+  if (v.amount < 0n || v.amount > 9223372036854775807n) throw new Refusal("bad_value",0);
+  if (v.waitMs < 0n || v.waitMs > 120000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "request");
+  out.ascii(": ");
+  esc(out, v.request);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "resource");
+  out.ascii(": ");
+  esc(out, v.resource);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "amount");
+  out.ascii(": ");
+  num(out, v.amount);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOALeasesObservePendingArguments(out, v, depth) {
+  { const n = ENC.encode(v.request).length; if (n < 16 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[^ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]/.test(v.request)) throw new Refusal("bad_value",0);
+  if (v.revision < 0n || v.revision > 9223372036854775807n) throw new Refusal("bad_value",0);
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "request");
+  out.ascii(": ");
+  esc(out, v.request);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "revision");
+  out.ascii(": ");
+  num(out, v.revision);
   out.byte(0x2c);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -829,7 +962,83 @@ function writeOALeasesLabelArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOALeasesAddBorrowerArguments(out, v, depth) {
+  { const n = ENC.encode(v.holding).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.holding)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.borrowerLease).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.borrowerLease)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.borrowerProgram).length; if (n < 1 || n > 1024) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.borrowerProgram)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "holding");
+  out.ascii(": ");
+  esc(out, v.holding);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "borrower_lease");
+  out.ascii(": ");
+  esc(out, v.borrowerLease);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "borrower_program");
+  out.ascii(": ");
+  esc(out, v.borrowerProgram);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOALeasesRemoveBorrowerArguments(out, v, depth) {
+  { const n = ENC.encode(v.holding).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.holding)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.borrowerLease).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.borrowerLease)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "holding");
+  out.ascii(": ");
+  esc(out, v.holding);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "borrower_lease");
+  out.ascii(": ");
+  esc(out, v.borrowerLease);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOALeasesYieldBorrowersArguments(out, v, depth) {
+  { const n = ENC.encode(v.holding).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.holding)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.reason).length; if (n < 1 || n > 200) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "holding");
+  out.ascii(": ");
+  esc(out, v.holding);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAServiceFrame(out, v, depth) {
+  if (v.timeoutMs !== undefined && (typeof v.timeoutMs !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.timeoutMs !== undefined && v.timeoutMs !== null && (v.timeoutMs < -9223372036854775808n || v.timeoutMs > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -854,6 +1063,14 @@ function writeOAServiceFrame(out, v, depth) {
   esc(out, "arguments");
   out.ascii(": ");
   for (const byte of (typeof v.arguments === "string" ? ENC.encode(v.arguments) : v.arguments)) out.byte(byte);
+  if (v.timeoutMs !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "timeout_ms");
+    out.ascii(": ");
+    num(out, v.timeoutMs);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -961,6 +1178,30 @@ function writeOALeasesAcquireResult(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOALeasesAcquireRequestResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeAcquireResult(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOALeasesObservePendingResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writePendingAcquire(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOALeasesAcquireFreeResult(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -1040,6 +1281,42 @@ function writeOALeasesLabelResult(out, v, depth) {
   esc(out, "value");
   out.ascii(": ");
   writeLeaseChangeResult(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOALeasesAddBorrowerResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeGroupChangeResult(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOALeasesRemoveBorrowerResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeGroupChangeResult(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOALeasesYieldBorrowersResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeGroupChangeResult(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1473,6 +1750,15 @@ export function newAcquireResult() {
   return { outcome: "", lease: null, asked: [] };
 }
 
+// The bound caller's own pending AcquireRequest. waiting carries the request's
+// current word and revision. none means no request with that key is pending for
+// the caller: it never began, it ended, or another caller made it. A request
+// that ends while observed answers none with its revision advanced. Other
+// outcomes carry an empty word and revision 0.
+export function newPendingAcquire() {
+  return { outcome: "", word: "", revision: 0n };
+}
+
 // lease is present exactly for acquired. asked is always empty: AcquireFree
 // asks nobody to yield. Its outcomes belong to this new method; Acquire retains
 // its published closed vocabulary.
@@ -1521,6 +1807,12 @@ export function newProcessBindResult() {
   return { outcome: "" };
 }
 
+// borrowers is the group's borrower count after the change; for YieldBorrowers,
+// the number of borrowers asked.
+export function newGroupChangeResult() {
+  return { outcome: "", borrowers: 0n };
+}
+
 function newOATableResourcesArguments() {
   return { };
 }
@@ -1535,6 +1827,14 @@ function newOALeasesAcquireForArguments() {
 
 function newOALeasesAcquireArguments() {
   return { resource: "", amount: 0n, waitMs: 0n };
+}
+
+function newOALeasesAcquireRequestArguments() {
+  return { request: "", resource: "", amount: 0n, waitMs: 0n };
+}
+
+function newOALeasesObservePendingArguments() {
+  return { request: "", revision: 0n, waitMs: 0n };
 }
 
 function newOALeasesAcquireFreeArguments() {
@@ -1565,8 +1865,20 @@ function newOALeasesLabelArguments() {
   return { lease: "", text: "" };
 }
 
+function newOALeasesAddBorrowerArguments() {
+  return { holding: "", borrowerLease: "", borrowerProgram: "" };
+}
+
+function newOALeasesRemoveBorrowerArguments() {
+  return { holding: "", borrowerLease: "" };
+}
+
+function newOALeasesYieldBorrowersArguments() {
+  return { holding: "", reason: "" };
+}
+
 function newOAServiceFrame() {
-  return { version: 0, service: "", method: "", arguments: "" };
+  return { version: 0, service: "", method: "", arguments: "", timeoutMs: undefined };
 }
 
 function newOAServiceReply() {
@@ -1591,6 +1903,14 @@ function newOALeasesAcquireForResult() {
 
 function newOALeasesAcquireResult() {
   return { value: newAcquireResult() };
+}
+
+function newOALeasesAcquireRequestResult() {
+  return { value: newAcquireResult() };
+}
+
+function newOALeasesObservePendingResult() {
+  return { value: newPendingAcquire() };
 }
 
 function newOALeasesAcquireFreeResult() {
@@ -1619,6 +1939,18 @@ function newOALeasesBindProcessResult() {
 
 function newOALeasesLabelResult() {
   return { value: newLeaseChangeResult() };
+}
+
+function newOALeasesAddBorrowerResult() {
+  return { value: newGroupChangeResult() };
+}
+
+function newOALeasesRemoveBorrowerResult() {
+  return { value: newGroupChangeResult() };
+}
+
+function newOALeasesYieldBorrowersResult() {
+  return { value: newGroupChangeResult() };
 }
 
 function readHolder(r) {
@@ -2001,6 +2333,53 @@ function readAcquireResult(r) {
   return v;
 }
 
+function readPendingAcquire(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newPendingAcquire();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "word") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.word = r.string();
+      } else if (key === "revision") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.revision = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.word).length; if (n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.word)) throw r.refuse("bad_value");
+  if (v.revision < 0n || v.revision > 9223372036854775807n) throw r.refuse("bad_value");
+    if (v.outcome !== "waiting" && v.outcome !== "none" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
 function readAcquireFreeResult(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -2369,6 +2748,47 @@ function readProcessBindResult(r) {
   return v;
 }
 
+function readGroupChangeResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newGroupChangeResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "borrowers") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.borrowers = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  if (v.borrowers < 0n || v.borrowers > 16n) throw r.refuse("bad_value");
+    if (v.outcome !== "applied" && v.outcome !== "unknown_lease" && v.outcome !== "not_permitted" && v.outcome !== "other_pool" && v.outcome !== "full" && v.outcome !== "invalid" && v.outcome !== "unavailable" && v.outcome !== "forbidden") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
 function readOATableResourcesArguments(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -2530,6 +2950,106 @@ function readOALeasesAcquireArguments(r) {
   r.pos++;
   r.depth--;
   if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOALeasesAcquireRequestArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOALeasesAcquireRequestArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "request") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.request = r.string();
+      } else if (key === "resource") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.resource = r.string();
+      } else if (key === "amount") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.amount = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "wait_ms") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.request).length; if (n < 16 || n > 128) throw r.refuse("bad_value"); }
+  if (/[^ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]/.test(v.request)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.resource).length; if (n < 1 || n > 1024) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.resource)) throw r.refuse("bad_value");
+  if (v.amount < 0n || v.amount > 9223372036854775807n) throw r.refuse("bad_value");
+  if (v.waitMs < 0n || v.waitMs > 120000n) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOALeasesObservePendingArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOALeasesObservePendingArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "request") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.request = r.string();
+      } else if (key === "revision") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.revision = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "wait_ms") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.request).length; if (n < 16 || n > 128) throw r.refuse("bad_value"); }
+  if (/[^ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]/.test(v.request)) throw r.refuse("bad_value");
+  if (v.revision < 0n || v.revision > 9223372036854775807n) throw r.refuse("bad_value");
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw r.refuse("bad_value");
   return v;
 }
 
@@ -2805,6 +3325,141 @@ function readOALeasesLabelArguments(r) {
   return v;
 }
 
+function readOALeasesAddBorrowerArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOALeasesAddBorrowerArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "holding") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.holding = r.string();
+      } else if (key === "borrower_lease") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.borrowerLease = r.string();
+      } else if (key === "borrower_program") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.borrowerProgram = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.holding).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.holding)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.borrowerLease).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.borrowerLease)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.borrowerProgram).length; if (n < 1 || n > 1024) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.borrowerProgram)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOALeasesRemoveBorrowerArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOALeasesRemoveBorrowerArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "holding") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.holding = r.string();
+      } else if (key === "borrower_lease") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.borrowerLease = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.holding).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.holding)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.borrowerLease).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.borrowerLease)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOALeasesYieldBorrowersArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOALeasesYieldBorrowersArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "holding") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.holding = r.string();
+      } else if (key === "reason") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.reason = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.holding).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.holding)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.reason).length; if (n < 1 || n > 200) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw r.refuse("bad_value");
+  return v;
+}
+
 function readOAServiceFrame(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -2837,6 +3492,10 @@ function readOAServiceFrame(r) {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.arguments = r.rawValue();
+      } else if (key === "timeout_ms") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.timeoutMs = r.integer(-9223372036854775808n, 9223372036854775807n);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -3067,6 +3726,76 @@ function readOALeasesAcquireResult(r) {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
         v.value = readAcquireResult(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOALeasesAcquireRequestResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOALeasesAcquireRequestResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readAcquireResult(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOALeasesObservePendingResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOALeasesObservePendingResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readPendingAcquire(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -3327,6 +4056,111 @@ function readOALeasesLabelResult(r) {
   return v;
 }
 
+function readOALeasesAddBorrowerResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOALeasesAddBorrowerResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readGroupChangeResult(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOALeasesRemoveBorrowerResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOALeasesRemoveBorrowerResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readGroupChangeResult(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOALeasesYieldBorrowersResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOALeasesYieldBorrowersResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readGroupChangeResult(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 export function decode(data) {
   const r = new Reader(data);
   r.ws();
@@ -3345,6 +4179,7 @@ const JSON_RECORDS = Object.freeze({
   Lease: [writeLease, readLease],
   YieldRecord: [writeYieldRecord, readYieldRecord],
   AcquireResult: [writeAcquireResult, readAcquireResult],
+  PendingAcquire: [writePendingAcquire, readPendingAcquire],
   AcquireFreeResult: [writeAcquireFreeResult, readAcquireFreeResult],
   YieldRequest: [writeYieldRequest, readYieldRequest],
   YieldPage: [writeYieldPage, readYieldPage],
@@ -3354,6 +4189,7 @@ const JSON_RECORDS = Object.freeze({
   LeaseChange: [writeLeaseChange, readLeaseChange],
   LeaseChangeResult: [writeLeaseChangeResult, readLeaseChangeResult],
   ProcessBindResult: [writeProcessBindResult, readProcessBindResult],
+  GroupChangeResult: [writeGroupChangeResult, readGroupChangeResult],
 });
 
 // toJson writes one record, named by kind, as JSON laid out as this module's
@@ -3433,7 +4269,7 @@ function _serviceCheck(kind, value, depth = 0) {
     if (valid) for (const [name,type,omit] of fields) {
       if (!Object.hasOwn(value,name)) throw new Refusal("missing_field",0);
       const item = value[name];
-      if (omit === "absent" && item === null) continue;
+      if (omit === "absent" && (["i32","i64","bool"].includes(type) ? item === undefined : item === null)) continue;
       _serviceCheck(type,item,depth+1);
     }
   }
@@ -3449,6 +4285,7 @@ _serviceRecords["ResourcesResult"] = [["outcome","string","never"],["list","Reso
 _serviceRecords["Lease"] = [["id","string","never"],["resource","string","never"],["amount","i64","never"],["since","string","never"],["renewBy","string","never"],];
 _serviceRecords["YieldRecord"] = [["holder","string","never"],["amount","i64","never"],["answer","string","never"],["tookMs","i64","never"],];
 _serviceRecords["AcquireResult"] = [["outcome","string","never"],["lease","Lease","absent"],["asked","list<YieldRecord>","never"],];
+_serviceRecords["PendingAcquire"] = [["outcome","string","never"],["word","string","never"],["revision","i64","never"],];
 _serviceRecords["AcquireFreeResult"] = [["outcome","string","never"],["lease","Lease","absent"],["asked","list<YieldRecord>","never"],];
 _serviceRecords["YieldRequest"] = [["id","string","never"],["resource","string","never"],["amount","i64","never"],["reason","string","never"],["at","string","never"],["lease","string","never"],];
 _serviceRecords["YieldPage"] = [["requests","list<YieldRequest>","never"],["next","string","never"],];
@@ -3458,10 +4295,13 @@ _serviceRecords["AnswerCallResult"] = [["outcome","string","never"],["answer","A
 _serviceRecords["LeaseChange"] = [["applied","bool","never"],["lease","Lease","absent"],];
 _serviceRecords["LeaseChangeResult"] = [["outcome","string","never"],["change","LeaseChange","absent"],];
 _serviceRecords["ProcessBindResult"] = [["outcome","string","never"],];
+_serviceRecords["GroupChangeResult"] = [["outcome","string","never"],["borrowers","i64","never"],];
 _serviceRecords["OATableResourcesArguments"] = [];
 _serviceRecords["OATableHoldersArguments"] = [["resource","string","never"],["fresh","bool","never"],];
 _serviceRecords["OALeasesAcquireForArguments"] = [["subject","OAImported0","never"],["resource","string","never"],["amount","i64","never"],["waitMs","i64","never"],];
 _serviceRecords["OALeasesAcquireArguments"] = [["resource","string","never"],["amount","i64","never"],["waitMs","i64","never"],];
+_serviceRecords["OALeasesAcquireRequestArguments"] = [["request","string","never"],["resource","string","never"],["amount","i64","never"],["waitMs","i64","never"],];
+_serviceRecords["OALeasesObservePendingArguments"] = [["request","string","never"],["revision","i64","never"],["waitMs","i64","never"],];
 _serviceRecords["OALeasesAcquireFreeArguments"] = [["resource","string","never"],["amount","i64","never"],];
 _serviceRecords["OALeasesRenewArguments"] = [["lease","string","never"],];
 _serviceRecords["OALeasesReleaseArguments"] = [["lease","string","never"],];
@@ -3469,13 +4309,18 @@ _serviceRecords["OALeasesObserveArguments"] = [["cursor","string","never"],["wai
 _serviceRecords["OALeasesAnswerArguments"] = [["request","string","never"],["answer","string","never"],["reason","string","never"],];
 _serviceRecords["OALeasesBindProcessArguments"] = [["lease","string","never"],["pid","i64","never"],];
 _serviceRecords["OALeasesLabelArguments"] = [["lease","string","never"],["text","string","never"],];
-_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],];
+_serviceRecords["OALeasesAddBorrowerArguments"] = [["holding","string","never"],["borrowerLease","string","never"],["borrowerProgram","string","never"],];
+_serviceRecords["OALeasesRemoveBorrowerArguments"] = [["holding","string","never"],["borrowerLease","string","never"],];
+_serviceRecords["OALeasesYieldBorrowersArguments"] = [["holding","string","never"],["reason","string","never"],];
+_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],["timeoutMs","i64","absent"],];
 _serviceRecords["OAServiceReply"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["ok","bool","never"],["payload","json","never"],];
 _serviceRecords["OAServiceError"] = [["code","string","never"],["message","string","never"],];
 _serviceRecords["OATableResourcesResult"] = [["value","ResourcesResult","never"],];
 _serviceRecords["OATableHoldersResult"] = [["value","HoldersResult","never"],];
 _serviceRecords["OALeasesAcquireForResult"] = [["value","AcquireResult","never"],];
 _serviceRecords["OALeasesAcquireResult"] = [["value","AcquireResult","never"],];
+_serviceRecords["OALeasesAcquireRequestResult"] = [["value","AcquireResult","never"],];
+_serviceRecords["OALeasesObservePendingResult"] = [["value","PendingAcquire","never"],];
 _serviceRecords["OALeasesAcquireFreeResult"] = [["value","AcquireFreeResult","never"],];
 _serviceRecords["OALeasesRenewResult"] = [["value","LeaseChangeResult","never"],];
 _serviceRecords["OALeasesReleaseResult"] = [["value","LeaseChangeResult","never"],];
@@ -3483,13 +4328,28 @@ _serviceRecords["OALeasesObserveResult"] = [["value","ObserveResult","never"],];
 _serviceRecords["OALeasesAnswerResult"] = [["value","AnswerCallResult","never"],];
 _serviceRecords["OALeasesBindProcessResult"] = [["value","ProcessBindResult","never"],];
 _serviceRecords["OALeasesLabelResult"] = [["value","LeaseChangeResult","never"],];
+_serviceRecords["OALeasesAddBorrowerResult"] = [["value","GroupChangeResult","never"],];
+_serviceRecords["OALeasesRemoveBorrowerResult"] = [["value","GroupChangeResult","never"],];
+_serviceRecords["OALeasesYieldBorrowersResult"] = [["value","GroupChangeResult","never"],];
 
-function _serviceRequest(service, method, argumentsBytes) {
+function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   return _serviceEncode(writeOAServiceFrame, {
-    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes)
+    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes), timeoutMs
   },0);
 }
 
+function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+  const timedExchange = transport.exchangeFrameTimed;
+  if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
+  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
+  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
+  // The generated depth-zero writer ends its last member with 0, LF, and }.
+  const at = timed.length - 3;
+  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+    throw new Refusal("malformed", Math.max(0,at));
+  }
+  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+}
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
   const reply = _serviceDecode(readOAServiceReply, frame, 0);
@@ -3512,7 +4372,8 @@ export class TableClient {
     const _payload = _serviceEncode(writeOATableResourcesArguments, _args, 1);
     _serviceDecode(readOATableResourcesArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.resource/table@1", "Resources", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.resource/table@1", "Resources");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/table@1", "Resources", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.resource/table@1", "Resources");
     const _result = _serviceDecode(readOATableResourcesResult, _reply, 1);
     if ((_result.value.outcome === "ok") !== (_result.value.list !== undefined && _result.value.list !== null)) throw new ServiceError("invalid_result", "");
     return _result.value;
@@ -3526,7 +4387,8 @@ export class TableClient {
     const _payload = _serviceEncode(writeOATableHoldersArguments, _args, 1);
     _serviceDecode(readOATableHoldersArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.resource/table@1", "Holders", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.resource/table@1", "Holders");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/table@1", "Holders", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.resource/table@1", "Holders");
     const _result = _serviceDecode(readOATableHoldersResult, _reply, 1);
     if ((_result.value.outcome === "ok") !== (_result.value.state !== undefined && _result.value.state !== null)) throw new ServiceError("invalid_result", "");
     return _result.value;
@@ -3547,7 +4409,8 @@ export class LeasesClient {
     const _payload = _serviceEncode(writeOALeasesAcquireForArguments, _args, 1);
     _serviceDecode(readOALeasesAcquireForArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.resource/leases@1", "AcquireFor", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.resource/leases@1", "AcquireFor");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "AcquireFor", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "AcquireFor");
     const _result = _serviceDecode(readOALeasesAcquireForResult, _reply, 1);
     if ((_result.value.outcome === "acquired") !== (_result.value.lease !== undefined && _result.value.lease !== null)) throw new ServiceError("invalid_result", "");
     return _result.value;
@@ -3562,9 +4425,42 @@ export class LeasesClient {
     const _payload = _serviceEncode(writeOALeasesAcquireArguments, _args, 1);
     _serviceDecode(readOALeasesAcquireArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.resource/leases@1", "Acquire", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.resource/leases@1", "Acquire");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "Acquire", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "Acquire");
     const _result = _serviceDecode(readOALeasesAcquireResult, _reply, 1);
     if ((_result.value.outcome === "acquired") !== (_result.value.lease !== undefined && _result.value.lease !== null)) throw new ServiceError("invalid_result", "");
+    return _result.value;
+  }
+
+  async acquireRequest(request, resource, amount, waitMs) {
+    const _args = newOALeasesAcquireRequestArguments();
+    _args.request = request;
+    _args.resource = resource;
+    _args.amount = amount;
+    _args.waitMs = waitMs;
+    _serviceCheck("OALeasesAcquireRequestArguments", _args);
+    const _payload = _serviceEncode(writeOALeasesAcquireRequestArguments, _args, 1);
+    _serviceDecode(readOALeasesAcquireRequestArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.resource/leases@1", "AcquireRequest", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "AcquireRequest", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "AcquireRequest");
+    const _result = _serviceDecode(readOALeasesAcquireRequestResult, _reply, 1);
+    if ((_result.value.outcome === "acquired") !== (_result.value.lease !== undefined && _result.value.lease !== null)) throw new ServiceError("invalid_result", "");
+    return _result.value;
+  }
+
+  async observePending(request, revision, waitMs) {
+    const _args = newOALeasesObservePendingArguments();
+    _args.request = request;
+    _args.revision = revision;
+    _args.waitMs = waitMs;
+    _serviceCheck("OALeasesObservePendingArguments", _args);
+    const _payload = _serviceEncode(writeOALeasesObservePendingArguments, _args, 1);
+    _serviceDecode(readOALeasesObservePendingArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.resource/leases@1", "ObservePending", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "ObservePending", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "ObservePending");
+    const _result = _serviceDecode(readOALeasesObservePendingResult, _reply, 1);
     return _result.value;
   }
 
@@ -3576,7 +4472,8 @@ export class LeasesClient {
     const _payload = _serviceEncode(writeOALeasesAcquireFreeArguments, _args, 1);
     _serviceDecode(readOALeasesAcquireFreeArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.resource/leases@1", "AcquireFree", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.resource/leases@1", "AcquireFree");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "AcquireFree", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "AcquireFree");
     const _result = _serviceDecode(readOALeasesAcquireFreeResult, _reply, 1);
     if ((_result.value.outcome === "acquired") !== (_result.value.lease !== undefined && _result.value.lease !== null)) throw new ServiceError("invalid_result", "");
     return _result.value;
@@ -3589,7 +4486,8 @@ export class LeasesClient {
     const _payload = _serviceEncode(writeOALeasesRenewArguments, _args, 1);
     _serviceDecode(readOALeasesRenewArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.resource/leases@1", "Renew", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.resource/leases@1", "Renew");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "Renew", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "Renew");
     const _result = _serviceDecode(readOALeasesRenewResult, _reply, 1);
     if ((_result.value.outcome === "ok") !== (_result.value.change !== undefined && _result.value.change !== null)) throw new ServiceError("invalid_result", "");
     return _result.value;
@@ -3602,7 +4500,8 @@ export class LeasesClient {
     const _payload = _serviceEncode(writeOALeasesReleaseArguments, _args, 1);
     _serviceDecode(readOALeasesReleaseArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.resource/leases@1", "Release", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.resource/leases@1", "Release");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "Release", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "Release");
     const _result = _serviceDecode(readOALeasesReleaseResult, _reply, 1);
     if ((_result.value.outcome === "ok") !== (_result.value.change !== undefined && _result.value.change !== null)) throw new ServiceError("invalid_result", "");
     return _result.value;
@@ -3616,7 +4515,8 @@ export class LeasesClient {
     const _payload = _serviceEncode(writeOALeasesObserveArguments, _args, 1);
     _serviceDecode(readOALeasesObserveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.resource/leases@1", "Observe", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.resource/leases@1", "Observe");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "Observe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "Observe");
     const _result = _serviceDecode(readOALeasesObserveResult, _reply, 1);
     if ((_result.value.outcome === "ok") !== (_result.value.page !== undefined && _result.value.page !== null)) throw new ServiceError("invalid_result", "");
     return _result.value;
@@ -3631,7 +4531,8 @@ export class LeasesClient {
     const _payload = _serviceEncode(writeOALeasesAnswerArguments, _args, 1);
     _serviceDecode(readOALeasesAnswerArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.resource/leases@1", "Answer", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.resource/leases@1", "Answer");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "Answer", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "Answer");
     const _result = _serviceDecode(readOALeasesAnswerResult, _reply, 1);
     if ((_result.value.outcome === "ok") !== (_result.value.answer !== undefined && _result.value.answer !== null)) throw new ServiceError("invalid_result", "");
     return _result.value;
@@ -3645,7 +4546,8 @@ export class LeasesClient {
     const _payload = _serviceEncode(writeOALeasesBindProcessArguments, _args, 1);
     _serviceDecode(readOALeasesBindProcessArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.resource/leases@1", "BindProcess", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.resource/leases@1", "BindProcess");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "BindProcess", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "BindProcess");
     const _result = _serviceDecode(readOALeasesBindProcessResult, _reply, 1);
     return _result.value;
   }
@@ -3658,13 +4560,75 @@ export class LeasesClient {
     const _payload = _serviceEncode(writeOALeasesLabelArguments, _args, 1);
     _serviceDecode(readOALeasesLabelArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.resource/leases@1", "Label", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.resource/leases@1", "Label");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "Label", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "Label");
     const _result = _serviceDecode(readOALeasesLabelResult, _reply, 1);
     if ((_result.value.outcome === "ok") !== (_result.value.change !== undefined && _result.value.change !== null)) throw new ServiceError("invalid_result", "");
     return _result.value;
   }
+
+  async addBorrower(holding, borrowerLease, borrowerProgram) {
+    const _args = newOALeasesAddBorrowerArguments();
+    _args.holding = holding;
+    _args.borrowerLease = borrowerLease;
+    _args.borrowerProgram = borrowerProgram;
+    _serviceCheck("OALeasesAddBorrowerArguments", _args);
+    const _payload = _serviceEncode(writeOALeasesAddBorrowerArguments, _args, 1);
+    _serviceDecode(readOALeasesAddBorrowerArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.resource/leases@1", "AddBorrower", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "AddBorrower", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "AddBorrower");
+    const _result = _serviceDecode(readOALeasesAddBorrowerResult, _reply, 1);
+    return _result.value;
+  }
+
+  async removeBorrower(holding, borrowerLease) {
+    const _args = newOALeasesRemoveBorrowerArguments();
+    _args.holding = holding;
+    _args.borrowerLease = borrowerLease;
+    _serviceCheck("OALeasesRemoveBorrowerArguments", _args);
+    const _payload = _serviceEncode(writeOALeasesRemoveBorrowerArguments, _args, 1);
+    _serviceDecode(readOALeasesRemoveBorrowerArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.resource/leases@1", "RemoveBorrower", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "RemoveBorrower", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "RemoveBorrower");
+    const _result = _serviceDecode(readOALeasesRemoveBorrowerResult, _reply, 1);
+    return _result.value;
+  }
+
+  async yieldBorrowers(holding, reason) {
+    const _args = newOALeasesYieldBorrowersArguments();
+    _args.holding = holding;
+    _args.reason = reason;
+    _serviceCheck("OALeasesYieldBorrowersArguments", _args);
+    const _payload = _serviceEncode(writeOALeasesYieldBorrowersArguments, _args, 1);
+    _serviceDecode(readOALeasesYieldBorrowersArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.resource/leases@1", "YieldBorrowers", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "YieldBorrowers", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "YieldBorrowers");
+    const _result = _serviceDecode(readOALeasesYieldBorrowersResult, _reply, 1);
+    return _result.value;
+  }
 }
 export const LeasesService = Object.freeze({wireName:"abstraction.resource/leases@1",Client:LeasesClient});
+
+/** The contract identity resolveResourceTable requests. */
+export const resourceTableContract = "abstraction.resource/table@1";
+/** Bind abstraction.resource/table@1 through a facade Machine. Read-only: who holds how much of a scarce resource on this machine, verified by the instrument or claimed by the holder. */
+export async function resolveResourceTable(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(resourceTableContract, {guarantees, scope});
+  return new TableClient(binding);
+}
+
+/** The contract identity resolveResourceLeases requests. */
+export const resourceLeasesContract = "abstraction.resource/leases@1";
+/** Bind abstraction.resource/leases@1 through a facade Machine. [Leases](https://openabstractions.github.io/reference.html#concept-resource.leases) on a scarce resource, asked back on demand. */
+export async function resolveResourceLeases(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(resourceLeasesContract, {guarantees, scope, waitMs: 120000});
+  return new LeasesClient(binding);
+}
 
 function newOAImported0() { return dependencyRights.newSubject(); }
 
@@ -3711,6 +4675,7 @@ _namedRecords["ResourcesResult"] = [["outcome","string","never"],["list","Resour
 _namedRecords["Lease"] = [["id","string","never"],["resource","string","never"],["amount","i64","never"],["since","string","never"],["renewBy","string","never"],];
 _namedRecords["YieldRecord"] = [["holder","string","never"],["amount","i64","never"],["answer","string","never"],["tookMs","i64","never"],];
 _namedRecords["AcquireResult"] = [["outcome","string","never"],["lease","Lease","absent"],["asked","list<YieldRecord>","never"],];
+_namedRecords["PendingAcquire"] = [["outcome","string","never"],["word","string","never"],["revision","i64","never"],];
 _namedRecords["AcquireFreeResult"] = [["outcome","string","never"],["lease","Lease","absent"],["asked","list<YieldRecord>","never"],];
 _namedRecords["YieldRequest"] = [["id","string","never"],["resource","string","never"],["amount","i64","never"],["reason","string","never"],["at","string","never"],["lease","string","never"],];
 _namedRecords["YieldPage"] = [["requests","list<YieldRequest>","never"],["next","string","never"],];
@@ -3720,6 +4685,7 @@ _namedRecords["AnswerCallResult"] = [["outcome","string","never"],["answer","Ans
 _namedRecords["LeaseChange"] = [["applied","bool","never"],["lease","Lease","absent"],];
 _namedRecords["LeaseChangeResult"] = [["outcome","string","never"],["change","LeaseChange","absent"],];
 _namedRecords["ProcessBindResult"] = [["outcome","string","never"],];
+_namedRecords["GroupChangeResult"] = [["outcome","string","never"],["borrowers","i64","never"],];
 function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   if (depth > limit) throw new Refusal("depth_exceeded", 0);
   let valid = false;
@@ -3791,6 +4757,10 @@ export function checkAcquireResult(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("AcquireResult", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
+export function checkPendingAcquire(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("PendingAcquire", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
 export function checkAcquireFreeResult(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("AcquireFreeResult", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
@@ -3825,6 +4795,10 @@ export function checkLeaseChangeResult(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkProcessBindResult(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("ProcessBindResult", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkGroupChangeResult(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("GroupChangeResult", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function decodeHolderAt(data, depth, limit) {
@@ -4116,6 +5090,43 @@ export function encodeAcquireResult(v) {
 
 export function decodeAcquireResult(data) {
   const [v, n] = decodeAcquireResultAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodePendingAcquireAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readPendingAcquire(r);
+  return [v, r.pos];
+}
+
+export function encodePendingAcquireAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkPendingAcquire(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writePendingAcquire(out, v, depth);
+  const bytes = out.bytes();
+  decodePendingAcquireAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodePendingAcquire(v) {
+  const bytes = encodePendingAcquireAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodePendingAcquire(data) {
+  const [v, n] = decodePendingAcquireAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();
@@ -4449,6 +5460,43 @@ export function encodeProcessBindResult(v) {
 
 export function decodeProcessBindResult(data) {
   const [v, n] = decodeProcessBindResultAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeGroupChangeResultAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readGroupChangeResult(r);
+  return [v, r.pos];
+}
+
+export function encodeGroupChangeResultAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkGroupChangeResult(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeGroupChangeResult(out, v, depth);
+  const bytes = out.bytes();
+  decodeGroupChangeResultAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeGroupChangeResult(v) {
+  const bytes = encodeGroupChangeResultAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeGroupChangeResult(data) {
+  const [v, n] = decodeGroupChangeResultAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();

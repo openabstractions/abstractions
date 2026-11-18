@@ -23,10 +23,6 @@ import (
 // defaultChangeWait is how long a change command waits for the person.
 const defaultChangeWait = 60 * time.Second
 
-// pendingEditWait is how long provider and inference server commands wait
-// for the person; tests shorten it.
-var pendingEditWait = defaultChangeWait
-
 // maxChangeCall is the longest single wait the runtime serves.
 const maxChangeCall = 30 * time.Second
 
@@ -256,35 +252,51 @@ func requestRuleChange(operator *rights.Operator, command string, rule rights.Po
 	return state, nil
 }
 
-// followPendingEdit follows a provider declaration or inference host add the
-// runtime turned into a change request (reason "pending:<id>", architect
-// ruling (3) of 2026-11-22). It reports handled false for any other refusal.
-// It waits as long as a rights change does, and returns nil once the person
-// allowed it and it applied.
-func followPendingEdit(machine *client.Machine, command, reason string, timeout time.Duration) (handled bool, err error) {
+// The command's caller owns how long to follow its accepted edit. Tests that
+// exercise a later answer use an expired caller for this phase.
+var followPendingEdit = followPendingEditFromCaller
+
+// followPendingEditFromCaller follows a provider or inference edit turned
+// into a change request (architect ruling (3) of 2026-11-22).
+func followPendingEditFromCaller(ctx context.Context, machine *client.Machine, command, reason string) (bool, error) {
 	id, ok := strings.CutPrefix(reason, "pending:")
 	if !ok || id == "" {
 		return false, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	state := rightswire.ChangeRequestState{Outcome: rightswire.ChangeRequestOutcomePending, ID: id, Expires: "it expires"}
 	operator, err := machine.ResolveRightsOperator(ctx, local)
-	cancel()
 	if err != nil {
-		return true, &exitError{exitWaiting, fmt.Errorf("%s: pending: confirm it in the OpenAbstractions popup; follow it with: openabstractions rights requests --follow %s", command, id)}
+		return true, pendingEditStopped(command, state, ctx.Err())
 	}
-	deadline := time.Now().Add(pendingEditWait)
-	state := rightswire.ChangeRequestState{Outcome: rightswire.ChangeRequestOutcomePending, ID: id}
-	for state.Outcome == rightswire.ChangeRequestOutcomePending && time.Until(deadline) > 0 {
-		next := min(time.Until(deadline), maxChangeCall)
-		ctx, cancel := context.WithTimeout(context.Background(), next+timeout)
-		state, err = operator.ObserveChangeRequestContext(ctx, id, next.Milliseconds())
-		cancel()
+	for state.Outcome == rightswire.ChangeRequestOutcomePending {
+		if err := ctx.Err(); err != nil {
+			return true, pendingEditStopped(command, state, err)
+		}
+		next := maxChangeCall
+		if deadline, ok := ctx.Deadline(); ok {
+			next = min(next, time.Until(deadline))
+		}
+		if next < time.Millisecond {
+			return true, pendingEditStopped(command, state, ctx.Err())
+		}
+		observed, err := operator.ObserveChangeRequestContext(ctx, id, next.Milliseconds())
 		if err != nil {
+			if ctx.Err() != nil {
+				return true, pendingEditStopped(command, state, ctx.Err())
+			}
 			return true, changeUncertain(command, err)
 		}
-	}
-	if state.Outcome == rightswire.ChangeRequestOutcomePending && state.Expires == "" {
-		state.Expires = "it expires"
+		state = observed
 	}
 	return true, changeFailure(command, state)
+}
+
+func pendingEditStopped(command string, state rightswire.ChangeRequestState, cause error) error {
+	if errors.Is(cause, context.Canceled) {
+		return &exitError{exitInterrupted, fmt.Errorf("%s was interrupted while following the pending change. It remains available through openabstractions rights requests --follow %s (%w)", command, state.ID, cause)}
+	}
+	if state.Expires == "" {
+		state.Expires = "it expires"
+	}
+	return changeFailure(command, state)
 }

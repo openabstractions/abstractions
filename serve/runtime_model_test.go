@@ -23,7 +23,7 @@ func TestCentralRuntimeModelLookup(t *testing.T) {
 	startInferenceRuntime(t, opts)
 	ctx, cancel := context.WithTimeout(t.Context(), runtimeWait)
 	defer cancel()
-	lookup, err := client.New(endpoint).ResolveModel(ctx, client.Requirements{})
+	lookup, err := client.New(endpoint).ResolveModelResolver(ctx, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}

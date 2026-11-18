@@ -129,6 +129,7 @@ inline constexpr std::string_view kServiceErrorCodeUnknownVersion
 inline constexpr std::string_view kServiceErrorCodeUnknownService
 inline constexpr std::string_view kServiceErrorCodeUnknownMethod
 inline constexpr std::string_view kServiceErrorCodeWrongMode
+inline constexpr std::string_view kServiceErrorCodeInternal
 enum class EndpointServiceReadiness {Ready, NotReady, Unknown}
 inline constexpr std::string_view wire_name(EndpointServiceReadiness value)
 inline std::optional<EndpointServiceReadiness> parse_endpoint_service_readiness(std::string_view name)
@@ -525,6 +526,12 @@ struct FrameExchanger
   virtual std::string exchange_frame(std::string_view frame)
 struct ServiceError : std::runtime_error
   std::string code, message
+struct CallContext
+  std::optional<std::chrono::steady_clock::time_point> deadline
+  const std::atomic<bool>* closed
+  std::optional<std::chrono::milliseconds> remaining() const
+  bool done() const
+inline CallContext call_context()
 inline constexpr std::string_view kEndpointContract
 inline constexpr std::string_view kEndpointV2Contract
 struct DescribedService
@@ -550,6 +557,7 @@ struct ResolverDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct Caller
   virtual CallerObservation observe()
 template<class Transport>struct CallerClient : Caller
@@ -565,6 +573,7 @@ struct CallerDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct Endpoint
   virtual Description describe()
 template<class Transport>struct EndpointClient : Endpoint
@@ -580,16 +589,19 @@ struct EndpointDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct Registry
   virtual DeclarationList declarations()
   virtual DeclarationChange declare(const std::string& expected_revision, const Declaration& declaration)
   virtual DeclarationChange withdraw(const std::string& expected_revision, const std::string& name)
+  virtual DeclarationChange turn_on_declaration(const std::string& name, const std::string& revision)
   virtual DeclarationObservation observe(const std::string& cursor, const std::int64_t& wait_ms)
 template<class Transport>struct RegistryClient : Registry
   Transport& transport_
   DeclarationList declarations() override
   DeclarationChange declare(const std::string& expected_revision, const Declaration& declaration) override
   DeclarationChange withdraw(const std::string& expected_revision, const std::string& name) override
+  DeclarationChange turn_on_declaration(const std::string& name, const std::string& revision) override
   DeclarationObservation observe(const std::string& cursor, const std::int64_t& wait_ms) override
 struct RegistryService
   inline static constexpr std::string_view kWireName
@@ -601,6 +613,7 @@ struct RegistryDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct RegistryV2
   virtual DeclarationListV2 declarations()
   virtual DeclarationChange declare(const std::string& expected_revision, const DeclarationWithExtensions& declaration)
@@ -632,6 +645,7 @@ struct RegistryV2Dispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct Applications
   virtual ApplicationChange register_(const ApplicationDescriptor& descriptor)
   virtual ApplicationChange ask_confirmation(const std::string& application)
@@ -661,6 +675,7 @@ struct ApplicationsDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 inline std::string encode_resolve_request(const ResolveRequest& v)
 inline ResolveRequest decode_resolve_request(std::string_view in)
 inline std::string encode_service_reference(const ServiceReference& v)

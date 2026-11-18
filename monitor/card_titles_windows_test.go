@@ -10,11 +10,13 @@ import (
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 )
 
-// A graphics-card holder reads by the registered descriptor's title when the
-// filesystem says the two programs are one file: another case spelling and a
-// path through a junction match; a twin name NTFS keeps as a separate file
-// (U+212A KELVIN SIGN beside k, which a JavaScript toLowerCase merges) does
-// not.
+// A graphics-card holder reads by the registered descriptor's title when
+// identity.SameSubjectProgram says the two programs are one: another case
+// spelling matches. A path through a junction has no program key and compares
+// by name, so it stays untitled: a program that swapped a folder for a
+// junction must not read as the app the junction leads to. A twin name NTFS
+// keeps as a separate file (U+212A KELVIN SIGN beside k, which a JavaScript
+// toLowerCase merges) does not match either.
 func TestCardHolderTitleIsAskedOfTheFilesystem(t *testing.T) {
 	dir := t.TempDir()
 	app := filepath.Join(dir, "app")
@@ -45,13 +47,13 @@ func TestCardHolderTitleIsAskedOfTheFilesystem(t *testing.T) {
 	apps := &setupApplicationsFake{page: fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomePage, Applications: []fwire.ApplicationEntry{
 		{Descriptor: fwire.ApplicationDescriptor{Name: "link", Program: registered, Title: "Link App"}, Scope: fwire.ScopeLocal},
 	}}}
-	titles := (&servicePanel{comfyApps: apps}).titleCardHolders(context.Background(), resources)
+	titles := (&servicePanel{setupApps: apps}).titleCardHolders(context.Background(), resources)
 	got := resources[0].Holders
 	if titles[got[0].Program] != "Link App" {
 		t.Errorf("another case spelling of the registered program is untitled: %+v", got[0])
 	}
-	if titles[got[1].Program] != "Link App" {
-		t.Errorf("the registered program through a junction is untitled: %+v", got[1])
+	if titles[got[1].Program] != "" {
+		t.Errorf("a program named through a junction took the registered title: %+v", got[1])
 	}
 	if titles[got[2].Program] != "" {
 		t.Errorf("a twin name the volume keeps apart took the registered title: %+v", got[2])

@@ -26,7 +26,7 @@ func (q *setupRequests) validateFacts(ctx context.Context, d *applicationDirecto
 			current, ok := descriptors[target.Name]
 			revision := "" // Published legacy directory records have no revision.
 			if d.v3 != nil {
-				if entry, exists := d.v3.entries[target.Name]; exists {
+				if entry, exists := d.v3.entries[target.Name]; exists && entry.servesApplication(target.Name) {
 					ok = true
 					current.Program = d.v3.files[target.Name].Source.Program
 					revision = entry.Revision
@@ -78,7 +78,8 @@ func setupVideoFactCheck(v asks.SetupVideoFact) error {
 	if license == "" && len(set.Files) > 0 {
 		license = set.Files[0].License
 	}
-	if v.Title != title || v.License != license || v.MemoryBytes != set.PeakBytes || v.DownloadBytes < set.Size() {
+	served := v.DownloadBytes == 0 && v.PeakBytes == 0
+	if v.Title != title || v.License != license || v.MemoryBytes != set.PeakBytes || !served && v.DownloadBytes < set.Size() {
 		return errors.New("setup: video model set changed")
 	}
 	return nil

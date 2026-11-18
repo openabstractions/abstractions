@@ -186,7 +186,7 @@ func TestMessagesNativePrepareExplicitSendAndReply(t *testing.T) {
 		t.Fatal(prepared, err)
 	}
 	request := *prepared.SendRequest
-	if request.Context != "target" || request.Kind != msg.KindQuestion || request.ExpiresUnixMs != f.now.Add(600*time.Second).UnixMilli() || request.AnswerByUnixMs != f.now.Add(60*time.Second).UnixMilli() || request.IdempotencyKey == "" {
+	if request.Context != "target" || request.Kind != msg.KindQuestion || request.ExpiresUnixMs != f.now.UnixMilli()+messagePrepareDefaultTTLMs || request.AnswerByUnixMs != f.now.Add(60*time.Second).UnixMilli() || request.IdempotencyKey == "" {
 		t.Fatal(request)
 	}
 	if page, e := receiver.Wait(ri, "target", msg.ViewBody, "", "", 0); e != nil || len(page.Messages) != 0 {
@@ -409,7 +409,12 @@ func TestMessagesNativeConvenienceRefusesForeignAndInvalid(t *testing.T) {
 	if err != nil || sent.Outcome != msg.OutcomeSent {
 		t.Fatal(sent, err)
 	}
-	if got, _ := receiver.Reply(ri, "target", sent.MessageID, "answer"); got.Outcome != msg.OutcomeForbidden {
+	// S5 (2026-11-22): a note is answered in its thread; its sender cannot
+	// answer its own note.
+	if got, _ := receiver.Reply(ri, "target", sent.MessageID, "answer"); got.Outcome != msg.OutcomeSent || got.ContextID != sent.ContextID {
+		t.Fatal(got)
+	}
+	if got, _ := sender.Reply(si, "source", sent.MessageID, "answer"); got.Outcome != msg.OutcomeForbidden {
 		t.Fatal(got)
 	}
 	question, err := sender.Send(si, "source", messagesStateRequest(f, "simple-foreign", msg.KindQuestion))

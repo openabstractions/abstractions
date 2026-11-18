@@ -46,7 +46,7 @@ def run(command, cwd=ROOT, environment=env):
     return result.stdout
 
 host = host_program(BUILD, 'host')
-run(['go', 'build', '-o', host, HERE / 'server.go'])
+run(['go', 'build', '-buildvcs=false', '-o', host, HERE / 'server.go'])
 token = uuid.uuid4().hex[:8]
 # Fresh short trees per run: a cache from another toolchain installs no
 # per-configuration export file for --config Release.

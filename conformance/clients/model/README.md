@@ -1,7 +1,7 @@
 # Installed C++ model lookup
 
 `abstraction::model_client` binds the generated ModelResolver interface to an
-explicit shared-IPC endpoint. The aggregate facade exposes `Machine.ResolveModel`.
+explicit shared-IPC endpoint. The aggregate facade exposes `Machine.ResolveModelResolver`.
 Lookup returns a typed optional download request. Submitting it is a separate
 caller-owned job operation.
 

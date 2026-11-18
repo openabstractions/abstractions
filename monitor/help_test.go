@@ -17,13 +17,16 @@ var pageFragments = map[string]string{
 	"opencode-connections": installedConnection().page(),
 	"status":               servicePage,
 	"work":                 workPage,
+	"downloads":            downloadsPage,
 	"card":                 cardPage,
+	"storage":              storagePage,
 	"inference":            inferencePage,
 	"registry":             registryPage,
 	"credentials":          credentialsPage,
 	"rights":               rightsPage,
 	"settings":             settingsPage,
 	"explore":              explorePage,
+	"logs":                 logsPage,
 }
 
 var sectionIDPattern = regexp.MustCompile(`<section id="([a-zA-Z0-9_-]+)"`)

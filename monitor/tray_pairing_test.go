@@ -22,8 +22,8 @@ func nativePairingFixture(t *testing.T) askclient.RecordMetadata {
 		"givenmore":           "Names/details of ALL model servers registered for that user account; OA connections needed for those operations.",
 		"received":            "Completion and embedding requests through selected model server laptop.",
 		"receivedmore":        "Names/details of ALL model servers registered for that user account; OA connections needed for those operations.",
-		"givenreplacement":    "Replacing the model server registered under studio keeps this permission.",
-		"receivedreplacement": "Replacing the model server registered under laptop keeps this permission.",
+		"givenreplacement":    "If this model server is updated by the same publisher, this agreement stays. If it's replaced by something else, you'll be asked again.",
+		"receivedreplacement": "If this model server is updated by the same publisher, this agreement stays. If it's replaced by something else, you'll be asked again.",
 		"givensource":         "studio at localhost:18080", "receivedsource": "laptop at localhost:18081",
 		"code": "0123456789abcdef", "until": "2026-10-26T15:30:00Z",
 	}})
@@ -41,12 +41,17 @@ func TestNativePairingProjectionUsesConsentAppearanceAndFullFrozenText(t *testin
 	if view.Permission == nil || view.AppChoice {
 		t.Fatalf("reserved pairing did not select native consent appearance: %+v", view)
 	}
-	if view.Title != "OpenAbstractions" || view.Instruction != "Pair these computers?" || view.Permission.Question != view.Instruction {
+	if view.Title != "OpenAbstractions" || view.Instruction != "Pair this computer with Studio workstation?" || view.Permission.Question != view.Instruction {
 		t.Fatalf("native pairing heading differs across renderers: %+v", view)
 	}
 	body, rest, _, canonical := pairingDisplayText(record.Text)
-	if !canonical || view.Content != body || view.PermissionContent != body || view.Permission.Content != body || view.Permission.Scope != body || !strings.Contains(view.Details, record.Text) {
-		t.Fatal("native pairing omitted visible scope or the exact frozen agreement")
+	const check = "Check that Studio workstation shows 123 456."
+	if !canonical || view.Content != check || view.PermissionContent != check || view.Permission.Content != check || view.Permission.Scope != check || !strings.Contains(view.Details, record.Text) {
+		t.Fatalf("native pairing body is not the one check line, or lost the exact frozen agreement: %q", view.Content)
+	}
+	_, allows, _ := strings.Cut(body, "\n\n")
+	if !strings.HasPrefix(allows, "This computer allows: ") || !strings.HasPrefix(view.Details, allows+"\n\n") {
+		t.Fatalf("both allows lists do not open the details: %q", view.Details)
 	}
 	human, _, _ := strings.Cut(record.Text, " Details: Verified peer key ")
 	if strings.ReplaceAll(body, "\n\n", " ")+" "+rest != strings.TrimPrefix(human, "Pair these computers? ") {
@@ -63,7 +68,7 @@ func TestNativePairingProjectionUsesConsentAppearanceAndFullFrozenText(t *testin
 	if view.Permission.Requester != "" || view.Permission.Publisher != "" || view.Permission.RequesterProgram != "" || view.Permission.Warning == nil || *view.Permission.Warning != "" {
 		t.Fatalf("pairing invented a requester/publisher/icon or replaced its footer: %+v", view.Permission)
 	}
-	if view.Default != "refuse" || len(view.Choices) != 2 || view.Choices[0] != (trayQuestionChoice{"Pair with these permissions", "once"}) || view.Choices[1] != (trayQuestionChoice{"Cancel", "refuse"}) {
+	if view.Default != "refuse" || len(view.Choices) != 2 || view.Choices[0] != (trayQuestionChoice{"Pair", "once"}) || view.Choices[1] != (trayQuestionChoice{"Cancel", "refuse"}) {
 		t.Fatalf("pairing choices or safe default changed: %+v", view)
 	}
 	if view.Level != promptLevelFor(promptEvidence{Program: program}) || view.Footer != "" || !strings.Contains(view.Details, "Closing this question leaves it unanswered") || view.Permission.Details != view.Details {

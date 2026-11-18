@@ -68,7 +68,7 @@ func TestNativeDeclaredScriptHostNeverOfferedOrEnrolledAsAssistant(t *testing.T)
 	if err != nil || len(page.Registrations) != 1 || !page.Registrations[0].Spec.Applications[0].Manifest.ScriptHost {
 		t.Fatalf("generated native role was not received: %+v %v", page, err)
 	}
-	p := &servicePanel{comfyApps: n}
+	p := &servicePanel{setupApps: n}
 	if got := p.assistantCandidates(ctx, nil); len(got) != 0 {
 		t.Errorf("declared script host offered as an assistant: %q", got)
 	}

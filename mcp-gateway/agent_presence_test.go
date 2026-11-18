@@ -5,13 +5,17 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 )
 
+// A presence failure names its step and keeps its cause, for a first
+// admission and a renewal alike.
 func TestAgentPresenceReportsFailedPhaseAndPreservesCause(t *testing.T) {
+	steps := map[string]string{"initial announce": agentStepAnnounce, "initial inbox open": agentStepInboxOpen, "renewal announce": agentStepAnnounce, "renewal inbox open": agentStepInboxOpen}
 	for _, phase := range []string{"initial announce", "initial inbox open", "renewal announce", "renewal inbox open"} {
 		t.Run(phase, func(t *testing.T) {
 			cause := context.DeadlineExceeded
@@ -31,10 +35,90 @@ func TestAgentPresenceReportsFailedPhaseAndPreservesCause(t *testing.T) {
 				}
 				return nil
 			}, "fixture-agent", "child", nil, ticks)
-			if !errors.Is(err, cause) || !strings.Contains(err.Error(), "agent presence "+phase+":") {
+			if !errors.Is(err, cause) || agentPresenceStep(err) != steps[phase] || !strings.Contains(err.Error(), "agent presence "+strings.ReplaceAll(steps[phase], "_", " ")+":") {
 				t.Fatalf("phase/cause lost: %v", err)
 			}
 		})
+	}
+}
+
+// heldPresenceLease shortens the presence lease so the held helper below
+// outlives several lease lengths quickly. heldPresenceIdleLeases is how many
+// lease lengths it stays idle: a renewal cadence of a third of a lease would
+// renew more than ten times in that span.
+const (
+	heldPresenceLease      = 60 * time.Millisecond
+	heldPresenceIdleLeases = 4
+)
+
+// A process-bound runtime Hold keeps the helper admitted for several lease
+// lengths with no periodic wakeup: no renewal ticker, no lease timer, one
+// Announce and one InboxOpen. Closing the Hold's connection is the loss that
+// re-admits.
+func TestAgentPresenceHoldStaysAdmittedWithoutPeriodicWakeups(t *testing.T) {
+	lease, renewal := agentPresenceLease, agentPresenceRenewal
+	agentPresenceLease, agentPresenceRenewal = heldPresenceLease, heldPresenceLease/3
+	defer func() { agentPresenceLease, agentPresenceRenewal = lease, renewal }()
+	linkLost := errors.New("held transport lost")
+	directory := &agentPresenceFixture{announce: func(int) (wire.ApplicationChange, error) {
+		return wire.ApplicationChange{Outcome: wire.ApplicationOutcomeApplied, Instance: "owned"}, nil
+	}}
+	holdStarted := make(chan wire.ApplicationPresence, 1)
+	disconnected := make(chan struct{})
+	var timers, cadences atomic.Int32
+	admission := &agentToolAdmission{}
+	policy := agentPresencePolicy{readmit: true, admission: admission,
+		after: func(d time.Duration) <-chan time.Time {
+			timers.Add(1)
+			return time.After(d)
+		},
+		cadence: func() (<-chan time.Time, func()) {
+			cadences.Add(1)
+			ticker := time.NewTicker(agentPresenceRenewal)
+			return ticker.C, ticker.Stop
+		},
+		hold: func(ctx context.Context, presence wire.ApplicationPresence) (time.Time, wire.ApplicationChange, error) {
+			holdStarted <- presence
+			select {
+			case <-disconnected:
+				return time.Now(), wire.ApplicationChange{}, linkLost
+			case <-ctx.Done():
+				return time.Time{}, wire.ApplicationChange{}, ctx.Err()
+			}
+		}}
+	var opened atomic.Int32
+	admitted := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		result <- maintainAgentPresenceWithPolicy(t.Context(), directory, func(ctx context.Context, instance, name string) error {
+			if instance != "owned" || name != "chat" {
+				t.Errorf("opened inbox for %q/%q", instance, name)
+			}
+			opened.Add(1)
+			return nil
+		}, "fixture-agent", "chat", func(string) { close(admitted) }, nil, policy)
+	}()
+	select {
+	case presence := <-holdStarted:
+		if presence.Application != "fixture-agent" || presence.Instance != "owned" {
+			t.Fatalf("hold started for %+v", presence)
+		}
+	case err := <-result:
+		t.Fatalf("presence ended before its hold: %v", err)
+	}
+	<-admitted
+	<-time.After(heldPresenceIdleLeases * agentPresenceLease)
+	if !admission.current() || opened.Load() != 1 || timers.Load() != 0 || cadences.Load() != 0 {
+		t.Fatalf("held helper: current=%t opens=%d timers=%d cadences=%d", admission.current(), opened.Load(), timers.Load(), cadences.Load())
+	}
+	close(disconnected)
+	err := <-result
+	var lost *errAgentPresenceLost
+	if !errors.As(err, &lost) || !errors.Is(lost.cause, linkLost) {
+		t.Fatalf("transport loss did not enter readmission: %v", err)
+	}
+	if opened.Load() != 1 || len(directory.announcements) != 1 || len(directory.withdrawals) != 0 || admission.current() {
+		t.Fatalf("opened=%d announcements=%v withdrawals=%v current=%t", opened.Load(), directory.announcements, directory.withdrawals, admission.current())
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	asks "github.com/openabstractions/abstraction-asks/go"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	"github.com/openabstractions/abstraction-identity/remote"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
 )
@@ -68,6 +70,10 @@ type messageStartCharge struct {
 func validMessageStart(start *messageStartAttempt, kind msg.Kind) bool {
 	_, resource := grants.MessageStartResource(start.Resource)
 	return (kind == msg.KindQuestion || kind == msg.KindNote) && resource && agentHex(start.Attempt, 32) && start.At > 0 && len(start.State) <= 64 && len(start.Folder) <= messageStartFolderLimit && utf8.ValidString(start.Folder) && (start.Delivery == "" || validMessageStartDelivery(start.Delivery))
+}
+
+func messageStartAttemptID(key, token string) string {
+	return messageDigest(key + "\x00" + token + "\x00receiver-start")
 }
 
 // messageStartWording is the consent sentence a start permit is granted
@@ -143,24 +149,37 @@ type messageStartConsent struct {
 }
 
 func (h *applicationsHost) messageStartConsent(ctx context.Context, r *messageRecord, target applicationMessageStartRequest) (messageStartConsent, bool) {
+	consent, err := h.captureMessageStartConsent(ctx, r, target)
+	return consent, err == nil
+}
+
+func (h *applicationsHost) captureMessageStartConsent(ctx context.Context, r *messageRecord, target applicationMessageStartRequest) (messageStartConsent, error) {
 	if p := r.Actor.Remote; p != nil {
 		// The subject is the receiver-derived pinned key; Application and
 		// ProgramLabel are the paired runtime's claims and decide nothing.
 		if r.Actor.Program != remote.SubjectPrefix+p.PeerKey || !remote.ValidSubjectProgram(r.Actor.Program) {
-			return messageStartConsent{}, false
+			return messageStartConsent{}, errMessageStartIneligible
 		}
 		current := func(checkCtx context.Context) error {
 			return messageGeneration(checkCtx, h.messagePairing, p.PeerKey, p.Generation)
 		}
-		if current(ctx) != nil {
-			return messageStartConsent{}, false
+		if err := current(ctx); err != nil {
+			// A stale generation is a definite mismatch. The same
+			// errPairingState value can also wrap a native read failure.
+			if errors.Is(err, errPairingRevision) {
+				return messageStartConsent{}, errMessageStartIneligible
+			}
+			return messageStartConsent{}, err
 		}
-		return messageStartConsent{subject: rights.Subject{Account: r.Actor.Account, Program: r.Actor.Program}, resource: messagePairedStartResource(p.PeerKey, p.Generation, target), current: current}, true
+		return messageStartConsent{subject: rights.Subject{Account: r.Actor.Account, Program: r.Actor.Program}, resource: messagePairedStartResource(p.PeerKey, p.Generation, target), current: current}, nil
 	}
 	var sourceImage applicationAgentImage
 	source := h.directory.currentAgentEnrollmentImage(ctx, r.Actor.Application, &sourceImage)
+	if source.Outcome == applications.OutcomeUnavailable {
+		return messageStartConsent{}, errors.New("messages: startup sender enrollment unavailable")
+	}
 	if source.Enrollment == nil || source.Enrollment.State != applications.AgentEnrollmentStateEnrolled || !samePrograms(sourceImage.Program, r.Actor.Program) {
-		return messageStartConsent{}, false
+		return messageStartConsent{}, errMessageStartIneligible
 	}
 	captured := capturedMessageAgent(*source.Enrollment, sourceImage)
 	subject := rights.Subject{Account: r.Actor.Account, Program: r.Actor.ObservedProgram}
@@ -171,11 +190,14 @@ func (h *applicationsHost) messageStartConsent(ctx context.Context, r *messageRe
 		previous: messageStartResourceWorded(captured, target, messageStartPreviousWording()), current: func(checkCtx context.Context) error {
 			var image applicationAgentImage
 			native := h.directory.currentAgentEnrollmentImage(checkCtx, r.Actor.Application, &image)
+			if native.Outcome == applications.OutcomeUnavailable {
+				return errors.New("messages: startup sender enrollment unavailable")
+			}
 			if native.Enrollment == nil || capturedMessageAgent(*native.Enrollment, image) != captured {
 				return errors.New("messages: startup sender changed")
 			}
 			return nil
-		}}, true
+		}}, nil
 }
 
 // messageStartDecision decides a start permit for consent. A start runs only
@@ -214,30 +236,22 @@ func (s *messageStore) currentMessageStartCharge(ctx context.Context, key string
 	if err != nil {
 		return err
 	}
-	scope, err := messageRecordBudgetScope(r)
-	if err != nil {
-		return err
-	}
-	if budget := p.peekBudget(scope, s.now().UnixMilli()); !budget.paused(s.now().UnixMilli()) {
-		for _, charge := range p.Starts {
-			if charge.Key == key && charge.Token == r.Token {
-				return nil
-			}
+	for _, charge := range p.Starts {
+		if charge.Key == key && charge.Token == r.Token {
+			return nil
 		}
 	}
 	return errors.New("messages: startup pair admission ended")
 }
 
-// Admission already charges the question. This second idempotent charge pays
-// for its receiver start before any application dispatch can occur.
+// Active launch attempts retain the launch budget that protects application
+// dispatch. Ordinary message acceptance has no pair budget.
+const messageStartChargeLimit = 20
+
 func (s *messageStore) chargeMessageStart(ctx context.Context, key string, r *messageRecord) (bool, error) {
 	allowed := false
 	now := s.now().UnixMilli()
-	scope, err := messageRecordBudgetScope(r)
-	if err != nil {
-		return false, err
-	}
-	err = cas.ChangeLimitContext(ctx, s.pairPath(r.Actor, r.Receiver), messageIndexLimit, func(raw []byte) ([]byte, error) {
+	err := cas.ChangeLimitContext(ctx, s.pairPath(r.Actor, r.Receiver), messageIndexLimit, func(raw []byte) ([]byte, error) {
 		p, err := readMessagePair(raw)
 		if err != nil {
 			return nil, err
@@ -251,26 +265,27 @@ func (s *messageStore) chargeMessageStart(ctx context.Context, key string, r *me
 		if err = s.recoverPair(ctx, &p, now); err != nil {
 			return nil, err
 		}
-		canonical := false
-		for _, ref := range p.Pointers {
-			canonical = canonical || ref.Key == key && ref.Token == r.Token && !ref.Pending && !ref.Alias
-		}
-		if !canonical {
+		current, err := s.readRecord(ctx, key)
+		if err != nil || current == nil || current.Alias || current.Token != r.Token {
 			return nil, errors.New("messages: startup canonical charge unavailable")
 		}
-		budget := p.budget(scope, now)
-		if budget == nil || budget.full(now) || len(p.Starts) >= 20 {
+		if len(p.Starts) >= messageStartChargeLimit {
 			return raw, nil
 		}
 		p.Starts = append(p.Starts, messageStartCharge{key, r.Token, now})
-		budget.Count++
-		if scope != "" {
-			p.Count = min(p.Count+1, messageBudgetPerHour)
-		}
 		allowed = true
 		return json.Marshal(p)
 	})
 	return allowed, err
+}
+
+var errMessageStartIneligible = errors.New("messages: startup is ineligible")
+
+func retryMessageStart(err error) error {
+	if errors.Is(err, errMessageStartIneligible) {
+		return nil
+	}
+	return err
 }
 
 func (h *applicationsHost) messageStartEligible(ctx context.Context, key string, r *messageRecord) error {
@@ -279,28 +294,28 @@ func (h *applicationsHost) messageStartEligible(ctx context.Context, key string,
 		return err
 	}
 	if current == nil || current.Token != r.Token || current.Alias || current.Control || current.Acked || current.ExpiresUnixMs <= h.messages.now().UnixMilli() {
-		return errors.New("messages: startup acceptance ended")
+		return errMessageStartIneligible
 	}
 	request, err := decodeRetainedMessageRequest(current.Spec)
 	if err != nil {
 		return err
 	}
 	if current.Actor.Remote != nil && !messageCanonicalChatContext(request.Context) {
-		return errors.New("messages: a paired sender wakes existing conversations only")
+		return errMessageStartIneligible
 	}
 	settings, err := h.readMessageStartSettings(ctx, strings.TrimPrefix(request.To, "app:"))
 	if err != nil {
 		return err
 	}
 	if !settings.permits(request.Kind) || request.Kind == msg.KindQuestion && request.AnswerByUnixMs <= h.messages.now().UnixMilli() {
-		return errors.New("messages: startup requires pending question")
+		return errMessageStartIneligible
 	}
 	state, permitted, err := h.reconcileMessageState(ctx, key, current)
 	if err != nil {
 		return err
 	}
 	if !permitted || state.Held || state.Refused || messageTerminal(state.TaskState) {
-		return errors.New("messages: startup question unavailable")
+		return errMessageStartIneligible
 	}
 	return ctx.Err()
 }
@@ -312,7 +327,7 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 	}
 	// A paired sender may wake an existing conversation only; the recipe's own
 	// headless start stays with native senders on this computer.
-	if r.Actor.Remote != nil && !messageCanonicalChatContext(request.Context) || r.Alias || r.Control {
+	if !messageStartKind(request.Kind.String()) || r.Actor.Remote != nil && !messageCanonicalChatContext(request.Context) || r.Alias || r.Control {
 		return nil
 	}
 	if r.Start != nil && r.Start.State != "" {
@@ -354,8 +369,11 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 	if running, err := reached(); err == nil && running {
 		return nil
 	}
-	if h.messageStartEligible(ctx, key, r) != nil {
-		return nil
+	if err := h.messageStartEligible(ctx, key, r); err != nil {
+		if errors.Is(err, errMessageStartIneligible) {
+			return nil
+		}
+		return err
 	}
 	settings, err := h.readMessageStartSettings(ctx, application)
 	if err != nil || !settings.permits(request.Kind) {
@@ -367,8 +385,11 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 	}
 	target, err := h.directory.prepareMessageStart(ctx, application)
 	if err != nil {
-		return nil
-	} // A missing approved profile leaves the queue intact.
+		if errors.Is(err, errMessageStartIneligible) {
+			return nil
+		}
+		return err
+	}
 	session, known := applicationAttachSession{}, attach == ""
 	if canonical {
 		if target.Descriptor.Activation == nil {
@@ -380,7 +401,10 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 		}
 		target.Cold, err = h.messages.coldResumeForChat(ctx, h.directory.owner, r.Receiver, attach)
 		if err != nil {
-			return nil
+			if errors.Is(err, errMessageStartIneligible) {
+				return nil
+			}
+			return err
 		}
 		folder, startable := messageChatStart(profile.Name, target.Cold, h.directory.appsRunning(ctx))
 		if !startable {
@@ -393,22 +417,24 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 	if !known || attach == "" && target.Context != request.Context || !samePrograms(target.Program, r.Receiver) {
 		return nil
 	}
-	if target.Validate(ctx) != nil {
-		return nil
+	if err := target.Validate(ctx); err != nil {
+		return retryMessageStart(err)
 	}
-	if target.Cold != nil && h.messages.checkColdResume(ctx, h.directory.owner, r.Receiver, target.Cold) != nil {
-		return nil
+	if target.Cold != nil {
+		if err := h.messages.checkColdResume(ctx, h.directory.owner, r.Receiver, target.Cold); err != nil {
+			return retryMessageStart(err)
+		}
 	}
-	consent, admitted := h.messageStartConsent(ctx, r, target)
-	if !admitted {
-		return nil
+	consent, err := h.captureMessageStartConsent(ctx, r, target)
+	if err != nil {
+		return retryMessageStart(err)
 	}
 	resource, subject := consent.resource, consent.subject
 	if !messageChainWakes(r) {
 		// A turn this far down a chain of woken turns wakes nobody; Activity
 		// shows the refusal with the chain, and the question waits for an
 		// open inbox. No person is asked for a start that would not run.
-		attempt := &messageStartAttempt{Resource: resource, Attempt: messageDigest(key + "\x00" + r.Token + "\x00receiver-start"), At: h.messages.now().UnixMilli(), Folder: session.Folder, State: messageStartHopLimit}
+		attempt := &messageStartAttempt{Resource: resource, Attempt: messageStartAttemptID(key, r.Token), At: h.messages.now().UnixMilli(), Folder: session.Folder, State: messageStartHopLimit}
 		if err := h.messages.updateMessageNotice(ctx, key, r.Token, func(current *messageRecord) {
 			if current.Start == nil {
 				current.Start = attempt
@@ -440,10 +466,13 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 		}
 		return nil
 	}
+	if decision.Outcome == rights.DecisionOutcomeUnavailable {
+		return errors.New("messages: startup permission unavailable")
+	}
 	if decision.Outcome != rights.DecisionOutcomePermitted {
 		return nil
 	}
-	attempt := &messageStartAttempt{Resource: resource, Attempt: messageDigest(key + "\x00" + r.Token + "\x00receiver-start"), At: h.messages.now().UnixMilli(), Folder: session.Folder}
+	attempt := &messageStartAttempt{Resource: resource, Attempt: messageStartAttemptID(key, r.Token), At: h.messages.now().UnixMilli(), Folder: session.Folder}
 	if err = h.messages.updateMessageNotice(ctx, key, r.Token, func(current *messageRecord) {
 		if current.Start == nil {
 			current.Start = attempt
@@ -476,10 +505,13 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 	coldClaimed = true
 	// From the claim on, the start is a runtime-owned task under its own bound
 	// (architect reviews 41 and 43). The claim already excludes a second start,
-	// so the claiming pass returns at once: the host's ticker keeps handling
+	// so the claiming pass returns at once: the host keeps handling
 	// expiry, notifications and other starts, and a Wait or listing call is
 	// never held for the receiver's readiness. Host shutdown ends the task.
-	settle, settled := messageStartSettle(h.ctx, ctx, target)
+	// The asynchronous outcome owns a fresh canonical edge even if it
+	// lands before the pass that claimed the attempt returns.
+	caller := context.WithValue(ctx, messageProgressScopeKey{}, messageProgressScope{})
+	settle, settled := messageStartSettle(h.ctx, caller, target)
 	h.messageStarts.begin()
 	go func() {
 		defer h.messageStarts.end()
@@ -498,6 +530,7 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			// The consent resource above names the recipe, never the session, so one
 			// permit per direction covers every session of the agent.
 			target.Kind, target.Attempt, target.Message, target.Target = request.Kind.String(), current.Start.Attempt, key+":"+r.Token, attach
+			target.ExpiresUnixMs = r.ExpiresUnixMs
 			target.PerHour = settings.PerHour
 			if target.Cold != nil {
 				if _, err := target.Cold.Thread(); err == nil {
@@ -653,22 +686,154 @@ func messageStartSettle(lifetime, caller context.Context, target applicationMess
 	return ctx, func() { stop(); cancel() }
 }
 
+func messageStartAuditPending(audit *messageAuditEntry, start *messageStartAttempt) bool {
+	return audit != nil && start != nil && start.State != "" && !start.AuditDone
+}
+
+var errLegacyStartAuditContradiction = errors.New("messages: conflicting retained startup audit")
+
+// Reconcile only the actual retained Start audit. A legacy tombstone can
+// predate the redundant Acceptance route. Use it when present, and leave an
+// unreadable or conflicting observation pending without writing Activity.
+func (h *applicationsHost) recoverLegacyMessageStart(ctx context.Context, id messageExpiryIdentity) (bool, error) {
+	if !h.messageAuditMu.TryLock() {
+		return false, nil
+	}
+	defer h.messageAuditMu.Unlock()
+	s := h.messages
+	r, err := s.readRecord(ctx, id.key)
+	if err != nil {
+		var syntax *json.SyntaxError
+		var shape *json.UnmarshalTypeError
+		if errors.Is(err, errInvalidExpiredMessage) || errors.Is(err, cas.ErrTooLarge) || errors.As(err, &syntax) || errors.As(err, &shape) {
+			return false, errLegacyStartAuditContradiction
+		}
+		return false, err
+	}
+	if r == nil || r.Token != id.token || !messageStartAuditPending(r.Audit, r.Start) {
+		return true, nil
+	}
+	if r.Profile != "messages-expired@1" {
+		return false, errLegacyStartAuditContradiction
+	}
+	if err := h.appendMessageStartAudit(ctx, id.key, r); err != nil {
+		return false, err
+	}
+	current, err := s.readRecord(ctx, id.key)
+	return err == nil && (current == nil || current.Token != id.token || !messageStartAuditPending(current.Audit, current.Start)), err
+}
+
+func (s *messageStore) validateLegacyMessageStart(ctx context.Context, id messageExpiryIdentity, r *messageRecord) error {
+	audit := r.Audit
+	kind, _ := msg.ParseKind(audit.Kind)
+	destination, named := messageApplicationResource(audit.To)
+	permitApp, permitted := grants.MessageStartResource(r.Start.Resource)
+	switch r.Start.State {
+	case "unknown", "ready", "refused", messageStartStopped, messageStartHopLimit:
+	default:
+		return errLegacyStartAuditContradiction
+	}
+	if r.Profile != "messages-expired@1" || r.Alias || r.Control || r.Lost ||
+		!validMessageOrigin([]string{r.ID}) || r.AcceptedAt <= 0 || r.ExpiresUnixMs <= r.AcceptedAt ||
+		!agentHex(r.Pair, 32) || !validMessageStart(r.Start, kind) || r.Start.Attempt != messageStartAttemptID(id.key, id.token) ||
+		audit.ID != r.ID || audit.At != r.AcceptedAt || audit.ExpiresUnixMs != r.ExpiresUnixMs ||
+		!agentHex(audit.Epoch, 16) || !agentHex(audit.Digest, 32) || audit.Account == "" || len(audit.Account) > 4096 ||
+		audit.FromProgram == "" || len(audit.FromProgram) > 4096 || audit.ToProgram == "" || len(audit.ToProgram) > 4096 ||
+		audit.From == "" || !named || !permitted || destination != permitApp || !applicationContextName.MatchString(audit.FromContext) ||
+		!applicationContextName.MatchString(audit.ToContext) || audit.MetadataOnly || audit.Reference != nil ||
+		audit.ReturnContext != "" && !applicationContextName.MatchString(audit.ReturnContext) ||
+		audit.Origin != "" && !validMessageOrigin(strings.Split(audit.Origin, ",")) {
+		return errLegacyStartAuditContradiction
+	}
+	if r.Actor != (messageActor{}) && !messageStartAuditMatchesActor(audit, r.Actor) {
+		return errLegacyStartAuditContradiction
+	}
+	// An older tombstone can omit Actor while its sidecar keeps Acceptance.
+	// The route corroborates the audit. The row still uses the tombstone's
+	// subject, which those releases left empty.
+	raw, err := cas.ReadLimitContext(ctx, s.statePath(id.key, id.token), messageStateLimit)
+	if errors.Is(err, cas.ErrTooLarge) {
+		return errLegacyStartAuditContradiction
+	}
+	if err != nil {
+		return err
+	}
+	if raw != nil {
+		var state messageState
+		if messageStoredJSON(raw, &state) != nil || state.Profile != "messages-state@1" || state.Token != id.token {
+			return errLegacyStartAuditContradiction
+		}
+		if route := state.Acceptance; route != nil {
+			prepared := route.Audit
+			if !acceptedMessageRouteValid(route, id.key, id.token) || route.Forward != nil ||
+				route.ID != r.ID || route.Pair != r.Pair || route.Kind != kind || route.AcceptedAt != r.AcceptedAt ||
+				route.ExpiresUnixMs != r.ExpiresUnixMs || r.ContextID != "" && route.ContextID != r.ContextID ||
+				r.Actor != (messageActor{}) && !reflect.DeepEqual(route.Actor, r.Actor) || !messageStartAuditMatchesActor(audit, route.Actor) ||
+				route.Receiver != audit.ToProgram || route.To != audit.To || route.Context != audit.ToContext ||
+				prepared == nil || !messageStartAuditMatchesActor(prepared, route.Actor) ||
+				prepared.ID != audit.ID || prepared.Epoch != audit.Epoch || prepared.Digest != audit.Digest ||
+				prepared.At != audit.At || prepared.ExpiresUnixMs != audit.ExpiresUnixMs || prepared.Kind != audit.Kind ||
+				prepared.To != audit.To || prepared.ToProgram != audit.ToProgram || prepared.ToContext != audit.ToContext ||
+				prepared.ReturnContext != audit.ReturnContext || prepared.Origin != audit.Origin {
+				return errLegacyStartAuditContradiction
+			}
+		}
+	}
+	return nil
+}
+
+func messageStartAuditMatchesActor(audit *messageAuditEntry, actor messageActor) bool {
+	subject := messageStartSubject(actor)
+	if audit.Account != actor.Account || audit.FromProgram != actor.Program || audit.FromContext != actor.Context ||
+		audit.From != messageSenderLabel(actor) || subject == "" || len(subject) > 4096 {
+		return false
+	}
+	if actor.Chat != nil || actor.Remote != nil && actor.Remote.ReturnContext != "" {
+		return audit.ReturnContext == actor.returnContext()
+	}
+	return audit.ReturnContext == ""
+}
+
 func (h *applicationsHost) flushMessageStartAudit(ctx context.Context, key string, r *messageRecord) error {
-	if r.Start == nil || r.Start.State == "" || r.Start.AuditDone || r.Audit == nil {
+	if !messageStartAuditPending(r.Audit, r.Start) {
+		return nil
+	}
+	s := h.messages
+	id := messageExpiryIdentity{key, r.Token}
+	if r.Profile == "messages-expired@1" && s.expiry.startAuditParked(id, s.now()) {
 		return nil
 	}
 	h.messageAuditMu.Lock()
 	defer h.messageAuditMu.Unlock()
-	current, err := h.messages.readRecord(ctx, key)
+	current, err := s.readRecord(ctx, key)
 	if err != nil {
 		return err
 	}
-	if current == nil || current.Token != r.Token || current.Start == nil || current.Start.State == "" || current.Start.AuditDone {
+	if current == nil || current.Token != r.Token || !messageStartAuditPending(current.Audit, current.Start) {
 		return nil
 	}
-	r = current
+	if current.Profile == "messages-expired@1" && s.expiry.startAuditParked(id, s.now()) {
+		return nil
+	}
+	err = h.appendMessageStartAudit(ctx, key, current)
+	if errors.Is(err, errLegacyStartAuditContradiction) {
+		s.expiry.mu.Lock()
+		s.expiry.parkStartAudit(id, s.now())
+		s.expiry.mu.Unlock()
+	}
+	return err
+}
+
+// The caller holds messageAuditMu for the canonical read, append and receipt.
+func (h *applicationsHost) appendMessageStartAudit(ctx context.Context, key string, r *messageRecord) error {
 	if h.messageAudit == nil {
 		return errors.New("messages: startup activity unavailable")
+	}
+	retained := r.Profile == "messages-expired@1"
+	if retained {
+		if err := h.messages.validateLegacyMessageStart(ctx, messageExpiryIdentity{key, r.Token}, r); err != nil {
+			return err
+		}
 	}
 	entry := *r.Audit
 	entry.ID += ":start"
@@ -678,12 +843,69 @@ func (h *applicationsHost) flushMessageStartAudit(ctx context.Context, key strin
 	// through the Panel's existing rights edit.
 	entry.ToFolder, entry.Delivery = r.Start.Folder, r.Start.Delivery
 	entry.PermitProgram, entry.PermitAction, entry.PermitResource = messageStartSubject(r.Actor), grants.ApplicationMessageStartAction, r.Start.Resource
-	if err := h.messageAudit.append(&entry); err != nil {
+	record := messageAuditRecord(&entry)
+	if retained {
+		// Use the ordinary attributed sink and its redaction. Its shrink
+		// ladder may otherwise report success after dropping the receipt.
+		for _, projection := range []logstore.Record{record, logstore.Redact(record)} {
+			line, err := projection.Encode()
+			if err != nil || len(line) > logstore.DefaultMaxLine {
+				return errLegacyStartAuditContradiction
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if err := h.messageAudit.write(record); err != nil {
 		return err
 	}
-	return h.messages.updateMessageNotice(ctx, key, r.Token, func(current *messageRecord) {
-		if current.Start != nil && current.Start.State == r.Start.State {
-			current.Start.AuditDone = true
+	return h.messages.markMessageStartAudit(ctx, key, r.Token, *r.Start)
+}
+
+// The sink append may cross expiry. This receipt can change only AuditDone
+// for the same retained attempt and observation, including its delivery mode.
+// The normal live-only writer still owns all changes to the start itself.
+func (s *messageStore) markMessageStartAudit(ctx context.Context, key, token string, observed messageStartAttempt) error {
+	written := false
+	err := cas.ChangeLimitContext(ctx, s.recordPath(key), messageRecordLimit, func(raw []byte) ([]byte, error) {
+		var head struct{ Profile, Token string }
+		if err := json.Unmarshal(raw, &head); err != nil {
+			return nil, err
 		}
+		if head.Token != token {
+			return raw, nil
+		}
+		mark := func(audit *messageAuditEntry, current *messageStartAttempt) bool {
+			if !messageStartAuditPending(audit, current) || *current != observed {
+				return false
+			}
+			current.AuditDone = true
+			written = true
+			return true
+		}
+		switch head.Profile {
+		case "messages-record@1":
+			var current messageRecord
+			if err := messageStoredJSON(raw, &current); err != nil {
+				return nil, err
+			}
+			if mark(current.Audit, current.Start) {
+				return json.Marshal(current)
+			}
+		case "messages-expired@1":
+			var expired messageExpiredRecord
+			if err := messageStoredJSON(raw, &expired); err != nil {
+				return nil, err
+			}
+			if mark(expired.Audit, expired.Start) {
+				return json.Marshal(expired)
+			}
+		}
+		return raw, nil
 	})
+	if err == nil && written {
+		s.advance()
+	}
+	return err
 }

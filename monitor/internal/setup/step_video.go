@@ -32,6 +32,9 @@ type StepVideo struct {
 	// Served reports whether the router serves the set's video on this
 	// computer now. Nil reads as not served.
 	Served func(ctx context.Context) (bool, error)
+	// AccountSelected and SelectAccount use the account video chooser.
+	AccountSelected func(ctx context.Context) (bool, error)
+	SelectAccount   func(ctx context.Context) error
 	// Get makes the set ready and declares the video provider: the pinned
 	// engine and every set file through the runtime's download jobs
 	// (openabstractions models host --video-model SET --get).
@@ -110,16 +113,16 @@ func huggingFaceRepository(source string) string {
 }
 
 // videoQuestion is the question for app's request for video.
-func videoQuestion(app string, v StepVideo) (StepQuestion, error) {
+func videoQuestion(app string, v StepVideo, served bool) (StepQuestion, error) {
 	fact := VideoSetupFact(v.Set, v.Engine)
+	if served {
+		fact.DownloadBytes, fact.PeakBytes = 0, 0
+	}
 	return stepQuestionFromFacts(asks.SetupQuestionFacts{Requester: app, RequestUse: UseVideo, Video: &fact})
 }
 
-// runVideo answers an app's request for video. It asks nothing when the
-// router already serves the set here (already_set_up) or the memory free
-// for models is below the set's need (cannot_run, one sentence). Otherwise
-// it asks the one question and, on Set up, gets the set. The coding-model
-// journal stays as it is.
+// runVideo asks when the pinned set needs preparation or the account
+// chooser needs selection. An existing route needs no download.
 func (s SetupStep) runVideo(ctx context.Context) (stepOutcome, error) {
 	r := s.Requester
 	v := s.Owners.Video
@@ -127,22 +130,36 @@ func (s SetupStep) runVideo(ctx context.Context) (stepOutcome, error) {
 		return stepCannotRun, s.notify(ctx, StepNotice{Title: r.App + " cannot get video here yet", Body: r.App + " asked for video with sound, which this computer cannot set up yet.", Tag: "setup"})
 	}
 	title := videoTitle(v.Set)
+	served := false
 	if v.Served != nil {
-		// Display data: a router that cannot be read leaves the question.
-		if served, err := v.Served(ctx); err != nil {
+		var err error
+		if served, err = v.Served(ctx); err != nil {
 			log.Printf("setup video: the router's video read: %v", err)
-		} else if served {
+			served = false
+		}
+	}
+	if served {
+		selected := true
+		if s.AccountDefaults {
+			var err error
+			if selected, err = v.AccountSelected(ctx); err != nil {
+				return "", atStage(stageSelect, fmt.Errorf("%w: %w", errStepVideo, err))
+			}
+		}
+		if selected {
 			return stepAlreadySetUp, s.notify(ctx, StepNotice{Title: "Already set up", Body: title + " makes video with sound on this computer.", Tag: "setup"})
 		}
 	}
-	if s.Owners.Fit != nil {
+	if !served && s.Owners.Fit != nil {
+		// Decision data: the fit decides whether the set downloads, and a
+		// pool that cannot be read stops the step with its cause.
 		if fit, err := s.Owners.Fit(ctx, UseCode); err != nil {
-			log.Printf("setup video: the memory pool read: %v", err)
+			return "", atStage(stageFit, fmt.Errorf("reading the memory pool for video: %w", err))
 		} else if fit.PoolBytes < v.Set.PeakBytes {
 			return stepCannotRun, s.notify(ctx, StepNotice{Title: r.App + " cannot make video here", Body: asks.SetupCannotRunSentence(fit.PoolBytes, title, v.Set.PeakBytes), Tag: "setup"})
 		}
 	}
-	q, err := videoQuestion(r.App, *v)
+	q, err := videoQuestion(r.App, *v, served)
 	if err != nil {
 		return "", atStage(stageQuestion, err)
 	}
@@ -153,11 +170,19 @@ func (s SetupStep) runVideo(ctx context.Context) (stepOutcome, error) {
 	if !yes {
 		return stepAnsweredNotNow, nil
 	}
-	if err := s.notify(ctx, StepNotice{Title: "Setting up video with sound", Body: title + " is downloading for " + r.App + ". OpenAbstractions tells you when it is ready.", Tag: "setup"}); err != nil {
-		log.Printf("setup video: the progress notice: %v", err)
+	if !served {
+		if err := s.notify(ctx, StepNotice{Title: "Setting up video with sound", Body: title + " is downloading. OpenAbstractions tells you when it is ready.", Tag: "setup"}); err != nil {
+			log.Printf("setup video: the progress notice: %v", err)
+		}
+		if err := v.Get(ctx); err != nil {
+			return "", atStage(stageVideo, fmt.Errorf("%w: %w", errStepVideo, err))
+		}
 	}
-	if err := v.Get(ctx); err != nil {
-		return "", atStage(stageVideo, fmt.Errorf("%w: %w", errStepVideo, err))
+	if s.AccountDefaults {
+		if err := v.SelectAccount(ctx); err != nil {
+			return "", atStage(stageSelect, fmt.Errorf("%w: %w", errStepVideo, err))
+		}
+		return stepSetUp, s.notify(ctx, StepNotice{Title: "Video default is ready", Body: title + " is the default video model on this account.", Tag: "setup"})
 	}
 	return stepSetUp, s.notify(ctx, StepNotice{Title: "Video with sound is ready", Body: title + " makes video with sound for " + r.App + " on this computer.", Tag: "setup"})
 }

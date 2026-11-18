@@ -3,6 +3,14 @@
 # Exact generated argument/result projections count as projected.
 # Current bounded legacy adapters are documented separately in CONTRACT.md.
 not_built	abstraction.applications/operator@1	ExpectConnect	backlog/MCP-API-EMITTER.md
+transport_excluded	abstraction.applications/operator@1	GrantBoxFolder	person_only: only the person gives an app's box a folder, picked in the Panel's own folder picker or named to openabstractions box grant (ruling 2026-11-27 panel-declarations item 3); an agent, another app and a box are forbidden
+transport_excluded	abstraction.applications/operator@1	ListModelOffers	person_only: the bound Panel alone lists its Download rows for the person's click (ruling AP 1); other callers use Download under their own rights
+transport_excluded	abstraction.applications/operator@1	ReadBox	person_only: the person's operator programs, the Panel and openabstractions, read an app's box state; a caller in a box and every other program are forbidden
+transport_excluded	abstraction.applications/operator@1	ReadBoxGrants	person_only: the person's operator programs, the Panel and openabstractions, read the folders an app's boxes keep; a caller in a box and every other program are forbidden
+transport_excluded	abstraction.applications/operator@1	ReadModelOffer	person_only: the bound Panel alone reads an offer's download plan for the person's click (ruling AH 5); other callers use Download under their own rights
+transport_excluded	abstraction.applications/operator@1	ReadPanel	person_only: the person's operator programs, the Panel and openabstractions, read an app's kept Panel manifest; agents use the App Model and config directly
+transport_excluded	abstraction.applications/operator@1	ReserveOfferDownload	person_only: the bound Panel alone reserves an offer's download from the person's click (rulings AL and AM); other callers use Download under their own rights
+transport_excluded	abstraction.applications/operator@1	SetBox	person_only: only the person boxes or unboxes an app (box-by-declaration ruling 2026-11-23); an agent, another app and a box are forbidden
 not_built	abstraction.asks/application@1	Ask	backlog/MCP-API-EMITTER.md
 not_built	abstraction.asks/application@1	Observe	backlog/MCP-API-EMITTER.md
 not_built	abstraction.asks/application@2	Acknowledge	backlog/MCP-API-EMITTER.md
@@ -15,6 +23,7 @@ not_built	abstraction.asks/notification-operator@1	Act	backlog/MCP-API-EMITTER.m
 not_built	abstraction.asks/notification-operator@1	Dismiss	backlog/MCP-API-EMITTER.md
 projected	abstraction.asks/notification-operator@1	ListNotifications	oa_api_read
 projected	abstraction.asks/notification-operator@1	ListNotifiers	oa_api_read
+projected	abstraction.asks/notification-operator@1	Observe	oa_api_read
 projected	abstraction.asks/notification-operator@1	ReadNotification	oa_api_read
 not_built	abstraction.asks/notification-operator@1	WithdrawProgram	backlog/MCP-API-EMITTER.md
 not_built	abstraction.asks/notification@1	Acknowledge	backlog/MCP-API-EMITTER.md
@@ -29,6 +38,7 @@ projected	abstraction.asks/operator@1	ListAnswerContents	oa_api_read
 projected	abstraction.asks/operator@1	ListAnswers	oa_api_read
 projected	abstraction.asks/operator@1	ListChoices	oa_api_read
 projected	abstraction.asks/operator@1	ListQuestions	oa_api_read
+projected	abstraction.asks/operator@1	Observe	oa_api_read
 projected	abstraction.asks/operator@1	ReadAttributedQuestion	oa_api_read
 projected	abstraction.asks/operator@1	ReadChoice	oa_api_read
 projected	abstraction.asks/operator@1	ReadChoiceDetails	oa_api_read
@@ -38,6 +48,7 @@ not_built	abstraction.asks/operator@1	RetireQuestion	backlog/MCP-API-EMITTER.md
 transport_excluded	abstraction.asks/presenter@1	AckHoldNotice	local_adapter: the native presenter acknowledges a pacing notice after posting it
 transport_excluded	abstraction.asks/presenter@1	BeginProviderCompletion	local_adapter: the same native presenter retains the verified provider completion form
 transport_excluded	abstraction.asks/presenter@1	Claim	local_adapter: the native interactive session claims an exact occurrence for display
+transport_excluded	abstraction.asks/presenter@1	ObserveLease	local_adapter: the native presenter waits for its interactive session's presentation slot
 transport_excluded	abstraction.asks/presenter@1	ReadHoldNotice	local_adapter: the native presenter reads pacing notices for its interactive session
 transport_excluded	abstraction.asks/presenter@1	Release	local_adapter: the same native presenter releases its display occurrence
 transport_excluded	abstraction.asks/presenter@1	Renew	local_adapter: the same native process and session renew their display lease
@@ -51,6 +62,7 @@ not_built	abstraction.asks/permission@1	Request	backlog/MCP-API-EMITTER.md
 projected	abstraction.asks/responder@1	Answer	oa_asks_answer
 projected	abstraction.asks/responder@1	AnswerChoice	oa_asks_answer_choice
 transport_excluded	abstraction.asks/responder-wait@1	ListWaiting	local_adapter: the enrolled native responder adapter reads live occurrence IDs for wake scheduling
+transport_excluded	abstraction.asks/responder-wait@1	Observe	local_adapter: only the enrolled native responder adapter observes changes to the Asks lists it may read
 projected	abstraction.asks/responder@1	ListAnswerable	oa_asks_list_answerable
 projected	abstraction.asks/responder@1	ListChoices	oa_asks_list_choices
 not_built	abstraction.asks/responder@1	RequestAnswering	backlog/MCP-API-EMITTER.md
@@ -60,6 +72,7 @@ not_built	abstraction.config/editor@2	ReadUser	backlog/MCP-API-EMITTER.md
 not_built	abstraction.config/editor@2	ReplaceUser	backlog/MCP-API-EMITTER.md
 not_built	abstraction.config/observer@1	Observe	backlog/MCP-API-EMITTER.md
 not_built	abstraction.config/observer@2	Observe	backlog/MCP-API-EMITTER.md
+not_built	abstraction.config/observer@2	ObserveKeys	backlog/MCP-API-EMITTER.md
 not_built	abstraction.config/reader@1	Read	backlog/MCP-API-EMITTER.md
 not_built	abstraction.config/reader@2	Describe	backlog/MCP-API-EMITTER.md
 not_built	abstraction.config/reader@2	Read	backlog/MCP-API-EMITTER.md
@@ -67,6 +80,8 @@ not_built	abstraction.credentials/applier@1	Apply	backlog/MCP-API-EMITTER.md
 not_built	abstraction.credentials/applier@1	Check	backlog/MCP-API-EMITTER.md
 not_built	abstraction.credentials/applier@2	Apply	backlog/MCP-API-EMITTER.md
 not_built	abstraction.credentials/applier@2	Check	backlog/MCP-API-EMITTER.md
+not_built	abstraction.credentials/applier@3	Apply	backlog/MCP-API-EMITTER.md
+not_built	abstraction.credentials/applier@3	Check	backlog/MCP-API-EMITTER.md
 not_built	abstraction.credentials/holder@1	Audit	backlog/MCP-API-EMITTER.md
 not_built	abstraction.credentials/holder@1	List	backlog/MCP-API-EMITTER.md
 not_built	abstraction.credentials/holder@1	Revoke	backlog/MCP-API-EMITTER.md
@@ -76,7 +91,18 @@ not_built	abstraction.credentials/holder@2	Metadata	backlog/MCP-API-EMITTER.md
 not_built	abstraction.credentials/holder@2	Revoke	backlog/MCP-API-EMITTER.md
 transport_excluded	abstraction.credentials/holder@2	Rotate	secret: rotation.secret is credential bytes and cannot enter model context
 transport_excluded	abstraction.credentials/holder@2	Store	secret: registration.secret is credential bytes and cannot enter model context
+not_built	abstraction.credentials/manager@1	Audit	backlog/MCP-API-EMITTER.md
+not_built	abstraction.credentials/manager@1	List	backlog/MCP-API-EMITTER.md
+not_built	abstraction.credentials/manager@1	Metadata	backlog/MCP-API-EMITTER.md
+not_built	abstraction.credentials/manager@1	Revoke	backlog/MCP-API-EMITTER.md
+transport_excluded	abstraction.credentials/manager@1	Rotate	secret: rotation.secret is credential bytes and cannot enter model context
+transport_excluded	abstraction.credentials/manager@1	Store	secret: registration.secret is credential bytes and cannot enter model context
 not_built	abstraction.credentials/reader@1	Read	backlog/MCP-API-EMITTER.md
+not_built	abstraction.credentials/reader@2	Read	backlog/MCP-API-EMITTER.md
+transport_excluded	abstraction.credentials/wrap@1	UnwrapKey	secret: the result key is a prompt-cache data key; only the model host program the runtime designates unwraps one (credentials CRED-W1); an agent and every other program are forbidden
+transport_excluded	abstraction.credentials/wrap@1	WrapKey	secret: key is a prompt-cache data key; only the model host program the runtime designates wraps one (credentials CRED-W1); an agent and every other program are forbidden
+projected	abstraction.download/operator@1	ListDownloads	oa_api_read
+not_built	abstraction.download/operator@1	RaiseOperation	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/applications@2	Activate	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/applications@2	Announce	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/applications@2	AskConfirmation	backlog/MCP-API-EMITTER.md
@@ -89,13 +115,17 @@ not_built	abstraction.facade/applications@3	Activate	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/applications@3	Announce	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/applications@3	AskConfirmation	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/applications@3	Call	backlog/MCP-API-EMITTER.md
+projected	abstraction.facade/applications@3	CallWithDetail	oa_applications_command_call
 not_built	abstraction.facade/applications@3	Commands	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/applications@3	CommitAgentUpdate	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/applications@3	ConfirmReceiverStart	backlog/MCP-API-EMITTER.md
+transport_excluded	abstraction.facade/applications@3	DeclareLocalHost	local_adapter: local host proof binds the kept native caller, socket owner and connection
 not_built	abstraction.facade/applications@3	Describe	backlog/MCP-API-EMITTER.md
 projected	abstraction.facade/applications@3	DescribeOpen	oa_applications_describe
 not_built	abstraction.facade/applications@3	FindAgentUpdate	backlog/MCP-API-EMITTER.md
+transport_excluded	abstraction.facade/applications@3	Hold	local_adapter: presence holds require the original announcing native process and the lifetime of its connection
 not_built	abstraction.facade/applications@3	Observe	backlog/MCP-API-EMITTER.md
+transport_excluded	abstraction.facade/applications@3	ObserveOwn	local_adapter: self-registration observation requires the original bound native application process
 projected	abstraction.facade/applications@3	Open	oa_applications_open
 not_built	abstraction.facade/applications@3	PrepareAgentUpdate	backlog/MCP-API-EMITTER.md
 projected	abstraction.facade/applications@3	ReadAgentEnrollment	oa_applications_enrollment_read
@@ -121,19 +151,25 @@ not_built	abstraction.facade/machines@1	StartOffer	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/messages@1	InboxOpen	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/messages@1	InboxOpenChat	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/messages@1	InboxesForPerson	backlog/MCP-API-EMITTER.md
+transport_excluded	abstraction.facade/messages@1	LoopsForPerson	person_only: the native Panel reads private loop settings and stopped generations
+transport_excluded	abstraction.facade/messages@1	SetLoopRepliesForPerson	person_only: the native Panel owns conditional edits to private loop settings
+transport_excluded	abstraction.facade/messages@1	ContinueLoopForPerson	person_only: the native Panel continues one exact stopped generation
 not_built	abstraction.facade/messages@1	InboxesList	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/messages@1	ObserveDelivery	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/messages@1	Prepare	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/messages@1	ReadForPerson	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/messages@1	Reply	backlog/MCP-API-EMITTER.md
+transport_excluded	abstraction.facade/messages@1	RequestFullTools	local_adapter: the gateway's S5 tool derives the retained inbox and sender chat from reply-only turn custody; the tool exposes no raw native routing arguments
 not_built	abstraction.facade/messages@1	Send	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/messages@1	SendChat	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/messages@1	StopForPerson	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/messages@1	Wait	backlog/MCP-API-EMITTER.md
 transport_excluded	abstraction.facade/messages@1	TurnWake	local_adapter: the gateway calls it for a ticketed read and for the host adapter's keyed turn signal; no tool argument carries a wake key
+transport_excluded	abstraction.facade/messages@1	PersonTurn	local_adapter: the gateway calls it for the Claude host adapter's keyed person signal after the empty TurnWake
 not_built	abstraction.facade/registry@1	Declarations	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/registry@1	Declare	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/registry@1	Observe	backlog/MCP-API-EMITTER.md
+transport_excluded	abstraction.facade/registry@1	TurnOnDeclaration	person_only: the bound local Panel acts on the person's Turn on choice; enrolled agents and remote callers are refused (AR ruling 2026-12-03)
 not_built	abstraction.facade/registry@1	Withdraw	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/registry@2	Declarations	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/registry@2	DeclarationsPinned	backlog/MCP-API-EMITTER.md
@@ -144,6 +180,8 @@ not_built	abstraction.facade/registry@2	ObservePinned	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/registry@2	ReplacePinned	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/registry@2	Standings	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/registry@2	Withdraw	backlog/MCP-API-EMITTER.md
+not_built	abstraction.facade/registry@3	DeclareOffers	backlog/MCP-API-EMITTER.md
+not_built	abstraction.facade/registry@3	ListOffers	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/registry@3	Observe	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/registry@3	Register	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/registry@3	Registrations	backlog/MCP-API-EMITTER.md
@@ -183,10 +221,13 @@ projected	abstraction.inference/operator@1	Gateway	oa_api_read
 projected	abstraction.inference/operator@1	Hosts	oa_api_read
 not_built	abstraction.inference/operator@1	IssueKey	backlog/MCP-API-EMITTER.md
 projected	abstraction.inference/operator@1	Keys	oa_api_read
+projected	abstraction.inference/operator@1	ObserveOperator	oa_api_read
+projected	abstraction.inference/operator@1	Ollama	oa_api_read
 projected	abstraction.inference/operator@1	ProgramBudgets	oa_api_read
 not_built	abstraction.inference/operator@1	RemoveHost	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/operator@1	RevokeKey	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/operator@1	SetGateway	backlog/MCP-API-EMITTER.md
+transport_excluded	abstraction.inference/operator@1	SetOllama	person_only: the person's operator programs, the Panel and openabstractions, hold host.manage and change Ollama's port and the browser extensions that may call (ruling 2026-11-24 item 39); an agent is forbidden
 not_built	abstraction.inference/operator@1	SetProgramBudget	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/preload@1	Preload	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/selection-operator@2	DeleteAccountDefault	backlog/MCP-API-EMITTER.md
@@ -199,9 +240,11 @@ projected	abstraction.inference/selection-operator@2	ReadEffective	oa_api_read
 not_built	abstraction.inference/speech@1	Cancel	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/speech@1	Observe	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/speech@1	Start	backlog/MCP-API-EMITTER.md
+not_built	abstraction.inference/speech@1	StartByPolicy	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/transcription@1	Cancel	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/transcription@1	Observe	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/transcription@1	Start	backlog/MCP-API-EMITTER.md
+not_built	abstraction.inference/transcription@1	StartByPolicy	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/video@1	Cancel	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/video@1	Observe	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/video@1	Start	backlog/MCP-API-EMITTER.md
@@ -209,35 +252,61 @@ not_built	abstraction.job/acceptance@1	CancelWork	backlog/MCP-API-EMITTER.md
 not_built	abstraction.job/acceptance@1	GetHistoryWindow	backlog/MCP-API-EMITTER.md
 not_built	abstraction.job/acceptance@1	Reconcile	backlog/MCP-API-EMITTER.md
 not_built	abstraction.job/acceptance@1	Submit	backlog/MCP-API-EMITTER.md
+not_built	abstraction.job/acceptance@1	SubmitSet	backlog/MCP-API-EMITTER.md
+not_built	abstraction.job/acceptance@1	SubmitWithExtensions	backlog/MCP-API-EMITTER.md
 not_built	abstraction.job/inventory@1	ListWork	backlog/MCP-API-EMITTER.md
+not_built	abstraction.job/inventory@1	ObserveInventory	backlog/MCP-API-EMITTER.md
+not_built	abstraction.job/operations@1	Children	backlog/MCP-API-EMITTER.md
+not_built	abstraction.job/operations@1	FollowJob	backlog/MCP-API-EMITTER.md
 projected	abstraction.job/operations@1	FollowWork	oa_jobs_follow
 not_built	abstraction.job/operations@1	LinkResult	backlog/MCP-API-EMITTER.md
 not_built	abstraction.job/operations@1	ObserveWork	backlog/MCP-API-EMITTER.md
 not_built	abstraction.job/operations@1	ReadResult	backlog/MCP-API-EMITTER.md
+not_built	abstraction.job/operations@1	Tree	backlog/MCP-API-EMITTER.md
 not_built	abstraction.job/operator@1	CancelOperation	backlog/MCP-API-EMITTER.md
+projected	abstraction.job/operator@1	ListAccountUnits	oa_api_read
 projected	abstraction.job/operator@1	ListAccountWork	oa_api_read
+projected	abstraction.job/operator@1	ObserveAccountInventory	oa_api_read
+not_built	abstraction.job/operator@1	PauseOperation	backlog/MCP-API-EMITTER.md
+projected	abstraction.job/operator@1	ReadAccountUnit	oa_api_read
+not_built	abstraction.job/operator@1	ResumeOperation	backlog/MCP-API-EMITTER.md
 projected	abstraction.logging/observer@1	Observe	oa_api_read
 projected	abstraction.logging/observer@2	Observe	oa_api_read
+transport_excluded	abstraction.logging/package@1	Prepare	local_adapter: a debug package is bound to the program that prepared it, which across the gateway would be the gateway
+projected	abstraction.logging/package@1	Read	oa_api_read
 projected	abstraction.logging/reader@1	Read	oa_api_read
 projected	abstraction.logging/reader@1	Usage	oa_api_read
 projected	abstraction.logging/reader@2	Read	oa_api_read
+transport_excluded	abstraction.logging/reader@2	ReadComplete	local_adapter: installed Activity and Setup CLI readbacks prove the complete retained stream under the native command's caller identity
 projected	abstraction.logging/reader@2	ReadAboutCaller	oa_api_read
+projected	abstraction.logging/reader@2	ObserveAboutCaller	oa_api_read
+projected	abstraction.logging/reader@2	ReadMemory	oa_api_read
+transport_excluded	abstraction.logging/crash@1	Report	local_adapter: only the crashing process reports its own crash, through its generated crash hook
 not_built	abstraction.logging/sink@1	Write	backlog/MCP-API-EMITTER.md
+projected	abstraction.logging/source-reader@1	FollowSource	oa_api_read
 projected	abstraction.logging/source-reader@1	Read	oa_api_read
 projected	abstraction.logging/source-reader@1	Sources	oa_api_read
 projected	abstraction.logging/source-reader@1	StartAtEnd	oa_api_read
+projected	abstraction.logging/view@1	Observe	oa_api_read
+projected	abstraction.logging/view@1	Read	oa_api_read
 not_built	abstraction.model/catalog@1	Fit	backlog/MCP-API-EMITTER.md
+not_built	abstraction.model/catalog@1	FitRecipes	backlog/MCP-API-EMITTER.md
 not_built	abstraction.model/manifest@1	Resolve	backlog/MCP-API-EMITTER.md
 not_built	abstraction.model/resolver@1	Resolve	backlog/MCP-API-EMITTER.md
 not_built	abstraction.resource/leases@1	Acquire	backlog/MCP-API-EMITTER.md
 not_built	abstraction.resource/leases@1	AcquireFor	backlog/MCP-API-EMITTER.md
 not_built	abstraction.resource/leases@1	AcquireFree	backlog/MCP-API-EMITTER.md
+not_built	abstraction.resource/leases@1	AcquireRequest	backlog/MCP-API-EMITTER.md
+not_built	abstraction.resource/leases@1	AddBorrower	backlog/MCP-API-EMITTER.md
 not_built	abstraction.resource/leases@1	Answer	backlog/MCP-API-EMITTER.md
 not_built	abstraction.resource/leases@1	BindProcess	backlog/MCP-API-EMITTER.md
 not_built	abstraction.resource/leases@1	Label	backlog/MCP-API-EMITTER.md
 not_built	abstraction.resource/leases@1	Observe	backlog/MCP-API-EMITTER.md
+not_built	abstraction.resource/leases@1	ObservePending	backlog/MCP-API-EMITTER.md
 not_built	abstraction.resource/leases@1	Release	backlog/MCP-API-EMITTER.md
+not_built	abstraction.resource/leases@1	RemoveBorrower	backlog/MCP-API-EMITTER.md
 not_built	abstraction.resource/leases@1	Renew	backlog/MCP-API-EMITTER.md
+not_built	abstraction.resource/leases@1	YieldBorrowers	backlog/MCP-API-EMITTER.md
 not_built	abstraction.resource/table@1	Holders	backlog/MCP-API-EMITTER.md
 not_built	abstraction.resource/table@1	Resources	backlog/MCP-API-EMITTER.md
 projected	abstraction.rights/authorization@1	Decide	oa_api_read
@@ -252,6 +321,7 @@ projected	abstraction.rights/authorization@2	ListPermissionDefinitions	oa_api_re
 not_built	abstraction.rights/operator@1	ApplyFirstUseAllow	backlog/MCP-API-EMITTER.md
 projected	abstraction.rights/operator@1	ExplainFor	oa_api_read
 projected	abstraction.rights/operator@1	ListChangeRequests	oa_api_read
+projected	abstraction.rights/operator@1	ListCompiledDefaults	oa_api_read
 projected	abstraction.rights/operator@1	ListDefaults	oa_api_read
 projected	abstraction.rights/operator@1	ListPolicy	oa_api_read
 projected	abstraction.rights/operator@1	ObserveChangeRequest	oa_api_read
@@ -278,6 +348,7 @@ not_built	abstraction.rights/operator@2	SetSelectorRule	backlog/MCP-API-EMITTER.
 not_built	abstraction.rights/operator@2	UndoPermissionEffect	backlog/MCP-API-EMITTER.md
 projected	abstraction.router/router@1	Hosts	oa_api_read
 projected	abstraction.router/router@1	Models	oa_api_read
+projected	abstraction.router/router@1	ObserveHosts	oa_api_read
 not_built	abstraction.router/router@1	ObserveOffer	backlog/MCP-API-EMITTER.md
 not_built	abstraction.router/router@1	Offer	backlog/MCP-API-EMITTER.md
 not_built	abstraction.router/router@1	Pick	backlog/MCP-API-EMITTER.md
@@ -285,13 +356,16 @@ not_built	abstraction.router/router@1	Modalities	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/content-changes@1	List	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/content-changes@1	Observe	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/content-reader@1	Close	backlog/MCP-API-EMITTER.md
+not_built	abstraction.storage/content-reader@1	Missing	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/content-reader@1	Open	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/content-reader@1	Read	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/content-remover@1	Remove	backlog/MCP-API-EMITTER.md
+transport_excluded	abstraction.storage/content-remover@1	Usage	person_only: the store-wide view lists every program's usage and the removal candidates for the person's Storage page; an agent reads its own room through content-writer@1 Usage
 not_built	abstraction.storage/content-writer@1	Abort	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/content-writer@1	Append	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/content-writer@1	Begin	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/content-writer@1	Commit	backlog/MCP-API-EMITTER.md
+projected	abstraction.storage/content-writer@1	Usage	oa_api_read
 not_built	abstraction.storage/holds@1	Hold	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/holds@1	Release	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/holds@1	Renew	backlog/MCP-API-EMITTER.md
@@ -308,5 +382,8 @@ not_built	abstraction.storage/inventory@1	Unheld	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/lend@1	Lend	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/lend@1	Lends	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/lend@1	Unlend	backlog/MCP-API-EMITTER.md
+not_built	abstraction.storage/loan@1	Borrow	backlog/MCP-API-EMITTER.md
+not_built	abstraction.storage/loan@1	Loans	backlog/MCP-API-EMITTER.md
+not_built	abstraction.storage/loan@1	Return	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/manifests@1	Describe	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/manifests@1	Publish	backlog/MCP-API-EMITTER.md

@@ -75,7 +75,21 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode
-type FrameExchanger contract1.FrameExchanger
-type PresenterClient contract1.PresenterClient
-type PresenterTransport contract1.PresenterTransport
+type FrameExchanger presenter.FrameExchanger
+type LeaseOutcome presenter.LeaseOutcome
+const LeaseOutcomeHeld
+const LeaseOutcomeIdle
+const LeaseOutcomeStale
+const LeaseOutcomeForbidden
+const LeaseOutcomeUnavailable
+const LeaseOutcomeReleased
+const LeaseOutcomeBusy
+const LeaseOutcomeCompletion
+const LeaseOutcomeInvalid
+const LeaseOutcomeUnknown
+func LeaseOutcomeValues() []LeaseOutcome
+func ParseLeaseOutcome(word string) (LeaseOutcome, bool)
+type PresenterClient presenter.PresenterClient
+type PresenterTransport presenter.PresenterTransport

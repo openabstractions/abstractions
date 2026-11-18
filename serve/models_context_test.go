@@ -28,7 +28,7 @@ func (f fakeTypedContext) ReadTypedContext(context.Context, []string) (configwir
 
 // The inventory reports the context one conversation gets: the model host's
 // whole engine context divided by its slots. Qwen3.6 35B on a machine whose
-// memory is unknown runs --ctx-size 65536 over --parallel 2 and reports 32768.
+// memory is unknown runs its trained 262144 tokens in one slot (ruling BB).
 func TestHostedContextsReportOneConversation(t *testing.T) {
 	entries := codeCatalogue(context.Background())
 	if len(entries) == 0 {
@@ -43,7 +43,7 @@ func TestHostedContextsReportOneConversation(t *testing.T) {
 		choice fakeTypedContext
 		want   int64
 	}{
-		{"unknown-memory", 0, fakeTypedContext{}, 32768},
+		{"unknown-memory", 0, fakeTypedContext{}, 262144},
 		{"large-machine-automatic", 128 << 30, fakeTypedContext{}, 262144},
 		{"large-machine-chosen", 128 << 30, fakeTypedContext{values: map[string]string{entry.Family: "65536"}}, 65536},
 		{"choice-unreadable", 128 << 30, fakeTypedContext{err: errors.New("no service")}, 262144},

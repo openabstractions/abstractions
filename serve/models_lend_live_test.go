@@ -43,7 +43,7 @@ func buildModelbridged(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	build := exec.Command("go", "-C", module, "build", "-o", target, "./cmd/modelbridged")
+	build := exec.Command("go", "-C", module, "build", "-buildvcs=false", "-o", target, "./cmd/modelbridged")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build modelbridged: %v\n%s", err, out)
 	}

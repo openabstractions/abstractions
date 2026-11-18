@@ -54,6 +54,7 @@ const ReasoningEffortMedium
 const ReasoningEffortHigh
 func ReasoningEffortValues() []ReasoningEffort
 type ReasoningSupport wire.ReasoningSupport
+type ResidentModel wire.ResidentModel
 type ServiceErrorCode wire.ServiceErrorCode
 const ServiceErrorCodeHandlerError
 const ServiceErrorCodeInvalidResult
@@ -68,3 +69,4 @@ const ServiceErrorCodeUnknownOperation
 const ServiceErrorCodeUnavailable
 const ServiceErrorCodeForbidden
 func ServiceErrorCodeValues() []ServiceErrorCode
+type Voice wire.Voice

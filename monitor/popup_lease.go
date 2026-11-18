@@ -31,7 +31,7 @@ type popupPresentation struct {
 
 // claimPopup uses the already resolved operator's exact endpoint and trust.
 func claimPopup(ctx context.Context, operator *askclient.Operator, id string) (*popupLease, bool, error) {
-	call, cancel := context.WithTimeout(ctx, trayPollBudget)
+	call, cancel := context.WithTimeout(ctx, trayCallBudget)
 	defer cancel()
 	claim, err := operator.PresenterContext(call).Claim(id)
 	if err != nil {
@@ -55,7 +55,7 @@ func (l *popupLease) run(ctx context.Context, present func(context.Context) pres
 	display, stop := context.WithCancel(ctx)
 	defer stop()
 	result := present(context.WithValue(display, popupLeaseKey{}, popupPresentation{l, stop}))
-	release, cancel := context.WithTimeout(context.WithoutCancel(ctx), trayPollBudget)
+	release, cancel := context.WithTimeout(context.WithoutCancel(ctx), trayCallBudget)
 	defer cancel()
 	l.operator.PresenterContext(release).Release(l.claim.Token, l.shown.Load() && result.Outcome != presentDeferred)
 	return result
@@ -151,43 +151,73 @@ func (p *questionPresenter) askPopup(ctx context.Context, occurrence bookOccurre
 	return option, err
 }
 
-func pollLeasedQuestion(ctx context.Context, p *questionPresenter) (presentResult, bool) {
-	read, cancel := context.WithTimeout(ctx, trayPollBudget)
+// leaseState is what one claim of the session's presentation slot found.
+type leaseState int
+
+const (
+	// leaseIdle: nothing is presentable now.
+	leaseIdle leaseState = iota
+	// leaseBusy: another lease holds the session's slot.
+	leaseBusy
+	// leaseShown: the slot was held and its occurrence presented.
+	leaseShown
+	// leaseUnavailable: the runtime could not be reached or refused the claim.
+	leaseUnavailable
+)
+
+// leaseStep is one claim of the session's presentation slot: its state, the
+// occurrence it presented and that presentation's result.
+type leaseStep struct {
+	state    leaseState
+	id       string
+	result   presentResult
+	operator *askclient.Operator
+}
+
+// presentLeasedQuestion claims the session's presentation slot for the next
+// presentable occurrence and presents it under the lease.
+func presentLeasedQuestion(ctx context.Context, p *questionPresenter) leaseStep {
+	read, cancel := context.WithTimeout(ctx, trayCallBudget)
 	operator, err := p.operator(read)
 	cancel()
 	if err != nil {
-		return presentResult{Outcome: presentDeferred, Err: err}, false
+		return leaseStep{state: leaseUnavailable, result: presentResult{Outcome: presentUnavailable, Err: err}}
 	}
 	native, ok := operator.(*askclient.Operator)
 	if !ok {
-		return presentResult{Outcome: presentDeferred, Err: errors.New("asks presenter requires the local operator transport")}, false
+		return leaseStep{state: leaseUnavailable, result: presentResult{Outcome: presentUnavailable, Err: errors.New("asks presenter requires the local operator transport")}}
 	}
 	lease, legacy, err := claimPopup(ctx, native, "")
-	if !legacy && !errors.Is(err, errPopupLeaseBusy) && err == nil {
-		noticeCtx, stop := context.WithTimeout(ctx, trayPollBudget)
-		deliverPopupHold(noticeCtx, native)
-		stop()
+	switch {
+	case errors.Is(err, errPopupLeaseBusy):
+		return leaseStep{state: leaseBusy, operator: native}
+	case legacy:
+		return leaseStep{state: leaseUnavailable, operator: native, result: presentResult{Outcome: presentUnavailable, Err: fmt.Errorf("the runtime has no presenter@1: %w", err)}}
+	case err != nil:
+		return leaseStep{state: leaseUnavailable, operator: native, result: presentResult{Outcome: presentUnavailable, Err: err}}
 	}
+	noticeCtx, stop := context.WithTimeout(ctx, trayCallBudget)
+	deliverPopupHold(noticeCtx, native)
+	stop()
 	if lease == nil {
-		if errors.Is(err, errPopupLeaseBusy) {
-			err = nil
-		}
-		return presentResult{Outcome: presentDeferred, Err: err}, legacy
+		return leaseStep{state: leaseIdle, operator: native}
 	}
-	return lease.run(ctx, func(ctx context.Context) presentResult {
-		read, cancel := context.WithTimeout(ctx, trayPollBudget)
+	id := lease.claim.ID
+	result := lease.run(ctx, func(ctx context.Context) presentResult {
+		read, cancel := context.WithTimeout(ctx, trayCallBudget)
 		defer cancel()
 		bound := *p
 		bound.operator = func(context.Context) (presenterOperator, error) { return native, nil }
-		permission := native.PermissionOperator()
-		bound.permissions = func(context.Context) (presenterPermissionOperator, error) { return permission, nil }
-		id := lease.claim.ID
 		ordinary, err := native.ReadAttributedQuestionContext(read, id)
 		if err != nil {
 			return presentResult{Outcome: presentDeferred, Err: err}
 		}
 		record := ordinary.Question.Record
 		if ordinary.Question.Outcome == askclient.OperatorQuestionOutcomeInvalid {
+			permission, err := bound.permissionOperator(read)
+			if err != nil {
+				return presentResult{Outcome: presentDeferred, Err: err}
+			}
 			details, err := permission.ReadPermissionDetailsContext(read, id)
 			if err != nil {
 				return presentResult{Outcome: presentDeferred, Err: err}
@@ -201,7 +231,20 @@ func pollLeasedQuestion(ctx context.Context, p *questionPresenter) (presentResul
 			return presentResult{Outcome: presentDeferred}
 		}
 		return bound.present(ctx, *record)
-	}), false
+	})
+	return leaseStep{state: leaseShown, id: id, result: result, operator: native}
+}
+
+// awaitSlotRelease waits on presenter@1 ObserveLease until the session's
+// slot is free or the named occurrence is no longer presentable. It returns
+// the outcome and the slot cursor for the next wait.
+func awaitSlotRelease(ctx context.Context, operator *askclient.Operator, id, cursor string) (leasewire.LeaseObservation, error) {
+	observation, err := operator.ObserveLeaseContext(ctx, id, cursor, observeWaitMS(ctx))
+	if err == nil && (observation.Outcome == leasewire.LeaseOutcomeUnavailable || observation.Outcome == leasewire.LeaseOutcomeForbidden ||
+		observation.Outcome == leasewire.LeaseOutcomeInvalid) {
+		err = fmt.Errorf("presentation slot observation: %v", observation.Outcome)
+	}
+	return observation, err
 }
 
 func beginPopupProviderCompletion(ctx context.Context, id string) (bool, error) {
@@ -223,29 +266,37 @@ func beginPopupProviderCompletion(ctx context.Context, id string) (bool, error) 
 	return true, nil
 }
 
-// The caller retains the native popup lock while waiting for the earlier
-// service lease to expire. Recheck the exact occurrence before showing it.
+// The caller retains the native popup lock while the earlier service lease
+// holds the session's slot; presenter@1 ObserveLease waits for its release.
+// Recheck the exact occurrence before showing it.
 func awaitHandedPopup(ctx context.Context, operator *askclient.Operator, original askclient.RecordMetadata, show func(context.Context) presentResult) presentResult {
-	ticker := time.NewTicker(200 * time.Millisecond)
-	defer ticker.Stop()
+	cursor := ""
 	for {
 		lease, legacy, err := claimPopup(ctx, operator, original.ID)
 		if legacy && (original.Option == "" || original.Key != asks.SetupModelsKey) {
 			return show(ctx)
 		}
 		if errors.Is(err, errPopupLeaseBusy) {
-			select {
-			case <-ctx.Done():
+			observation, waitErr := awaitSlotRelease(ctx, operator, original.ID, cursor)
+			if ctx.Err() != nil {
 				return presentResult{Outcome: presentUnavailable, Err: ctx.Err()}
-			case <-ticker.C:
+			}
+			if waitErr != nil {
+				return presentResult{Outcome: presentUnavailable, Err: waitErr}
+			}
+			cursor = observation.Next
+			if observation.Outcome != leasewire.LeaseOutcomeStale {
 				continue
 			}
+			// The occurrence is no longer presentable: the recheck reads
+			// what became of it, and shows nothing.
+			lease, err = nil, nil
 		}
 		if err != nil && !legacy {
 			return presentResult{Outcome: presentUnavailable, Err: err}
 		}
 		recheck := func(ctx context.Context) presentResult {
-			read, cancel := context.WithTimeout(ctx, trayPollBudget)
+			read, cancel := context.WithTimeout(ctx, trayCallBudget)
 			defer cancel()
 			current, err := operator.ReadAttributedQuestionContext(read, original.ID)
 			q := current.Question

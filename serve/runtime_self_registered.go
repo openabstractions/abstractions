@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -57,6 +58,9 @@ type selfRegisteredQuestions struct {
 	// question is followed once however often it is asked again.
 	mu        sync.Mutex
 	following map[string]bool
+	removing  map[string]bool
+
+	programRemovalReady atomic.Bool
 }
 
 func selfRegistrationScope(runtimeScope, revision string) string {
@@ -67,26 +71,28 @@ func selfRegistrationScope(runtimeScope, revision string) string {
 // keepSelfRegistered connects the directory's self-registrations to the
 // person's question and resumes following the questions a restart left.
 func (a *runtimeAsks) keepSelfRegistered(ctx context.Context, d *applicationDirectory) *selfRegisteredQuestions {
-	return a.keepSelfRegisteredWithProgramReview(ctx, d, nil)
+	k := a.keepSelfRegisteredWithProgramReview(ctx, d, nil, false)
+	if k != nil {
+		k.resume()
+	}
+	return k
 }
 
-func (a *runtimeAsks) keepSelfRegisteredWithProgramReview(ctx context.Context, d *applicationDirectory, review *shippedProgramReview) *selfRegisteredQuestions {
+func (a *runtimeAsks) keepSelfRegisteredWithProgramReview(ctx context.Context, d *applicationDirectory, review *shippedProgramReview, deferProgramRemovals bool) *selfRegisteredQuestions {
 	if a == nil || d == nil {
 		return nil
 	}
-	k := &selfRegisteredQuestions{a: a, d: d, ctx: ctx, following: map[string]bool{}}
+	k := &selfRegisteredQuestions{a: a, d: d, ctx: ctx, programReview: review, following: map[string]bool{}, removing: map[string]bool{}}
+	k.programRemovalReady.Store(!deferProgramRemovals)
 	d.askKeep = k.ask
+	d.askKeepForReview = k.askReviewedProgram
 	d.keepConnected = k.keepConnected
 	k.unsigned = newUnsignedImageReviews(k)
 	d.reviewUnsigned = k.unsigned.review
 	d.unsignedHeldBack = k.unsigned.heldBack
 	d.unsignedLaunch = k.unsigned.launchAttempt
+	d.askMove = k.askMove
 	a.keepAgentEnrollments(ctx, d)
-	if review != nil {
-		k.programReview = review
-		review.attach(k)
-	}
-	k.resume()
 	return k
 }
 
@@ -149,18 +155,39 @@ func programFileStem(program string) string {
 // applied when answered; with none, or one that expired, a new question is
 // admitted and recorded with the entry.
 func (k *selfRegisteredQuestions) ask(name string) error {
+	return k.askWithReview(k.ctx, name, nil)
+}
+
+func (k *selfRegisteredQuestions) askReviewedProgram(ctx context.Context, target programReviewQuestion) error {
+	return k.askWithReview(ctx, selfRegisteredProgramName(target.key), &target)
+}
+
+func (k *selfRegisteredQuestions) askWithReview(ctx context.Context, name string, review *programReviewQuestion) error {
 	name = k.selfName(name)
-	v, mark, ok := k.selfEntry(name)
+	readCtx := context.Background()
+	if review != nil {
+		readCtx = ctx
+	}
+	v, mark, ok := k.selfEntryForReview(readCtx, name, review)
 	if !ok {
+		if review != nil {
+			return errors.New("asks: reviewed program is no longer current")
+		}
 		return nil
 	}
 	if strings.HasPrefix(name, selfRegisteredProgramPrefix) {
-		if owned, err := k.programReview.reviewRegistered(k.ctx, strings.TrimPrefix(name, selfRegisteredProgramPrefix), mark.registrationRevision()); owned || err != nil {
+		if owned, err := k.programReview.reviewRegistered(ctx, strings.TrimPrefix(name, selfRegisteredProgramPrefix), mark.registrationRevision()); owned || err != nil {
 			return err
 		}
 	}
 	if strings.HasPrefix(name, selfRegisteredProgramPrefix) && k.programReview.captures(strings.TrimPrefix(name, selfRegisteredProgramPrefix), mark.registrationRevision()) {
+		if review != nil {
+			return errors.New("asks: grouped program review is pending admission")
+		}
 		return nil
+	}
+	if review != nil && !k.d.ordinaryProgramReviewCurrent(ctx, *review) {
+		return errors.New("asks: reviewed program no longer accepts an ordinary question")
 	}
 	if mark.Question != "" {
 		record, found, err := k.a.book.ApplicationRecord(mark.Question)
@@ -175,6 +202,9 @@ func (k *selfRegisteredQuestions) ask(name string) error {
 			return nil
 		}
 		if found {
+			if review != nil {
+				return errors.New("asks: the reviewed program's question already has an answer")
+			}
 			if mark.Removing && record.Option != "remove" {
 				return errors.New("asks: Remove intent has no retained Remove answer")
 			}
@@ -184,6 +214,9 @@ func (k *selfRegisteredQuestions) ask(name string) error {
 	}
 	if mark.Removing {
 		return errors.New("asks: retained Remove answer unavailable")
+	}
+	if review != nil && ctx.Err() != nil {
+		return ctx.Err()
 	}
 	requestKey, err := selfRegisteredRequestKey()
 	if err != nil {
@@ -205,7 +238,13 @@ func (k *selfRegisteredQuestions) ask(name string) error {
 	if outcome != "pending" {
 		return fmt.Errorf("asks: self-registration question %s", outcome)
 	}
-	if !k.setQuestion(name, mark.boundProgram(v), record.ID, mark.registrationRevision()) {
+	pinned := false
+	if review != nil {
+		pinned = k.d.setProgramQuestionForReview(ctx, review.key, mark.boundProgram(v), record.ID, review.revision, review)
+	} else {
+		pinned = k.setQuestion(name, mark.boundProgram(v), record.ID, mark.registrationRevision())
+	}
+	if !pinned {
 		return errors.New("asks: the self-registered entry changed while it was asked about")
 	}
 	k.follow(record.ID, name, mark.boundProgram(v))
@@ -219,7 +258,14 @@ func (k *selfRegisteredQuestions) ask(name string) error {
 // longer holds, is asked again: the person's action that raised it still
 // waits for an answer, and a restart or an upgrade never drops it.
 func (k *selfRegisteredQuestions) resume() {
+	k.resumeQuestions(false)
+}
+
+func (k *selfRegisteredQuestions) resumeQuestions(programRemovalsOnly bool) {
 	for name, mark := range k.selfEntries() {
+		if programRemovalsOnly && !strings.HasPrefix(name, selfRegisteredProgramPrefix) {
+			continue
+		}
 		if strings.HasPrefix(name, selfRegisteredProgramPrefix) && k.programReview.captures(strings.TrimPrefix(name, selfRegisteredProgramPrefix), mark.registrationRevision()) {
 			continue
 		}
@@ -234,6 +280,12 @@ func (k *selfRegisteredQuestions) resume() {
 		}
 		record, found, err := k.a.book.ApplicationRecord(mark.Question)
 		if err != nil {
+			continue
+		}
+		if programRemovalsOnly {
+			if found && !record.Pending() && record.Option == "remove" {
+				k.apply(record, name, mark.boundProgram(v))
+			}
 			continue
 		}
 		if !found {
@@ -252,6 +304,39 @@ func (k *selfRegisteredQuestions) resume() {
 		} else {
 			k.apply(record, name, mark.boundProgram(v))
 		}
+	}
+}
+
+func (k *selfRegisteredQuestions) resumeProgramRemovals() {
+	if k != nil && k.programRemovalReady.CompareAndSwap(false, true) {
+		k.resumeQuestions(true)
+	}
+}
+
+func (k *selfRegisteredQuestions) resumeProgramRemovalsAfter(adopted <-chan struct{}, live func() bool) {
+	if k == nil {
+		return
+	}
+	if adopted == nil {
+		k.resumeProgramRemovals()
+		return
+	}
+	resume := func() {
+		if k.ctx.Err() == nil && live() {
+			k.resumeProgramRemovals()
+		}
+	}
+	select {
+	case <-adopted:
+		resume()
+	default:
+		go func() {
+			select {
+			case <-k.ctx.Done():
+			case <-adopted:
+				resume()
+			}
+		}()
 	}
 }
 
@@ -308,7 +393,7 @@ func (k *selfRegisteredQuestions) apply(record asks.Record, name, program string
 			k.a.report(fmt.Errorf("asks: the Keep answer %s is not the question of %s's current registration", record.ID, name))
 		}
 	case "remove":
-		if err := k.removeOwned(name, program, record.ID, func() error { return k.blockRegisterSelf(name, program) }); err != nil {
+		if err := k.removeOwned(name, program, record, func() error { return k.blockRegisterSelf(name, program) }); err != nil {
 			k.a.report(fmt.Errorf("asks: applying the current Remove answer %s: %w", record.ID, err))
 		}
 	}

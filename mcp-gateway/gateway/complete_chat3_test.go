@@ -4,9 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -14,6 +20,8 @@ import (
 	messageswire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	acceptance "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
+	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstractions/mcp-gateway/internal/chatlifetime"
 )
 
 type chat3CompleteFixture struct {
@@ -21,9 +29,11 @@ type chat3CompleteFixture struct {
 	cancels               int
 	pages                 []wire.ChatPage
 	admission             wire.ChatAdmission
-	firstAdmission        *wire.ChatAdmission
 	startError, waitError error
 	epoch                 string
+	observe               func(context.Context, string, int64, int64) (wire.ChatPage, error)
+	cancel                func(context.Context, string)
+	started               func()
 }
 
 func (f *chat3CompleteFixture) GetHistoryWindow(context.Context) (wire.ChatHistoryRead, error) {
@@ -31,12 +41,15 @@ func (f *chat3CompleteFixture) GetHistoryWindow(context.Context) (wire.ChatHisto
 }
 func (f *chat3CompleteFixture) Start(_ context.Context, request wire.RequestV3) (wire.ChatAdmission, error) {
 	f.starts = append(f.starts, request)
-	if len(f.starts) == 1 && f.firstAdmission != nil {
-		return *f.firstAdmission, nil
+	if f.started != nil {
+		f.started()
 	}
 	return f.admission, f.startError
 }
-func (f *chat3CompleteFixture) Observe(context.Context, string, int64, int64, int64, int64) (wire.ChatPage, error) {
+func (f *chat3CompleteFixture) Observe(ctx context.Context, id string, cursor, _events, _bytes, waitMS int64) (wire.ChatPage, error) {
+	if f.observe != nil {
+		return f.observe(ctx, id, cursor, waitMS)
+	}
 	if len(f.pages) == 0 {
 		return wire.ChatPage{}, f.waitError
 	}
@@ -44,9 +57,12 @@ func (f *chat3CompleteFixture) Observe(context.Context, string, int64, int64, in
 	f.pages = f.pages[1:]
 	return page, nil
 }
-func (f *chat3CompleteFixture) Cancel(context.Context, string) (wire.ChatCancellation, error) {
+func (f *chat3CompleteFixture) Cancel(ctx context.Context, id string) (wire.ChatCancellation, error) {
 	f.cancels++
-	return wire.ChatCancellation{}, nil
+	if f.cancel != nil {
+		f.cancel(ctx, id)
+	}
+	return wire.ChatCancellation{Outcome: wire.CancelOutcomeCancelled}, nil
 }
 
 func chat3CompletionOwner(t *testing.T) *OA {
@@ -106,12 +122,19 @@ func TestChat3CompleteResumeDeadlineAndGapNeverStartOrCancel(t *testing.T) {
 	for _, gap := range []bool{false, true} {
 		t.Run(map[bool]string{false: "deadline", true: "gap"}[gap], func(t *testing.T) {
 			o := chat3CompletionOwner(t)
-			f := &chat3CompleteFixture{waitError: context.DeadlineExceeded}
+			f := &chat3CompleteFixture{}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			if gap {
 				f.pages = []wire.ChatPage{{Outcome: wire.PageOutcomeGap, Next: 4}}
+			} else {
+				f.observe = func(context.Context, string, int64, int64) (wire.ChatPage, error) {
+					cancel()
+					return wire.ChatPage{}, context.DeadlineExceeded
+				}
 			}
 			cursor := int64(3)
-			out, err := o.completeWithChat3(context.Background(), f, CompleteInput{IncludeReasoning: true, OperationID: "existing", Cursor: &cursor})
+			out, err := o.completeWithChat3(ctx, f, CompleteInput{IncludeReasoning: true, OperationID: "existing", Cursor: &cursor})
 			if !gap && (err != nil || out.Outcome != "pending" || out.OperationID != "existing" || out.Cursor != 3) {
 				t.Fatalf("deadline %+v %v", out, err)
 			}
@@ -219,24 +242,25 @@ func TestCompleteDefaultsConversationToTheConnectionChat(t *testing.T) {
 // The labelled call is one chat@3 Start carrying the label, a fresh request
 // key and the local-only route; its resume continues on chat@3.
 func TestCompleteLabelledStartsChat3WithItsConversation(t *testing.T) {
+	o := chat3CompletionOwner(t)
 	f := &chat3CompleteFixture{epoch: "epoch", admission: wire.ChatAdmission{Outcome: wire.ChatStartOutcomeAccepted, Request: "operation", Model: "qwen"}, pages: []wire.ChatPage{chat3CompletionPage(0)}}
 	in := CompleteInput{Model: "m", Prompt: "p", Hosting: "local", MaxOutput: 16, Conversation: "chat-3f2a"}
-	out, handled, err := completeLabelledWith(t.Context(), f, in)
-	if err != nil || !handled || out.Text != "answer" || out.Model != "qwen" || out.State != "ended" {
-		t.Fatalf("labelled completion %+v handled=%v err=%v", out, handled, err)
+	out, err := o.completeWithChat3(t.Context(), f, in)
+	if err != nil || out.OperationID != "c3.operation" || out.Text != "answer" || out.Model != "qwen" || out.State != "ended" {
+		t.Fatalf("labelled completion %+v err=%v", out, err)
 	}
 	f.pages = []wire.ChatPage{chat3CompletionPage(0)}
-	if _, _, err := completeLabelledWith(t.Context(), f, in); err != nil {
+	if _, err := o.completeWithChat3(t.Context(), f, in); err != nil {
 		t.Fatal(err)
 	}
 	first, second := f.starts[0], f.starts[1]
-	if first.Conversation != "chat-3f2a" || first.Identity.HistoryEpoch != "epoch" || !strings.HasPrefix(first.Identity.Key, "mcp-") ||
+	if first.Conversation != "chat-3f2a" || first.Identity.HistoryEpoch != "epoch" || !strings.HasPrefix(first.Identity.Key, "complete-") ||
 		first.Identity.Key == second.Identity.Key || len(first.Content.Guarantees) != 1 || first.Content.Guarantees[0] != wire.ChatGuaranteeLocalOnly ||
 		first.Content.Options == nil || first.Content.Options.MaxOutput != 16 {
 		t.Fatalf("starts %+v / %+v", first, second)
 	}
-	f.admission = wire.ChatAdmission{Outcome: wire.ChatStartOutcomeNoHost, Reason: "router:no-host"}
-	refused, _, err := completeLabelledWith(t.Context(), f, in)
+	f.admission = wire.ChatAdmission{Outcome: wire.ChatStartOutcomeNoHost, Reason: "router:unparseable"}
+	refused, err := o.completeWithChat3(t.Context(), f, in)
 	if err != nil || refused.Outcome != "no_host" || refused.Message == "" {
 		t.Fatalf("refusal %+v %v", refused, err)
 	}
@@ -252,20 +276,368 @@ func TestCompleteLabelledStartsChat3WithItsConversation(t *testing.T) {
 	}
 }
 
-func TestCompleteLabelledWaitsThroughNativeColdActivation(t *testing.T) {
-	f := &chat3CompleteFixture{
-		epoch:          "epoch",
-		firstAdmission: &wire.ChatAdmission{Outcome: wire.ChatStartOutcomeUnavailable, Reason: "activating:fixture"},
-		admission:      wire.ChatAdmission{Outcome: wire.ChatStartOutcomeAccepted, Request: "accepted-operation", Model: "qwen"},
-		pages:          []wire.ChatPage{chat3CompletionPage(0)},
+func TestChat3CompleteRetriesOnlyTheSamePreacceptRequest(t *testing.T) {
+	o := chat3CompletionOwner(t)
+	f := &chat3CompleteFixture{epoch: "epoch", admission: wire.ChatAdmission{Outcome: wire.ChatStartOutcomeNotPermitted}}
+	ctx := context.WithValue(t.Context(), completionCallKey{}, &completionCall{})
+	in := CompleteInput{Model: "m", Prompt: "p", Hosting: "local"}
+	if out, err := o.completeWithChat3(ctx, f, in); err != nil || out.Outcome != "not_permitted" {
+		t.Fatalf("preaccept %+v %v", out, err)
 	}
-	ctx := withCallWait(t.Context(), 55*time.Second)
-	in := CompleteInput{Model: "m", Prompt: "p", Hosting: "local", MaxOutput: 16, Conversation: "chat-3f2a"}
-	out, handled, err := completeLabelledWith(ctx, f, in)
-	if err != nil || !handled || out.Outcome != "completed" || out.Text != "answer" || out.OperationID != "accepted-operation" {
-		t.Fatalf("completion %+v, handled %v, error %v", out, handled, err)
+	f.epoch = "unrelated-epoch"
+	f.admission = wire.ChatAdmission{Outcome: wire.ChatStartOutcomeAccepted, Request: "operation"}
+	f.pages = []wire.ChatPage{chat3CompletionPage(0)}
+	if out, err := o.completeWithChat3(ctx, f, in); err != nil || out.Text != "answer" {
+		t.Fatalf("retry %+v %v", out, err)
 	}
 	if len(f.starts) != 2 || !reflect.DeepEqual(f.starts[0], f.starts[1]) || f.cancels != 0 {
-		t.Fatalf("Starts %+v, Cancels %d", f.starts, f.cancels)
+		t.Fatalf("starts %+v cancels %d", f.starts, f.cancels)
+	}
+}
+
+func TestChat3CompleteNamesRevokedCredential(t *testing.T) {
+	for _, mode := range []string{"durable-start", "ephemeral-start", "terminal"} {
+		t.Run(mode, func(t *testing.T) {
+			o := chat3CompletionOwner(t)
+			f := &chat3CompleteFixture{epoch: "epoch", admission: wire.ChatAdmission{Outcome: wire.ChatStartOutcomeNotPermitted, Reason: revokedTestReason}}
+			want := "not_permitted"
+			if mode == "terminal" {
+				f.admission = wire.ChatAdmission{Outcome: wire.ChatStartOutcomeAccepted, Request: "operation"}
+				f.pages = []wire.ChatPage{{Outcome: wire.PageOutcomePage, AtEnd: true, Next: 1, Events: []wire.ChatEvent{{
+					Sequence: 0, Kind: wire.ChatEventKindEnd, End: &wire.ChatResult{Outcome: wire.ChatResultOutcomeFailed, Cause: revokedTestReason},
+				}}}}
+				want = "failed"
+			}
+			var got CompleteOutput
+			var err error
+			if mode == "ephemeral-start" {
+				got, err = o.completeEphemeralChat3(t.Context(), f, "model", "conversation", wire.ChatContent{})
+			} else {
+				got, err = o.completeWithChat3(t.Context(), f, chat3CompletionInput())
+			}
+			if err != nil || got.State != "ended" || got.Outcome != want || got.Reason != revokedTestReason || got.Message != revokedTestMessage {
+				t.Fatalf("completion %+v: %v", got, err)
+			}
+			if len(f.starts) != 1 || f.cancels != 0 {
+				t.Fatalf("started %d, cancelled %d", len(f.starts), f.cancels)
+			}
+		})
+	}
+}
+
+type ffMCPBackend struct {
+	*fixtureBackend
+	owner     *OA
+	bound     *chat3CompleteFixture
+	questions int
+}
+
+func (b *ffMCPBackend) Complete(ctx context.Context, in CompleteInput) (CompleteOutput, error) {
+	if _, ok := ctx.Deadline(); ok {
+		return CompleteOutput{}, errors.New("test: gateway manufactured a deadline for chat")
+	}
+	return b.owner.completeWithChat3(ctx, b.bound, in)
+}
+
+func (b *ffMCPBackend) AwaitPermissionQuestions(context.Context, []string) (string, error) {
+	b.questions++
+	return "allowed", nil
+}
+
+const ffMCPFixtureBudget = 5 * time.Second
+
+func connectedFFMCP(t *testing.T, f *chat3CompleteFixture, owner *OA, opts *mcp.ClientOptions) (*mcp.ClientSession, *ffMCPBackend, func()) {
+	t.Helper()
+	backend := &ffMCPBackend{fixtureBackend: &fixtureBackend{principal: "a", ledger: &fixtureLedger{owner: map[string]string{}, state: map[string]string{}}}, owner: owner, bound: f}
+	left, right := mcp.NewInMemoryTransports()
+	joined := make(chan struct{})
+	// The server may still be writing, such as a cancelled call's answer,
+	// when the client closes; that write then meets a closed pipe.
+	var clientClosed atomic.Bool
+	go func() {
+		defer close(joined)
+		err := chatlifetime.Run(t.Context(), func(ctx context.Context) error {
+			return NewServer(backend).Run(ctx, left)
+		})
+		if err != nil && t.Context().Err() == nil && !(clientClosed.Load() && errors.Is(err, io.ErrClosedPipe)) {
+			t.Error(err)
+		}
+	}()
+	client := mcp.NewClient(&mcp.Implementation{Name: "ff-chat-fixture", Version: "1"}, opts)
+	cs, err := client.Connect(t.Context(), right, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeSession := func() {
+		clientClosed.Store(true)
+		_ = cs.Close()
+		select {
+		case <-joined:
+		case <-time.After(ffMCPFixtureBudget):
+			t.Error("MCP connection did not join")
+		}
+	}
+	t.Cleanup(closeSession)
+	return cs, backend, closeSession
+}
+
+func ffChatAdmission() wire.ChatAdmission {
+	return wire.ChatAdmission{Outcome: wire.ChatStartOutcomeAccepted, Request: "accepted-operation", Model: "qwen"}
+}
+
+func ffChatProgress(cursor int64, phase wire.ChatProgressPhase) wire.ChatPage {
+	return wire.ChatPage{Outcome: wire.PageOutcomePage, Next: cursor + 1, Events: []wire.ChatEvent{{
+		Kind: wire.ChatEventKindProgress, Sequence: cursor, Progress: &wire.ChatProgress{Phase: phase},
+	}}}
+}
+
+func TestChat3MCPFollowsEachStateOfOneAcceptedOperation(t *testing.T) {
+	progress := make(chan string, 8)
+	f := &chat3CompleteFixture{epoch: "epoch", admission: ffChatAdmission(), pages: []wire.ChatPage{
+		ffChatProgress(0, wire.ChatProgressPhaseActivating),
+		{Outcome: wire.PageOutcomePage, Next: 1},
+		ffChatProgress(1, wire.ChatProgressPhaseAuthorizing),
+		chat3CompletionPage(2),
+	}}
+	cs, _, closeSession := connectedFFMCP(t, f, chat3CompletionOwner(t), &mcp.ClientOptions{
+		ProgressNotificationHandler: func(_ context.Context, req *mcp.ProgressNotificationClientRequest) {
+			progress <- req.Params.Message
+		},
+	})
+	params := &mcp.CallToolParams{Name: ToolComplete, Arguments: CompleteInput{Model: "m", Prompt: "p", Hosting: "local"}}
+	params.SetProgressToken("ff-chat")
+	result, err := cs.CallTool(t.Context(), params)
+	if err != nil || result.IsError {
+		t.Fatalf("completion %+v %v", result, err)
+	}
+	for _, want := range []string{"Starting the model", "Checking permissions"} {
+		select {
+		case got := <-progress:
+			if !strings.HasPrefix(got, want) {
+				t.Fatalf("progress %q, want %q", got, want)
+			}
+		case <-time.After(ffMCPFixtureBudget):
+			t.Fatalf("missing progress %q", want)
+		}
+	}
+	closeSession()
+	if len(progress) != 0 || len(f.starts) != 1 || f.cancels != 0 {
+		t.Fatalf("extra progress=%d starts=%d cancels=%d", len(progress), len(f.starts), f.cancels)
+	}
+}
+
+func TestChat3MCPAcceptedRefusalDoesNotReenterPermissionRetry(t *testing.T) {
+	question := "pending-question"
+	end := wire.ChatResult{Outcome: wire.ChatResultOutcomeFailed, Cause: "rights:not_granted",
+		Refusal: &rights.RefusalDetail{Source: rights.RefusalSourceRights, Decision: rights.RefusalDecisionNotGranted,
+			Ask: rights.RefusalAskAvailable, Question: question}}
+	f := &chat3CompleteFixture{epoch: "epoch", admission: ffChatAdmission(), pages: []wire.ChatPage{
+		ffChatProgress(0, wire.ChatProgressPhaseAuthorizing),
+		{Outcome: wire.PageOutcomePage, Next: 2, AtEnd: true, Events: []wire.ChatEvent{{Kind: wire.ChatEventKindEnd, Sequence: 1, End: &end}}},
+	}}
+	cs, backend, closeSession := connectedFFMCP(t, f, chat3CompletionOwner(t), nil)
+	result, out := call[CompleteOutput](t, cs, ToolComplete, CompleteInput{Model: "m", Prompt: "p", Hosting: "local"})
+	closeSession()
+	if !result.IsError || out.Outcome != "failed" || out.OperationID != "c3.accepted-operation" || !reflect.DeepEqual(out.QuestionIDs, []string{question}) ||
+		backend.questions != 0 || len(f.starts) != 1 || f.cancels != 0 {
+		t.Fatalf("out %+v new questions=%d starts=%d cancels=%d", out, backend.questions, len(f.starts), f.cancels)
+	}
+}
+
+func TestChat3MCPPreacceptQuestionTextRequiresTypedRefusal(t *testing.T) {
+	question := "q1"
+	for _, tc := range []struct {
+		name    string
+		refusal *rights.RefusalDetail
+	}{
+		{name: "missing typed refusal"},
+		{name: "different typed decision", refusal: &rights.RefusalDetail{Source: rights.RefusalSourceRights,
+			Decision: rights.RefusalDecisionDenied, Ask: rights.RefusalAskNone, Question: question}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &chat3CompleteFixture{epoch: "epoch", admission: wire.ChatAdmission{Outcome: wire.ChatStartOutcomeNotPermitted,
+				Reason: "rights:not_granted rights:question_pending:" + question, Refusal: tc.refusal}}
+			cs, backend, closeSession := connectedFFMCP(t, f, chat3CompletionOwner(t), nil)
+			_, out := call[CompleteOutput](t, cs, ToolComplete, CompleteInput{Model: "m", Prompt: "p", Hosting: "local"})
+			closeSession()
+			if out.Outcome != "not_permitted" || backend.questions != 0 || len(f.starts) != 1 || f.cancels != 0 {
+				t.Fatalf("out %+v questions=%d starts=%d cancels=%d", out, backend.questions, len(f.starts), f.cancels)
+			}
+		})
+	}
+}
+
+func TestChat3MCPDefaultFollowContinuesAfterObserveDeadline(t *testing.T) {
+	const warmup = 21 * time.Second
+	synctest.Test(t, func(t *testing.T) {
+		f := &chat3CompleteFixture{epoch: "epoch", admission: ffChatAdmission()}
+		calls := 0
+		f.observe = func(_ context.Context, id string, cursor, waitMS int64) (wire.ChatPage, error) {
+			calls++
+			if id != "accepted-operation" || cursor != 0 || waitMS != 25000 {
+				t.Errorf("observe id=%q cursor=%d wait=%d", id, cursor, waitMS)
+			}
+			if calls == 1 {
+				time.Sleep(warmup)
+				return wire.ChatPage{}, context.DeadlineExceeded
+			}
+			return chat3CompletionPage(cursor), nil
+		}
+		cs, _, closeSession := connectedFFMCP(t, f, chat3CompletionOwner(t), nil)
+		_, out := call[CompleteOutput](t, cs, ToolComplete, CompleteInput{Model: "m", Prompt: "p", Hosting: "local"})
+		closeSession()
+		if out.Outcome != "completed" || out.Text != "answer" || calls != 2 || len(f.starts) != 1 || f.cancels != 0 {
+			t.Fatalf("out %+v observes=%d starts=%d cancels=%d", out, calls, len(f.starts), f.cancels)
+		}
+	})
+}
+
+func TestChat3MCPObservationLossKeepsWorkingHandle(t *testing.T) {
+	f := &chat3CompleteFixture{epoch: "epoch", admission: ffChatAdmission()}
+	observed := false
+	f.observe = func(_ context.Context, id string, cursor, _ int64) (wire.ChatPage, error) {
+		if id != "accepted-operation" || cursor != 0 {
+			t.Errorf("observe id=%q cursor=%d", id, cursor)
+		}
+		if !observed {
+			observed = true
+			return wire.ChatPage{}, errors.New("test: observation transport lost")
+		}
+		return chat3CompletionPage(cursor), nil
+	}
+	cs, _, closeSession := connectedFFMCP(t, f, chat3CompletionOwner(t), nil)
+	_, held := call[CompleteOutput](t, cs, ToolComplete, CompleteInput{Model: "m", Prompt: "p", Hosting: "local"})
+	if held.State != "working" || held.OperationID != "c3.accepted-operation" || held.Cursor != 0 {
+		t.Fatalf("lost observation %+v", held)
+	}
+	_, done := call[CompleteOutput](t, cs, ToolComplete, CompleteInput{OperationID: held.OperationID, Cursor: &held.Cursor})
+	closeSession()
+	if done.Outcome != "completed" || done.Text != "answer" || len(f.starts) != 1 || f.cancels != 0 {
+		t.Fatalf("resumed %+v starts=%d cancels=%d", done, len(f.starts), f.cancels)
+	}
+}
+
+func TestChat3MCPRequestCancellationCancelsOnlyItsAcceptedHandle(t *testing.T) {
+	entered, cancelled := make(chan struct{}), make(chan string, 1)
+	f := &chat3CompleteFixture{epoch: "epoch", admission: ffChatAdmission()}
+	f.observe = func(ctx context.Context, id string, _, _ int64) (wire.ChatPage, error) {
+		close(entered)
+		<-ctx.Done()
+		return wire.ChatPage{}, ctx.Err()
+	}
+	f.cancel = func(ctx context.Context, id string) {
+		if ctx.Err() != nil {
+			t.Error("Cancel inherited the expired observation")
+		}
+		cancelled <- id
+	}
+	cs, _, closeSession := connectedFFMCP(t, f, chat3CompletionOwner(t), nil)
+	caller, stop := context.WithCancel(t.Context())
+	defer stop()
+	result := make(chan error, 1)
+	go func() {
+		_, err := cs.CallTool(caller, &mcp.CallToolParams{Name: ToolComplete, Arguments: CompleteInput{Model: "m", Prompt: "p", Hosting: "local"}})
+		result <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(ffMCPFixtureBudget):
+		t.Fatal("Observe never began")
+	}
+	stop()
+	select {
+	case id := <-cancelled:
+		if id != "accepted-operation" {
+			t.Fatalf("canceled %q", id)
+		}
+	case <-time.After(ffMCPFixtureBudget):
+		t.Fatal("caller cancellation did not reach the accepted operation")
+	}
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("call cancellation: %v", err)
+	}
+	closeSession()
+	if len(f.starts) != 1 || f.cancels != 1 {
+		t.Fatalf("starts=%d cancels=%d", len(f.starts), f.cancels)
+	}
+}
+
+func TestChat3MCPSessionCloseJoinsCancellationOfWorkingHandles(t *testing.T) {
+	const userObservation = 10 * time.Millisecond
+	for _, loseReceipt := range []bool{false, true} {
+		name := map[bool]string{false: "observation budget", true: "receipt save conflict"}[loseReceipt]
+		t.Run(name, func(t *testing.T) {
+			owner := chat3CompletionOwner(t)
+			cancelled := make(chan string, 1)
+			f := &chat3CompleteFixture{epoch: "epoch", admission: ffChatAdmission()}
+			f.cancel = func(_ context.Context, id string) { cancelled <- id }
+			f.observe = func(_ context.Context, _ string, cursor, waitMS int64) (wire.ChatPage, error) {
+				time.Sleep(time.Duration(waitMS) * time.Millisecond)
+				return wire.ChatPage{Outcome: wire.PageOutcomePage, Next: cursor}, nil
+			}
+			in := CompleteInput{Model: "m", Prompt: "p", Hosting: "local", WaitMS: userObservation.Milliseconds()}
+			if loseReceipt {
+				in.IncludeReasoning, in.RequestKey = true, "request"
+				f.started = func() {
+					paths, err := filepath.Glob(filepath.Join(owner.stateDir, "chat3-request-*.json"))
+					if err != nil || len(paths) != 1 {
+						t.Errorf("fixture receipt %v %v", paths, err)
+						return
+					}
+					if err := os.WriteFile(paths[0], []byte("{}"), 0o600); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			cs, _, closeSession := connectedFFMCP(t, f, owner, nil)
+			_, out := call[CompleteOutput](t, cs, ToolComplete, in)
+			if out.State != "working" || out.OperationID == "" || len(cancelled) != 0 {
+				t.Fatalf("working handle lost: %+v cancels=%d", out, len(cancelled))
+			}
+			closeSession()
+			select {
+			case id := <-cancelled:
+				if id != "accepted-operation" || f.cancels != 1 || len(f.starts) != 1 {
+					t.Fatalf("cancel %q starts=%d cancels=%d", id, len(f.starts), f.cancels)
+				}
+			default:
+				t.Fatal("session returned before cancelling the accepted operation")
+			}
+		})
+	}
+}
+
+func TestChat3MCPFullCustodyWaitsForAnExplicitFollow(t *testing.T) {
+	o := chat3CompletionOwner(t)
+	in := CompleteInput{Model: "m", Prompt: "p", Hosting: "local"}
+	err := chatlifetime.Run(t.Context(), func(session context.Context) error {
+		working := withCallWait(session, 0)
+		first := &chat3CompleteFixture{epoch: "epoch", admission: ffChatAdmission(), pages: []wire.ChatPage{chat3CompletionPage(0)}}
+		if out, err := o.completeWithChat3(working, first, in); err != nil || out.State != "working" {
+			t.Fatalf("initial handle %+v %v", out, err)
+		}
+		for i := 1; i < 8; i++ {
+			f := &chat3CompleteFixture{epoch: "epoch", admission: ffChatAdmission()}
+			f.admission.Request = fmt.Sprintf("operation-%d", i)
+			if out, err := o.completeWithChat3(working, f, in); err != nil || out.State != "working" {
+				t.Fatalf("handle %d: %+v %v", i, out, err)
+			}
+		}
+		ninth := &chat3CompleteFixture{epoch: "epoch", admission: ffChatAdmission()}
+		ninth.admission.Request = "next-operation"
+		if out, err := o.completeWithChat3(working, ninth, in); err != nil || out.Outcome != "exhausted" || len(ninth.starts) != 0 || len(first.pages) != 1 {
+			t.Fatalf("full custody %+v %v starts=%d prior pages=%d", out, err, len(ninth.starts), len(first.pages))
+		}
+		cursor := int64(0)
+		if out, err := o.completeChat3(session, CompleteInput{OperationID: "c3.accepted-operation", Cursor: &cursor}); err != nil || out.Text != "answer" {
+			t.Fatalf("explicit follow %+v %v", out, err)
+		}
+		if out, err := o.completeWithChat3(working, ninth, in); err != nil || out.State != "working" || len(ninth.starts) != 1 {
+			t.Fatalf("vacant custody %+v %v starts=%d", out, err, len(ninth.starts))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

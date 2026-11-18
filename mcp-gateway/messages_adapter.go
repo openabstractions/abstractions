@@ -52,8 +52,8 @@ func (a *messagesAdapter) latched() bool {
 
 // admits reports whether a watch call may set the adapter's fields. A turn
 // signal always needs the latched key. A reservation needs it once one is
-// latched; a child no keyed adapter registered with (an older plugin) keeps
-// reserving without one, which sets only a longer chain on its own inbox.
+// latched. An older plugin can reserve without a key, which extends a live
+// mark without clearing its senders. Codex reserves outside this tool.
 func (a *messagesAdapter) admits(key string, turn bool) bool {
 	if a == nil {
 		return key == "" && !turn

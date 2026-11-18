@@ -117,10 +117,10 @@ func TestTrayQuestionViewNamesApplicationPublisherAndPlainAction(t *testing.T) {
 	program := `C:\apps\opencode\opencode.exe`
 	record := firstUseFixture("0123456789abcdef0123456789abcdef", program, "abstraction.inference/complete", "host:lemonade")
 	prompt := trayQuestionView(record, trayPublisher{Subject: "OpenAbstractions Test Signer", Trusted: true})
-	if prompt.Title != "OpenAbstractions" || prompt.Instruction != "Allow opencode (not registered) to use AI models?" {
+	if prompt.Title != "OpenAbstractions" || prompt.Instruction != "Allow opencode (not registered) to use models?" {
 		t.Fatalf("prompt should be branded and name the application and action: %+v", prompt)
 	}
-	if prompt.Content != "" || !strings.Contains(prompt.Details, "Request: use AI models on the model server \u201clemonade\u201d.") ||
+	if prompt.Content != "" || !strings.Contains(prompt.Details, "Request: use models.") ||
 		!strings.Contains(prompt.Details, "Publisher: OpenAbstractions Test Signer (verified)") {
 		t.Fatalf("a verified prompt has no body; the details name the resource and publisher: %+v", prompt)
 	}
@@ -172,7 +172,11 @@ func TestTrayQuestionViewNamesASignedProgramByItsDescription(t *testing.T) {
 	program := `C:\Windows\Temp\OllamaHelper.exe`
 	powershell := trayPublisher{Subject: "Microsoft Windows", Trusted: true, Description: "Windows PowerShell", OriginalName: "PowerShell.EXE"}
 	prompt := trayQuestionView(firstUseFixture("q8", program, "abstraction.inference/complete", "host:lemonade"), powershell)
-	if prompt.Instruction != "Allow Windows PowerShell to use AI models?" || prompt.Content != "It runs scripts that aren't verified." ||
+	// Ruling 40 (2026-11-24): a question that lets a script host use a model
+	// asks the script-host warning, naming the host by its signed original
+	// file name.
+	if prompt.Instruction != "Allow any script that runs PowerShell to use your models?" ||
+		prompt.Content != "This covers every PowerShell script, including ones you run later." ||
 		!strings.Contains(prompt.Details, "Windows PowerShell runs scripts; its publisher covers Windows PowerShell and the script it runs is unverified.") ||
 		!strings.Contains(prompt.Details, "Publisher: Microsoft Windows (verified)") {
 		t.Fatalf("a signed script host must be named by its description with the script-host sentence: %+v", prompt)
@@ -184,6 +188,23 @@ func TestTrayQuestionViewNamesASignedProgramByItsDescription(t *testing.T) {
 		if !strings.Contains(prompt.Details, exact) {
 			t.Fatalf("details should carry %q: %q", exact, prompt.Details)
 		}
+	}
+
+	// The same host's other questions keep the script-host line.
+	lookup := trayQuestionView(firstUseFixture("q12", program, "abstraction.model/lookup", "hf"), powershell)
+	if lookup.Instruction != "Allow Windows PowerShell to look up models?" || lookup.Content != "It runs scripts that aren't verified." {
+		t.Fatalf("a script host's lookup question: %+v", lookup)
+	}
+	curl := trayQuestionView(firstUseFixture("q13", `C:\Windows\System32\curl.exe`, "abstraction.inference/complete", "host:lemonade"),
+		trayPublisher{Subject: "Microsoft Windows", Trusted: true, Description: "The curl executable", OriginalName: "curl.exe"})
+	if curl.Instruction != "Allow any script that runs curl to use your models?" || curl.Permission.Question != curl.Instruction ||
+		curl.Content != "This covers every curl script, including ones you run later." || curl.Level != promptLevelOrange {
+		t.Fatalf("curl.exe's model question: %+v", curl)
+	}
+	editor := trayQuestionView(firstUseFixture("q14", `C:\Program Files\Editor\editor.exe`, "abstraction.inference/complete", "host:lemonade"),
+		trayPublisher{Subject: "Editor Inc", Trusted: true, Description: "Editor", OriginalName: "editor.exe"})
+	if editor.Instruction != "Allow Editor to use models?" || strings.Contains(editor.Content, "script") {
+		t.Fatalf("an ordinary signed program's model question: %+v", editor)
 	}
 
 	opencode := trayQuestionView(firstUseFixture("q9", `C:\apps\opencode.exe`, "abstraction.model/lookup", "hf"),
@@ -242,8 +263,8 @@ func TestTrayQuestionViewKeepsUnreadableResourceInDetails(t *testing.T) {
 func TestTrayQuestionViewWordsAPairedInputQuestion(t *testing.T) {
 	for _, c := range []struct{ resource, instruction string }{
 		{"input:audio", "Allow opencode (not registered) to send audio for transcription?"},
-		{"input:image", "Allow opencode (not registered) to send images for editing, vision or video?"},
-		{"output:image", "Allow opencode (not registered) to save the images it makes and read them back?"},
+		{"input:image", "Allow opencode (not registered) to send pictures for editing, vision or video?"},
+		{"output:image", "Allow opencode (not registered) to save the pictures it makes and read them back?"},
 		{"output:speech", "Allow opencode (not registered) to save the speech it makes and read it back?"},
 		{"output:video", "Allow opencode (not registered) to save the videos it makes and read them back?"},
 	} {
@@ -281,7 +302,7 @@ func TestTrayQuestionViewOtherQuestionsKeepServiceText(t *testing.T) {
 	record := askclient.RecordMetadata{ID: "q4", Asker: "comfyui.exe", Key: "download.reach",
 		Text: "comfyui.exe wants to fetch from huggingface.co", Options: []string{"allow", "once", "refuse", "never"}}
 	prompt := trayQuestionView(record, trayPublisher{Subject: "ignored", Trusted: true})
-	if prompt.Title != "OpenAbstractions" || prompt.Instruction != "comfyui wants to fetch from huggingface.co" || prompt.Content != "" || prompt.Footer != "" {
+	if prompt.Title != "OpenAbstractions" || prompt.Instruction != "Allow comfyui to download from huggingface.co?" || prompt.Content != "" || prompt.Footer != "" {
 		t.Fatalf("prompt = %+v", prompt)
 	}
 	// The catalogue's popup words, from the retained slots (architect popup
@@ -303,7 +324,6 @@ func TestTrayCataloguePopupChoices(t *testing.T) {
 	}{
 		{"content.replace", "once=Allow,not_now=Not now", "not_now", []string{"once", "never"}},
 		{"download.reach", "refuse=Not now,allow=Allow", "refuse", []string{"refuse", "once", "allow", "never"}},
-		{"opencode.project.edit", "once=Allow,refuse=Not now", "refuse", []string{"once", "refuse", "never"}},
 		{"rights.register", "allow=Allow,refuse=Not now,never=Never allow", "refuse", []string{"allow", "refuse", "never"}},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
@@ -321,10 +341,10 @@ func TestWindowsPermissionViewKeepsQualifiedScopeAndRecordedEffects(t *testing.T
 	for _, publisher := range []trayPublisher{{}, {Trusted: true}, {Trusted: true, Subject: "Recorded Signer"}} {
 		prompt := trayQuestionView(record, publisher)
 		view := prompt.Permission
-		if view == nil || view.Instruction != "Allow requester (not registered) to use AI models?" || !strings.Contains(view.Details, "Resource: host:lemonade") {
+		if view == nil || view.Instruction != "Allow requester (not registered) to use models?" || !strings.Contains(view.Details, "Resource: host:lemonade") {
 			t.Fatalf("typed permission must keep its resource in details: %+v", view)
 		}
-		if strings.Count(view.Instruction+view.Content, "use AI models") != 1 {
+		if strings.Count(view.Instruction+view.Content, "use models") != 1 {
 			t.Fatalf("visible request repeats its action: %+v", view)
 		}
 		for _, effect := range []string{"ongoing permission", "ongoing block", "Not now saves no permission."} {
@@ -360,9 +380,13 @@ func TestWindowsPermissionStyleComesFromTypedRecordAndKeepsPairedScope(t *testin
 		t.Fatalf("paired scope must remain visible and exact: %+v", prompt)
 	}
 	// The catalogue may use its common consent layout. Missing structured
-	// permission facts retain neutral content and no permission styling.
+	// permission facts retain neutral content and no permission styling. The
+	// slotless statement reads as one question naming the app, and the
+	// statement itself moves to Details (009c6163fe).
 	generic := trayQuestionViewForPermission(record, trayPublisher{Trusted: true}, nil)
-	if generic.PermissionPrompt || generic.Level != promptLevelBlue || generic.Instruction != record.Text || generic.Content != "" || generic.Warning != "" {
+	if generic.PermissionPrompt || generic.Level != promptLevelBlue ||
+		generic.Instruction != "Allow abstraction-runtime to use an OpenAbstractions service?" ||
+		!strings.Contains(generic.Details, record.Text) || generic.Content != "" || generic.Warning != "" {
 		t.Fatalf("untyped text must retain the neutral projection: %+v", generic)
 	}
 }
@@ -378,7 +402,7 @@ func TestTrayQuestionNamesTheBoundAskerProgram(t *testing.T) {
 	if !strings.Contains(a.Details, "Program: "+first) || !strings.Contains(b.Details, "Program: "+second) || a.Details == b.Details {
 		t.Fatalf("the prompts must tell the programs apart: %q %q", a.Details, b.Details)
 	}
-	if a.Instruction != "opencode (not registered) wants to fetch from example.com" || a.Title != "OpenAbstractions" {
+	if a.Instruction != "Allow opencode to download from example.com?" || a.Title != "OpenAbstractions" {
 		t.Fatalf("the prompt must name the derived display name: %q", a.Instruction)
 	}
 	older := trayQuestionViewForPermission(record, trayPublisher{}, nil)

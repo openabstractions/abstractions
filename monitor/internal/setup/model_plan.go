@@ -9,6 +9,7 @@ import (
 
 	imageprovider "github.com/openabstractions/abstraction-provider-lemonade/go/server"
 	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
+	"github.com/openabstractions/abstraction-storage/go/digest"
 )
 
 const (
@@ -51,7 +52,7 @@ func (a ModelAsset) digestStagePath(root string) string {
 // layout. Other plans have always staged by pinned digest and extension.
 func (p ModelPlan) stagePath(root string, asset ModelAsset) string {
 	recipe, _ := pictureRecipeFor(p.Engine)
-	if recipe.reviewedLayout || p.StagesPictureFilesOnly() {
+	if recipe.reviewedLayout {
 		return asset.reviewedStagePath(root)
 	}
 	return asset.digestStagePath(root)
@@ -81,29 +82,34 @@ func PyTorchFullModelPlan() ModelPlan {
 	return plan
 }
 
-// torchRepoPaths are the source-repository paths of PyTorch set files that
-// Setup stages under another path, keyed by the staged path: the FP8
-// transformer lies at its repository's root and is staged with ComfyUI's
-// other diffusion models.
-var torchRepoPaths = map[string]string{
-	"split_files/diffusion_models/flux-2-klein-4b-fp8.safetensors": "flux-2-klein-4b-fp8.safetensors",
+// PyTorchZImageModelPlan is Tongyi-MAI's Z-Image-Turbo, a model the PyTorch
+// provider declares in its models.json (batch-2 ruling 2026-12-05 item 5).
+func PyTorchZImageModelPlan() ModelPlan {
+	// The name is identity (the plan ID hashes it), never shown; Title is.
+	plan := pyTorchModelPlanFor(torch.ZImageTurboTorch, "Z-Image-Turbo on PyTorch",
+		"https://huggingface.co/Tongyi-MAI/Z-Image-Turbo",
+		"Tongyi-MAI publishes Z-Image-Turbo and Comfy-Org its single files under Apache-2.0. The runtime package and these model files require separate approval.")
+	plan.Title = "Z-Image-Turbo"
+	return plan
 }
 
 // pyTorchModelPlanFor projects one provider-owned fixed set, including the
 // tokenizer files. Runtime inputs are approved in the separate package plan.
 // Each file is staged at its final locator, below split_files/<category>
-// for ComfyUI's loaders; Title is set after the identity, so it names the
-// plan without changing a recorded approval.
+// for ComfyUI's loaders, and downloaded from its declared source path (its
+// SourcePath, else that locator). The plan's repository is the source of the
+// set's main weights, its first file. Title is set after the identity, so it
+// names the plan without changing a recorded approval.
 func pyTorchModelPlanFor(set torch.TorchModelSet, name, source, licenseText string) ModelPlan {
 	plan := ModelPlan{Engine: PyTorch, Model: set.Name, Name: name, Source: source, Licenses: []string{bf16License}, LicenseText: licenseText}
+	if len(set.Files) > 0 {
+		plan.Repository, plan.Revision = strings.TrimPrefix(set.Files[0].Source, "https://huggingface.co/"), set.Files[0].Revision
+	}
 	for _, file := range set.Files {
 		path := file.Locators[len(file.Locators)-1]
-		repoPath := path
-		if p, ok := torchRepoPaths[path]; ok {
-			repoPath = p
-		}
-		if file.Role == "flux-transformer" {
-			plan.Repository, plan.Revision = strings.TrimPrefix(file.Source, "https://huggingface.co/"), file.Revision
+		repoPath := file.SourcePath
+		if repoPath == "" {
+			repoPath = path
 		}
 		plan.Assets = append(plan.Assets, ModelAsset{ID: file.Role, Role: file.Role, Path: path,
 			License: file.License, LicenseURL: bf16LicenseURL,
@@ -115,34 +121,6 @@ func pyTorchModelPlanFor(set torch.TorchModelSet, name, source, licenseText stri
 	encoded, _ := json.Marshal(plan)
 	id := sha256.Sum256(encoded)
 	plan.ID = hex.EncodeToString(id[:])
-	return plan
-}
-
-// The native archive offer stages Z-Image-Turbo in the shared model layout.
-var retainedArchiveModelOffer = pictureOfferRecipe{plan: ZImageComfyModelPlan, caption: "Photorealistic", stagedOnly: true}
-
-// The model-paths record exposes
-// those files to the native archive loaders. The PyTorch set uses the prepared
-// Klein tokenizer. The retained archive registration supplies the engine key
-// for the recorded approval and journal. Beside the full-precision Klein it
-// adds 12.65 GB, since both read the same Qwen3 4B text encoder.
-func ZImageComfyModelPlan() ModelPlan {
-	m, ok := reviewedPictureModel(zImageOffer)
-	if !ok {
-		return ModelPlan{}
-	}
-	plan := ModelPlan{Engine: AppID(retainedArchivePackage.Registration), Model: "z-image-turbo", Name: "Z-Image-Turbo for " + nativeArchiveAppTitle, Source: m.source, LicenseText: m.licenseText,
-		Repository: m.files[0].repository, Revision: m.files[0].revision, Licenses: []string{bf16License}}
-	for _, f := range m.files {
-		plan.Assets = append(plan.Assets, ModelAsset{ID: f.id, Role: f.id, Path: f.path, License: bf16License, LicenseURL: bf16LicenseURL,
-			Download: PinnedDownload{URL: "https://huggingface.co/" + f.repository + "/resolve/" + f.revision + "/" + f.path, SHA256: f.sha256, Bytes: f.bytes, Label: f.label}})
-		plan.DownloadBytes += f.bytes
-	}
-	plan.PeakBytes = plan.DownloadBytes + bf16DiskHeadroom
-	encoded, _ := json.Marshal(plan)
-	id := sha256.Sum256(encoded)
-	plan.ID = hex.EncodeToString(id[:])
-	plan.Title = "Z-Image-Turbo"
 	return plan
 }
 
@@ -178,6 +156,17 @@ type ModelPlan struct {
 	EngineArgs []string `json:"-"`
 }
 
+// DisplayName is the model's name for a person: its offered name, else its
+// short title, else its model id.
+func (p ModelPlan) DisplayName() string {
+	for _, name := range []string{p.Name, p.Title, p.Model} {
+		if name != "" {
+			return name
+		}
+	}
+	return "Model"
+}
+
 // PictureEngine is the engine choice the plan's model is prepared in: its
 // Engine, or the starter's for a plan that names none.
 func (p ModelPlan) PictureEngine() AppID {
@@ -198,7 +187,7 @@ func TheNoiseModelPlan() ModelPlan {
 	plan.Engine, plan.Model = TheNoise, "flux_klein"
 	plan.Name = "FLUX.2 Klein on TheNoise (processor)"
 	plan.Assets = plan.Assets[1:]
-	plan.Licenses = []string{bf16License}
+	plan.Licenses = []string{plan.Assets[0].License}
 	plan.DownloadBytes = 0
 	for _, asset := range plan.Assets {
 		plan.DownloadBytes += asset.Download.Bytes
@@ -225,12 +214,10 @@ func ApprovedBF16Plan() ModelPlan {
 		if !ok || file.repository != m.files[0].repository || file.revision != bf16Revision {
 			return ModelPlan{}
 		}
-		assets = append(assets, ModelAsset{ID: file.id, Path: stage, License: bf16License, LicenseURL: bf16LicenseURL,
-			Download: PinnedDownload{URL: "https://huggingface.co/" + file.repository + "/resolve/" + file.revision + "/" + file.path,
-				SHA256: file.sha256, Bytes: file.bytes, Label: file.label}})
+		assets = append(assets, m.asset(file, stage))
 	}
 	plan := ModelPlan{Model: BF16ModelID, Repository: m.files[0].repository, Revision: bf16Revision,
-		Licenses: []string{bf16License, backendLicense}, Assets: assets}
+		Licenses: []string{m.license.Name, backendLicense}, Assets: assets}
 	for _, asset := range assets {
 		plan.DownloadBytes += asset.Download.Bytes
 	}
@@ -255,18 +242,49 @@ type pictureModelFile struct {
 // A Setup offer keeps its reviewed model ID, file roles and display labels.
 // The installed provider owns the source pins and the exact licence copy.
 type pictureModel struct {
-	id, name, source, licenseText string
-	files                         []pictureModelFile
+	id, name, source string
+	license          imageprovider.ModelLicense
+	files            []pictureModelFile
+}
+
+func (m pictureModel) asset(file pictureModelFile, path string) ModelAsset {
+	return ModelAsset{ID: file.id, Path: path, License: m.license.Name, LicenseURL: m.license.URL,
+		Download: PinnedDownload{URL: "https://huggingface.co/" + file.repository + "/resolve/" + file.revision + "/" + file.path,
+			SHA256: file.sha256, Bytes: file.bytes, Label: file.label}}
 }
 
 func reviewedPictureModel(offer pictureOfferSpec) (pictureModel, bool) {
 	model, ok := imageprovider.FindImageModel(offer.id)
-	if !ok || len(model.Files) != len(offer.labels) {
+	if !ok {
+		return pictureModel{}, false
+	}
+	return declaredPictureModel(offer, model)
+}
+
+// samePackageImageDigest compares two full SHA-256 digests in either case.
+func samePackageImageDigest(a, b string) bool {
+	if len(a) != sha256.Size*2 || len(b) != sha256.Size*2 {
+		return false
+	}
+	normalized := digest.Normalize(a)
+	return normalized != "" && normalized == digest.Normalize(b)
+}
+
+func reviewedPortablePicturePackage(id string, artifact Artifact) bool {
+	pinned, ok := imageprovider.FindPackageID(id)
+	return ok && pinned.Version == artifact.Version && samePackageImageDigest(pinned.ArchiveSHA256, artifact.SHA256) &&
+		(artifact.TestedBackendSHA256 == "" || samePackageImageDigest(pinned.BackendArchiveSHA256, artifact.TestedBackendSHA256)) &&
+		(artifact.TestedModelRevision == "" || pinned.ModelRevision == artifact.TestedModelRevision)
+}
+
+func declaredPictureModel(offer pictureOfferSpec, model imageprovider.ImageModel) (pictureModel, bool) {
+	if model.ID != offer.id || len(model.Files) != len(offer.labels) ||
+		model.License.Name == "" || model.License.URL == "" {
 		return pictureModel{}, false
 	}
 	roles := [3]string{"main", "text_encoder", "vae"}
 	assetIDs := [3]string{"main", "encoder", "vae"}
-	m := pictureModel{id: model.ID, name: model.Title, source: model.Source, licenseText: model.License.Text}
+	m := pictureModel{id: model.ID, name: model.Title, source: model.Source, license: model.License}
 	for i, file := range model.Files {
 		if file.Role != roles[i] {
 			return pictureModel{}, false
@@ -304,20 +322,23 @@ func PictureModelChoices() []ModelPlan {
 		if !ok {
 			continue
 		}
-		plan := ModelPlan{Model: m.id, Name: m.name, Source: m.source, LicenseText: m.licenseText,
-			Repository: m.files[0].repository, Revision: m.files[0].revision, Licenses: []string{bf16License}}
-		for _, f := range m.files {
-			plan.Assets = append(plan.Assets, ModelAsset{ID: f.id, Path: f.path, License: bf16License, LicenseURL: bf16LicenseURL,
-				Download: PinnedDownload{URL: "https://huggingface.co/" + f.repository + "/resolve/" + f.revision + "/" + f.path, SHA256: f.sha256, Bytes: f.bytes, Label: f.label}})
-			plan.DownloadBytes += f.bytes
-		}
-		plan.PeakBytes = plan.DownloadBytes + bf16DiskHeadroom
-		encoded, _ := json.Marshal(plan)
-		id := sha256.Sum256(encoded)
-		plan.ID = hex.EncodeToString(id[:])
-		plans = append(plans, plan)
+		plans = append(plans, pictureOfferPlan(m))
 	}
 	return plans
+}
+
+func pictureOfferPlan(m pictureModel) ModelPlan {
+	plan := ModelPlan{Model: m.id, Name: m.name, Source: m.source, LicenseText: m.license.Text,
+		Repository: m.files[0].repository, Revision: m.files[0].revision, Licenses: []string{m.license.Name}}
+	for _, f := range m.files {
+		plan.Assets = append(plan.Assets, m.asset(f, f.path))
+		plan.DownloadBytes += f.bytes
+	}
+	plan.PeakBytes = plan.DownloadBytes + bf16DiskHeadroom
+	encoded, _ := json.Marshal(plan)
+	id := sha256.Sum256(encoded)
+	plan.ID = hex.EncodeToString(id[:])
+	return plan
 }
 
 // CodingModelPlan is the base coding model retained in first-run/ENGINES.md

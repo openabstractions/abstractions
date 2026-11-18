@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 
 	identity "github.com/openabstractions/abstraction-identity"
 	job "github.com/openabstractions/abstraction-job/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rwire "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	"github.com/openabstractions/abstraction-resource/go/instrument"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
@@ -114,7 +116,7 @@ func TestTheYieldSwitchKeepsADeniedAppsMemory(t *testing.T) {
 			t.Fatalf("deny=%v: %s, asked x=%v y=%v, records %+v", deny, out.Outcome, askedX, askedY, out.Asked)
 		}
 		if deny && (len(out.Asked) != 2 || out.Asked[0].Holder != x.Program ||
-			out.Asked[0].Answer != "refused: the person keeps comfyui's memory" || out.Asked[1].Answer != resourceservice.AnswerYielded) {
+			out.Asked[0].Answer != "refused: the person keeps Comfyui's memory" || out.Asked[1].Answer != resourceservice.AnswerYielded) {
 			t.Fatalf("a kept holder reads %+v", out.Asked)
 		}
 	}
@@ -123,7 +125,7 @@ func TestTheYieldSwitchKeepsADeniedAppsMemory(t *testing.T) {
 // Without a state directory there is no lease book: a lease that does not
 // survive a restart is not a lease, and the table is served read-only.
 func TestARuntimeWithoutDurableStateServesTheTableAlone(t *testing.T) {
-	composed := composeResources("", router.New(), nil, func(error) {})
+	composed := composeResources("", router.New(), nil, nil, func(error) {})
 	if composed.table == nil {
 		t.Fatal("no table")
 	}
@@ -132,12 +134,24 @@ func TestARuntimeWithoutDurableStateServesTheTableAlone(t *testing.T) {
 	}
 }
 
-// With one, the book and its record live beside the table, and a runtime with
-// no rights policy grants nothing: an absent policy is never permission.
+// With one, the book lives beside the table and writes its records to the
+// runtime's own log, and a runtime with no rights policy grants nothing: an
+// absent policy is never permission. The lease audit files an earlier version
+// left are removed at start, and no new one is written.
 func TestTheLeaseBookLivesInTheRuntimeState(t *testing.T) {
 	state := t.TempDir()
+	folder := filepath.Join(state, "resources")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range legacyLeaseAudits {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte(`{"event":"ask"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var reported []error
-	composed := composeResources(state, router.New(), nil, func(err error) { reported = append(reported, err) })
+	logs := &leaseRecords{}
+	composed := composeResources(state, router.New(), nil, logs, func(err error) { reported = append(reported, err) })
 	t.Cleanup(composed.close)
 	if len(reported) != 0 {
 		t.Fatalf("composing reported %v", reported)
@@ -145,17 +159,38 @@ func TestTheLeaseBookLivesInTheRuntimeState(t *testing.T) {
 	if composed.book == nil {
 		t.Fatal("no lease book")
 	}
-	for _, name := range []string{leaseBookFile, leaseAuditFile} {
-		if got := filepath.Join(state, "resources", name); !strings.HasPrefix(got, state) {
-			t.Fatalf("%s is outside the state directory", got)
-		}
-	}
 	out := composed.book.Acquire(context.Background(), resourceservice.Subject{Program: `C:\x.exe`}, nil,
 		instrument.Card0, 1<<30, 0)
 	if out.Outcome.String() != "unavailable" {
 		t.Fatalf("a runtime with no rights policy granted %s", out.Outcome)
 	}
-	if _, err := resourceservice.ReadAudit(filepath.Join(state, "resources", leaseAuditFile), 8); err != nil {
-		t.Fatalf("the record could not be read: %v", err)
+	logs.mu.Lock()
+	records := append([]logstore.Record(nil), logs.records...)
+	logs.mu.Unlock()
+	if len(records) != 1 || records[0].Level != logstore.LevelInfo || records[0].Attrs["oa_event"] != "resource.refused" ||
+		records[0].Attrs["asker.private"] != `C:\x.exe` || records[0].Attrs["answer.private"] != "unavailable" {
+		t.Fatalf("the refusal's record: %+v", records)
 	}
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "audit.jsonl") {
+			t.Fatalf("a lease audit file is left: %s", entry.Name())
+		}
+	}
+}
+
+// leaseRecords is the runtime's log as the lease book writes it.
+type leaseRecords struct {
+	mu      sync.Mutex
+	records []logstore.Record
+}
+
+func (l *leaseRecords) Write(r logstore.Record) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.records = append(l.records, r)
+	return nil
 }

@@ -81,6 +81,31 @@ func TestSetupStepFindsThePinnedFileThroughTheInventory(t *testing.T) {
 	}
 }
 
+func TestSetupStepAdoptedLocatorIsOnlyAPreferenceAmongCurrentPinnedFiles(t *testing.T) {
+	ctx := context.Background()
+	plan := setup.CodingModelPlan()
+	pin := plan.Assets[0].Download
+	verified := modelPage("sha256:"+pin.SHA256, pin.Bytes)
+	alternate := modelPage("sha256:"+pin.SHA256, pin.Bytes+1).Manifests[0]
+	alternate.Manifest.ID = "journal-alternate"
+	verified.Manifests = append([]content.ManifestHolders{alternate}, verified.Manifests...)
+	f := &inventoryFake{found: verified, listed: content.InventoryPage{Outcome: content.InventoryOutcomePage,
+		Stores: []content.Store{{Name: "hub", Locator: hubRoot}}}}
+	trust := stepTrustFile
+	stepTrustFile = func(string) error { return nil }
+	t.Cleanup(func() { stepTrustFile = trust })
+	previous := setup.StepLocal{Store: "hub", Object: "journal-alternate"}
+	got, err := stepPinnedLocal(ctx, plan, f, &previous)
+	if err != nil || got.Local == nil || got.Local.Object != "object-1" {
+		t.Fatalf("forged journal locator = %+v, %v", got, err)
+	}
+	f.found.Manifests[0].Manifest.Entries[0].Size = pin.Bytes
+	got, err = stepPinnedLocal(ctx, plan, f, &previous)
+	if err != nil || got.Local == nil || *got.Local != previous {
+		t.Fatalf("verified older object = %+v, %v", got, err)
+	}
+}
+
 // Setup selects the object; ModelHost applies verified per-model defaults.
 // A mixed-model declaration receives no global catalogue optimization flags.
 func TestSetupStepHostsTheCodingModelWithProviderDefaults(t *testing.T) {

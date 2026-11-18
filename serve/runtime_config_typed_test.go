@@ -16,14 +16,14 @@ import (
 	configservice "github.com/openabstractions/abstraction-config/go/service"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
 func TestConfigNativeMessagesStartReadsEffectiveTypedSettings(t *testing.T) {
 	options := runtimeFlags{stateDir: t.TempDir()}
 	path := filepath.Join(t.TempDir(), "config.json")
-	serveRuntimeNASConfig(t, &options, path)
+	serveRuntimeConfigFixture(t, &options, path)
 	applications := &applicationsHost{}
 	configureRuntimeMessageStartSettings(applications, options)
 	initial, err := applications.readMessageStartSettings(context.Background(), "fixture")
@@ -155,7 +155,7 @@ func TestConfigNativeDynamicDefaultUsesLoggingOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := logging.DefaultLogsRetention(path)
+	want, err := logstore.DefaultLogsRetention(path)
 	if err != nil {
 		t.Fatal(err)
 	}

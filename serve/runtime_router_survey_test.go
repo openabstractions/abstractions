@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,14 +20,14 @@ import (
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
-// A model pulled onto a declared server announces nothing. The composed
-// runtime's survey clock (routerSurveyEvery) brings it into a fresh: false
-// Offer within one interval, with no caller forcing a survey.
-func TestRuntimeRouterSurveyClockShowsPulledModelInNonFreshOffer(t *testing.T) {
+// The stock Ollama endpoints are exercised through the composed runtime.
+func TestRuntimeRouterReadShowsPulledModelAndIdleReadsNothing(t *testing.T) {
 	var mu sync.Mutex
+	var tags atomic.Int32
 	models := []string{"fixture-chat:1b"}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/tags", func(w http.ResponseWriter, _ *http.Request) {
+		tags.Add(1)
 		mu.Lock()
 		defer mu.Unlock()
 		names := make([]string, len(models))
@@ -38,12 +40,10 @@ func TestRuntimeRouterSurveyClockShowsPulledModelInNonFreshOffer(t *testing.T) {
 	upstream := httptest.NewServer(mux)
 	t.Cleanup(upstream.Close)
 
-	every := 200 * time.Millisecond
-	previous := routerSurveyEvery
-	routerSurveyEvery = every
-	t.Cleanup(func() { routerSurveyEvery = previous })
-
+	const every = 200 * time.Millisecond
+	const quietSpan = 3 * every // ROUTE-IDLE observes three complete reading bounds.
 	options, _ := isolatedRuntime(t)
+	options.routerReadingEvery = every
 	saved := declarationEnv
 	declarationEnv = fixtureDeclarations(nil, map[string]string{"OLLAMA_HOST": upstream.URL})
 	t.Cleanup(func() { declarationEnv = saved })
@@ -73,34 +73,128 @@ func TestRuntimeRouterSurveyClockShowsPulledModelInNonFreshOffer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer composed.Close()
+	if _, err := composed.providers.adoptHostsBeforeReady(t.Context(), func(err error) { t.Error(err) }); err != nil {
+		t.Fatal(err)
+	}
 
-	// The router folds a server's name into its family; the alias is a name.
-	offered := func(name string) bool {
-		offers, _, err := composed.router.Offer(router.Request{Placement: router.PlacementLocal, Reserve: 4096})
-		if err != nil {
-			t.Fatal(err)
-		}
+	request := router.Request{Placement: router.PlacementLocal, Reserve: 4096}
+	offered := func(offers []router.Offer, name string) bool {
 		return slices.ContainsFunc(offers, func(o router.Offer) bool { return slices.Contains(o.Names, name) })
 	}
-	waitOffered := func(name string, bound time.Duration) time.Duration {
-		start := time.Now()
-		for time.Since(start) < bound {
-			if offered(name) {
-				return time.Since(start)
-			}
-			time.Sleep(20 * time.Millisecond)
+	read := func(name string) {
+		t.Helper()
+		offers, _, err := composed.router.OfferContext(t.Context(), request)
+		if err != nil || !offered(offers, name) {
+			t.Fatalf("%q not offered: %+v, %v", name, offers, err)
 		}
-		t.Fatalf("%s is not in a non-fresh Offer after %v", name, bound)
-		return 0
 	}
-	waitOffered("fixture-chat:1b", 5*time.Second)
-	if offered("pulled-chat:2b") {
-		t.Fatal("a model not yet pulled is offered")
+	read("fixture-chat:1b")
+	before := tags.Load()
+	add := func(name string) {
+		mu.Lock()
+		models = append(models, name)
+		mu.Unlock()
 	}
-	mu.Lock()
-	models = append(models, "pulled-chat:2b")
-	mu.Unlock()
-	// One interval plus the survey's own reads; generous for a loaded machine.
-	took := waitOffered("pulled-chat:2b", 10*every+2*time.Second)
-	t.Logf("pulled model offered after %v (clock %v)", took, every)
+	add("pulled-chat:2b")
+	time.Sleep(quietSpan)
+	if tags.Load() != before {
+		t.Fatalf("idle listed upstream %d times", tags.Load()-before)
+	}
+	count := func(before, want int32) {
+		t.Helper()
+		if got := tags.Load() - before; got != want {
+			t.Fatalf("upstream listings = %d, want %d", got, want)
+		}
+	}
+
+	var readers sync.WaitGroup
+	launch := make(chan struct{})
+	for range 8 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			<-launch
+			offers, _, err := composed.router.OfferContext(t.Context(), request)
+			if err != nil || !offered(offers, "pulled-chat:2b") {
+				t.Errorf("pulled model not offered: %+v, %v", offers, err)
+			}
+		}()
+	}
+	launched := time.Now()
+	close(launch)
+	readers.Wait()
+	count(before, 1)
+	before = tags.Load()
+	read("pulled-chat:2b")
+	// This is the committed family spelling, not a request for a variant.
+	decision, _, routeErr := composed.router.RouteContext(t.Context(), router.Request{Model: "pulled-chat-2b"})
+	if routeErr != nil || decision == nil || decision.Verdict != router.WouldLoad {
+		t.Fatalf("bare committed family: %+v, %v", decision, routeErr)
+	}
+	// The burst's reading dates from its start. Reads within the bound reuse
+	// it. Each engine request proves its loopback peer anew, and on Linux a
+	// survey's requests can outlast this test's short bound.
+	if elapsed := time.Since(launched); elapsed < every {
+		count(before, 0)
+	} else {
+		t.Logf("the burst and its reads took %v, past the %v bound; their reuse is not observable", elapsed, every)
+	}
+
+	first, err := composed.router.ObserveOffer(t.Context(), request, "", 0)
+	if err != nil || first.Cursor == "" {
+		t.Fatal(first, err)
+	}
+	before = tags.Load()
+	request.Fresh = true
+	unchanged, err := composed.router.ObserveOffer(t.Context(), request, first.Cursor, quietSpan)
+	if err != nil || unchanged.Cursor != first.Cursor {
+		t.Fatal(unchanged, err)
+	}
+	count(before, 0)
+	request.Fresh = false
+
+	// Restore a recent listing. Both a hit discovered early and an absent
+	// alias have to exercise one real read, regardless of the age bound.
+	read("pulled-chat:2b")
+	add("late-chat:3b")
+	for _, fixture := range []struct{ model, verdict string }{
+		{"late-chat:3b", router.WouldLoad},
+		{"absent-chat:1b", router.NotOnDisk},
+	} {
+		before = tags.Load()
+		decision, _, err := composed.router.RouteContext(t.Context(), router.Request{Model: fixture.model})
+		if err != nil || decision == nil || decision.Verdict != fixture.verdict {
+			t.Fatalf("route %s: %+v, %v", fixture.model, decision, err)
+		}
+		count(before, 1)
+	}
+}
+
+// The bound HTTP gateway invokes this callback after its own admission.
+// Rights for the model-list host are required before Router demand starts.
+func TestGatewayModelListDemandRequiresHostAdmissionAndCallerContext(t *testing.T) {
+	var reads atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/tags", func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		fmt.Fprint(w, `{"models":[{"name":"fixture-chat:1b"}]}`)
+	})
+	mux.HandleFunc("/api/ps", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"models":[]}`)
+	})
+	upstream := httptest.NewServer(mux)
+	defer upstream.Close()
+	o := &inferenceOperator{router: router.New(router.Ollama(upstream.URL))}
+	if got := o.windowModelNames(t.Context(), func(string) bool { return false }); len(got) != 0 || reads.Load() != 0 {
+		t.Fatal("denied model listing touched its source", got, reads.Load())
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	allow := func(string) bool { return true }
+	if got := o.windowModelNames(ctx, allow); len(got) != 0 || reads.Load() != 0 {
+		t.Fatal("canceled model listing touched its source", got, reads.Load())
+	}
+	if got := o.windowModelNames(t.Context(), allow); !slices.Equal(got, []string{"fixture-chat:1b"}) || reads.Load() != 1 {
+		t.Fatal("admitted model listing did not demand the source once", got, reads.Load())
+	}
 }

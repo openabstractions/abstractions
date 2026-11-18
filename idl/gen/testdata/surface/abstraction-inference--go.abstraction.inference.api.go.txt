@@ -166,6 +166,8 @@ type ChatProgressPhase string
 const ChatProgressPhaseQueued
 const ChatProgressPhaseLoading
 const ChatProgressPhaseWarming
+const ChatProgressPhaseActivating
+const ChatProgressPhaseAuthorizing
 func ChatProgressPhaseValues() []ChatProgressPhase
 func (ChatProgressPhase) IsKnown() bool
 func (ChatProgressPhase) Known() bool
@@ -611,6 +613,23 @@ func (ProgramBudgetEditOutcome) UnmarshalJSON(data []byte) error
 func ProgramBudgetEditOutcomeValues() []ProgramBudgetEditOutcome
 func (ProgramBudgetEditOutcome) IsKnown() bool
 func (ProgramBudgetEditOutcome) Known() bool
+type OperatorObservationOutcome uint32
+const OperatorObservationOutcomeChanged
+const OperatorObservationOutcomeUnchanged
+const OperatorObservationOutcomeGap
+const OperatorObservationOutcomeForbidden
+const OperatorObservationOutcomeUnavailable
+const OperatorObservationOutcomeInvalid
+func (OperatorObservationOutcome) String() string
+func (OperatorObservationOutcome) WireName() (string, bool)
+func ParseOperatorObservationOutcome(word string) (OperatorObservationOutcome, bool)
+func (OperatorObservationOutcome) MarshalText() ([]byte, error)
+func (OperatorObservationOutcome) UnmarshalText(text []byte) error
+func (OperatorObservationOutcome) MarshalJSON() ([]byte, error)
+func (OperatorObservationOutcome) UnmarshalJSON(data []byte) error
+func OperatorObservationOutcomeValues() []OperatorObservationOutcome
+func (OperatorObservationOutcome) IsKnown() bool
+func (OperatorObservationOutcome) Known() bool
 type CandidatePlacement uint32
 const CandidatePlacementLocal
 const CandidatePlacementHosted
@@ -647,6 +666,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode
 func (ServiceErrorCode) IsKnown() bool
 func (ServiceErrorCode) Known() bool
@@ -851,6 +871,7 @@ type ChatProgress struct
   Done *int64
   Total *int64
   Unit string
+  Waiting string
 type ChatUsage struct
   Input *int64
   Output *int64
@@ -1256,6 +1277,18 @@ type GatewayChange struct
   Outcome EditOutcome
   Revision string
   Reason string
+type OllamaState struct
+  Outcome ListOutcome
+  Revision string
+  StandardPort bool
+  PortFree bool
+  Listening bool
+  ExtensionOrigins []string
+  Why string
+type OllamaChange struct
+  Outcome EditOutcome
+  Revision string
+  Reason string
 type ProgramBudget struct
   TokensPerDay int64
   MicrosPerDay int64
@@ -1282,6 +1315,9 @@ type ProgramBudgetChange struct
   Credential string
   Program string
   Budget *ProgramBudget
+type OperatorObservation struct
+  Outcome OperatorObservationOutcome
+  Next string
 type SelectionChange struct
   Outcome EditOutcome
   Revision string
@@ -1343,6 +1379,8 @@ type FrameWriter interface
   WriteFrame(frame []byte) error
 type DispatchError string
 func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 func ServiceName(frame []byte) (string, error)
 func ServiceMethod(frame []byte) (service string, method string, err error)
 type FrameExchanger interface
@@ -1362,6 +1400,7 @@ type ServedService interface
   ServiceContract() string
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
 type Chat interface
@@ -1374,6 +1413,8 @@ type ChatClient struct
 func NewChatClient(t ChatTransport) *ChatClient
 type ChatDispatcher struct
   Handler Chat
+  HandlerFor func(ctx context.Context) Chat
+func (ChatClient) WithContext(ctx context.Context) *ChatClient
 func (ChatDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ChatClient) Start(request Request) (result Admission, err error)
 func (ChatClient) Observe(operation string, cursor, maxDeltas, maxBytes, waitMs int64) (result DeltaPage, err error)
@@ -1384,6 +1425,7 @@ func (ChatDispatcher) ServiceContract() string
 func (ChatDispatcher) DescribeServiceDefinitionHash() string
 func (ChatDispatcher) WriteFrame(frame []byte) error
 func (ChatDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ChatDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type ChatV2 interface
   StartWithGuarantees(request RequestV2, guarantees []RequestGuarantee) (AdmissionV2, error)
   Start(request RequestV2) (AdmissionV2, error)
@@ -1395,6 +1437,8 @@ type ChatV2Client struct
 func NewChatV2Client(t ChatV2Transport) *ChatV2Client
 type ChatV2Dispatcher struct
   Handler ChatV2
+  HandlerFor func(ctx context.Context) ChatV2
+func (ChatV2Client) WithContext(ctx context.Context) *ChatV2Client
 func (ChatV2Dispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ChatV2Client) StartWithGuarantees(request RequestV2, guarantees []RequestGuarantee) (result AdmissionV2, err error)
 func (ChatV2Client) Start(request RequestV2) (result AdmissionV2, err error)
@@ -1406,6 +1450,7 @@ func (ChatV2Dispatcher) ServiceContract() string
 func (ChatV2Dispatcher) DescribeServiceDefinitionHash() string
 func (ChatV2Dispatcher) WriteFrame(frame []byte) error
 func (ChatV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ChatV2Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type ChatV3 interface
   GetHistoryWindow() (ChatHistoryRead, error)
   Start(request RequestV3) (ChatAdmission, error)
@@ -1417,6 +1462,8 @@ type ChatV3Client struct
 func NewChatV3Client(t ChatV3Transport) *ChatV3Client
 type ChatV3Dispatcher struct
   Handler ChatV3
+  HandlerFor func(ctx context.Context) ChatV3
+func (ChatV3Client) WithContext(ctx context.Context) *ChatV3Client
 func (ChatV3Dispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ChatV3Client) GetHistoryWindow() (result ChatHistoryRead, err error)
 func (ChatV3Client) Start(request RequestV3) (result ChatAdmission, err error)
@@ -1428,6 +1475,7 @@ func (ChatV3Dispatcher) ServiceContract() string
 func (ChatV3Dispatcher) DescribeServiceDefinitionHash() string
 func (ChatV3Dispatcher) WriteFrame(frame []byte) error
 func (ChatV3Dispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ChatV3Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type Preloader interface
   Preload(request Request) (PreloadReply, error)
 type PreloaderTransport interface
@@ -1436,6 +1484,8 @@ type PreloaderClient struct
 func NewPreloaderClient(t PreloaderTransport) *PreloaderClient
 type PreloaderDispatcher struct
   Handler Preloader
+  HandlerFor func(ctx context.Context) Preloader
+func (PreloaderClient) WithContext(ctx context.Context) *PreloaderClient
 func (PreloaderDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (PreloaderClient) Preload(request Request) (result PreloadReply, err error)
 func (PreloaderDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -1444,6 +1494,7 @@ func (PreloaderDispatcher) ServiceContract() string
 func (PreloaderDispatcher) DescribeServiceDefinitionHash() string
 func (PreloaderDispatcher) WriteFrame(frame []byte) error
 func (PreloaderDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (PreloaderDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type Embedder interface
   Embed(request EmbedRequest) (Embeddings, error)
 type EmbedderTransport interface
@@ -1452,6 +1503,8 @@ type EmbedderClient struct
 func NewEmbedderClient(t EmbedderTransport) *EmbedderClient
 type EmbedderDispatcher struct
   Handler Embedder
+  HandlerFor func(ctx context.Context) Embedder
+func (EmbedderClient) WithContext(ctx context.Context) *EmbedderClient
 func (EmbedderDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (EmbedderClient) Embed(request EmbedRequest) (result Embeddings, err error)
 func (EmbedderDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -1460,8 +1513,10 @@ func (EmbedderDispatcher) ServiceContract() string
 func (EmbedderDispatcher) DescribeServiceDefinitionHash() string
 func (EmbedderDispatcher) WriteFrame(frame []byte) error
 func (EmbedderDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (EmbedderDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type Transcription interface
   Start(request TranscriptionRequest) (Admission, error)
+  StartByPolicy(selectionPolicy string, request TranscriptionRequest) (Admission, error)
   Observe(operation string, cursor, maxDeltas, maxBytes, waitMs int64) (DeltaPage, error)
   Cancel(operation string) (Cancellation, error)
 type TranscriptionTransport interface
@@ -1470,8 +1525,11 @@ type TranscriptionClient struct
 func NewTranscriptionClient(t TranscriptionTransport) *TranscriptionClient
 type TranscriptionDispatcher struct
   Handler Transcription
+  HandlerFor func(ctx context.Context) Transcription
+func (TranscriptionClient) WithContext(ctx context.Context) *TranscriptionClient
 func (TranscriptionDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (TranscriptionClient) Start(request TranscriptionRequest) (result Admission, err error)
+func (TranscriptionClient) StartByPolicy(selectionPolicy string, request TranscriptionRequest) (result Admission, err error)
 func (TranscriptionClient) Observe(operation string, cursor, maxDeltas, maxBytes, waitMs int64) (result DeltaPage, err error)
 func (TranscriptionClient) Cancel(operation string) (result Cancellation, err error)
 func (TranscriptionDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -1480,8 +1538,10 @@ func (TranscriptionDispatcher) ServiceContract() string
 func (TranscriptionDispatcher) DescribeServiceDefinitionHash() string
 func (TranscriptionDispatcher) WriteFrame(frame []byte) error
 func (TranscriptionDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (TranscriptionDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type Speech interface
   Start(request SpeechRequest) (Admission, error)
+  StartByPolicy(selectionPolicy string, request SpeechRequest) (Admission, error)
   Observe(operation string, cursor, maxDeltas, maxBytes, waitMs int64) (DeltaPage, error)
   Cancel(operation string) (Cancellation, error)
 type SpeechTransport interface
@@ -1490,8 +1550,11 @@ type SpeechClient struct
 func NewSpeechClient(t SpeechTransport) *SpeechClient
 type SpeechDispatcher struct
   Handler Speech
+  HandlerFor func(ctx context.Context) Speech
+func (SpeechClient) WithContext(ctx context.Context) *SpeechClient
 func (SpeechDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (SpeechClient) Start(request SpeechRequest) (result Admission, err error)
+func (SpeechClient) StartByPolicy(selectionPolicy string, request SpeechRequest) (result Admission, err error)
 func (SpeechClient) Observe(operation string, cursor, maxDeltas, maxBytes, waitMs int64) (result DeltaPage, err error)
 func (SpeechClient) Cancel(operation string) (result Cancellation, err error)
 func (SpeechDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -1500,6 +1563,7 @@ func (SpeechDispatcher) ServiceContract() string
 func (SpeechDispatcher) DescribeServiceDefinitionHash() string
 func (SpeechDispatcher) WriteFrame(frame []byte) error
 func (SpeechDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (SpeechDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type Live interface
   Start(request LiveRequest) (Admission, error)
   Append(operation string, sequence int64, audio []byte) (LiveInputResult, error)
@@ -1512,6 +1576,8 @@ type LiveClient struct
 func NewLiveClient(t LiveTransport) *LiveClient
 type LiveDispatcher struct
   Handler Live
+  HandlerFor func(ctx context.Context) Live
+func (LiveClient) WithContext(ctx context.Context) *LiveClient
 func (LiveDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (LiveClient) Start(request LiveRequest) (result Admission, err error)
 func (LiveClient) Append(operation string, sequence int64, audio []byte) (result LiveInputResult, err error)
@@ -1524,6 +1590,7 @@ func (LiveDispatcher) ServiceContract() string
 func (LiveDispatcher) DescribeServiceDefinitionHash() string
 func (LiveDispatcher) WriteFrame(frame []byte) error
 func (LiveDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (LiveDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type Image interface
   Start(request ImageRequest) (Admission, error)
   Observe(operation string, cursor, maxDeltas, maxBytes, waitMs int64) (DeltaPage, error)
@@ -1534,6 +1601,8 @@ type ImageClient struct
 func NewImageClient(t ImageTransport) *ImageClient
 type ImageDispatcher struct
   Handler Image
+  HandlerFor func(ctx context.Context) Image
+func (ImageClient) WithContext(ctx context.Context) *ImageClient
 func (ImageDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ImageClient) Start(request ImageRequest) (result Admission, err error)
 func (ImageClient) Observe(operation string, cursor, maxDeltas, maxBytes, waitMs int64) (result DeltaPage, err error)
@@ -1544,6 +1613,7 @@ func (ImageDispatcher) ServiceContract() string
 func (ImageDispatcher) DescribeServiceDefinitionHash() string
 func (ImageDispatcher) WriteFrame(frame []byte) error
 func (ImageDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ImageDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type ImageV2 interface
   StartWithGuarantees(request ImageRequestV2, guarantees []RequestGuarantee) (AdmissionV2, error)
   Start(request ImageRequestV2) (AdmissionV2, error)
@@ -1555,6 +1625,8 @@ type ImageV2Client struct
 func NewImageV2Client(t ImageV2Transport) *ImageV2Client
 type ImageV2Dispatcher struct
   Handler ImageV2
+  HandlerFor func(ctx context.Context) ImageV2
+func (ImageV2Client) WithContext(ctx context.Context) *ImageV2Client
 func (ImageV2Dispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ImageV2Client) StartWithGuarantees(request ImageRequestV2, guarantees []RequestGuarantee) (result AdmissionV2, err error)
 func (ImageV2Client) Start(request ImageRequestV2) (result AdmissionV2, err error)
@@ -1566,6 +1638,7 @@ func (ImageV2Dispatcher) ServiceContract() string
 func (ImageV2Dispatcher) DescribeServiceDefinitionHash() string
 func (ImageV2Dispatcher) WriteFrame(frame []byte) error
 func (ImageV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ImageV2Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type Video interface
   Start(request VideoRequest) (VideoAdmission, error)
   Observe(operation string) (VideoObservation, error)
@@ -1576,6 +1649,8 @@ type VideoClient struct
 func NewVideoClient(t VideoTransport) *VideoClient
 type VideoDispatcher struct
   Handler Video
+  HandlerFor func(ctx context.Context) Video
+func (VideoClient) WithContext(ctx context.Context) *VideoClient
 func (VideoDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (VideoClient) Start(request VideoRequest) (result VideoAdmission, err error)
 func (VideoClient) Observe(operation string) (result VideoObservation, err error)
@@ -1586,6 +1661,7 @@ func (VideoDispatcher) ServiceContract() string
 func (VideoDispatcher) DescribeServiceDefinitionHash() string
 func (VideoDispatcher) WriteFrame(frame []byte) error
 func (VideoDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (VideoDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type Operator interface
   Hosts() (HostList, error)
   AddHost(expectedRevision string, host HostEntry) (HostChange, error)
@@ -1597,6 +1673,9 @@ type Operator interface
   Requests(cursor, maxEntries int64) (RequestPage, error)
   Gateway() (GatewayState, error)
   SetGateway(expectedRevision string, open bool, address string) (GatewayChange, error)
+  Ollama() (OllamaState, error)
+  ObserveOperator(after string, waitMs int64) (OperatorObservation, error)
+  SetOllama(expectedRevision string, standardPort bool, extensionOrigins []string) (OllamaChange, error)
   ProgramBudgets(credential string) (ProgramBudgetPage, error)
   SetProgramBudget(request ProgramBudgetChange) (ProgramBudgetResult, error)
 type OperatorTransport interface
@@ -1605,6 +1684,8 @@ type OperatorClient struct
 func NewOperatorClient(t OperatorTransport) *OperatorClient
 type OperatorDispatcher struct
   Handler Operator
+  HandlerFor func(ctx context.Context) Operator
+func (OperatorClient) WithContext(ctx context.Context) *OperatorClient
 func (OperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (OperatorClient) Hosts() (result HostList, err error)
 func (OperatorClient) AddHost(expectedRevision string, host HostEntry) (result HostChange, err error)
@@ -1616,6 +1697,10 @@ func (OperatorClient) Audit(cursor, maxEntries int64) (result AuditPage, err err
 func (OperatorClient) Requests(cursor, maxEntries int64) (result RequestPage, err error)
 func (OperatorClient) Gateway() (result GatewayState, err error)
 func (OperatorClient) SetGateway(expectedRevision string, open bool, address string) (result GatewayChange, err error)
+func (OperatorClient) Ollama() (result OllamaState, err error)
+func (OperatorClient) ObserveOperator(after string, waitMs int64) (result OperatorObservation, err error)
+func (OperatorClient) ObserveOperatorPages(after string, waitMs int64) func(func(OperatorObservation, error) bool)
+func (OperatorClient) SetOllama(expectedRevision string, standardPort bool, extensionOrigins []string) (result OllamaChange, err error)
 func (OperatorClient) ProgramBudgets(credential string) (result ProgramBudgetPage, err error)
 func (OperatorClient) SetProgramBudget(request ProgramBudgetChange) (result ProgramBudgetResult, err error)
 func (OperatorDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -1624,6 +1709,7 @@ func (OperatorDispatcher) ServiceContract() string
 func (OperatorDispatcher) DescribeServiceDefinitionHash() string
 func (OperatorDispatcher) WriteFrame(frame []byte) error
 func (OperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (OperatorDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type SelectionOperatorV2 interface
   ReadEffective(name string) (SelectionReadV2, error)
   Read(targetProgram, name string) (SelectionReadV2, error)
@@ -1638,6 +1724,8 @@ type SelectionOperatorV2Client struct
 func NewSelectionOperatorV2Client(t SelectionOperatorV2Transport) *SelectionOperatorV2Client
 type SelectionOperatorV2Dispatcher struct
   Handler SelectionOperatorV2
+  HandlerFor func(ctx context.Context) SelectionOperatorV2
+func (SelectionOperatorV2Client) WithContext(ctx context.Context) *SelectionOperatorV2Client
 func (SelectionOperatorV2Dispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (SelectionOperatorV2Client) ReadEffective(name string) (result SelectionReadV2, err error)
 func (SelectionOperatorV2Client) Read(targetProgram, name string) (result SelectionReadV2, err error)
@@ -1652,6 +1740,8 @@ func (SelectionOperatorV2Dispatcher) ServiceContract() string
 func (SelectionOperatorV2Dispatcher) DescribeServiceDefinitionHash() string
 func (SelectionOperatorV2Dispatcher) WriteFrame(frame []byte) error
 func (SelectionOperatorV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (SelectionOperatorV2Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+func NewIdempotencyKey() (string, error)
 func DecodePartAt(in []byte, depth, limit int) (*Part, int, error)
 func EncodePartAt(v *Part, depth int) []byte
 func EncodePart(v *Part) []byte
@@ -1972,6 +2062,14 @@ func DecodeGatewayChangeAt(in []byte, depth, limit int) (*GatewayChange, int, er
 func EncodeGatewayChangeAt(v *GatewayChange, depth int) []byte
 func EncodeGatewayChange(v *GatewayChange) []byte
 func DecodeGatewayChange(in []byte) (*GatewayChange, error)
+func DecodeOllamaStateAt(in []byte, depth, limit int) (*OllamaState, int, error)
+func EncodeOllamaStateAt(v *OllamaState, depth int) []byte
+func EncodeOllamaState(v *OllamaState) []byte
+func DecodeOllamaState(in []byte) (*OllamaState, error)
+func DecodeOllamaChangeAt(in []byte, depth, limit int) (*OllamaChange, int, error)
+func EncodeOllamaChangeAt(v *OllamaChange, depth int) []byte
+func EncodeOllamaChange(v *OllamaChange) []byte
+func DecodeOllamaChange(in []byte) (*OllamaChange, error)
 func DecodeProgramBudgetAt(in []byte, depth, limit int) (*ProgramBudget, int, error)
 func EncodeProgramBudgetAt(v *ProgramBudget, depth int) []byte
 func EncodeProgramBudget(v *ProgramBudget) []byte
@@ -1992,6 +2090,10 @@ func DecodeProgramBudgetChangeAt(in []byte, depth, limit int) (*ProgramBudgetCha
 func EncodeProgramBudgetChangeAt(v *ProgramBudgetChange, depth int) []byte
 func EncodeProgramBudgetChange(v *ProgramBudgetChange) []byte
 func DecodeProgramBudgetChange(in []byte) (*ProgramBudgetChange, error)
+func DecodeOperatorObservationAt(in []byte, depth, limit int) (*OperatorObservation, int, error)
+func EncodeOperatorObservationAt(v *OperatorObservation, depth int) []byte
+func EncodeOperatorObservation(v *OperatorObservation) []byte
+func DecodeOperatorObservation(in []byte) (*OperatorObservation, error)
 func DecodeSelectionChangeAt(in []byte, depth, limit int) (*SelectionChange, int, error)
 func EncodeSelectionChangeAt(v *SelectionChange, depth int) []byte
 func EncodeSelectionChange(v *SelectionChange) []byte

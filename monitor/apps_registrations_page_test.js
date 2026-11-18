@@ -8,8 +8,8 @@ const fields=new Map(),events=new Map(),timers=new Map(),pending=[];let timerID=
 function node(tag='div'){return {tag,tagName:tag.toUpperCase(),value:'',textContent:'',hidden:false,children:[],attrs:{},replaceChildren(){this.children=[]},append(...v){this.children.push(...v)},setAttribute(k,v){this.attrs[k]=String(v)},removeAttribute(k){delete this.attrs[k]},addEventListener(){}}}
 function el(id){if(!fields.has(id))fields.set(id,node());return fields.get(id)}
 function constant(file,name){const source=fs.readFileSync(__dirname+'/'+file,'utf8'),marker='const '+name+' = `',start=source.indexOf(marker)+marker.length;return source.slice(start,source.indexOf('`',start))}
-const app=(name,title,instances=0)=>({name,program:'C:/Apps/'+name+'.exe',role:'application',state:instances+' current announcements',subject:{Account:'alice',Program:'C:/Apps/'+name+'.exe'},application:{Descriptor:{Name:name,Program:'C:/Apps/'+name+'.exe',Title:title},Instances:Array.from({length:instances},()=>({}))}});
-let first={outcome:'page',cursor:'a1',entries:[app('editor','Editor <img>')]};
+const app=(name,title,instances=0,process_status='stopped')=>({name,program:'C:/Apps/'+name+'.exe',role:'application',state:instances+' current announcements',process_status,subject:{Account:'alice',Program:'C:/Apps/'+name+'.exe'},application:{Descriptor:{Name:name,Program:'C:/Apps/'+name+'.exe',Title:title},Instances:Array.from({length:instances},()=>({}))}});
+let first={outcome:'page',cursor:'a1',entries:[app('editor','Editor <img>'),app('comfyui','ComfyUI',0,'running'),app('preview','Preview',0,'unknown')]};
 const provider=(name,state='idle',activation='on_demand')=>({name,program:'C:/Providers/'+name+'.exe',role:'provider',state,provider:{Declaration:{Name:name,Activation:activation}}});
 let firstProviders={outcome:'page',cursor:'p1',entries:[provider('engine <img>'),provider('notes service','ready','attach')]};
 const ok=value=>({ok:true,json:async()=>value});
@@ -33,8 +33,14 @@ const take=(source='applications')=>{const i=pending.findIndex(e=>e.query.get('s
 (async()=>{
  await until(waiting);
  await context.appsArrived;assert.equal(context.document.documentElement.dataset.ready,'1','the page marks itself ready once its first reads finished');
- assert.deepEqual(labels(),['Editor <img>'],'a registered title is text, never markup');
- assert.equal(el('apps').children[0].caption.textContent,'Not running','absence of an announcement makes no process-running claim');
+ assert.deepEqual(labels(),['ComfyUI','Editor <img>','Preview'],'a registered title is text, never markup');
+ const [comfy,editor,preview]=el('apps').children;
+ assert.equal(comfy.caption.textContent,'Running','a running registered program needs no plugin announcement');
+ assert.equal(comfy.connection.textContent,'OpenAbstractions connection unavailable');
+ assert.equal(comfy.connection.hidden,false);
+ assert.equal(editor.caption.textContent,'Not running','the process observation confirms the app is stopped');
+ assert.equal(editor.connection.hidden,true);
+ assert.equal(preview.caption.textContent,'Status unknown','an unavailable observation makes no claim');
  assert.equal(el('apps-providers').children[0].label.textContent,'engine <img>','only a real provider declaration appears, as text');
  assert.equal(el('apps-providers').children[0].caption.textContent,'Starts when needed','an on-demand provider says it starts when needed');
  assert.equal(el('apps-providers').children[0].href,'/registry?k=test#providers-section');
@@ -43,10 +49,11 @@ const take=(source='applications')=>{const i=pending.findIndex(e=>e.query.get('s
   'attaching to a registered program does not claim to manage its process');
  assert.equal(el('apps-providers').children.length,2,'no model-server presets are manufactured');
  let watch=take();assert.equal(watch.query.get('cursor'),'a1');assert.equal(watch.query.get('wait_ms'),'30000','registration changes use the registry\'s bounded Observe');
- watch.resolve({outcome:'stale',cursor:'a2',entries:[app('editor','Editor <img>',1),app('notes','Notes')]});await until(waiting);
- assert.deepEqual(labels(),['Editor <img>','Notes'],'a new runtime epoch replaces the complete snapshot');
- assert.equal(el('apps').children[0].children[0].children[1].textContent,'Running');
- const notes=el('apps').children[1];
+ watch.resolve({outcome:'stale',cursor:'a2',entries:[app('comfyui','ComfyUI',1),app('editor','Editor <img>',1),app('notes','Notes')]});await until(waiting);
+ assert.deepEqual(labels(),['ComfyUI','Editor <img>','Notes'],'a new runtime epoch replaces the complete snapshot');
+ assert.equal(comfy.caption.textContent,'Running');
+ assert.equal(comfy.connection.hidden,true,'the connection caption disappears after the plugin announces');
+ const notes=el('apps').children[2];
  watch=take();assert.equal(watch.query.get('cursor'),'a2');
  watch.resolve({outcome:'page',cursor:'a3',entries:[app('notes','Notes')]});await until(waiting);
  assert.deepEqual(labels(),['Notes'],'a withdrawn registration leaves the list');

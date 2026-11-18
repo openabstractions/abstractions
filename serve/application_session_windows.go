@@ -8,13 +8,24 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func applicationSession(peer *identity.Peer) (string, bool) {
+func applicationSessionFact(peer *identity.Peer) (string, applicationSessionState) {
+	if peer == nil {
+		return "", sessionAbsent
+	}
 	process, err := peer.Process.AtLeast(identity.ProofPID)
 	if err != nil || process.PID <= 0 || process.Recycled {
-		return "", false
+		return "", sessionUnreadCaller
 	}
 	var caller, runtime uint32
-	ok := windows.ProcessIdToSessionId(uint32(process.PID), &caller) == nil &&
-		windows.ProcessIdToSessionId(uint32(os.Getpid()), &runtime) == nil && caller != 0 && caller == runtime
-	return "windows:" + strconv.FormatUint(uint64(caller), 10), ok
+	if windows.ProcessIdToSessionId(uint32(process.PID), &caller) != nil {
+		return "", sessionUnreadCaller
+	}
+	if windows.ProcessIdToSessionId(uint32(os.Getpid()), &runtime) != nil {
+		return "", sessionUnreadRuntime
+	}
+	session := "windows:" + strconv.FormatUint(uint64(caller), 10)
+	if caller == 0 || caller != runtime {
+		return session, sessionOther
+	}
+	return session, sessionSame
 }

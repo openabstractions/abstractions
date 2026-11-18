@@ -6,16 +6,33 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
+	"sync"
 
+	config "github.com/openabstractions/abstraction-config/go"
 	wire "github.com/openabstractions/abstraction-config/go/abstraction/config"
 	configclient "github.com/openabstractions/abstraction-config/go/client"
 	configservice "github.com/openabstractions/abstraction-config/go/service"
+	"github.com/openabstractions/abstraction-facade/go/manifest"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
+
+// appSettingKeySpelling matches the setting half of an app's own key,
+// <application>.<setting> (ruling 2026-11-27 panel-declarations, ruling 1).
+var appSettingKeySpelling = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// appSettingKeySpelled reports a key spelled as an app's own setting outside
+// the constant catalogue. It reads no registration, so a caller holding the
+// directory lock may ask it.
+func appSettingKeySpelled(key string, catalogue func(string) bool) bool {
+	application, setting, dotted := strings.Cut(key, ".")
+	return dotted && len(key) <= 64 && manifest.ValidName(application) && appSettingKeySpelling.MatchString(setting) && !catalogue(key)
+}
 
 // configureRuntimeTypedConfig uses the existing registration and logging
 // owners. It creates no designation table and enables no agent start profile.
@@ -28,13 +45,55 @@ func configureRuntimeTypedConfig(options *host.Options, applications *applicatio
 		}
 		return false
 	}
+	// operatorKey is a key the operator's independent read covers: a
+	// catalogue key, or a key spelled as an app's own setting.
+	operatorKey := func(key string) bool { return knownKey(key) || appSettingKeySpelled(key, knownKey) }
+	// declared reports a key a kept, enabled registration declares as its own
+	// setting.
+	declared := func(context.Context, string) bool { return false }
 	var providerProof configservice.KeyReadPolicy
 	var providerProofKeys configservice.KeyReadSetPolicy
 	if applications != nil && applications.directory != nil {
 		directory := applications.directory
+		// A provider facet designates catalogue keys alone.
 		directory.programConfigKeyKnown = knownKey
 		providerProof = directory.providerConfigReadProof
 		providerProofKeys = directory.providerConfigReadProofKeys
+		// Config serves an app's own declared settings by name.
+		options.ConfigTyped.KeyLookup = directory.appSettingDescriptor
+		declared = func(ctx context.Context, key string) bool {
+			_, ok := directory.appSettingDescriptor(ctx, key)
+			return ok
+		}
+	}
+	// The operators' exact key.read rule for an app's own key is an
+	// installation rule, written the first time an operator's read names the
+	// key that a kept registration declares. The installation marker keeps a
+	// rule the person revoked from being written again. Rights decides every
+	// read after it.
+	var installed, failed sync.Map
+	installOperatorRead := func(ctx context.Context, keys []string) {
+		if rights == nil || rights.policy == nil {
+			return
+		}
+		var rules []installationRule
+		for _, key := range keys {
+			if _, done := installed.Load(key); !done && appSettingKeySpelled(key, knownKey) && declared(ctx, key) {
+				rules = append(rules, installationRule{host.ConfigKeyReadAction, key})
+			}
+		}
+		if len(rules) == 0 {
+			return
+		}
+		if err := rights.installFor(ctx, rights.operators, rules); err != nil {
+			if _, logged := failed.LoadOrStore(rules[0].Resource, true); !logged {
+				runtimeWarning(fmt.Sprintf("config: the operators' read rule for %s was not written: %v", rules[0].Resource, err))
+			}
+			return
+		}
+		for _, rule := range rules {
+			installed.Store(rule.Resource, true)
+		}
 	}
 	// Operators receive independent exact key-read rules from the existing
 	// installation owner. A write grant is never used as a read grant. An
@@ -45,6 +104,7 @@ func configureRuntimeTypedConfig(options *host.Options, applications *applicatio
 	undesignated := fmt.Errorf("%w: native key-read designation required", configservice.ErrKeyNotDesignated)
 	proof := func(ctx context.Context, peer *identity.Peer, key string) error {
 		if operator(ctx, peer) {
+			installOperatorRead(ctx, []string{key})
 			return nil
 		}
 		if providerProof != nil {
@@ -55,6 +115,7 @@ func configureRuntimeTypedConfig(options *host.Options, applications *applicatio
 	proofKeys := func(ctx context.Context, peer *identity.Peer, keys []string) map[string]error {
 		out := make(map[string]error, len(keys))
 		if operator(ctx, peer) {
+			installOperatorRead(ctx, keys)
 			for _, key := range keys {
 				out[key] = nil
 			}
@@ -73,7 +134,9 @@ func configureRuntimeTypedConfig(options *host.Options, applications *applicatio
 	if rights != nil {
 		// This is an independent current-owner claim, not a cached permit.
 		// Provider retirement must not withdraw a settings client's defaults.
-		rights.configReadDefault = func(program, key string) bool { return rights.isOperator(program) && knownKey(key) }
+		// It covers app keys by their spelling: it runs while the directory
+		// lock is held, so it reads no registration.
+		rights.configReadDefault = func(program, key string) bool { return rights.isOperator(program) && operatorKey(key) }
 	}
 	path, pathErr := runtimeLogPath(logOutput)
 	options.ConfigTyped.DynamicDefault = func(key string) (*wire.Value, error) {
@@ -83,16 +146,12 @@ func configureRuntimeTypedConfig(options *host.Options, applications *applicatio
 		if pathErr != nil {
 			return nil, pathErr
 		}
-		retention, err := logging.DefaultLogsRetention(path)
+		retention, err := logstore.DefaultLogsRetention(path)
 		if err != nil {
 			return nil, err
 		}
 		return &wire.Value{Kind: wire.ValueKindBytes, Bytes: retention.MaxUse}, nil
 	}
-}
-
-func admitRuntimeNASStore(state *configservice.RestartState, selected string) error {
-	return state.Admit("nas_store", &wire.Value{Kind: wire.ValueKindText, Text: selected})
 }
 
 func runtimeConfigClient(options runtimeFlags) (*configclient.Client, error) {
@@ -164,6 +223,28 @@ func configureRuntimeMessageStartSettings(applications *applicationsHost, option
 	if applications != nil {
 		applications.messageStartSettings = func(ctx context.Context, _ string) (messageStartSettings, error) {
 			return runtimeMessageStartSettings(ctx, options)
+		}
+		_, path := isolatedConfigStore(options.stateDir)
+		applications.messageStartConfig = func(ctx context.Context) (messageStartConfigSubscription, error) {
+			if err := ctx.Err(); err != nil {
+				return messageStartConfigSubscription{}, err
+			}
+			watchSettings := config.WatchInvalidations
+			if path != "" {
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					return messageStartConfigSubscription{}, err
+				}
+				watchSettings = func() (*config.InvalidationSubscription, error) { return config.WatchFile(path) }
+			}
+			subscription, err := watchSettings()
+			if err != nil {
+				return messageStartConfigSubscription{}, err
+			}
+			return messageStartConfigSubscription{
+				changes: subscription.Changes(),
+				cause:   subscription.Err,
+				stop:    func() { _ = subscription.Close() },
+			}, nil
 		}
 	}
 }

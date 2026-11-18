@@ -38,7 +38,7 @@ func TestModelsHostDeclaresTheCardItLoadsInto(t *testing.T) {
 		t.Fatal(err)
 	}
 	call, done = w.call()
-	list, err := registry.Declarations(call)
+	list, err := registry.WithContext(call).Declarations()
 	done()
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestModelsHostDeclaresTheCardItLoadsInto(t *testing.T) {
 	}
 
 	call, done = w.call()
-	after, err := registry.Declarations(call)
+	after, err := registry.WithContext(call).Declarations()
 	done()
 	if err != nil {
 		t.Fatal(err)

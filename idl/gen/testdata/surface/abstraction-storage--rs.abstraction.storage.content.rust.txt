@@ -32,6 +32,14 @@ pub enum CloseOutcome
   pub const ALL: [Self; 3]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum MissingOutcome
+  Answered
+  Forbidden
+  Invalid
+  Unavailable
+  pub const ALL: [Self; 4]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub enum BeginOutcome
   Started
   Committed
@@ -80,6 +88,14 @@ pub enum Evidence
   Named
   Foreign
   None
+  pub const ALL: [Self; 4]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum WriterUsageOutcome
+  Available
+  Forbidden
+  Invalid
+  Unavailable
   pub const ALL: [Self; 4]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
@@ -210,6 +226,14 @@ pub enum RemoveOutcome
   pub const ALL: [Self; 8]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum StoreUsageOutcome
+  Available
+  Forbidden
+  Invalid
+  Unavailable
+  pub const ALL: [Self; 4]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub enum SourceDescriptionOutcome
   Described
   Forbidden
@@ -243,9 +267,10 @@ pub mod service_error_code
   pub const UNKNOWN_SERVICE: &str
   pub const UNKNOWN_METHOD: &str
   pub const WRONG_MODE: &str
+  pub const INTERNAL: &str
   pub const CALLER_UNAVAILABLE: &str
   pub const IDENTITY_REQUIRED: &str
-  pub const ALL: [&str; 8]
+  pub const ALL: [&str; 9]
 pub const MAX_APPEND_BYTES: i32
 pub const INVENTORY_SOURCE_ERROR_CODES: [&str; 2]
 pub struct Resource
@@ -266,6 +291,9 @@ pub struct ReadResult
   chunk: ::std::option::Option<Chunk>
 pub struct CloseResult
   outcome: CloseOutcome
+pub struct MissingResult
+  outcome: MissingOutcome
+  missing: ::std::vec::Vec<::std::string::String>
 pub struct Upload
   handle: ::std::string::String
   digest: ::std::string::String
@@ -289,6 +317,14 @@ pub struct CommitResult
   received: i64
 pub struct AbortResult
   outcome: AbortOutcome
+pub struct WriterUsage
+  free: i64
+  floor: i64
+  used: i64
+  budget: ::std::option::Option<i64>
+pub struct WriterUsageResult
+  outcome: WriterUsageOutcome
+  usage: ::std::option::Option<WriterUsage>
 pub struct Change
   sequence: i64
   kind: ChangeKind
@@ -412,6 +448,19 @@ pub struct InventoryPage
 pub struct RemoveResult
   outcome: RemoveOutcome
   holders: ::std::vec::Vec<Holder>
+pub struct ApplicationUsage
+  holder: Holder
+  bytes: i64
+  count: i64
+pub struct StoreUsage
+  free: i64
+  floor: i64
+  applications: ::std::vec::Vec<ApplicationUsage>
+  unattributed: i64
+  budget: ::std::option::Option<i64>
+pub struct StoreUsageResult
+  outcome: StoreUsageOutcome
+  usage: ::std::option::Option<StoreUsage>
 pub struct SourceDescription
   outcome: SourceDescriptionOutcome
   name: ::std::string::String
@@ -456,6 +505,7 @@ pub trait ContentReader
   fn open(&self, digest: ::std::string::String) -> ::std::result::Result<OpenResult, Self::Error>
   fn read(&self, handle: ::std::string::String, offset: i64, max_bytes: i64) -> ::std::result::Result<ReadResult, Self::Error>
   fn close(&self, handle: ::std::string::String) -> ::std::result::Result<CloseResult, Self::Error>
+  fn missing(&self, digests: ::std::vec::Vec<::std::string::String>) -> ::std::result::Result<MissingResult, Self::Error>
 pub struct ContentReaderClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
@@ -465,6 +515,7 @@ pub trait ContentWriter
   fn append(&self, handle: ::std::string::String, offset: i64, data: ::std::vec::Vec<u8>) -> ::std::result::Result<AppendResult, Self::Error>
   fn commit(&self, handle: ::std::string::String) -> ::std::result::Result<CommitResult, Self::Error>
   fn abort(&self, handle: ::std::string::String) -> ::std::result::Result<AbortResult, Self::Error>
+  fn usage(&self) -> ::std::result::Result<WriterUsageResult, Self::Error>
 pub struct ContentWriterClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
@@ -503,6 +554,7 @@ pub struct InventoryClient<T>
 pub trait ContentRemover
   type Error
   fn remove(&self, target: ::std::string::String) -> ::std::result::Result<RemoveResult, Self::Error>
+  fn usage(&self) -> ::std::result::Result<StoreUsageResult, Self::Error>
 pub struct ContentRemoverClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
@@ -516,6 +568,7 @@ pub trait InventorySource
 pub struct InventorySourceClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+pub fn new_idempotency_key() -> ::std::io::Result<String>
 pub fn encode_resource_document(v: &Resource) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_resource_document(data: &[u8]) -> ::std::result::Result<Resource, Refusal>
 pub fn encode_open_result_document(v: &OpenResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -526,6 +579,8 @@ pub fn encode_read_result_document(v: &ReadResult) -> ::std::result::Result<::st
 pub fn decode_read_result_document(data: &[u8]) -> ::std::result::Result<ReadResult, Refusal>
 pub fn encode_close_result_document(v: &CloseResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_close_result_document(data: &[u8]) -> ::std::result::Result<CloseResult, Refusal>
+pub fn encode_missing_result_document(v: &MissingResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_missing_result_document(data: &[u8]) -> ::std::result::Result<MissingResult, Refusal>
 pub fn encode_upload_document(v: &Upload) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_upload_document(data: &[u8]) -> ::std::result::Result<Upload, Refusal>
 pub fn encode_stored_document(v: &Stored) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -538,6 +593,10 @@ pub fn encode_commit_result_document(v: &CommitResult) -> ::std::result::Result<
 pub fn decode_commit_result_document(data: &[u8]) -> ::std::result::Result<CommitResult, Refusal>
 pub fn encode_abort_result_document(v: &AbortResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_abort_result_document(data: &[u8]) -> ::std::result::Result<AbortResult, Refusal>
+pub fn encode_writer_usage_document(v: &WriterUsage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_writer_usage_document(data: &[u8]) -> ::std::result::Result<WriterUsage, Refusal>
+pub fn encode_writer_usage_result_document(v: &WriterUsageResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_writer_usage_result_document(data: &[u8]) -> ::std::result::Result<WriterUsageResult, Refusal>
 pub fn encode_change_document(v: &Change) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_change_document(data: &[u8]) -> ::std::result::Result<Change, Refusal>
 pub fn encode_change_page_document(v: &ChangePage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -584,6 +643,12 @@ pub fn encode_inventory_page_document(v: &InventoryPage) -> ::std::result::Resul
 pub fn decode_inventory_page_document(data: &[u8]) -> ::std::result::Result<InventoryPage, Refusal>
 pub fn encode_remove_result_document(v: &RemoveResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_remove_result_document(data: &[u8]) -> ::std::result::Result<RemoveResult, Refusal>
+pub fn encode_application_usage_document(v: &ApplicationUsage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_application_usage_document(data: &[u8]) -> ::std::result::Result<ApplicationUsage, Refusal>
+pub fn encode_store_usage_document(v: &StoreUsage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_store_usage_document(data: &[u8]) -> ::std::result::Result<StoreUsage, Refusal>
+pub fn encode_store_usage_result_document(v: &StoreUsageResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_store_usage_result_document(data: &[u8]) -> ::std::result::Result<StoreUsageResult, Refusal>
 pub fn encode_source_description_document(v: &SourceDescription) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_source_description_document(data: &[u8]) -> ::std::result::Result<SourceDescription, Refusal>
 pub fn encode_source_change_document(v: &SourceChange) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -608,6 +673,9 @@ pub mod internal
   pub fn decode_close_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::CloseResult, usize), super::Refusal>
   pub fn check_close_result(v: &super::CloseResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_close_result_at(v: &super::CloseResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_missing_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::MissingResult, usize), super::Refusal>
+  pub fn check_missing_result(v: &super::MissingResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_missing_result_at(v: &super::MissingResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_upload_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Upload, usize), super::Refusal>
   pub fn check_upload(v: &super::Upload, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_upload_at(v: &super::Upload, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -626,6 +694,12 @@ pub mod internal
   pub fn decode_abort_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::AbortResult, usize), super::Refusal>
   pub fn check_abort_result(v: &super::AbortResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_abort_result_at(v: &super::AbortResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_writer_usage_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::WriterUsage, usize), super::Refusal>
+  pub fn check_writer_usage(v: &super::WriterUsage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_writer_usage_at(v: &super::WriterUsage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_writer_usage_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::WriterUsageResult, usize), super::Refusal>
+  pub fn check_writer_usage_result(v: &super::WriterUsageResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_writer_usage_result_at(v: &super::WriterUsageResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_change_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Change, usize), super::Refusal>
   pub fn check_change(v: &super::Change, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_change_at(v: &super::Change, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -695,6 +769,15 @@ pub mod internal
   pub fn decode_remove_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::RemoveResult, usize), super::Refusal>
   pub fn check_remove_result(v: &super::RemoveResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_remove_result_at(v: &super::RemoveResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_application_usage_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ApplicationUsage, usize), super::Refusal>
+  pub fn check_application_usage(v: &super::ApplicationUsage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_application_usage_at(v: &super::ApplicationUsage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_store_usage_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::StoreUsage, usize), super::Refusal>
+  pub fn check_store_usage(v: &super::StoreUsage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_store_usage_at(v: &super::StoreUsage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_store_usage_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::StoreUsageResult, usize), super::Refusal>
+  pub fn check_store_usage_result(v: &super::StoreUsageResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_store_usage_result_at(v: &super::StoreUsageResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_source_description_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SourceDescription, usize), super::Refusal>
   pub fn check_source_description(v: &super::SourceDescription, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_source_description_at(v: &super::SourceDescription, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

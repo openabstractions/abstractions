@@ -105,6 +105,36 @@ func TestMessagesSendByReceiverReconcilesUncertainSend(t *testing.T) {
 	}
 }
 
+// Owner, 2026-11-28: OpenCode sent to and context without idempotency_key.
+// The send runs as the one-call form for that receiver and chat; an uncertain
+// outcome is reconciled by the same arguments with the minted key, at most
+// once, and a caller's key keeps the prepared form.
+func TestMessagesSendKeylessPreparedFormMintsKeyAndReconciles(t *testing.T) {
+	prepared := MessagesSendInput{To: "app:oa-claude-integration", Context: "chat-ab33", Kind: "note", Body: "hi", IdempotencyKey: "native-key", ExpiresUnixMs: 4102444800000}
+	b := &receiverSendFixture{messageCorpusFixture: messageCorpusFixture{messageFixture: messageFixture{Backend: &fixtureBackend{}}, prepared: prepared, result: wire.SendResult{Outcome: wire.OutcomeUnknown, Reason: "reply_lost"}}}
+	_, session := connected(t, b, "native-caller", "2025-11-25")
+	args := map[string]any{"to": "app:oa-claude-integration", "context": "chat-ab33", "kind": "note", "body": "hi"}
+	r, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: ToolMessagesSend, Arguments: args})
+	if err != nil || r.IsError || len(b.prepareInputs) != 1 || len(b.sends) != 1 || !reflect.DeepEqual(b.sends[0], prepared) {
+		t.Fatal(r, err, b.prepareInputs, b.sends)
+	}
+	if got := b.prepareInputs[0]; got.Receiver != "app:oa-claude-integration" || got.Context != "chat-ab33" || got.Kind != "note" || got.Body != "hi" {
+		t.Fatal("prepared for", got)
+	}
+	if out, next := sendResultText(t, r); out.Outcome != wire.OutcomeUnknown || !strings.Contains(next, "Call oa_messages_send again on this connection") {
+		t.Fatal(out, next)
+	}
+	b.result = wire.SendResult{Outcome: wire.OutcomeSent, MessageID: "m"}
+	r, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: ToolMessagesSend, Arguments: args})
+	if err != nil || r.IsError || b.prepares != 1 || len(b.sends) != 2 || !reflect.DeepEqual(b.sends[1], prepared) {
+		t.Fatal("reconciled", r, err, b.prepares, b.sends)
+	}
+	keyed := map[string]any{"to": "app:oa-claude-integration", "context": "chat-ab33", "kind": "note", "body": "hi", "idempotency_key": "caller-key", "expires_unix_ms": 4102444800000}
+	if _, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: ToolMessagesSend, Arguments: keyed}); err != nil || b.prepares != 1 || len(b.sends) != 3 || b.sends[2].IdempotencyKey != "caller-key" {
+		t.Fatal("a caller's key", err, b.prepares, b.sends)
+	}
+}
+
 // A reply, a withdrawal, a paired peer or a to naming another receiver needs
 // the prepared form or oa_messages_reply; nothing is sent.
 func TestMessagesSendByReceiverRefusesMixedForms(t *testing.T) {
@@ -210,19 +240,20 @@ func TestMessagesSendByReceiverTellsReachSentence(t *testing.T) {
 	}
 }
 
-// Each receiver_form refusal names the one next step.
+// Each receiver_form refusal names its field, then the one next step
+// (MSG-REFUSALS, architect ruling 2026-11-28, 7).
 func TestMessagesSendByReceiverRefusalNamesTheNextStep(t *testing.T) {
 	prepared := MessagesSendInput{To: "app:oa-claude-integration", Context: "chat-ab33", Kind: "note", Body: "hi", IdempotencyKey: "native-key", ExpiresUnixMs: 4102444800000}
 	for _, step := range []struct {
 		extra map[string]any
 		want  string
 	}{
-		{map[string]any{"reply_to": "m1"}, receiverFormReply},
-		{map[string]any{"kind": "reply"}, receiverFormReply},
-		{map[string]any{"peer_key": strings.Repeat("a", 64)}, receiverFormPaired},
-		{map[string]any{"withdraw": "m1"}, receiverFormWithdraw},
-		{map[string]any{"withdraw": "m1", "context": "chat-ab33", "to": "app:oa-codex-integration"}, receiverFormTo},
-		{map[string]any{"to": "app:oa-codex-integration"}, receiverFormTo},
+		{map[string]any{"reply_to": "m1"}, "reply_to is not allowed with receiver. " + receiverFormReply},
+		{map[string]any{"kind": "reply"}, "kind reply is not allowed with receiver. " + receiverFormReply},
+		{map[string]any{"peer_key": strings.Repeat("a", 64)}, "peer_key is not allowed with receiver. " + receiverFormPaired},
+		{map[string]any{"withdraw": "m1"}, "withdraw needs context with receiver. " + receiverFormWithdraw},
+		{map[string]any{"withdraw": "m1", "context": "chat-ab33", "to": "app:oa-codex-integration"}, "to is not allowed with receiver. " + receiverFormTo},
+		{map[string]any{"to": "app:oa-codex-integration"}, "to is not allowed with receiver. " + receiverFormTo},
 	} {
 		b := &receiverSendFixture{messageCorpusFixture: messageCorpusFixture{messageFixture: messageFixture{Backend: &fixtureBackend{}}, prepared: prepared}}
 		_, session := connected(t, b, "native-caller", "2025-11-25")
@@ -258,6 +289,44 @@ func TestMessagesSendByReceiverWithdrawsAQuestion(t *testing.T) {
 		sent := b.sends[0]
 		if sent.To != "app:oa-codex-integration" || sent.Context != "chat-c0de" || sent.Kind != "note" || sent.Withdraw != "m-2950" || sent.IdempotencyKey != "withdraw:m-2950" || sent.ExpiresUnixMs <= time.Now().UnixMilli() || sent.Receiver != "" {
 			t.Fatal("withdrawal request", sent)
+		}
+	}
+}
+
+// MSG-REFUSALS, architect ruling 2026-11-28, 7: one-call Send adopts any
+// expires_unix_ms from 1 second to 7 days ahead, longer or shorter than the
+// prepared lifetime, and keeps a question's answer-by within it. An expiry
+// outside that range answers lifetime and sends nothing.
+func TestMessagesSendByReceiverAdoptsCallerLifetime(t *testing.T) {
+	now := time.Now()
+	prepared := MessagesSendInput{To: "app:oa-codex-integration", Context: "chat-c0de", Kind: "question", Body: "status?", IdempotencyKey: "native-key", ExpiresUnixMs: now.Add(24 * time.Hour).UnixMilli(), AnswerByUnixMs: now.Add(24 * time.Hour).UnixMilli()}
+	for _, c := range []struct {
+		expires        int64
+		want, answerBy int64
+	}{
+		{now.Add(72 * time.Hour).UnixMilli(), now.Add(72 * time.Hour).UnixMilli(), prepared.AnswerByUnixMs},
+		{now.Add(time.Hour).UnixMilli(), now.Add(time.Hour).UnixMilli(), now.Add(time.Hour).UnixMilli()},
+		{now.Add(8 * 24 * time.Hour).UnixMilli(), 0, 0},
+		{now.Add(-time.Minute).UnixMilli(), 0, 0},
+	} {
+		b := &receiverSendFixture{messageCorpusFixture: messageCorpusFixture{messageFixture: messageFixture{Backend: &fixtureBackend{}}, prepared: prepared, result: wire.SendResult{Outcome: wire.OutcomeSent, MessageID: "m"}}}
+		_, session := connected(t, b, "native-caller", "2025-11-25")
+		r, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: ToolMessagesSend, Arguments: map[string]any{"receiver": "Codex", "body": "status?", "idempotency_key": "model-key", "expires_unix_ms": c.expires}})
+		if err != nil || r.IsError {
+			t.Fatal(r, err)
+		}
+		out, rest := sendResultText(t, r)
+		if c.want == 0 {
+			if out.Outcome != wire.OutcomeInvalid || out.Reason != "lifetime" || !strings.Contains(rest, "expires_unix_ms") || len(b.sends) != 0 {
+				t.Fatal("out-of-range expiry", out, rest, b.sends)
+			}
+			continue
+		}
+		if out.Outcome != wire.OutcomeSent || len(b.sends) != 1 {
+			t.Fatal(out, b.sends)
+		}
+		if sent := b.sends[0]; sent.ExpiresUnixMs != c.want || sent.AnswerByUnixMs != c.answerBy || sent.IdempotencyKey != "model-key" {
+			t.Fatal("adopted lifetime", c, sent)
 		}
 	}
 }

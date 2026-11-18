@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
@@ -278,7 +277,7 @@ func TestAgentUpdateBatchRetainedStageResumesAfterAdmissionBlockerCloses(t *test
 func TestAgentUpdateConcurrentBatchesDoNotSplitCustodyBarrier(t *testing.T) {
 	root := t.TempDir()
 	a, b := batchImageFixtureAt(t, root, AgentClaude), batchImageFixtureAt(t, root, AgentCodex)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait(t))
 	defer cancel()
 	results := make(chan error, 2)
 	go func() { results <- PublishAgentUpdates(ctx, []*StagedAgentUpdate{a, b}) }()

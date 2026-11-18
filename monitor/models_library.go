@@ -9,13 +9,14 @@ import (
 	"time"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	rclient "github.com/openabstractions/abstraction-router/go/client"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 )
 
-// The Models page's model list (backlog/P-J1a.md, Models page, 2026-11-01):
+// The Models page's model list (done/P-J1a.md, Models page, 2026-11-01):
 // one row per model on this computer, joined from the two owners that know
 // about models. The storage inventory knows the files: their size and the
 // folder that holds them. The router knows what can run them: which engine
@@ -37,6 +38,34 @@ var libraryReadCatalog = func(ctx context.Context) (rclient.ModelsSnapshot, erro
 		return rclient.ModelsSnapshot{}, err
 	}
 	return router.ModelsContext(ctx, true)
+}
+
+// libraryReadResidents reads the router's hosts for what loaded each
+// resident model. Tests replace it.
+var libraryReadResidents = func(ctx context.Context) ([]rclient.HostState, error) {
+	router, err := panelMachine().ResolveRouter(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err := router.HostsContext(ctx, false)
+	return snapshot.Hosts, err
+}
+
+// attachLibraryLoads gives each running row what loaded its model, as the
+// row's host reports it.
+func attachLibraryLoads(running []libraryRunning, hosts []rclient.HostState) {
+	for i := range running {
+		for _, h := range hosts {
+			if h.Host != running[i].Engine {
+				continue
+			}
+			for _, m := range h.Residents {
+				if m.Model == running[i].alias {
+					running[i].LoadedBy, running[i].LoadReason = m.LoadedBy, m.LoadReason
+				}
+			}
+		}
+	}
 }
 
 // libraryReadCard reads the resource table the Device page shows, for the
@@ -87,6 +116,10 @@ type libraryModel struct {
 	Components  []libraryComponent `json:"components,omitempty"`
 	// Context is the Context chooser of a model OA's model host runs.
 	Context *libraryContext `json:"context,omitempty"`
+	// Offers are the runtime's exact Download choices (ruling AP). When
+	// there are several, PreferredOffer identifies the main button, if any.
+	Offers         []libraryOffer `json:"offers,omitempty"`
+	PreferredOffer *libraryOffer  `json:"preferred_offer,omitempty"`
 }
 
 type libraryComponent struct {
@@ -121,6 +154,12 @@ type libraryRunning struct {
 	Engine string   `json:"engine"`
 	Uses   []string `json:"uses"`
 	Memory int64    `json:"memory"`
+	// LoadedBy and LoadReason are what loaded the model, as its host
+	// reports it: oa, or engine with the reason (ruling BB section 5).
+	LoadedBy   string `json:"loaded_by,omitempty"`
+	LoadReason string `json:"load_reason,omitempty"`
+	// alias is the name the engine has loaded.
+	alias string
 }
 
 // libraryView answers /inference/library. Reading is true while the
@@ -189,6 +228,7 @@ func (p *servicePanel) inferenceLibrary(w http.ResponseWriter, r *http.Request) 
 	var card []cardResourceState
 	var hosted map[string]string
 	var programs map[string][]string
+	var residents []rclient.HostState
 	go func() {
 		defer close(catalogDone)
 		ctx, cancel := panelCall(r)
@@ -200,7 +240,15 @@ func (p *servicePanel) inferenceLibrary(w http.ResponseWriter, r *http.Request) 
 			//unchecked: without ModelHost's list each file keeps its own family
 			hosted, _ = libraryReadHosted(ctx, p)
 			programs = libraryReadPrograms(ctx)
+			//unchecked: without the hosts' residents a running row names no loader
+			residents, _ = libraryReadResidents(ctx)
 		}
+	}()
+	offers := make(chan []applications.ModelOfferRow, 1)
+	go func() {
+		ctx, cancel := panelCall(r)
+		defer cancel()
+		offers <- readLibraryOffers(ctx)
 	}()
 	ctx, cancel := context.WithTimeout(r.Context(), libraryInventoryWait)
 	files, filesErr := readLibraryFiles(ctx)
@@ -226,10 +274,13 @@ func (p *servicePanel) inferenceLibrary(w http.ResponseWriter, r *http.Request) 
 		view.CatalogError, view.CatalogRefused = catalogErr.Error(), libraryRefusal(catalogErr.Error())
 	}
 	view.Models, view.Running = projectLibrary(catalog, files)
+	view.Models = attachLibraryOffers(view.Models, <-offers)
+	p.preferLibraryDownloads(view.Models)
 	attachLibraryContexts(view.Models, card)
 	for i := range view.Running {
 		view.Running[i].Memory = libraryEngineMemory(card, view.Running[i].Engine, programs[view.Running[i].Engine])
 	}
+	attachLibraryLoads(view.Running, residents)
 	panelJSON(w, view)
 }
 
@@ -409,7 +460,7 @@ func projectLibrary(catalog rclient.ModelsSnapshot, files libraryFiles) ([]libra
 			}
 			if alias.Resident {
 				m.Running = true
-				running = append(running, libraryRunning{Key: family.Family, Name: m.Name, Title: m.Title, Engine: alias.Host, Uses: slices.Clone(alias.Profiles)})
+				running = append(running, libraryRunning{Key: family.Family, Name: m.Name, Title: m.Title, Engine: alias.Host, Uses: slices.Clone(alias.Profiles), alias: alias.Name})
 			}
 		}
 		if m.Key == "" || (len(stores) == 0 && !local) {
@@ -449,6 +500,23 @@ func projectLibrary(catalog rclient.ModelsSnapshot, files libraryFiles) ([]libra
 	}
 	slices.SortStableFunc(models, func(a, b libraryModel) int { return strings.Compare(a.Key, b.Key) })
 	return models, running
+}
+
+// attachLibraryOffers gives each Download row to the model it names, by
+// family or served name. A model the PC has none of is listed on its own
+// under the row's title.
+func attachLibraryOffers(models []libraryModel, rows []applications.ModelOfferRow) []libraryModel {
+	for _, row := range rows {
+		i := slices.IndexFunc(models, func(m libraryModel) bool { return m.Key == row.Model || slices.Contains(m.Names, row.Model) })
+		if i < 0 {
+			i = len(models)
+			models = append(models, libraryModel{Key: row.Model, Name: row.Title, Title: row.Title, Names: []string{row.Model},
+				Uses: []string{}, Engines: []string{}, Places: []libraryPlace{}, Objects: []libraryObject{}})
+		}
+		models[i].Offers = append(models[i].Offers, libraryOffer{Host: row.Provider, Model: row.Model, Engine: row.Engine, Size: row.TotalSize})
+	}
+	slices.SortStableFunc(models, func(a, b libraryModel) int { return strings.Compare(a.Key, b.Key) })
+	return models
 }
 
 func appendNew(list []string, value string) []string {

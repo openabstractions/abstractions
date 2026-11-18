@@ -9,10 +9,15 @@ import (
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
 )
 
+// providerWatchReader reports each re-read while the form is displayed and
+// holds it until the test releases it. The watch has checked the session
+// before it re-reads, so a change the test makes while the read is held lands
+// after that check.
 type providerWatchReader struct {
 	*fakeOperator
 	displayed atomic.Bool
 	reads     chan struct{}
+	release   chan struct{}
 }
 
 func (r *providerWatchReader) ReadQuestionContentContext(ctx context.Context, id string) (askclient.QuestionContent, error) {
@@ -20,36 +25,48 @@ func (r *providerWatchReader) ReadQuestionContentContext(ctx context.Context, id
 	if r.displayed.Load() {
 		select {
 		case r.reads <- struct{}{}:
-		default:
+		case <-ctx.Done():
+			return out, err
+		}
+		select {
+		case <-r.release:
+		case <-ctx.Done():
 		}
 	}
 	return out, err
 }
 
-func TestProviderRetryWatchKeepsValidationAcrossOpenTicks(t *testing.T) {
+func TestProviderRetryWatchKeepsValidationAcrossObservedChanges(t *testing.T) {
 	for _, change := range []string{"content", "deleted", "answer", "target", "invalid-target", "session", "locked"} {
 		t.Run(change, func(t *testing.T) {
 			record := firstUseFixture("provider-watch", nativePresenterProgram("requester.exe"), "abstraction.credentials/apply", "credential:deepseek")
 			record.Option = "allow"
 			details := providerPresenterDetails(t, record, askclient.PermissionTarget{Account: "S-1-5-21-test", Program: record.About, Action: "abstraction.credentials/apply", Resource: "credential:deepseek"})
 			operator := &fakeOperator{records: []askclient.RecordMetadata{record}, details: map[string]askclient.QuestionDetails{record.ID: details}, contents: map[string]askclient.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}}}}
-			reader := &providerWatchReader{fakeOperator: operator, reads: make(chan struct{}, 8)}
+			reader := &providerWatchReader{fakeOperator: operator, reads: make(chan struct{}), release: make(chan struct{})}
 			session := unlockedSession()
 			surface := &providerTestSurface{fakeSurface: &fakeSurface{block: true, dismissed: make(chan struct{})}, supported: true}
 			var effects atomic.Int64
-			p := &questionPresenter{session: session, surface: surface, operator: func(context.Context) (presenterOperator, error) { return reader, nil }, account: "S-1-5-21-test", watchEvery: time.Millisecond, budget: time.Second,
+			p := &questionPresenter{session: session, surface: surface, operator: func(context.Context) (presenterOperator, error) { return reader, nil }, account: "S-1-5-21-test", budget: time.Second,
 				providerForms: func(context.Context, *askclient.PermissionRequest, func(context.Context) error, func(context.Context) error) (*providerKeyForm, error) {
 					return &providerKeyForm{Label: "DeepSeek", Allow: func(context.Context, []byte, int64) error { effects.Add(1); return nil }}, nil
 				}}
 			surface.during = func() {
 				reader.displayed.Store(true)
-				for tick := 0; tick < 2; tick++ {
+				// Two changes that leave the retained answer as it was: the
+				// enforcement of its rule, observed twice. The second re-read
+				// stays held while the change below is made.
+				for i := range 2 {
+					operator.note(record.ID, askclient.OccurrenceStateEnforced)
 					select {
 					case <-reader.reads:
 					case <-surface.dismissed:
 						t.Fatal("retained answer dismissed before a change")
-					case <-time.After(time.Second):
-						t.Fatal("watch did not observe two open ticks")
+					case <-time.After(testWait(t)):
+						t.Fatal("watch did not re-read on the observed change")
+					}
+					if i == 0 {
+						reader.release <- struct{}{}
 					}
 				}
 				select {
@@ -84,6 +101,13 @@ func TestProviderRetryWatchKeepsValidationAcrossOpenTicks(t *testing.T) {
 				}
 				operator.contents[record.ID] = content
 				operator.mu.Unlock()
+				if change == "session" || change == "locked" {
+					session.notify()
+				} else {
+					operator.note(record.ID, askclient.OccurrenceStatePending)
+				}
+				reader.displayed.Store(false)
+				reader.release <- struct{}{}
 			}
 			result := p.reopenProvider(t.Context(), record.ID)
 			select {

@@ -15,7 +15,6 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/client"
 	identity "github.com/openabstractions/abstraction-identity"
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
-	logclient "github.com/openabstractions/abstraction-logging/go/client"
 )
 
 type agentStartExecution struct {
@@ -98,11 +97,17 @@ func agentStartMetadata(raw []byte, execution *agentStartExecution, stdout, stde
 	return out
 }
 
+// agentStartCaptureBudget bounds the exit capture: its write and the
+// read-back that confirms it. The capture runs after the agent's run budget,
+// which a run that hit its time limit has spent. The capture has a budget of
+// its own for that case. Every wait inside it derives from this deadline.
+const agentStartCaptureBudget = 2 * time.Second
+
 func submitAgentStartMetadata(ctx context.Context, metadata agentStartExitMetadata) (string, error) {
-	call, cancel := context.WithTimeout(ctx, 2*time.Second)
+	call, cancel := context.WithTimeout(ctx, agentStartCaptureBudget)
 	defer cancel()
 	machine := receiverStartMachine()
-	sink, err := machine.ResolveLog(call, client.Requirements{Scope: client.ScopeLocal})
+	sink, err := machine.ResolveLoggingSink(call, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		return "incomplete", err
 	}
@@ -115,44 +120,111 @@ func submitAgentStartMetadata(ctx context.Context, metadata agentStartExitMetada
 		return "incomplete", err
 	}
 	attrs["capture_id"] = hex.EncodeToString(correlation[:]) // correlation only, never authority
-	err = sink.LogContext(call, 0, "Program-reported headless exit", attrs)
+	program, pathErr := os.Executable()
+	reader, readErr := machine.ResolveLoggingReaderV2(call, client.Requirements{Scope: client.ScopeLocal})
+	target := logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: identity.NormalizeSubjectProgram(program)}
+	// The read-back follows the runtime's memory ring from its end before the
+	// write (LOG-P11): the record is there as soon as the service admits it,
+	// whatever the store later persists. A runtime without the ring is
+	// followed through its history observer (observer@2).
+	baseline := ""
+	if pathErr == nil && readErr == nil {
+		if page, err := reader.WithContext(call).ReadMemory(target, "end", 64, 65536, false, 0); err == nil && page.Outcome == logwire.HistoryPageOutcomePage {
+			baseline = page.Next
+		}
+	}
+	err = sink.WithContext(call).Write(logwire.Record{Schema: 1, Time: logwire.FormatTimestamp(time.Now()), Msg: "Program-reported headless exit", Attrs: attrs,
+		Identity: []logwire.Attestation{{By: "self", UID: -1, GID: -1, PID: -1}}})
 	if err != nil {
 		return "incomplete", err
 	}
-	program, pathErr := os.Executable()
-	reader, readErr := machine.ResolveLogApplicationReader(call, client.Requirements{Scope: client.ScopeLocal})
-	if pathErr == nil && readErr == nil && retainedAgentStartMetadata(call, reader, identity.NormalizeSubjectProgram(program), attrs) {
-		return "retained", nil
+	switch {
+	case pathErr != nil || readErr != nil:
+	case baseline != "":
+		if rememberedAgentStartMetadata(call, reader.WithContext(call), target, baseline, attrs) {
+			return "retained", nil
+		}
+	default:
+		observer, err := machine.ResolveLoggingObserverV2(call, client.Requirements{Scope: client.ScopeLocal})
+		if err == nil && retainedAgentStartMetadata(call, observer.WithContext(call), target.Program, attrs) {
+			return "retained", nil
+		}
 	}
 	// LOG-P5 Write is one-way. Denied/missing/mismatched readback leaves
 	// submission incomplete; no new read grant or first-use question is raised.
 	return "submitted_unconfirmed", nil
 }
 
-type agentStartHistory interface {
-	ReadContext(context.Context, logclient.ApplicationLogTarget, string, int64, int64) (logclient.ApplicationLogPage, error)
+// agentStartObserver and agentStartMemory are the generated observer@2 and
+// reader@2 calls, bound to the capture's context with WithContext.
+type agentStartObserver interface {
+	Observe(logwire.ApplicationLogTarget, string, int64, int64, int64) (logwire.ApplicationLogPage, error)
 }
 
-func retainedAgentStartMetadata(ctx context.Context, reader agentStartHistory, program string, attrs map[string]string) bool {
-	target := logclient.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: program}
-	cursor := ""
-	for pageNumber := 0; pageNumber < 16; pageNumber++ {
-		page, err := reader.ReadContext(ctx, target, cursor, 64, 65536)
+type agentStartMemory interface {
+	ReadMemory(logwire.ApplicationLogTarget, string, int64, int64, bool, int64) (logwire.ApplicationMemoryPage, error)
+}
+
+// agentStartWait is one read's wait_ms: the time ctx has left, less a margin
+// for the reply, at most the 30 s a read waits.
+func agentStartWait(ctx context.Context) int64 {
+	const replyMargin = 200 * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		return min(max(time.Until(deadline)-replyMargin, 0).Milliseconds(), 30000)
+	}
+	return 30000
+}
+
+// agentStartRecord reports whether one of records is the exact exit record.
+func agentStartRecord(records []logwire.Record, attrs map[string]string) bool {
+	for _, record := range records {
+		if record.Attrs["capture_id"] == attrs["capture_id"] && record.Attrs["oa_event"] == attrs["oa_event"] && record.Attrs["exit_metadata"] == attrs["exit_metadata"] {
+			return true
+		}
+	}
+	return false
+}
+
+// rememberedAgentStartMetadata follows the memory ring from cursor until the
+// exact record arrives or ctx ends. Each read waits at the ring's end for at
+// most the time ctx has left, less a margin for the reply.
+func rememberedAgentStartMetadata(ctx context.Context, memory agentStartMemory, target logwire.ApplicationLogTarget, cursor string, attrs map[string]string) bool {
+	for pageNumber := 0; pageNumber < 64; pageNumber++ {
+		wait := agentStartWait(ctx)
+		page, err := memory.ReadMemory(target, cursor, 64, 65536, false, wait)
 		if err != nil || page.Outcome != logwire.HistoryPageOutcomePage {
 			return false
 		}
-		for _, record := range page.Records {
-			if record.Attrs["capture_id"] == attrs["capture_id"] && record.Attrs["oa_event"] == attrs["oa_event"] && record.Attrs["exit_metadata"] == attrs["exit_metadata"] {
-				return true
-			}
+		if agentStartRecord(page.Records, attrs) {
+			return true
 		}
 		cursor = page.Next
-		if page.AtEnd {
-			select {
-			case <-ctx.Done():
-				return false
-			case <-time.After(50 * time.Millisecond):
-			}
+		if page.AtEnd && wait == 0 || ctx.Err() != nil {
+			return false
+		}
+	}
+	return false
+}
+
+// retainedAgentStartMetadata follows the program's history through
+// observer@2 from its start until the exact record arrives or ctx ends. At
+// the history's end each read waits for the store's own notification for at
+// most the time ctx has left.
+func retainedAgentStartMetadata(ctx context.Context, observer agentStartObserver, program string, attrs map[string]string) bool {
+	target := logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: program}
+	cursor := ""
+	for pageNumber := 0; pageNumber < 16; pageNumber++ {
+		wait := agentStartWait(ctx)
+		page, err := observer.Observe(target, cursor, 64, 65536, wait)
+		if err != nil || page.Outcome != logwire.HistoryPageOutcomePage {
+			return false
+		}
+		if agentStartRecord(page.Records, attrs) {
+			return true
+		}
+		cursor = page.Next
+		if page.AtEnd && wait == 0 || ctx.Err() != nil {
+			return false
 		}
 	}
 	return false

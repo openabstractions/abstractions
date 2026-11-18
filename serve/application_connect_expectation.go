@@ -76,9 +76,8 @@ type connectKept struct {
 	// FileKey is the file identity of the image the Connect kept, so a signed
 	// image, which records no SHA-256 pin, is recognised as the same file.
 	FileKey string `json:"file_key,omitempty"`
-	// HoldsWritten records that the Keep's hold rules were written for this
-	// record, so a hold the person removed is not written again. A new
-	// record starts without it (writeKeptHolds).
+	// HoldsWritten is the legacy receipt for the kept program's hold targets.
+	// An installer update carries it with the retained Keep.
 	HoldsWritten bool `json:"holds_written,omitempty"`
 }
 
@@ -167,15 +166,26 @@ func (d *applicationDirectory) matchConnect(ctx context.Context, name, revision,
 	if !ok {
 		return false
 	}
-	if !d.keepConnected(name, revision) {
+	question, kept := d.keepConnected(name, revision)
+	if !kept {
 		return false
 	}
-	if err := d.recordConnectKeep(ctx, name, connectKept{Decision: connectDecisionSource, At: d.clock().UTC(), Program: e.program, SHA256: e.sha256, FileKey: fileKey}); err != nil && d.connectReport != nil {
-		d.connectReport(err)
+	keep := connectKept{Decision: connectDecisionSource, At: d.clock().UTC(), Program: e.program, SHA256: e.sha256, FileKey: fileKey}
+	if err := d.recordConnectKeep(ctx, name, keep); err != nil {
+		if d.connectReport != nil {
+			d.connectReport(err)
+		}
+		d.writeKeptHolds(ctx)
+		return true
 	}
 	// The record makes this registration a kept OA integration image: it
 	// holds the card and memory (registry_v3_keep_hold.go).
-	d.writeKeptHolds(ctx)
+	d.writeKeptHoldsAfterKeep(ctx, func(current keptIntegration) bool {
+		record := current.Record
+		return current.Name == name && current.Question == question && question != "" &&
+			record.Decision == keep.Decision && record.Receipt == keep.Receipt &&
+			record.At.Equal(keep.At) && record.Program == keep.Program && record.SHA256 == keep.SHA256 && record.FileKey == keep.FileKey
+	})
 	return true
 }
 
@@ -217,8 +227,13 @@ func (d *applicationDirectory) recordConnectKeepLocked(ctx context.Context, name
 		if current != nil && json.Unmarshal(current, &kept) != nil || kept == nil {
 			kept = map[string]connectKept{}
 		}
-		if prior, ok := kept[name]; ok && keep.Receipt != "" && (prior.Receipt == keep.Receipt || prior.At.After(keep.At)) {
-			return current, nil
+		if prior, ok := kept[name]; ok {
+			if keep.Receipt != "" && (prior.Receipt == keep.Receipt || prior.At.After(keep.At)) {
+				return current, nil
+			}
+			if keep.Decision == installerUpdateSource && prior.HoldsWritten {
+				keep.HoldsWritten = true
+			}
 		}
 		next := maps.Clone(kept)
 		next[name] = keep
@@ -242,35 +257,35 @@ func (d *applicationDirectory) recordConnectKeepLocked(ctx context.Context, name
 // token binds only while the entry is still at revision, the registration
 // whose image matched; a newer registration keeps nothing and waits for the
 // Keep question. A Keep question already open about it is retired.
-func (k *selfRegisteredQuestions) keepConnected(name, revision string) bool {
+func (k *selfRegisteredQuestions) keepConnected(name, revision string) (string, bool) {
 	if revision == "" {
-		return false
+		return "", false
 	}
 	name = k.selfName(name)
 	v, mark, ok := k.selfEntry(name)
 	if !ok || mark.Removing || mark.registrationRevision() != revision {
-		return false
+		return "", false
 	}
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
-		return false
+		return "", false
 	}
 	token := connectQuestionPrefix + hex.EncodeToString(raw[:])
 	program, earlier := mark.boundProgram(v), mark.Question
 	if !k.setQuestion(name, program, token, revision) {
-		return false
+		return "", false
 	}
 	if !k.keepOwned(name, program, token) {
 		// The open question, if any, stays the entry's question.
 		if earlier != "" && !k.setQuestion(name, program, earlier, revision) {
 			k.a.report(errors.New("applications: a Connect Keep failed and the open Keep question could not be restored"))
 		}
-		return false
+		return "", false
 	}
 	if earlier != "" && !strings.HasPrefix(earlier, connectQuestionPrefix) {
 		if _, _, err := k.a.book.RetirePendingApplicationAuthorized(earlier, func() error { return nil }); err != nil {
 			k.a.report(err)
 		}
 	}
-	return true
+	return token, true
 }

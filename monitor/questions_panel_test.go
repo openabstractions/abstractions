@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"runtime"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,12 +30,10 @@ import (
 )
 
 // panelQuestionRuntime hosts a real application Book whose operator policy
-// admits this test process only while allow is set.
-func panelQuestionRuntime(t *testing.T, allow *atomic.Bool) {
+// admits this test process only while allow is set, and returns the Book.
+func panelQuestionRuntime(t *testing.T, allow *atomic.Bool) *asks.Book {
 	t.Helper()
-	if runtime.GOOS == "darwin" {
-		t.Skip("Program proof unavailable")
-	}
+	skipWithoutProgramProof(t, "Program proof on macOS needs XPC (ruling 11)")
 	book, err := asks.LoadApplicationBook(filepath.Join(t.TempDir(), "questions.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +48,7 @@ func panelQuestionRuntime(t *testing.T, allow *atomic.Bool) {
 			}
 			return ctx.Err()
 		}}
+	onFixtureNamespace(t, &o)
 	h, err := host.Listen(o)
 	if err != nil {
 		t.Fatal(err)
@@ -65,6 +67,7 @@ func panelQuestionRuntime(t *testing.T, allow *atomic.Bool) {
 	})
 	t.Setenv("ABSTRACTION_RUNTIME_ENDPOINT", o.Endpoint)
 	trustPanelRuntime(t, o.Endpoint)
+	return book
 }
 
 // panelFirstUseRuntime hosts a real application Book and rights policy whose
@@ -77,9 +80,7 @@ func panelFirstUseRuntime(t *testing.T, actions ...string) (*asks.Book, *rights.
 func panelFirstUseRuntimeIn(t *testing.T, dir string, actions ...string) (*asks.Book, *rights.DecisionPolicy, string) {
 	t.Helper()
 	own(t)
-	if runtime.GOOS == "darwin" {
-		t.Skip("Program proof unavailable")
-	}
+	skipWithoutProgramProof(t, "Program proof on macOS needs XPC (ruling 11)")
 	book, err := asks.LoadApplicationBook(filepath.Join(dir, "questions.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -88,6 +89,7 @@ func panelFirstUseRuntimeIn(t *testing.T, dir string, actions ...string) (*asks.
 	if err != nil {
 		t.Fatal(err)
 	}
+	serveHostBindings(t, policy)
 	self := func(ctx context.Context, peer *identity.Peer) bool {
 		process, err := peer.Process.AtLeast(listen.Program.Process)
 		return err == nil && process.PID == os.Getpid() && ctx.Err() == nil
@@ -126,6 +128,7 @@ func panelFirstUseRuntimeIn(t *testing.T, dir string, actions ...string) (*asks.
 			})
 			return result, err
 		}}
+	onFixtureNamespace(t, &o)
 	h, err := host.Listen(o)
 	if err != nil {
 		t.Fatal(err)
@@ -149,6 +152,17 @@ func panelFirstUseRuntimeIn(t *testing.T, dir string, actions ...string) (*asks.
 		t.Fatal(err)
 	}
 	return book, policy, filepath.Clean(program)
+}
+
+// serveHostBindings gives the policy the host view the runtime always
+// serves Rights over (serve/runtime_inference.go): every named host has one
+// current registration, and the stored policy has adopted host bindings.
+func serveHostBindings(t *testing.T, policy *rights.DecisionPolicy) {
+	t.Helper()
+	policy.CurrentHostBinding = func(string) (string, bool) { return "panel-fixture-binding", true }
+	if err := policy.AdoptHostBindings(t.Context(), map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestQuestionsPageAnswerAfterADelegatedAnswerWritesNoRule runs against the
@@ -293,7 +307,7 @@ func TestServicePanelQuestionOperator(t *testing.T) {
 	panelQuestionRuntime(t, &allow)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	app, err := panelMachine().ResolveAsks(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	app, err := panelMachine().ResolveAsksApplication(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,4 +398,212 @@ func TestServicePanelQuestionOperator(t *testing.T) {
 			t.Fatalf("invalid panel action %+v reached the service: %d %s", bad, code, body)
 		}
 	}
+}
+
+func TestQuestionsPageAnswersExactUnnamedProgramReview(t *testing.T) {
+	own(t)
+	var allow atomic.Bool
+	allow.Store(true)
+	book := panelQuestionRuntime(t, &allow)
+	first := asks.ProgramReviewTarget{Program: `C:\fixture\first.exe`, Revision: "first-revision", FileKey: "first-file", Image: strings.Repeat("a", 64), Spec: strings.Repeat("b", 64), Cause: "shipped:hash-mismatch", Supported: true}
+	second := asks.ProgramReviewTarget{Program: `C:\fixture\second.exe`, Revision: "second-revision", Cause: "identity:unavailable"}
+	slots, err := asks.ProgramReviewSlots(asks.ProgramReviewFacts{Targets: []asks.ProgramReviewTarget{first, second}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted, outcome, err := book.AskApplication("runtime", "runtime", "group", asks.ProgramReviewKey, slots, listen.Seen{})
+	if err != nil || outcome != "pending" {
+		t.Fatal(outcome, err)
+	}
+	panel := (&servicePanel{}).handler("test-key")
+	response := panelRequest(t, panel, "/questions?cursor=", nil)
+	page := decodePanel[questionPage](t, response.Code, response.Body.Bytes())
+	if len(page.Records) != 1 || page.Records[0].ID != admitted.ID || page.Records[0].About != slots["occurrence"] || page.Records[0].Option != "" {
+		t.Fatalf("expected the exact pending group: %+v", page.Records)
+	}
+	want := "first.exe changed after an update. Keep allowing it to provide services to OpenAbstractions?\nsecond.exe changed after an update."
+	if words := page.Sentences[admitted.ID]; words != want {
+		t.Fatalf("question = %q, want %q", words, want)
+	}
+	details := page.Details[admitted.ID]
+	for _, fact := range []string{first.Program, second.Program, "couldn't be checked", "differs from the file OpenAbstractions shipped"} {
+		if !strings.Contains(details, fact) {
+			t.Fatalf("details %q missing %q", details, fact)
+		}
+	}
+	choices := []trayQuestionChoice{{Option: "keep", Label: "Use it"}, {Option: "repair", Label: "Repair"}, {Option: "not_now", Label: "Not now"}}
+	if !slices.Equal(page.Choices[admitted.ID], choices) {
+		t.Fatalf("choices = %+v", page.Choices[admitted.ID])
+	}
+	response = panelRequest(t, panel, "/questions", questionAction{Action: "answer", ID: admitted.ID, Option: "keep"})
+	answer := decodePanel[questionAnswerPanelResult](t, response.Code, response.Body.Bytes())
+	if answer.Outcome != askclient.OperatorDecisionOutcomeAnswered || answer.Record == nil || answer.Record.ID != admitted.ID {
+		t.Fatalf("unexpected decision: %+v", answer)
+	}
+	current, found, err := book.ApplicationRecord(admitted.ID)
+	if err != nil || !found || current.Option != "keep" || current.AnsweredBy != asks.AnsweredByOperator || current.Content == nil {
+		t.Fatalf("operator decision was lost: %+v %v", current, err)
+	}
+	facts, err := asks.ProgramReviewFactsFromSlots(current.Content.Slots)
+	if err != nil || !slices.Equal(facts.Targets, []asks.ProgramReviewTarget{first, second}) {
+		t.Fatalf("answer altered captured targets: %+v %v", facts, err)
+	}
+}
+
+// The Questions page words a pairing question with the popup's own view: the
+// heading naming the other computer and the grouped check code.
+func TestQuestionsPagePairingMatchesThePopup(t *testing.T) {
+	book, _, _ := panelFirstUseRuntime(t, "abstraction.model/lookup")
+	fixture := nativePairingFixture(t)
+	slots := map[string]string{
+		"check": "123456", "peer": strings.Repeat("a", 64), "binding": "Studio workstation",
+		"given":               "Completion and embedding requests through selected model server studio.",
+		"givenmore":           "Names/details of ALL model servers registered for that user account; OA connections needed for those operations.",
+		"received":            "Completion and embedding requests through selected model server laptop.",
+		"receivedmore":        "Names/details of ALL model servers registered for that user account; OA connections needed for those operations.",
+		"givenreplacement":    "If this model server is updated by the same publisher, this agreement stays. If it's replaced by something else, you'll be asked again.",
+		"receivedreplacement": "If this model server is updated by the same publisher, this agreement stays. If it's replaced by something else, you'll be asked again.",
+		"givensource":         "studio at localhost:18080", "receivedsource": "laptop at localhost:18081",
+		"code": "0123456789abcdef", "until": "2026-10-26T15:30:00Z",
+	}
+	record, _, err := book.AskApplicationFrom("runtime-scope", "runtime", "pairing:studio", asks.PairingKey, slots, listen.Seen{Why: "test"}, asks.Publisher{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Text != fixture.Text {
+		t.Fatalf("the listed agreement differs from the popup fixture:\n%q\n%q", record.Text, fixture.Text)
+	}
+	panel := (&servicePanel{}).handler("test-key")
+	r := panelRequest(t, panel, "/questions?cursor=", nil)
+	page := decodePanel[questionPage](t, r.Code, r.Body.Bytes())
+	popup := trayQuestionViewForAsker(fixture, trayPublisher{}, nil, `C:\OpenAbstractions\openabstractions.exe`)
+	want := popup.Instruction + "\n" + popup.Content
+	assertPageButtonsMatchPopup(t, page.Choices[record.ID], popup.Choices)
+	if got := page.Sentences[record.ID]; got != want || !strings.Contains(got, "Check that Studio workstation shows 123 456.") {
+		t.Fatalf("Questions page pairing line %q, popup %q", got, want)
+	}
+}
+
+// TestQuestionsPageWordsCatalogueQuestionsAsThePopup runs against the real
+// Book. Each catalogue question with popup words is listed by the popup's
+// question line and body; the request code, expiry and exact values stay in
+// the record text the page shows under Technical details (architect ruling
+// 2026-11-22, popup-style-and-asks).
+func TestQuestionsPageWordsCatalogueQuestionsAsThePopup(t *testing.T) {
+	withoutOwnPrograms(t)
+	book, _, program := panelFirstUseRuntime(t, "abstraction.model/lookup")
+	const code, until = "0123456789abcdef", "2026-11-24T15:30:00Z"
+	cases := []struct {
+		key, line string
+		runtime   bool
+		slots     map[string]string
+		hidden    []string
+	}{
+		{asks.ApplicationCommandOnceKey, "Allow runtime to open ComfyUI this once?", true,
+			map[string]string{"program": program, "operation": "Open ComfyUI", "operationmore": "", "command": "open", "code": code, "until": until}, []string{program}},
+		{asks.RightsChangeKey, "Let OpenCode send tasks to Claude?", true,
+			map[string]string{"requester": "OpenCode", "change": "send tasks to Claude", "program": program, "action": "abstraction.messages/send", "resource": "app:claude", "code": code, "until": until}, []string{program, "abstraction.messages/send"}},
+		{asks.SystemSecurityLogKey, "Allow runtime to read one page of the Windows Security log?", true,
+			map[string]string{"code": code, "until": until}, nil},
+		{"content.replace", "", false,
+			map[string]string{"target": "notes.md", "replacement": "notes (edited).md", "code": code, "until": until}, []string{"notes (edited).md"}},
+		{"rights.register", "", false,
+			map[string]string{"rights": "abstraction.jobs/submit"}, []string{"abstraction.jobs/submit"}},
+		{"download.reach", "", false,
+			map[string]string{"host": "example.com"}, nil},
+	}
+	ids := map[string]string{}
+	texts := map[string]string{}
+	for _, c := range cases {
+		var record asks.Record
+		var err error
+		if c.runtime {
+			record, _, err = book.AskApplicationFrom("runtime-scope", "runtime", "plain:"+c.key, c.key, c.slots, listen.Seen{Why: "test"}, asks.Publisher{})
+		} else {
+			record, _, err = book.AskApplicationAs("runtime-scope", program, "plain:"+c.key, c.key, c.slots, listen.Seen{Why: "test"}, asks.Publisher{})
+		}
+		if err != nil || record.ID == "" {
+			t.Fatalf("%s: admission %+v %v", c.key, record, err)
+		}
+		ids[c.key], texts[c.key] = record.ID, record.Text
+	}
+	panel := (&servicePanel{}).handler("test-key")
+	r := panelRequest(t, panel, "/questions?cursor=", nil)
+	page := decodePanel[questionPage](t, r.Code, r.Body.Bytes())
+	byID := map[string]askclient.RecordMetadata{}
+	for _, record := range page.Records {
+		byID[record.ID] = record
+	}
+	for _, c := range cases {
+		t.Run(c.key, func(t *testing.T) {
+			record, ok := byID[ids[c.key]]
+			if !ok {
+				t.Fatalf("question not listed: %+v", page.Records)
+			}
+			asker := ""
+			if !c.runtime {
+				asker = program
+			}
+			popup := trayQuestionViewForContent(record, trayPublisher{}, nil, asker, &askclient.CatalogueContent{Slots: c.slots})
+			got := page.Sentences[record.ID]
+			if want := strings.TrimSpace(popup.Instruction + "\n" + popup.Content); got != want {
+				t.Fatalf("Questions page line %q, popup %q", got, want)
+			}
+			assertPageButtonsMatchPopup(t, page.Choices[record.ID], popup.Choices)
+			line, _, _ := strings.Cut(got, "\n")
+			if !strings.HasSuffix(line, "?") || strings.Count(line, "?") != 1 || (c.line != "" && line != c.line) {
+				t.Fatalf("question line %q is not one plain question (want %q)", line, c.line)
+			}
+			for _, value := range append([]string{"Request ", " expires ", code, until}, c.hidden...) {
+				if strings.Contains(got, value) {
+					t.Fatalf("listed line %q carries %q", got, value)
+				}
+			}
+			// Technical details show the record text, which keeps every value.
+			for _, value := range append([]string{c.slots["code"], c.slots["until"]}, c.hidden...) {
+				if !strings.Contains(texts[c.key], value) {
+					t.Fatalf("record text %q lacks %q", texts[c.key], value)
+				}
+			}
+		})
+	}
+	// Opt-in: OA_QUESTIONS_PAGE_SHOTS=<folder> renders the Permissions page's
+	// Questions section holding these questions, through
+	// scripts/panel_screenshots.py.
+	if directory := os.Getenv("OA_QUESTIONS_PAGE_SHOTS"); directory != "" {
+		server := httptest.NewServer(credentialPageFixtureHandler())
+		defer server.Close()
+		args := []string{"-3.12", "-X", "utf8", privateInput(t, "..", "scripts", "panel_screenshots.py"), "--run", "--panel-url", server.URL + "/?k=test-key",
+			"--pages", "rights", "--platforms", "windows", "--scheme", "light", "--size", "1100x1400", "--scroll-to", "questions", "--output-dir", directory}
+		if output, err := exec.Command("py", args...).CombinedOutput(); err != nil {
+			t.Fatalf("questions screenshot: %v\n%s", err, output)
+		}
+	}
+}
+
+// assertPageButtonsMatchPopup checks that every Questions page button whose
+// option the popup also shows carries the popup button's label. A page-only
+// button, such as Never allow, keeps its own label and is logged.
+func assertPageButtonsMatchPopup(t *testing.T, page, popup []trayQuestionChoice) {
+	t.Helper()
+	labels := map[string]string{}
+	for _, c := range popup {
+		labels[c.Option] = c.Label
+	}
+	shared := 0
+	for _, c := range page {
+		want, ok := labels[c.Option]
+		if !ok {
+			t.Logf("page-only button %q (%s)", c.Label, c.Option)
+			continue
+		}
+		shared++
+		if c.Label != want {
+			t.Errorf("page button %q for %s, popup %q", c.Label, c.Option, want)
+		}
+	}
+	if len(page) > 0 && shared == 0 {
+		t.Errorf("no page button %+v matches a popup button %+v", page, popup)
+	}
+	t.Logf("page %+v popup %+v", page, popup)
 }

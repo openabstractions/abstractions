@@ -8,12 +8,16 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 
+	facade "github.com/openabstractions/abstraction-facade/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-storage/go/layout"
+	watch "github.com/openabstractions/abstraction-watch/go"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -36,11 +40,11 @@ const desktopUpgradeClaim = "Local\\OpenAbstractions.SetupDesktopIntegration"
 
 func claimDesktopUpgrade() (func(), bool, error) { return claimNamed(desktopUpgradeClaim) }
 
-var desktopUpgradeKept = func(ctx context.Context, p *servicePanel, app setup.AppID) (bool, error) {
-	host, ok := setup.OfficialProgramOf(app)
-	if !ok {
-		return false, errors.New("the desktop app has no official host")
+var desktopUpgradeKept = func(ctx context.Context, p *servicePanel, pin setup.DesktopIntegration) (bool, error) {
+	if pin.Host == nil {
+		return false, errors.New("the desktop app declares no official program")
 	}
+	app, host := pin.App, *pin.Host
 	local, err := layout.LocalAppData()
 	if err != nil {
 		return false, err
@@ -65,7 +69,7 @@ var desktopUpgradeKept = func(ctx context.Context, p *servicePanel, app setup.Ap
 		if err != nil || !same {
 			return false, err
 		}
-		state, present, known := readPackageRegistrationState(ctx, packageConnectTarget{registration: string(app)})
+		state, present, known := readApplicationRegistrationState(ctx, string(app))
 		if !known {
 			return false, errors.New("the integration's registration state could not be checked")
 		}
@@ -74,13 +78,40 @@ var desktopUpgradeKept = func(ctx context.Context, p *servicePanel, app setup.Ap
 	return false, nil
 }
 
+// readApplicationRegistrationState reads an application's local
+// applications@3 registration state even when its image is missing. An
+// unknown reply leaves the update undecided. Tests replace it.
+var readApplicationRegistrationState = func(ctx context.Context, name string) (registration.State, bool, bool) {
+	binding, err := panelMachine().ResolveService(ctx, "abstraction.facade/applications@3", facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		return 0, false, false
+	}
+	rows, err := selectionRegistrationRows(applications.NewApplicationsClient(binding.Transport().WithContext(ctx)).Observe)
+	if err != nil {
+		return 0, false, false
+	}
+	for i := range rows {
+		if _, _, ok := nativeApplicationFacet(&rows[i], name); ok {
+			return rows[i].State, true, true
+		}
+	}
+	return 0, false, true
+}
+
+// installerFinishChain is the bundle's Finish nonce on
+// --maintain-desktop-integration (installer/apps/bundle-actions).
+var installerFinishChain = regexp.MustCompile(`^[a-f0-9]{32}$`)
+
 var desktopUpgradeBusy = setup.DesktopIntegration.Running
 var stageDesktopUpgrade = setup.DesktopIntegration.Stage
 var applyKeptDesktopUpgrade = setup.DesktopIntegration.ApplyKeptUpdate
 var applyStagedDesktopUpgrade = setup.DesktopIntegration.ApplyStaged
 
-func runInstallerDesktopUpgrade(later bool) int {
+func runInstallerDesktopUpgrade(later bool, chain string) int {
 	if elevated, err := processElevated(); err != nil || elevated {
+		return desktopUpgradeRefused
+	}
+	if chain != "" && !installerFinishChain.MatchString(chain) {
 		return desktopUpgradeRefused
 	}
 	home, err := setup.CurrentHome()
@@ -104,16 +135,28 @@ func runInstallerDesktopUpgrade(later bool) int {
 	if later {
 		mode = desktopUpgradeDefer
 	}
-	code := p.upgradeDesktopIntegration(ctx, journal.Catalog().DesktopIntegration, home.Config, mode)
+	code := p.upgradeDesktopIntegration(ctx, setupDeclaredCatalog(ctx, journal.Catalog()).DesktopIntegration, home.Config, mode)
 	if code == desktopUpgradeRunning {
 		return code
 	}
-	return p.finishIntegrationUpgrades(ctx, journal, code)
+	if chain != "" {
+		// Earlier bundles also asked Finish to observe an app integration
+		// for this chain. That integration is now its own installer's work.
+		log.Printf("setup: Finish chain %s: no app integration is maintained by the core", chain)
+	}
+	return code
 }
 
 // The staged MSI itself preserves the exact approved digest across Setup and
 // the presenter. A later build derives a different directory from its pin.
 func (p *servicePanel) upgradeDesktopIntegration(ctx context.Context, pin *setup.DesktopIntegration, config string, mode desktopUpgradeMode) int {
+	return p.upgradeDesktopIntegrationWithHost(ctx, pin, config, mode, desktopUpgradeBusy, applyStagedDesktopUpgrade)
+}
+
+func (p *servicePanel) upgradeDesktopIntegrationWithHost(ctx context.Context, pin *setup.DesktopIntegration, config string, mode desktopUpgradeMode,
+	hostRunning func(setup.DesktopIntegration) (bool, error),
+	applyStaged func(setup.DesktopIntegration, context.Context, string, func(context.Context) error) error,
+) int {
 	if pin == nil {
 		return desktopUpgradeSettled
 	}
@@ -146,10 +189,10 @@ func (p *servicePanel) upgradeDesktopIntegration(ctx context.Context, pin *setup
 		clear()
 		return desktopUpgradeSettled
 	}
-	if err := verifyCatalogDesktopHost(pin.App); err != nil {
+	if err := verifyDeclaredDesktopHost(*pin); err != nil {
 		return fail(err)
 	}
-	kept, err := desktopUpgradeKept(ctx, p, pin.App)
+	kept, err := desktopUpgradeKept(ctx, p, *pin)
 	if err != nil {
 		return fail(err)
 	}
@@ -165,7 +208,7 @@ func (p *servicePanel) upgradeDesktopIntegration(ctx context.Context, pin *setup
 		p.appActivity.add(applicationActivity{App: pin.Title, What: "The integration will update after you close the app.", Outcome: "Deferred"})
 		return desktopUpgradeLater
 	}
-	running, err := desktopUpgradeBusy(*pin)
+	running, err := hostRunning(*pin)
 	if err != nil {
 		return fail(err)
 	}
@@ -173,10 +216,10 @@ func (p *servicePanel) upgradeDesktopIntegration(ctx context.Context, pin *setup
 		return desktopUpgradeRunning
 	}
 	keep := func(ctx context.Context) error {
-		if err := verifyCatalogDesktopHost(pin.App); err != nil {
+		if err := verifyDeclaredDesktopHost(*pin); err != nil {
 			return err
 		}
-		kept, err := desktopUpgradeKept(ctx, p, pin.App)
+		kept, err := desktopUpgradeKept(ctx, p, *pin)
 		if err != nil {
 			return err
 		}
@@ -187,7 +230,7 @@ func (p *servicePanel) upgradeDesktopIntegration(ctx context.Context, pin *setup
 	}
 	if mode == desktopUpgradeResume {
 		attempted = true
-		err = applyStagedDesktopUpgrade(*pin, ctx, dir, keep)
+		err = applyStaged(*pin, ctx, dir, keep)
 	} else {
 		err = applyKeptDesktopUpgrade(*pin, ctx, transfer, keep)
 	}
@@ -202,85 +245,10 @@ func (p *servicePanel) upgradeDesktopIntegration(ctx context.Context, pin *setup
 	return desktopUpgradeSettled
 }
 
-// Use the same picture integration maintenance as normal Finish and the presenter.
-// A pending, running package is Deferred. Unknown state and replacement
-// errors remain visible before Setup closes.
-func (p *servicePanel) finishIntegrationUpgrades(ctx context.Context, journal setup.Journal, desktopResult int) int {
-	pkg := officialPicture
-	catalog := journal.Catalog()
-	build, _, err := pkg.extension.Revision(catalog)
-	fail := func(detail error) int {
-		log.Printf("setup: %s integration maintenance: %v", pkg.spec.Title, detail)
-		p.appActivity.add(applicationActivity{App: pkg.spec.Title, What: "The OpenAbstractions integration update could not be confirmed.", Outcome: "Refused"})
-		return desktopUpgradeRefused
-	}
-	if err != nil {
-		return fail(err)
-	}
-	if build == "" {
-		return desktopResult
-	}
-	digest, err := pkg.extension.PackageDigest(catalog)
-	if err != nil {
-		return fail(err)
-	}
-	// The presenter may have started the same maintenance as Setup. Give it
-	// a short chance to settle before judging the common receipt.
-	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		release, acquired, err := pkg.claim()
-		if err != nil {
-			return fail(err)
-		}
-		if acquired {
-			defer release()
-			break
-		}
-		select {
-		case <-wait.Done():
-			return fail(errors.New("another application update is still running"))
-		case <-tick.C:
-		}
-	}
-	found, exists := pkg.primary()
-	observed := pkg.observeScheduledUpdate(p, ctx, catalog, found, exists)
-	if !observed.Known {
-		return fail(errors.New("the kept integration could not be checked"))
-	}
-	if !observed.Kept {
-		return desktopResult
-	}
-	pkg.maintain(p, ctx, journal)
-	record := pkg.readRecord()
-	found, exists = pkg.primary()
-	observed = pkg.observeScheduledUpdate(p, ctx, catalog, found, exists)
-	if !observed.Known {
-		return fail(errors.New("the integration's final registration could not be checked"))
-	}
-	if !observed.Kept || record.Declined == build {
-		return desktopResult
-	}
-	packageCurrent := record.KeptPackageSHA256 == "" || record.KeptPackageSHA256 == digest
-	if !observed.Outdated && packageCurrent && record.PendingUpdate == nil && record.Kept == build {
-		return desktopResult
-	}
-	if pending := record.PendingUpdate; pending != nil && pending.SHA256 == build && pending.Replacement == nil && pending.MatchesProgram(observed.Program) {
-		processes, err := pkg.processes(found)
-		if err == nil && len(processes) != 0 {
-			if err := pkg.stageMaintainedPackage(p, ctx, catalog); err != nil {
-				return fail(err)
-			}
-			p.appActivity.add(applicationActivity{App: pkg.spec.Title, What: "The integration will update after you close the app.", Outcome: "Deferred"})
-			if desktopResult == desktopUpgradeRefused {
-				return desktopResult
-			}
-			return desktopUpgradeLater
-		}
-	}
-	return fail(errors.New("the kept integration update did not finish"))
+// Recover from a refused update or incomplete host-exit coverage
+// while the staged work still has a receipt.
+func desktopUpgradeRecoveryDelay(previous time.Duration, retry bool, stagedErr error) time.Duration {
+	return extensionPendingRecoveryDelay(previous, retry && stagedErr == nil)
 }
 
 func startDesktopIntegrationDuty(lifetime context.Context) {
@@ -293,25 +261,68 @@ func startDesktopIntegrationDuty(lifetime context.Context) {
 		if err != nil {
 			return
 		}
-		pin := journal.Catalog().DesktopIntegration
+		pin := setupDeclaredCatalog(lifetime, journal.Catalog()).DesktopIntegration
 		if pin == nil {
 			return
 		}
 		p := new(servicePanel)
+		stageDir := filepath.Join(home.Config, "deferred-desktop-integration-"+pin.SHA256)
+		staged := filepath.Join(stageDir, pin.File)
 		refused := false
-		duty := extensionMaintenance{title: pin.Title, claim: claimDesktopUpgrade,
-			settled: func() bool { return lifetime.Err() != nil },
-			idle:    func() bool { return refused },
-			pass: func(ctx context.Context) {
+		var recovery time.Duration
+		duty := extensionMaintenance{
+			title: pin.Title, claim: claimDesktopUpgrade,
+			settled:       func() bool { return lifetime.Err() != nil },
+			recoveryDelay: func() time.Duration { return recovery },
+			claimPending: func(ctx context.Context) bool {
 				ctx, cancel := context.WithTimeout(ctx, desktopIntegrationTimeout)
 				defer cancel()
-				result := p.upgradeDesktopIntegration(ctx, pin, home.Config, desktopUpgradeResume)
-				if result == desktopUpgradeRefused && !refused {
-					p.appActivity.add(applicationActivity{App: pin.Title, What: "The deferred integration update could not be completed.", Outcome: "Refused"})
+				if pin.VerifyStaged(ctx, stageDir) != nil || verifyDeclaredDesktopHost(*pin) != nil {
+					return false
 				}
-				refused = result == desktopUpgradeRefused
+				kept, err := desktopUpgradeKept(ctx, p, *pin)
+				return err == nil && kept
 			},
 		}
-		duty.duty(lifetime)
+		paths := func() (inputs, written []string) {
+			inputs = []string{journal.Path, staged}
+			if record, err := journal.InstallRecordPath(); err == nil {
+				inputs = append(inputs, record)
+			}
+			if pin.Host != nil {
+				if local, err := layout.LocalAppData(); err == nil {
+					inputs = append(inputs, filepath.Join(local, filepath.FromSlash(pin.Host.LocalAppData)))
+				}
+			}
+			// A staged file is published by a separate installer. Keep its
+			// event visible even if this pass sees its receipt disappear.
+			return inputs, nil
+		}
+		maintainExtensionOnChanges(lifetime, duty, paths, func(exitCtx context.Context, retain func(*watch.ExitSource)) {
+			ctx, cancel := context.WithTimeout(exitCtx, desktopIntegrationTimeout)
+			defer cancel()
+			missingExit := false
+			running := func() (bool, error) {
+				busy, covered, err := pin.ObserveRunning(exitCtx, retain)
+				missingExit = err == nil && busy && !covered
+				return busy, err
+			}
+			result := p.upgradeDesktopIntegrationWithHost(ctx, pin, home.Config, desktopUpgradeResume,
+				func(setup.DesktopIntegration) (bool, error) { return running() },
+				func(candidate setup.DesktopIntegration, ctx context.Context, dir string, keep func(context.Context) error) error {
+					return candidate.ApplyStagedWatchingHost(ctx, dir, keep, running)
+				},
+			)
+			if result == desktopUpgradeRefused && !refused {
+				p.appActivity.add(applicationActivity{App: pin.Title, What: "The deferred integration update could not be completed.", Outcome: "Refused"})
+			}
+			refused = result == desktopUpgradeRefused
+			_, stagedErr := os.Lstat(staged)
+			retry := refused
+			if result == desktopUpgradeRunning && missingExit && stagedErr == nil {
+				retry = pin.VerifyStaged(ctx, stageDir) == nil
+			}
+			recovery = desktopUpgradeRecoveryDelay(recovery, retry, stagedErr)
+		})
 	}()
 }

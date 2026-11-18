@@ -33,10 +33,11 @@ func useArchiveState() {
 	archive.UseState(home.Config)
 }
 
-// ArchiveFolder is the download archive folder the person set, or "".
-func ArchiveFolder() string {
+// ArchiveFolder is the download archive folder the person set, or "",
+// with the setting read by ctx's deadline.
+func ArchiveFolder(ctx context.Context) string {
 	useArchiveState()
-	return archive.Folder()
+	return archive.FolderContext(ctx)
 }
 
 // ArchiveKeep is Keep a copy of new downloads here: on unless the person
@@ -131,10 +132,10 @@ type ArchiveState struct {
 }
 
 // ArchiveStatus is the archive's state for the Settings row.
-func ArchiveStatus() ArchiveState {
+func ArchiveStatus(ctx context.Context) ArchiveState {
 	useArchiveState()
 	state := ArchiveState{Keep: archive.KeepCopies()}
-	if archive.Folder() == "" {
+	if archive.FolderContext(ctx) == "" {
 		return state
 	}
 	state.Looking, state.Unanswered = archive.Walking()

@@ -59,7 +59,7 @@ func TestHiddenNativeWindowControlsAndCloseCancellation(t *testing.T) {
 	}
 	select {
 	case <-cancelled:
-	case <-time.After(3 * time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("window close did not cancel its operation")
 	}
 }

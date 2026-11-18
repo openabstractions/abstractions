@@ -40,11 +40,11 @@ func desktopReconnectNoticeAtStart(lifetime context.Context) error {
 	if err != nil {
 		return err
 	}
-	pin := journal.Catalog().DesktopIntegration
+	ctx, cancel := context.WithTimeout(lifetime, 20*time.Second)
+	defer cancel()
+	pin := setupDeclaredCatalog(ctx, journal.Catalog()).DesktopIntegration
 	if pin == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(lifetime, 20*time.Second)
-	defer cancel()
 	return notifyDesktopReconnect(ctx, *pin, home.Config, stepNotify)
 }

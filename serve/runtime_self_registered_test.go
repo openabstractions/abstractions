@@ -607,7 +607,7 @@ func TestAPendingQuestionIsFollowedOnce(t *testing.T) {
 }
 
 // A title that reads as OpenAbstractions is refused whether the app registers
-// itself or an operator registers it (client.ReservedApplicationTitle).
+// itself or an operator registers it (appservice.ReservedApplicationTitle).
 func TestReservedTitlesAreRefusedOnBothRegistrationPaths(t *testing.T) {
 	f, d, ctx := selfRegisteredFixture(t)
 	helper := wire.ApplicationDescriptor{Name: "helper", Program: f.comfy.Program, Title: "OpenAbstractions Helper", StartGuidance: "Open"}

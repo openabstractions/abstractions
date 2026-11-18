@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-// A junction in the place of a removal's moved-aside folder is no removal
-// under way, and the removal does not follow it.
-func TestRemovalUnderwayRefusesAJunction(t *testing.T) {
+// A removal does not follow a junction in the place of its moved-aside
+// folder.
+func TestPackageRemovalRefusesAJunction(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "0.9.0")
 	target := filepath.Join(dir, "elsewhere")
@@ -26,9 +26,6 @@ func TestRemovalUnderwayRefusesAJunction(t *testing.T) {
 		t.Fatalf("mklink: %v %s", err, out)
 	}
 	t.Cleanup(func() { os.Remove(aside) })
-	if removalUnderway(root) {
-		t.Fatal("a junction reads as a removal under way")
-	}
 	if _, err := removePackageTreeContext(context.Background(), Artifact{}, root); err == nil {
 		t.Fatal("the removal followed a junction")
 	}

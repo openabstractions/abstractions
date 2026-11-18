@@ -120,11 +120,11 @@ func TestQuestionsPermissionsShowsServiceAdmittedRequest(t *testing.T) {
 		t.Fatalf("decision %+v", decision)
 	}
 	ctx := context.Background()
-	ordinary, err := listPendingQuestions(ctx, askclient.NewOperator(endpoint))
+	ordinary, err := listPendingQuestions(ctx, askclient.NewOperatorWithTransport(listen.FrameClient{Endpoint: endpoint}))
 	if err != nil || len(ordinary) != 0 {
 		t.Fatalf("ordinary list %+v, %v", ordinary, err)
 	}
-	typed, err := listPendingPermissions(ctx, askclient.NewPermissionOperator(endpoint))
+	typed, err := listPendingPermissions(ctx, askclient.NewPermissionOperatorWithTransport(listen.FrameClient{Endpoint: endpoint}))
 	if err != nil || len(typed) != 1 || typed[0].Key != asks.TypedPermissionKey || typed[0].About != subject.Program {
 		t.Fatalf("permissions list %+v, %v", typed, err)
 	}

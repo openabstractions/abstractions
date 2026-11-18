@@ -19,7 +19,7 @@ func intakePanel(t *testing.T, apps setupApplications, manifest string) (*servic
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &servicePanel{comfyApps: apps, appReadRules: &applicationReadFake{},
+	p := &servicePanel{setupApps: apps, appReadRules: &applicationReadFake{},
 		appRequests: applicationRequestsFor(t, nil), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
 	return p, request
 }
@@ -36,8 +36,8 @@ func TestAnInstallersRequestConnectsTheAppWithoutAQuestion(t *testing.T) {
 	if apps.registers != 1 || apps.entries["example"].Title != "OpenCode with OA" {
 		t.Fatalf("not connected: %+v", apps.entries)
 	}
-	if reads := p.appReadRules.(*applicationReadFake); len(reads.allowed) != 1 || reads.allowed[0] != "example" {
-		t.Fatalf("the Panel may not list it: %+v", reads.allowed)
+	if reads := p.appReadRules.(*applicationReadFake); len(reads.allowed) != 0 {
+		t.Fatalf("the installer asked the Panel to write a permission: %+v", reads.allowed)
 	}
 	if len(p.appRequests.recorded()) != 0 || len(p.appActivity.lines()) != 0 {
 		t.Fatal("a connected app waits or reports")
@@ -152,6 +152,9 @@ func TestAnUnreachableRuntimeLeavesTheAppNotConnected(t *testing.T) {
 	if recorded := p.appRequests.recorded(); recorded["example"] != request.manifest {
 		t.Fatalf("not recorded: %+v", recorded)
 	}
+	if reads := p.appReadRules.(*applicationReadFake); len(reads.allowed) != 0 {
+		t.Fatalf("the failed request fell back to the Panel's writer: %+v", reads.allowed)
+	}
 }
 
 // An uninstaller removes its own program's entry with no question and
@@ -161,8 +164,11 @@ func TestAnUninstallerRemovesOnlyItsOwnProgramsEntry(t *testing.T) {
 	manifest := writeApplicationManifest(t, manifestText(program, "Example"))
 	foreign := fwire.ApplicationDescriptor{Name: "example", Program: filepath.Join(t.TempDir(), "foreign.exe"), Title: "Foreign"}
 	apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{"example": foreign}}
-	p := &servicePanel{comfyApps: apps, appReadRules: &applicationReadFake{},
+	p := &servicePanel{setupApps: apps, appReadRules: &applicationReadFake{},
 		appRequests: applicationRequestsFor(t, map[string]string{"example": manifest}), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
+	if err := p.appRequests.record("example", manifest); err != nil {
+		t.Fatal(err)
+	}
 	// The uninstaller's record named its manifest's program at intake.
 	removal := applicationStart{remove: "example", recorded: program}
 	if err := p.applyApplicationRequest(context.Background(), removal); !errors.Is(err, errApplicationNotChanged) {
@@ -171,6 +177,9 @@ func TestAnUninstallerRemovesOnlyItsOwnProgramsEntry(t *testing.T) {
 	if apps.removes != 0 || apps.entries["example"] != foreign || len(p.appActivity.lines()) != 0 {
 		t.Fatal("another program's entry was removed or reported")
 	}
+	if p.appRequests.recorded()["example"] != manifest {
+		t.Fatal("another program's entry cleared the waiting request")
+	}
 	apps.entries["example"] = fwire.ApplicationDescriptor{Name: "example", Program: program, Title: "Example"}
 	if err := p.applyApplicationRequest(context.Background(), removal); err != nil {
 		t.Fatal(err)
@@ -178,15 +187,67 @@ func TestAnUninstallerRemovesOnlyItsOwnProgramsEntry(t *testing.T) {
 	if _, ok := apps.entries["example"]; ok {
 		t.Fatal("its own entry was kept")
 	}
-	if reads := p.appReadRules.(*applicationReadFake); len(reads.cleared) != 1 {
-		t.Fatalf("read rule kept: %+v", reads.cleared)
+	if apps.removes != 1 || len(p.appRequests.recorded()) != 0 {
+		t.Fatal("the confirmed removal did not clear the waiting request")
 	}
-	if lines := p.appActivity.lines(); len(lines) != 1 || lines[0].App != "Example" || lines[0].Outcome != "Removed" {
+	if reads := p.appReadRules.(*applicationReadFake); len(reads.allowed) != 0 {
+		t.Fatalf("the uninstaller asked the Panel to write a permission: %+v", reads.allowed)
+	}
+	if lines := p.appActivity.lines(); len(lines) != 1 || lines[0].App != "Example" || lines[0].What != "Its uninstaller removed it" || lines[0].Outcome != "Removed" {
 		t.Fatalf("Activity: %+v", lines)
 	}
-	// An entry already gone is no error.
-	if err := p.applyApplicationRequest(context.Background(), applicationStart{remove: "example"}); err != nil {
-		t.Fatal(err)
+}
+
+// unlistedApplicationDirectory presents the same readable page when a named
+// entry is absent or not visible to the Panel.
+type unlistedApplicationDirectory struct{ *applicationDirectoryFake }
+
+func (unlistedApplicationDirectory) Observe(context.Context, string, int64) (fwire.ApplicationPage, error) {
+	return fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomePage}, nil
+}
+
+func TestAnUninstallerCannotConfirmAnUnlistedEntry(t *testing.T) {
+	const name = "example"
+	const want = "Its uninstaller couldn't confirm that it was removed"
+	for _, test := range []struct {
+		name    string
+		present bool
+	}{{name: "hidden", present: true}, {name: "absent"}} {
+		t.Run(test.name, func(t *testing.T) {
+			program := applicationTestProgram(t)
+			manifest := writeApplicationManifest(t, manifestText(program, "Example"))
+			entry := fwire.ApplicationDescriptor{Name: name, Program: program, Title: "Internal example"}
+			apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}}
+			if test.present {
+				apps.entries[name] = entry
+			}
+			reads := &applicationReadFake{}
+			p := &servicePanel{setupApps: unlistedApplicationDirectory{apps}, appReadRules: reads,
+				appRequests: applicationRequestsFor(t, nil), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
+			if err := p.appRequests.record(name, manifest); err != nil {
+				t.Fatal(err)
+			}
+
+			err := p.applyApplicationRequest(t.Context(), applicationStart{remove: name, recorded: program})
+			if !errors.Is(err, errApplicationNotChanged) || err.Error() != errApplicationNotChanged.Error()+": "+name+": "+want {
+				t.Fatalf("removal: %v", err)
+			}
+			if got, present := apps.entries[name]; present != test.present || (present && got != entry) || apps.removes != 0 || len(reads.allowed) != 0 {
+				t.Fatal("the unconfirmed removal touched the entry or its permissions")
+			}
+			if p.appRequests.recorded()[name] != manifest {
+				t.Fatal("the waiting request was cleared or changed")
+			}
+			rec := applicationCall(t, p.handler(applicationTestKey), "GET", "/activity/app-requests", "")
+			page := decodePanel[activityPage](t, rec.Code, rec.Body.Bytes())
+			if len(page.Events) != 1 {
+				t.Fatalf("Activity: %+v", page.Events)
+			}
+			event := page.Events[0]
+			if event.App != name || event.What != want || event.Program != "" || event.Result != "" || event.Undo != nil {
+				t.Fatalf("Activity: %+v", event)
+			}
+		})
 	}
 }
 

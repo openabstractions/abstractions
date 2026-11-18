@@ -13,13 +13,26 @@ backend generates:
 | Backend | Records | Services | Clients | Dispatchers | `--no-ipc` | Includes and `--named-codecs` | `binary` |
 |---|---|---|---|---|---|---|---|
 | go | yes | yes | yes | yes | yes | yes | yes |
-| python | yes | yes | yes | no | yes | yes | yes |
+| python | yes | yes | yes | yes | yes | yes | yes |
 | cpp | yes | yes | yes | yes | yes | yes | yes |
 | javascript | yes | yes | yes | no | yes | yes | yes |
 | rust | yes | yes | yes | no | yes | yes | yes |
 | docs | documented | documented | no | no | documented | documented | documented |
 | jsonschema | documented | no | no | no | documented | documented | documented |
+| c | yes | no | no | no | no | yes | no |
 <!-- gen --backends: end -->
+
+`c` writes one C99 header, `c/<namespace path>/rec.h`, holding the records,
+their JSON codec and the [DEF-A14](LANGUAGE.md) receiver; a target names it
+explicitly and its services come from the other backends. Every name carries
+the namespace with its dots as underscores (`abstraction_storage_loan_`,
+macros upper-case). Definitions compile in the one translation unit that
+defines `<PREFIX>IMPLEMENTATION` before the include. A decoded record is one
+arena that `<prefix><record>_free` releases, and a call answers 0,
+`<PREFIX>ENOMEM` or a word code numbered in the refusal block's order with the
+receiver's words after it. The header refuses what it does not carry, naming
+it: timestamps, `json`, `binary`, maps, preserved members, vocabulary
+derivation, protocol envelopes, includes and `escape = "ascii"`.
 
 Callable interfaces are profile-specific; a generated protocol does not supply an OS server
 or provider. Shared transport owns framing, connections, deadlines, cancellation

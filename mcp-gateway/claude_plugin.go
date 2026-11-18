@@ -45,8 +45,6 @@ type claudePluginInvocationError = cacheproducer.ClaudeInvocationError
 var claudePluginInvocationFailure = cacheproducer.ClaudeInvocationFailure
 var pluginJSON = cacheproducer.PluginJSON
 var pluginHash = cacheproducer.PluginHash
-var pluginList = cacheproducer.PluginList
-var pluginString = cacheproducer.PluginString
 
 func claudePluginCommand(args []string, output, diagnostics io.Writer) int {
 	if len(args) < 3 || args[0] != "plugin" || args[1] != "claude" {

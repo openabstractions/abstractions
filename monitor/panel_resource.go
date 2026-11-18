@@ -43,10 +43,11 @@ type panelResourceRequest struct {
 // request (http.ErrAbortHandler): the platform fails the request and sends
 // no status or body.
 type panelResourceResponse struct {
-	Status  int
-	Header  http.Header
-	Body    []byte
-	Aborted bool
+	Status      int
+	Header      http.Header
+	Body        []byte
+	Aborted     bool
+	redirectURL string // same-origin target of a resource navigation, absent on page responses
 }
 
 // maxPanelResourceResponse bounds one buffered answer (decided 2026-10-07).
@@ -144,7 +145,7 @@ func (p *panelResources) redirect(from *neturl.URL, out panelResourceResponse) p
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
 	h.Set("Referrer-Policy", "no-referrer")
-	return panelResourceResponse{Status: http.StatusOK, Header: h, Body: []byte(body)}
+	return panelResourceResponse{Status: http.StatusOK, Header: h, Body: []byte(body), redirectURL: target.String()}
 }
 
 func (p *panelResources) sameOrigin(u *neturl.URL) bool {

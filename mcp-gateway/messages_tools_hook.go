@@ -13,6 +13,7 @@ import (
 	facade "github.com/openabstractions/abstraction-facade/go-core/go/abstraction/facade"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-facade/go/client"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstractions/mcp-gateway/claude-plugin/hooks"
@@ -107,7 +108,7 @@ func (b *messagesBackend) wakeSender(ctx context.Context, headers []wire.Header)
 	names := map[string]bool{}
 	now := time.Now().UnixMilli()
 	for _, h := range headers {
-		if h.RemoteOrigin != nil || h.To != "app:"+b.application || h.Context != b.contextName || h.Refused || h.ExpiresUnixMs <= now {
+		if h.Delivery != nil || h.RemoteOrigin != nil || h.To != "app:"+b.application || h.Context != b.contextName || h.Refused || h.ExpiresUnixMs <= now {
 			continue
 		}
 		// Architect ruling B (2026-11-08): a note wakes like a question.
@@ -161,7 +162,7 @@ func wakeSenderTitle(app gateway.Application) string {
 			return ""
 		}
 	}
-	if name == "" || client.ReservedApplicationTitle(name) {
+	if name == "" || appservice.ReservedApplicationTitle(name) {
 		return ""
 	}
 	folded := wakeTitleFold(name)
@@ -261,6 +262,12 @@ func waitMessagesHook(ctx context.Context, native messagesClientFactory, applica
 	return "", nil
 }
 
+func validMessagesWatchPage(page wire.Page) bool {
+	return validMessageWake(page.Wake) && page.Cursor == "" && len(page.Messages) == 0 &&
+		len(page.Headers) <= 50 && page.PendingUntilUnixMs >= 0 && page.ReplyUntilUnixMs >= 0 &&
+		utf8.ValidString(page.Revision) && len(page.Revision) <= 128
+}
+
 func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.MessagesWatchInput) (gateway.MessagesWatchResult, error) {
 	if receiver, ok := b.chatBodyBackend(ctx); !ok {
 		return gateway.MessagesWatchResult{Page: wire.Page{Outcome: wire.OutcomeUnavailable}, WatchMetadata: gateway.WatchMetadata{HealthSupported: true}}, nil
@@ -268,6 +275,12 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 		return receiver.MessagesWatch(ctx, in)
 	}
 	out := gateway.MessagesWatchResult{Page: wire.Page{Outcome: wire.OutcomeInvalid}, WatchMetadata: gateway.WatchMetadata{HealthSupported: true}}
+	if b.codexMessages() && (in.ReserveWake != "" || in.WakeTicket != "") {
+		// Codex reserves through the receiver's ledger, and its body
+		// read can still confirm a ticket through MessagesWait.
+		out.Reason = "adapter_key"
+		return out, nil
+	}
 	if !validMessageWake(in.ReserveWake) || in.WakeTicket != "" && (!validCodexWakeTicket(in.WakeTicket) || in.ReserveWake == "") {
 		return out, nil
 	}
@@ -302,7 +315,7 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 	if in.Health != "" && b.status != nil && b.status.admission != nil {
 		b.status.recordWatchHealth(ctx, in.Health)
 	}
-	call, cancel := context.WithTimeout(ctx, 35*time.Second)
+	call, cancel := context.WithTimeout(ctx, messagesWatchBudget)
 	defer cancel()
 	failure := func(err error, uncertain string) string {
 		// Preserve the initiating local cause across a faster fresh confirmation.
@@ -311,7 +324,7 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 		if b.status != nil && b.status.admission != nil && caller.Err() == nil && context.Cause(call) == errAgentAdmissionSuspended && agentPresenceCompletion(err, true) == nil {
 			a := b.status.admission
 			a.mu.Lock()
-			current := !a.closed && time.Now().Before(a.deadline)
+			current := !a.closed && a.withinLocked(time.Now())
 			a.mu.Unlock()
 			if current {
 				return "unavailable"
@@ -326,9 +339,12 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 	}
 	if in.Turn != "" {
 		// The adapter's turn signal ends this inbox's woken turn chain.
-		b.turnWake(c, "")
+		ended := b.turnWake(c, "")
 		// It also ends the reply-only mark (S5 ruling, 2026-11-22).
 		b.replyOnly.end()
+		if in.Turn == "person" && ended && nativecli.AgentApplicationBase(b.application) == "oa-claude-integration" {
+			b.personTurn(c)
+		}
 	}
 	if in.Turn == "ended" {
 		// A woken turn that ended has used its pointer, read or not. Its held
@@ -361,7 +377,7 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 	if page.Outcome != wire.OutcomePage {
 		return out, nil
 	}
-	if !validMessageWake(page.Wake) || page.Cursor != "" || len(page.Messages) != 0 || len(page.Headers) > 50 || page.PendingUntilUnixMs < 0 || page.ReplyUntilUnixMs < 0 || !utf8.ValidString(page.Revision) || len(page.Revision) > 128 {
+	if !validMessagesWatchPage(page) {
 		out.Outcome = wire.OutcomeInvalid
 		return out, nil
 	}
@@ -390,9 +406,14 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 		}
 		out.WakeTicket = ticket
 		if ticket != "" {
-			// The pointer this reservation hands the adapter starts a
-			// reply-only turn (S5 ruling, 2026-11-22).
-			b.replyOnly.mark(b.eligibleWakeSenders(page.Headers), nil)
+			senders := b.eligibleWakeSenders(page.Headers)
+			if in.AdapterKey != "" {
+				b.replyOnly.begin(senders)
+			} else {
+				// An older adapter can extend a mark, but without a key
+				// it cannot discard the current turn's senders.
+				b.replyOnly.mark(senders, nil)
+			}
 		}
 		if ticket != "" && pointer != nil {
 			out.WakePointer, err = pointer(ctx, ticket, out.WakeSender)
@@ -401,8 +422,5 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 			}
 		}
 	}
-	// A reply-only turn's live answer: whether the person allowed full tool
-	// use for its senders (S5 ruling, 2026-11-22).
-	out.PeerFullTools = b.peerFullTools(ctx)
 	return out, nil
 }

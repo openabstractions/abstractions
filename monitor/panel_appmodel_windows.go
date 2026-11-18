@@ -79,7 +79,7 @@ func openPanelNativeModel(path, instance string, manifest []byte) (_ panelNative
 		}
 		p.procedures[suffix] = address
 	}
-	if p.invoke("abi_version") != 2 {
+	if p.invoke("abi_version") != 3 {
 		return nil, errors.New("unsupported Panel native model ABI")
 	}
 	parsed, err := registrationwire.DecodeManifest(manifest)

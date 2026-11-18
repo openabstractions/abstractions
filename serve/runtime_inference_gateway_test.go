@@ -198,7 +198,18 @@ func useGatewayProductRecord(t *testing.T, productHome string) {
 
 func startGatewayFixture(t *testing.T, productHome string, operatorBase ...string) runtimeFlags {
 	t.Helper()
+	return startGatewayFixtureWith(t, productHome, nil, operatorBase...)
+}
+
+// startGatewayFixtureWith is startGatewayFixture with compose applied to the
+// runtime's options before it starts, the seam a test uses to inject one
+// classifier (composedRights).
+func startGatewayFixtureWith(t *testing.T, productHome string, compose func(*runtimeFlags), operatorBase ...string) runtimeFlags {
+	t.Helper()
 	options, _ := isolatedRuntime(t, isolatedRuntimeOptions{Gateway: true})
+	if compose != nil {
+		compose(&options)
+	}
 	useGatewayProductRecord(t, productHome)
 	hosts := `{"declared":true}`
 	if len(operatorBase) > 0 {
@@ -448,6 +459,143 @@ func TestRuntimeGatewayWindowServesAKeyedProgram(t *testing.T) {
 	}
 }
 
+func TestRuntimeGatewayOpenAIAsksOncePerProgramAfterExplicitOpen(t *testing.T) {
+	if !statusTransportProvesProgram(t) || !identity.LoopbackCeiling().Bindable {
+		t.Skip("gateway requires native Program and loopback proof")
+	}
+	python, args, program := scriptPython(t)
+	wait := gatewayQuestionWait
+	gatewayQuestionWait = 200 * time.Millisecond
+	t.Cleanup(func() { gatewayQuestionWait = wait })
+	engine := startGatewayEngine(t)
+	options := startGatewayFixtureWith(t, engine.home, func(options *runtimeFlags) {
+		options.gateway, options.gatewayEphemeral = "", false
+	})
+	if options.gateway != "" {
+		t.Fatalf("fresh runtime opened a gateway on %s", options.gateway)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), runtimeWait)
+	defer cancel()
+	operator, err := client.New(options.endpoint).ResolveInferenceOperator(ctx, client.Requirements{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := operator.Gateway(ctx)
+	if err != nil || state.Outcome != iwire.ListOutcomePage || state.Open || state.Listening {
+		t.Fatalf("fresh gateway: %+v %v", state, err)
+	}
+	options.gateway = freeLoopbackPort(t)
+	if listening(options.gateway) {
+		t.Fatalf("fresh runtime accepted a connection on %s", options.gateway)
+	}
+	if change, err := operator.SetGateway(ctx, state.Revision, true, options.gateway); err != nil || change.Outcome != iwire.EditOutcomeApplied {
+		t.Fatalf("SetGateway: %+v %v", change, err)
+	}
+	gatewayProductReady(t, options, engine)
+
+	const placeholder = "local"
+	const chat = `{"model":"fixture-chat:1b","messages":[{"role":"user","content":"Say hello"}]}`
+	if status, body := ollamaCall(t, http.MethodPost, options.gateway, "/v1/chat/completions", chat, nil); status != http.StatusUnauthorized {
+		t.Fatalf("OpenAI request without a key: %d %s", status, body)
+	}
+	for _, origin := range []string{"https://example.com", pageAssistOrigin} {
+		status, body := ollamaCall(t, http.MethodPost, options.gateway, "/v1/chat/completions", chat,
+			map[string]string{"Origin": origin, "Authorization": "Bearer " + placeholder})
+		if status != http.StatusForbidden || !strings.Contains(body, "does not answer web pages") {
+			t.Fatalf("OpenAI request with Origin %q: %d %s", origin, status, body)
+		}
+	}
+	if questions := pendingFirstUse(t, options); len(questions) != 0 {
+		t.Fatalf("a refused browser Origin admitted a question: %+v", questions)
+	}
+
+	var question string
+	for range 2 {
+		result, code := gatewayLLM(t, options, placeholder, python, args)
+		if code != 3 || result["status"] != 403.0 {
+			t.Fatalf("before approval: exit %d %v", code, result)
+		}
+		questions := pendingFirstUse(t, options)
+		if len(questions) != 1 || !samePrograms(questions[0].About, program) {
+			t.Fatalf("expected one question for the actual client program %q: %+v", program, questions)
+		}
+		if body := fmt.Sprint(result["body"]); !strings.Contains(body, "rights:not_granted") ||
+			!strings.Contains(body, "rights:question_pending:"+questions[0].ID) {
+			t.Fatalf("refusal did not name the live question %s: %s", questions[0].ID, body)
+		}
+		if question != "" && questions[0].ID != question {
+			t.Fatalf("repeat call replaced the pending question %q", question)
+		}
+		question = questions[0].ID
+	}
+	if chats := engine.chats(t); chats != 0 {
+		t.Fatalf("unapproved requests reached the model server %d times", chats)
+	}
+
+	answerFirstUse(t, options, question, "allow")
+	if result, code := gatewayLLM(t, options, placeholder, python, args); code != 0 || result["text"] != "Hello through the runtime" {
+		t.Fatalf("after approval: exit %d %v", code, result)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const model = "fixture-chat:1b"
+	auth := map[string]string{"Authorization": "Bearer " + placeholder}
+	checkModels := func(wantModel bool) {
+		t.Helper()
+		status, body := ollamaCall(t, http.MethodGet, options.gateway, "/v1/models", "", auth)
+		var list struct {
+			Object string
+			Data   []map[string]any
+		}
+		if status != http.StatusOK || json.Unmarshal([]byte(body), &list) != nil || list.Object != "list" || list.Data == nil {
+			t.Fatalf("OpenAI model list: %d %s", status, body)
+		}
+		found := false
+		for _, entry := range list.Data {
+			id, ok := entry["id"].(string)
+			if !ok || id == "" || len(entry) != 4 || entry["object"] != "model" || entry["created"] != 0.0 || entry["owned_by"] != "openabstractions" {
+				t.Fatalf("OpenAI model list includes server facts: %s", body)
+			}
+			found = found || id == model
+		}
+		if found != wantModel || !wantModel && len(list.Data) != 0 {
+			t.Fatalf("OpenAI model list, want %q present=%v: %s", model, wantModel, body)
+		}
+	}
+	checkModels(true)
+	if status, body := ollamaCall(t, http.MethodGet, options.gateway, "/v1/models", "", nil); status != http.StatusUnauthorized {
+		t.Fatalf("OpenAI model list without a key: %d %s", status, body)
+	}
+	if status, body := ollamaCall(t, http.MethodGet, options.gateway, "/v1/models", "",
+		map[string]string{"Authorization": "Bearer " + placeholder, "Anthropic-Version": "2023-06-01"}); status != http.StatusOK || !strings.Contains(body, `"display_name":"`+model+`"`) || !strings.Contains(body, `"has_more":false`) {
+		t.Fatalf("Anthropic model list: %d %s", status, body)
+	}
+	if status, body := ollamaCall(t, http.MethodGet, options.gateway, "/api/tags", "", nil); status != http.StatusOK ||
+		!strings.Contains(body, `"models"`) || strings.Contains(body, model) {
+		t.Fatalf("Ollama model facts without a grant: %d %s", status, body)
+	}
+	if questions := pendingFirstUse(t, options); len(questions) != 0 {
+		t.Fatalf("model discovery admitted a first-use question: %+v", questions)
+	}
+	status, body := ollamaCall(t, http.MethodPost, options.gateway, "/v1/chat/completions", chat, auth)
+	questions := pendingFirstUse(t, options)
+	if status != http.StatusForbidden || len(questions) != 1 || questions[0].ID == question ||
+		!samePrograms(questions[0].About, self) || !strings.Contains(body, "rights:question_pending:"+questions[0].ID) {
+		t.Fatalf("another client program %q: %d %s, pending questions %+v", self, status, body, questions)
+	}
+	answerFirstUse(t, options, questions[0].ID, "never")
+	checkModels(false)
+	if questions := pendingFirstUse(t, options); len(questions) != 0 {
+		t.Fatalf("model discovery after a Block admitted a question: %+v", questions)
+	}
+	if chats := engine.chats(t); chats != 1 {
+		t.Fatalf("approved request reached the model server %d times", chats)
+	}
+	gatewayCompletedProductRequest(t, options, engine, program)
+}
+
 func TestRuntimeGatewayRefusesOperatorEngineWithoutProductEvidence(t *testing.T) {
 	if !statusTransportProvesProgram(t) || !identity.LoopbackCeiling().Bindable {
 		t.Skip("gateway requires native Program and loopback proof")
@@ -586,6 +734,9 @@ func TestPrivateRuntimeGatewayReadyReportsBoundAddress(t *testing.T) {
 	if !statusTransportProvesProgram(t) {
 		t.Skip("Program proof unavailable on current transport")
 	}
+	if !identity.LoopbackCeiling().Bindable {
+		t.Skip("this platform cannot bind a loopback peer")
+	}
 	options, _ := isolatedRuntime(t, isolatedRuntimeOptions{Gateway: true})
 	writeStateFile(t, filepath.Join(options.stateDir, "credentials", credentialsBackendFile), "file-0600\n")
 	writeStateFile(t, filepath.Join(options.stateDir, "inference", inferenceHostsFile), `{"local":[]}`)
@@ -622,5 +773,15 @@ func TestPrivateRuntimeGatewayReadyReportsBoundAddress(t *testing.T) {
 	}
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGatewayDoesNotOpenWithoutLoopbackProgramEvidence(t *testing.T) {
+	if identity.LoopbackCeiling().Bindable {
+		t.Skip("this platform can bind a loopback peer")
+	}
+	window, err := openGateway("127.0.0.1:0", nil, nil, nil, false)
+	if !errors.Is(err, identity.ErrNoBinding) || window != nil {
+		t.Fatalf("gateway without loopback program evidence: %v %v", window, err)
 	}
 }

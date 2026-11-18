@@ -8,6 +8,7 @@ package durabletemp
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"runtime"
 
@@ -24,14 +25,15 @@ import (
 //
 // Enter returns the folder it made, or "" when it changed nothing: on
 // Windows, when the temporary folder keeps file IDs, and when /var/tmp keeps
-// none either. Child processes the tests start inherit TMPDIR.
+// none either. A folder that cannot be made under /var/tmp is an error.
+// Child processes the tests start inherit TMPDIR.
 func Enter() (string, error) {
 	if runtime.GOOS == "windows" || persistent(os.TempDir()) {
 		return "", nil
 	}
 	dir, err := os.MkdirTemp("/var/tmp", "oa-test-")
 	if err != nil {
-		return "", nil
+		return "", fmt.Errorf("durabletemp: the temporary folder keeps no file IDs, and a folder under /var/tmp cannot be made: %w", err)
 	}
 	if !persistent(dir) {
 		return "", os.RemoveAll(dir)

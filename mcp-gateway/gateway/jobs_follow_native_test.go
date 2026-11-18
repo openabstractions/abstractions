@@ -73,7 +73,7 @@ func TestJobsFollowActualNativeBindingWaitAndRefusal(t *testing.T) {
 	machine := facade.NewVerified(cfg.RuntimeEndpoint, expected)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	jobs, err := machine.ResolveJobs(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	jobs, err := machine.ResolveJobAcceptance(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ drain:
 		if !errors.Is(err, context.Canceled) {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testBound(t)):
 		t.Fatal("MCP native read did not cancel")
 	}
 programsRead:

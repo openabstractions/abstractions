@@ -24,7 +24,7 @@ type permissionFixtureRules struct {
 }
 
 func (r *permissionFixtureRules) ApplyFirstUseAllowContext(ctx context.Context, expected, id string) (rightsclient.PolicyEdit, error) {
-	details, err := askclient.ReadDetailsContext(ctx, r.operator, probe.Self().Account, id)
+	details, err := readQuestionDetails(ctx, r.operator, probe.Self().Account, id)
 	if err != nil {
 		return rightsclient.PolicyEdit{}, err
 	}
@@ -45,7 +45,7 @@ func TestPermissionFixtureRulesRecordsStructuredAllow(t *testing.T) {
 		answered.Edit.Outcome != rightsclient.PolicyEditOutcomeApplied || len(rules.edits) != 1 {
 		t.Fatalf("preview's synthetic Allow must complete without a nil fake owner: %+v edits=%+v err=%v", answered, rules.edits, err)
 	}
-	details, err := askclient.ReadDetailsContext(context.Background(), operator, probe.Self().Account, id)
+	details, err := readQuestionDetails(context.Background(), operator, probe.Self().Account, id)
 	if err != nil || details.Permission == nil {
 		t.Fatalf("exact retained preview target: %+v %v", details, err)
 	}
@@ -97,7 +97,7 @@ func TestLivePermissionDialogLifetimeAndGuards(t *testing.T) {
 	session := &trayWindowsSession{prompting: true}
 	rules := &permissionFixtureRules{operator: operator}
 	p := &questionPresenter{session: session, surface: &trayWindowsSurface{w: w, session: session},
-		operator: defaultPresenterOperator, rules: func() grants.RuleOperator { return rules }, account: probe.Self().Account, watchEvery: 20 * time.Millisecond}
+		operator: defaultPresenterOperator, rules: func() grants.RuleOperator { return rules }, account: probe.Self().Account}
 	ui := testUser32
 	enumerate, pidFor := ui.NewProc("EnumWindows"), ui.NewProc("GetWindowThreadProcessId")
 	textFor, visible := ui.NewProc("GetWindowTextW"), ui.NewProc("IsWindowVisible")

@@ -35,7 +35,10 @@ func (g *gapThenListedInboxes) InboxesList(msg.InboxQuery) (msg.InboxPage, error
 // wait, and the call answered "not saved yet". Two causes: the answer and its
 // rule are separate commits, and the rule can land after the person's 4 s
 // wait; and the first inbox listing after the rule answered gap, which the
-// confirmation read as final. An Allow at 2 s now reads allowed.
+// confirmation read as final. Observe now holds the Allow until its rule
+// stands (ASK-A15), and the one enforcing read lists again after a gap. An
+// Allow at 2 s reads allowed with one read; a rule that lands after the wait
+// reads pending, and the same key then reads allowed.
 func TestMessagesAccessAllowWithinWaitReadsAllowed(t *testing.T) {
 	for _, late := range []bool{false, true} {
 		name := "rule-with-answer"
@@ -44,13 +47,15 @@ func TestMessagesAccessAllowWithinWaitReadsAllowed(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			book, policy, client, operator, _ := newMessageAccessFixture(t)
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			var questionID atomic.Value
+			var checks atomic.Int64
 			inboxes := new(gapThenListedInboxes)
 			backend := &messagesBackend{contextName: "active-native-call", permission: func(context.Context) (messagePermissionClient, error) { return client, nil },
 				native: func(context.Context) (nativeMessages, error) { return inboxes, nil }}
 			backend.checkAccess = func(ctx context.Context, receiver string) (askswire.PermissionObservation, error) {
+				checks.Add(1)
 				return backend.checkMessageAccess(ctx, receiver, backend.resolveMessageReceiver, func(ctx context.Context, resource string) (rwire.Decision, error) {
 					id, _ := questionID.Load().(string)
 					record, found, err := book.ApplicationRecord(id)
@@ -69,9 +74,13 @@ func TestMessagesAccessAllowWithinWaitReadsAllowed(t *testing.T) {
 				out askswire.PermissionObservation
 				err error
 			}
+			in := gateway.MessagesAccessInput{Receiver: "Claude", IdempotencyKey: "allow-within-wait"}
 			finished := make(chan result, 1)
 			go func() {
-				out, err := backend.MessagesRequestAccess(ctx, gateway.MessagesAccessInput{Receiver: "Claude", IdempotencyKey: "allow-within-wait"})
+				// The caller's deadline is the person's wait (IPC-D1).
+				wait, cancelWait := context.WithTimeout(ctx, messagesAccessPersonWait)
+				defer cancelWait()
+				out, err := backend.MessagesRequestAccess(wait, in)
 				finished <- result{out, err}
 			}()
 			for questionID.Load() == nil {
@@ -94,7 +103,10 @@ func TestMessagesAccessAllowWithinWaitReadsAllowed(t *testing.T) {
 			}
 			if late {
 				// A busy runtime saves the rule after the person's wait ended.
-				time.Sleep(messageAccessWait - 2*time.Second + 500*time.Millisecond)
+				got := <-finished
+				if got.err != nil || got.out.Outcome != askswire.PermissionOutcomePending || got.out.Answer == nil || got.out.Answer.ID != id || checks.Load() != 0 {
+					t.Fatal("an Allow whose rule did not stand within the wait", got.out, got.err, checks.Load())
+				}
 			}
 			projected, _, _ := grants.AgentMessageLegacyEffect(record.TypedPermission.Effect)
 			revision, _, _ := policy.SelectorSnapshotContext(ctx)
@@ -102,12 +114,19 @@ func TestMessagesAccessAllowWithinWaitReadsAllowed(t *testing.T) {
 			if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
 				t.Fatal(edit, err)
 			}
+			if late {
+				out, err := backend.MessagesRequestAccess(ctx, in)
+				finished <- result{out, err}
+			}
 			got := <-finished
 			if got.err != nil || got.out.Outcome != askswire.PermissionOutcomePermitted || got.out.PolicyRevision == "" {
 				t.Fatal("an Allow within the wait did not read allowed", got.out, got.err)
 			}
-			if inboxes.lists.Load() < 2 {
-				t.Fatal("the gap listing was not listed again", inboxes.lists.Load())
+			if checks.Load() != 1 {
+				t.Fatal("access was read more than once after its rule stood", checks.Load())
+			}
+			if inboxes.lists.Load() != 2 {
+				t.Fatal("the gap listing was not listed again once", inboxes.lists.Load())
 			}
 		})
 	}

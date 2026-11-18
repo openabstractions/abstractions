@@ -5,13 +5,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,6 +19,8 @@ import (
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	acceptance "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
+	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstractions/mcp-gateway/internal/chatlifetime"
 )
 
 type chat3CompletionPort interface {
@@ -30,13 +30,49 @@ type chat3CompletionPort interface {
 	Cancel(context.Context, string) (wire.ChatCancellation, error)
 }
 
+type completionCallKey struct{}
+
+type completionCall struct {
+	request *wire.RequestV3
+	client  chat3CompletionPort
+}
+
 func startChat3Completion(ctx context.Context, c chat3CompletionPort, request wire.RequestV3) (context.Context, wire.ChatAdmission, error) {
-	local := slices.Contains(request.Content.Guarantees, wire.ChatGuaranteeLocalOnly)
-	return startCompletionAwaitingHost(ctx, local, func() (wire.ChatAdmission, error) {
-		return c.Start(ctx, request)
-	}, func(a wire.ChatAdmission) bool {
-		return a.Outcome == wire.ChatStartOutcomeUnavailable && activatingCompletionHost(a.Reason)
-	})
+	failure, _ := ctx.Value(permissionFailureKey{}).(*permissionFailure)
+	if failure != nil {
+		failure.chat3 = true
+	}
+	h := chatlifetime.Reserve(ctx)
+	if h == nil {
+		return ctx, wire.ChatAdmission{Outcome: wire.ChatStartOutcomeExhausted}, ctx.Err()
+	}
+	accepted := false
+	defer func() {
+		if !accepted {
+			h.Finish()
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return ctx, wire.ChatAdmission{}, err
+	}
+	a, err := c.Start(ctx, request)
+	if err != nil || a.Outcome != wire.ChatStartOutcomeAccepted {
+		r := a.Refusal
+		if failure != nil && err == nil && a.Outcome == wire.ChatStartOutcomeNotPermitted && r != nil && r.Source == rights.RefusalSourceRights &&
+			r.Decision == rights.RefusalDecisionNotGranted && r.Ask == rights.RefusalAskAvailable && r.Question != "" {
+			failure.questions = []string{r.Question}
+		}
+		return ctx, a, err
+	}
+	if a.Request == "" {
+		return ctx, wire.ChatAdmission{Outcome: wire.ChatStartOutcomeUnknown, Reason: "start:uncertain"}, nil
+	}
+	if failure != nil {
+		failure.accepted = true
+	}
+	follow := h.Accept(ctx, c, a.Request)
+	accepted = true
+	return follow, a, nil
 }
 
 // Completion uses the existing gateway caller-intent CAS owner. The record
@@ -52,6 +88,13 @@ type chat3RequestRecord struct {
 }
 
 func (o *OA) completeChat3(ctx context.Context, in CompleteInput) (CompleteOutput, error) {
+	if in.OperationID == "" {
+		if call, _ := ctx.Value(completionCallKey{}).(*completionCall); call != nil && call.request != nil {
+			return o.followEphemeralChat3(ctx, call.client, *call.request)
+		}
+	} else if id, _ := strings.CutPrefix(in.OperationID, chat3Handle); chatlifetime.Lookup(ctx, id) != nil {
+		return o.completeWithChat3(ctx, nil, in)
+	}
 	scope := facade.ScopeAny
 	if in.OperationID == "" {
 		scope = facade.ScopeLocal
@@ -194,13 +237,20 @@ func (o *OA) completeWithChat3(ctx context.Context, c chat3CompletionPort, in Co
 		// An accepted native handle remains useful even when caller-side receipt
 		// persistence fails. Returning it never authorizes another Start.
 		if a.Outcome == wire.ChatStartOutcomeAccepted {
+			if h := chatlifetime.Lookup(follow, a.Request); h != nil && ctx.Err() != nil {
+				h.Cancel(ctx)
+			}
 			return CompleteOutput{OperationID: a.Request, Model: a.Model, State: "working", Outcome: "pending", Message: "Working…"}, nil
 		}
 		return CompleteOutput{}, err
 	}
 	if a.Outcome != wire.ChatStartOutcomeAccepted {
+		message := revokedCredentialSentence(a.Reason)
+		if message == "" {
+			message = o.visionRefusal(ctx, a.Reason, in.Model)
+		}
 		return CompleteOutput{State: "ended", Outcome: a.Outcome.String(), Reason: a.Reason, RetryAfterMS: a.RetryAfterMs,
-			Message: o.visionRefusal(ctx, a.Reason, in.Model)}, nil
+			Message: message}, nil
 	}
 	out, err := waitCompletionChat3(follow, c, a.Request, 0)
 	out.Model = a.Model
@@ -210,6 +260,10 @@ func (o *OA) completeWithChat3(ctx context.Context, c chat3CompletionPort, in Co
 // completeEphemeralChat3 starts one chat@3 request under a fresh identity
 // and follows it; its handle carries chat3Handle so a resume reads chat@3.
 func (o *OA) completeEphemeralChat3(ctx context.Context, c chat3CompletionPort, model, conversation string, content wire.ChatContent) (CompleteOutput, error) {
+	call, _ := ctx.Value(completionCallKey{}).(*completionCall)
+	if call != nil && call.request != nil {
+		return o.followEphemeralChat3(ctx, call.client, *call.request)
+	}
 	window, err := c.GetHistoryWindow(ctx)
 	if err != nil {
 		return CompleteOutput{}, err
@@ -222,13 +276,20 @@ func (o *OA) completeEphemeralChat3(ctx context.Context, c chat3CompletionPort, 
 		return CompleteOutput{}, err
 	}
 	request := wire.RequestV3{Identity: acceptance.RequestIdentity{Key: "complete-" + base64.RawURLEncoding.EncodeToString(key), HistoryEpoch: window.Window.HistoryEpoch}, Target: wire.ChatTarget{Model: model}, Conversation: conversation, Content: content}
+	if call != nil {
+		call.request, call.client = &request, c
+	}
+	return o.followEphemeralChat3(ctx, c, request)
+}
+
+func (o *OA) followEphemeralChat3(ctx context.Context, c chat3CompletionPort, request wire.RequestV3) (CompleteOutput, error) {
 	follow, a, err := startChat3Completion(ctx, c, request)
 	if err != nil {
 		return CompleteOutput{State: "unknown", Outcome: "unknown", Reason: "start:uncertain", Message: "The original Start outcome is unknown. It was not submitted again."}, nil
 	}
 	if a.Outcome != wire.ChatStartOutcomeAccepted {
 		return CompleteOutput{State: "ended", Outcome: a.Outcome.String(), Reason: a.Reason, RetryAfterMS: a.RetryAfterMs,
-			Message: o.completeChat3Refusal(ctx, a.Reason, model)}, nil
+			Message: o.completeChat3Refusal(ctx, a.Reason, request.Target.Model)}, nil
 	}
 	out, err := waitCompletionChat3(follow, c, a.Request, 0)
 	out.OperationID, out.Model = chat3Handle+out.OperationID, a.Model
@@ -251,43 +312,56 @@ func waitCompletionChat3(ctx context.Context, c chat3CompletionPort, id string, 
 	until, bounded := followUntil(ctx)
 	started := time.Now()
 	out := CompleteOutput{OperationID: id, Cursor: cursor, State: "working", Outcome: "pending", Message: "Working…"}
-	progress := func() {
-		var done, total int64
-		unit := ""
-		if p := out.Progress; p != nil {
-			unit = p.Unit
-			if p.Done != nil {
-				done = *p.Done
+	h := chatlifetime.Lookup(ctx, id)
+	var observe func(context.Context, string, int64, int64, int64, int64) (wire.ChatPage, error)
+	if h != nil {
+		observe = h.Observe
+		defer func() {
+			if ctx.Err() != nil {
+				h.Cancel(ctx)
 			}
-			if p.Total != nil {
-				total = *p.Total
-			}
-		}
-		line, d, t := progressLine("Working", done, total, unit, time.Since(started))
-		out.Message = line + "."
-		reportProgress(ctx, line, d, t)
+		}()
+	} else if c != nil {
+		observe = c.Observe
+	} else {
+		return out, errors.New("gateway: accepted operation no longer held")
+	}
+	if failure, _ := ctx.Value(permissionFailureKey{}).(*permissionFailure); failure != nil {
+		failure.accepted = true
 	}
 	indexes := map[int64]int{}
 	var text, refusal strings.Builder
+	working := func() (CompleteOutput, error) {
+		out.Text, out.ModelRefusal = text.String(), refusal.String()
+		return out, nil
+	}
 	contentBytes := 0
 	for {
-		progress()
 		wait, more := observeWait(until, bounded, 25*time.Second)
-		if !more {
-			out.Text = text.String()
-			out.ModelRefusal = refusal.String()
-			return out, nil
+		if !more || bounded && wait < time.Millisecond || ctx.Err() != nil {
+			return working()
 		}
-		page, err := c.Observe(ctx, id, out.Cursor, 256, 65536, wait.Milliseconds())
+		page, err := observe(ctx, id, out.Cursor, 256, 65536, wait.Milliseconds())
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-				out.Text = text.String()
-				out.ModelRefusal = refusal.String()
-				return out, nil
+			if ctx.Err() != nil {
+				return working()
 			}
-			return out, err
+			if errors.Is(err, context.DeadlineExceeded) {
+				// An expired exchange carries no events. Continue the same
+				// observation under the caller's still-live context.
+				continue
+			}
+			out.Message = "The latest result is unavailable. Use the same handle to observe again."
+			return working()
 		}
 		if page.Outcome != wire.PageOutcomePage {
+			if page.Outcome == wire.PageOutcomeUnavailable {
+				out.Message = "The latest result is unavailable. Use the same handle to observe again."
+				return working()
+			}
+			if h != nil && page.Outcome == wire.PageOutcomeUnknown {
+				h.Finish()
+			}
 			return out, fmt.Errorf("gateway: observe %s", page.Outcome.String())
 		}
 		for _, event := range page.Events {
@@ -298,6 +372,7 @@ func waitCompletionChat3(ctx context.Context, c chat3CompletionPort, id string, 
 			if event.Progress != nil {
 				p := event.Progress
 				out.Progress = &CompleteProgress{Phase: string(p.Phase), Done: p.Done, Total: p.Total, Unit: p.Unit}
+				out.Message = reportChatProgress(ctx, p, time.Since(started)) + "."
 			}
 			if part := event.Part; part != nil && part.Text != "" {
 				contentBytes += len(part.Text)
@@ -326,7 +401,16 @@ func waitCompletionChat3(ctx context.Context, c chat3CompletionPort, id string, 
 				}
 			}
 			if end := event.End; end != nil {
-				out.State, out.Outcome, out.Reason, out.Message = "ended", end.Outcome.String(), end.Cause, ""
+				out.State, out.Outcome, out.Reason, out.Message = "ended", end.Outcome.String(), end.Cause, revokedCredentialSentence(end.Cause)
+				if refusal := end.Refusal; refusal != nil {
+					out.refused = true
+					if out.Message == "" {
+						out.Message = "Permission is required for this request."
+					}
+					if refusal.Question != "" {
+						out.QuestionIDs, out.Waiting = []string{refusal.Question}, true
+					}
+				}
 				out.RetryAfterMS = end.RetryAfterMs
 				if end.FinishReason != nil {
 					finish := *end.FinishReason
@@ -343,6 +427,9 @@ func waitCompletionChat3(ctx context.Context, c chat3CompletionPort, id string, 
 				if !page.AtEnd || page.Next != out.Cursor {
 					return out, errors.New("gateway: terminal event cursor mismatch")
 				}
+				if h != nil {
+					h.Finish()
+				}
 				return out, nil
 			}
 		}
@@ -353,6 +440,26 @@ func waitCompletionChat3(ctx context.Context, c chat3CompletionPort, id string, 
 			return out, errors.New("gateway: chat stream ended without its actual terminal")
 		}
 	}
+}
+
+func reportChatProgress(ctx context.Context, p *wire.ChatProgress, elapsed time.Duration) string {
+	word := "Working"
+	switch p.Phase {
+	case wire.ChatProgressPhaseActivating:
+		word = "Starting the model"
+	case wire.ChatProgressPhaseAuthorizing:
+		word = "Checking permissions"
+	}
+	var done, total int64
+	if p.Done != nil {
+		done = *p.Done
+	}
+	if p.Total != nil {
+		total = *p.Total
+	}
+	line, d, t := progressLine(word, done, total, p.Unit, elapsed)
+	reportProgress(ctx, line, d, t)
+	return line
 }
 
 // Explicit Content prevents the SDK's default JSON text projection from
@@ -366,51 +473,11 @@ func completeChat3Content(out CompleteOutput) *mcp.CallToolResult {
 	if text == "" {
 		text = out.Message
 	}
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}
+	return &mcp.CallToolResult{IsError: out.refused, Content: []mcp.Content{&mcp.TextContent{Text: text}}}
 }
 
-// completeLabelled runs a new local call under its conversation label on
-// chat@3. Calls of one program with one label keep their engine slot, and the
-// runtime folds the label into its scope digest (CONV-T3); the label grants
-// no authority. Start is sent once, as for an unlabelled call: a lost Start
-// reads unknown. handled is false when this runtime serves no chat@3 history,
-// and the caller then runs the unlabelled chat@2 call.
-func (o *OA) completeLabelled(ctx context.Context, in CompleteInput) (CompleteOutput, bool, error) {
-	c, err := o.machine.ResolveInferenceChatV3(ctx, facade.Requirements{Scope: facade.ScopeLocal})
-	if err != nil {
-		return CompleteOutput{}, false, nil
-	}
-	return completeLabelledWith(ctx, c, in)
-}
-
-func completeLabelledWith(ctx context.Context, c chat3CompletionPort, in CompleteInput) (CompleteOutput, bool, error) {
-	window, err := c.GetHistoryWindow(ctx)
-	if err != nil || window.Outcome != wire.ChatHistoryOutcomeAvailable || window.Window == nil {
-		return CompleteOutput{}, false, nil
-	}
-	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return CompleteOutput{}, true, err
-	}
-	request := wire.RequestV3{Identity: acceptance.RequestIdentity{Key: "mcp-" + hex.EncodeToString(nonce[:]), HistoryEpoch: window.Window.HistoryEpoch},
-		Target: wire.ChatTarget{Model: in.Model}, Conversation: in.Conversation,
-		Content: wire.ChatContent{Messages: []wire.ChatMessage{{Role: wire.RoleUser, Parts: []wire.ChatInputPart{{Kind: wire.PartKindText, Text: in.Prompt}}}},
-			Options: &wire.ChatOptions{MaxOutput: in.MaxOutput}, Guarantees: []wire.ChatGuarantee{wire.ChatGuaranteeLocalOnly}}}
-	follow, a, err := startChat3Completion(ctx, c, request)
-	if err != nil {
-		return CompleteOutput{State: "unknown", Outcome: "unknown", Reason: "start:uncertain", Message: "The original Start outcome is unknown. It was not submitted again."}, true, nil
-	}
-	if a.Outcome != wire.ChatStartOutcomeAccepted {
-		return CompleteOutput{State: "ended", Outcome: a.Outcome.String(), Reason: a.Reason, RetryAfterMS: a.RetryAfterMs,
-			Message: refusalSentence(ctx, a.Reason, in.Model, "chat")}, true, nil
-	}
-	out, err := waitCompletionChat3(follow, c, a.Request, 0)
-	out.Model = a.Model
-	return out, true, err
-}
-
-// resumeChat3 continues a call that completeLabelled started. ok is false for
-// an operation chat@3 does not know, which the caller resumes on chat@2.
+// resumeChat3 recognizes earlier unmarked Chat@3 handles before using the
+// legacy Chat@2 resume path. New ephemeral Chat@3 handles mark their version.
 func (o *OA) resumeChat3(ctx context.Context, id string, cursor int64) (CompleteOutput, bool, error) {
 	if len(id) > 128 {
 		return CompleteOutput{}, false, nil

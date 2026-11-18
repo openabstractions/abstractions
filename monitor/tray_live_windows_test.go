@@ -64,12 +64,11 @@ func TestLiveNativePermissionPrompt(t *testing.T) {
 		}
 		session.prompting = true
 		presenter := &questionPresenter{
-			session:    session,
-			surface:    &trayWindowsSurface{w: w, session: session},
-			operator:   defaultPresenterOperator,
-			rules:      func() grants.RuleOperator { return rules },
-			account:    probe.Self().Account,
-			watchEvery: trayPollInterval,
+			session:  session,
+			surface:  &trayWindowsSurface{w: w, session: session},
+			operator: defaultPresenterOperator,
+			rules:    func() grants.RuleOperator { return rules },
+			account:  probe.Self().Account,
 		}
 		go func() {
 			defer w.Do(w.Close)

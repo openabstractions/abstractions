@@ -1,0 +1,48 @@
+dataclass CorePin
+  schema: int
+  version: str
+  release: str
+  setup: PinnedSetup
+  modules: list[PinnedModule]
+  assets: list[PinnedAsset]
+dataclass PinnedAsset
+  name: str
+  kind: str
+  url: str
+  sha256: str
+  bytes: int
+  package: str
+  version: str
+  surface: str
+dataclass PinnedModule
+  module: str
+  version: str
+  sum: str
+  gomodsum: str
+dataclass PinnedSetup
+  name: str
+  url: str
+  sha256: str
+  bytes: int
+  signer: SetupSigner
+class Refusal(ValueError)
+  __init__(word, offset)
+dataclass SetupSigner
+  subject: str
+  sha1: str
+  sha256: str
+  issuer: str
+def decode(data)
+def decode_core_pin(data)
+def decode_pinned_asset(data)
+def decode_pinned_module(data)
+def decode_pinned_setup(data)
+def decode_setup_signer(data)
+def encode(v)
+def encode_core_pin(v)
+def encode_pinned_asset(v)
+def encode_pinned_module(v)
+def encode_pinned_setup(v)
+def encode_setup_signer(v)
+def from_json(kind, data)
+def to_json(value)

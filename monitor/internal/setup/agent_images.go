@@ -1,4 +1,4 @@
-//go:build windows || darwin
+//go:build windows || darwin || linux
 
 package setup
 
@@ -138,7 +138,7 @@ func copyAgentImageNamed(ctx context.Context, source, root string, party AgentPa
 	sourceID := admitted.FileID()
 	admitted.Close()
 	if inputKey != sourceID.Key() {
-		return fail(errors.New("installed integration component changed"))
+		return fail(AgentStop(ErrAgentStopChanged, errors.New("installed integration component changed")))
 	}
 	if sourceID.IsDir() || sourceID.Links() != 1 {
 		return fail(errors.New("installed integration component has multiple names"))
@@ -167,14 +167,14 @@ func copyAgentImageNamed(ctx context.Context, source, root string, party AgentPa
 	}
 	bad := func(err error) (*AgentImage, error) { return fail(errors.Join(err, held.Close())) }
 	if actualKey != key || key == sourceID.Key() {
-		return bad(errors.New("agent integration image identity changed"))
+		return bad(AgentStop(ErrAgentStopChanged, errors.New("agent integration image identity changed")))
 	}
 	actual := sha256.New()
 	if _, err := io.Copy(actual, &agentImageReader{ctx: ctx, reader: held}); err != nil {
 		return bad(err)
 	}
 	if string(actual.Sum(nil)) != string(hash.Sum(nil)) {
-		return bad(errors.New("agent integration image bytes changed"))
+		return bad(AgentStop(ErrAgentStopCheck, errors.New("agent integration image bytes changed")))
 	}
 	result := newAgentImage(held, directory, path, key)
 	if err := result.Check(ctx); err != nil {

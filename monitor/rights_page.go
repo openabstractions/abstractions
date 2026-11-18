@@ -2,6 +2,8 @@ package main
 
 import "strings"
 
+const desktopQuestionDetailsSlot = "<!-- desktop question details -->"
+
 // rightsPage is the Permissions page (research/panel-redesign/SPEC.md §4,
 // S3): what your apps may do. Its words follow
 // research/vocabulary/DECISION.md: permissions, Allow and Block (D53);
@@ -22,13 +24,15 @@ var rightsPage = pageOwnsReady(oaPageHead("rights", "Permissions", "What your ap
 	`<p class="oa-status" id="permissions-status" role="status" aria-live="polite" data-state="idle"></p><div id="permissions-list"></div>` +
 	`<p class="oa-status" id="choices-status" role="status" aria-live="polite" data-state="idle"></p><div id="choices-list"></div>` +
 	`<p class="oa-empty" id="questions-empty" hidden>No questions are waiting.</p>` +
-	`<button id="questions-next" data-status="questions-status" hidden>Show more</button></section>` +
+	`<button id="questions-next" data-status="questions-status" hidden>Show more</button>` + desktopQuestionDetailsSlot + `</section>` +
 	`<section id="rights-section" data-runtime-echo class="oa-group"><h2 id="rights-heading" tabindex="-1">Saved permissions</h2><p class="oa-caption">What each app may do.</p>` +
 	`<div id="rights-filter" hidden><p id="rights-filter-label"></p><a id="rights-show-all" href="#">Show all apps</a></div>` +
 	`<div id="rights"></div>` +
 	`<button id="rights-next" data-status="rights-status" hidden>Show more</button>` +
 	`<div id="rights-status" class="oa-status" role="status" aria-live="polite" data-state="idle"></div>` +
 	`</section>` +
+	`<div id="rights-box-own" data-runtime-echo class="oa-group" hidden>` +
+	strings.Replace(oaRow("", boxOwnCaption, "", ""), `<span class="oa-row-label">`, `<span class="oa-row-label" id="rights-box-own-label">`, 1) + `</div>` +
 	`<section id="defaults" data-runtime-echo class="oa-group"><h2>Defaults for all apps</h2><p class="oa-caption">Every app may do these unless you block that app.</p>` +
 	`<p class="oa-status" id="defaults-status" role="status" aria-live="polite" data-state="idle"></p><div id="defaults-list"></div></section>` +
 	// The switch stays hidden, its status line loading, until the first
@@ -39,7 +43,7 @@ var rightsPage = pageOwnsReady(oaPageHead("rights", "Permissions", "What your ap
 		`<div id="agent-tools-list"></div><p class="oa-status" id="agent-tools-status" role="status" aria-live="polite" data-state="idle"></p>`)) +
 	`<section id="assistant" data-runtime-echo class="oa-group"><h2>Answering access</h2><p class="oa-caption">The app that answers routine questions for you.</p><span id="answer-delegation"></span>` +
 	`<div id="assistant-list"></div><p class="oa-status" id="assistant-status" role="status" aria-live="polite" data-state="idle"></p>` +
-	`<details class="oa-expander"><summary>Choose an app that answers<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><form id="assistant-form"><label for="assistant-program-select">App that answers</label> <select id="assistant-program-select"></select><input id="assistant-program" hidden data-oa-other><div id="assistant-warning"></div><label><input id="assistant-confirm" type="checkbox"> I have read this.</label> <button id="assistant-save" data-status="assistant-status" disabled>Let it answer</button></form></div></details>` +
+	`<details class="oa-expander"><summary>Choose an app that answers<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><form id="assistant-form"><label for="assistant-program-select">App that answers</label> <select id="assistant-program-select"></select><input id="assistant-program" hidden data-oa-other><div id="assistant-warning"></div><label><input id="assistant-confirm" type="checkbox"> I have read this.</label> <button id="assistant-save" data-status="assistant-status" disabled>Let it answer</button><p class="oa-caption" id="assistant-lapse">Turns off after 30 days without use.</p></form></div></details>` +
 	`<details class="oa-expander"><summary>Answered for you<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><div id="answered-list"></div></div></details><p class="oa-status" id="answered-status" role="status" aria-live="polite" data-state="idle"></p></section>` +
 	`<section id="rights-advanced" data-runtime-echo class="oa-group"><h2>Advanced</h2><p class="oa-caption">Exact permissions.</p>` +
 	`<details id="rights-editor" class="oa-expander"><summary id="rights-editor-heading">Permission editor<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><form id="rights-grant"><p class="oa-caption">Choose Other… to enter an account, app path or exact resource that is not listed. All three are required.</p>
@@ -50,7 +54,6 @@ var rightsPage = pageOwnsReady(oaPageHead("rights", "Permissions", "What your ap
 <label id="rights-scope-field" hidden>Target scope <select id="rights-scope"><option value="one">One saved secret name</option><option value="all">All saved application secrets</option></select></label>
 <label id="rights-name-field" hidden>Saved secret name <input id="rights-name" list="rights-secret-names"><datalist id="rights-secret-names"></datalist><small id="rights-names-status"></small></label>
 <label>Choice <select id="rights-permit" aria-label="Permission choice"><option value="permit">Allow</option><option value="deny">Block</option><option value="remove">Remove rule</option></select></label>
-<label>Lifetime <select id="rights-ttl" required aria-label="Lifetime"><option value="">Choose a lifetime</option><option value="0" selected>Until removed</option><option value="300000">Five minutes</option><option value="3600000">One hour</option><option value="86400000">One day</option></select></label>
 <input id="rights-why" type="hidden"><input id="rights-origin-id" type="hidden"><div id="rights-preview" aria-live="polite"></div>
 <label id="rights-broad-confirm-field" hidden><input id="rights-broad-confirm" type="checkbox"> I have reviewed the complete scope and effects above.</label>
 <div><button id="rights-submit" data-status="rights-status">Add permission</button> <button type="button" id="rights-review-grant" data-status="rights-status" hidden>Review refreshed permissions</button></div></form></div></details>` +
@@ -165,21 +168,31 @@ var permissionsReady=permissionsList();
 const questionText={forbidden:'This Panel is not authorized as an operator of OpenAbstractions; nothing was changed.',unavailable:'The question service could not complete this; no decision is assumed. Retry or list again.',gap:'The question list changed; start the list again.',invalid:'The question service rejected this request as invalid.',unknown:'That question is no longer retained.',conflict:'A different answer is already recorded.'};
 function questionStatus(o){return questionText[o]||'Question service outcome: '+o}
 function ruleExpiryText(value,expired){const at=new Date(value);if(!value||Number.isNaN(at.getTime()))return '';return ((expired===undefined?at.getTime()<=Date.now():expired)?' (expired ':' (expires ')+at.toLocaleString()+')'}
+const delegatedAnswerText="Answered through Answering access. Check Permissions to see what's allowed.";
 function questionRule(r){
- if(r.ruleOutcome==='delegated')return '\nAn app answered through Answering access. Its permission was time-limited. To allow this permanently, add a permission under Saved permissions.';
+ if(r.ruleOutcome==='delegated')return '\n'+delegatedAnswerText;
  if(!r.rule)return r.partialError?'\nThe answer was recorded, but the permission needs review: '+r.partialError:'';
  const what=(r.rule.Permit?'allow ':'block ')+rulePhrase(rightsActionPlainCache,r.rule.Action)+(r.paired?' and '+rulePhrase(rightsActionPlainCache,r.paired.Action):'')+' on '+rightsTargetLabel(r.rule.Resource)+' for '+rightsAppName(r.rule.Subject.Program);
  if(r.edit&&r.edit.Outcome==='applied'&&(!r.paired||(r.pairedEdit&&r.pairedEdit.Outcome==='applied')))return '\nPermission saved: '+what+' (asked at first use).';
  if(r.partialError)return '\nThe answer was recorded, but the permission may not have been saved: '+what+'. '+r.partialError+' List the questions and choose Retry saving permission.';
  return '\nThe permission was not saved ('+(r.edit?r.edit.Outcome:r.ruleOutcome||'no decision')+'): '+what+'. List the questions and choose Retry saving permission.';
 }
-const ruleStateText={written:'Permission saved.',not_written:'Permission not saved.',delegated:'Answered through Answering access. The permission was time-limited.'};
+const ruleStateText={written:'Permission saved.',not_written:'Permission not saved.',delegated:delegatedAnswerText};
 // questionAct's own reply used to say "... List again to refresh." while
 // the list under it kept its stale rows; it now refreshes the list itself
 // before showing the confirmation, the same fix every other list-changing
 // write on this page and elsewhere gets (task 2026-09-23, fourteenth
 // first-time visitor, findings 2 and 3).
-async function questionAct(a){try{const r=await call('/questions',a);if(a.action==='finish_provider'){await questions();show('questions-status',r.Message||'Setup was not finished.');return}if(r.Outcome==='answered'||r.Outcome==='retired'){const line=(a.action==='answer'?'Answer recorded':a.action==='rule'?'Tried saving the permission again':'Question dismissed')+'.'+questionRule(r);await questions();show('questions-status',line)}else show('questions-status',questionStatus(r.Outcome))}catch(e){fail('questions-status',e)}}
+async function questionAct(a){
+ try{
+  const r=await call('/questions',a);
+  if(a.action==='finish_provider'){await questions();show('questions-status',r.Message||'Setup was not finished.');return}
+  if(a.action==='answer'&&a.option==='repair'&&r.Outcome==='answered'&&r.Record&&r.Record.ID===a.id&&r.Record.Key==='registry.program.review'&&r.Record.Option==='repair'){
+   location.href='/setup?k='+encodeURIComponent(key);return;
+  }
+  if(r.Outcome==='answered'||r.Outcome==='retired'){const line=(a.action==='answer'?'Answer recorded':a.action==='rule'?'Tried saving the permission again':'Question dismissed')+'.'+questionRule(r);await questions();show('questions-status',line)}else show('questions-status',questionStatus(r.Outcome));
+ }catch(e){fail('questions-status',e)}
+}
 // A first-use question's own Text is a server-filled template,
 // "<program's full path> wants to <raw action id> on <resource>". The
 // listing words each first-use question in sentence (the listing's
@@ -216,15 +229,16 @@ function questions(){const run=questionsChain.then(questionsPass);questionsChain
 async function questionsPass(){
  try{
   await rightsListReady;
-  const p=await waitingPages('/questions',p=>p.Outcome,(all,page)=>{all.Records=waitingJoin(all.Records||[],page.Records,r=>r.ID);for(const k of ['sentences','choices','ruleStates','programs','askers','nativePrompts'])if(page[k])all[k]=Object.assign({},all[k]||{},page[k])},page=>page.Complete||!page.Next,page=>page.Next);
+  const p=await waitingPages('/questions',p=>p.Outcome,(all,page)=>{all.Records=waitingJoin(all.Records||[],page.Records,r=>r.ID);for(const k of ['sentences','details','choices','ruleStates','programs','askers','nativePrompts'])if(page[k])all[k]=Object.assign({},all[k]||{},page[k])},page=>page.Complete||!page.Next,page=>page.Next);
   const pending=el('questions-list'),history=el('questions-history-list');
   if(p.Outcome!=='page'){invalidateQuestions();show('questions-status',questionStatus(p.Outcome));return}
   questionsMore=!!p.more;renderWaitingMore();if(questionsFailed){show('questions-status','');questionsFailed=false}
-  const shown=JSON.stringify([p.Records,p.sentences,p.choices,p.ruleStates,p.programs,p.askers,p.nativePrompts]);if(shown===questionsShown)return;questionsShown=shown;
+  const shown=JSON.stringify([p.Records,p.sentences,p.details,p.choices,p.ruleStates,p.programs,p.askers,p.nativePrompts]);if(shown===questionsShown)return;questionsShown=shown;
   pending.replaceChildren();history.replaceChildren();
   let pendingCount=0,answeredCount=0;
   for(const q of p.Records){
-   const box=rightsKeep(questionItems,JSON.stringify([q,(p.programs||{})[q.ID],(p.sentences||{})[q.ID],(p.askers||{})[q.ID],(p.choices||{})[q.ID],(p.ruleStates||{})[q.ID],(p.nativePrompts||{})[q.ID]]),()=>{
+   const details=(p.details||{})[q.ID];
+   const box=rightsKeep(questionItems,JSON.stringify([q,(p.programs||{})[q.ID],(p.sentences||{})[q.ID],details,(p.askers||{})[q.ID],(p.choices||{})[q.ID],(p.ruleStates||{})[q.ID],(p.nativePrompts||{})[q.ID]]),()=>{
    const s=questionSentence(q,(p.programs||{})[q.ID],(p.sentences||{})[q.ID],(p.askers||{})[q.ID]),choices=questionChoiceList(p,q);
    const answered=(choices.find(c=>c.option===q.Option)||{label:q.Option}).label,state=(p.ruleStates||{})[q.ID];
    const lines=s.line.split('\n'),status=(q.Option?'Answered: '+answered:'Waiting for your answer')+(state?' · '+(ruleStateText[state]||'Permission state: '+state):'');
@@ -233,7 +247,8 @@ async function questionsPass(){
    if(state==='not_written'&&!(p.nativePrompts||{})[q.ID]){const retry=document.createElement('button');retry.textContent='Retry saving permission';retry.onclick=()=>questionAct({action:'rule',id:q.ID});controls.push(retry)}
    if((p.nativePrompts||{})[q.ID])lines.push('Finish setup in the native OpenAbstractions permission prompt.');
    if(!providerSetupRow){const dismiss=document.createElement('button');dismiss.textContent='Dismiss';dismiss.onclick=()=>questionAct({action:'retire',id:q.ID});controls.push(dismiss)}
-   return rightsItem({label:lines[0].replace(/\.$/,''),caption:lines.slice(1).concat([status]).join(' · '),title:s.title,controls,details:s.raw?[{summary:'Technical details',text:s.raw}]:[]});});
+   const raw=details||s.raw;
+   return rightsItem({label:lines[0].replace(/\.$/,''),caption:lines.slice(1).concat([status]).join(' · '),title:s.title,controls,details:raw?[{summary:'Technical details',text:raw}]:[]});});
    if(q.Option&&!((p.nativePrompts||{})[q.ID]&&q.Option==='allow'&&(p.ruleStates||{})[q.ID]!=='written')){answeredCount++;history.append(box)}else{pendingCount++;pending.append(box)}
   }
   rightsKept(questionItems);
@@ -253,7 +268,7 @@ function rightsStatus(o){return rightsText[o]||'Rules service outcome: '+o}
 let rightsListedRules=[];
 let rightsAvailable=false,rightsListGeneration=0,rightsWatchRun=null,rightsObserveAfter='',rightsClosed=false;
 const rightsDrafts={grant:{dirty:false,revision:'',stale:false}};
-const rightsDraftFields=['rights-account-select','rights-account','rights-program-select','rights-program','rights-action','rights-resource-select','rights-resource','rights-scope','rights-name','rights-broad-confirm','rights-origin-id','rights-permit','rights-ttl','rights-why'];
+const rightsDraftFields=['rights-account-select','rights-account','rights-program-select','rights-program','rights-action','rights-resource-select','rights-resource','rights-scope','rights-name','rights-broad-confirm','rights-origin-id','rights-permit','rights-why'];
 function rightsDraftValues(){return rightsDraftFields.map(id=>({id,value:el(id).value,checked:el(id).checked,hidden:el(id).hidden}))}
 function restoreRightsDraftValues(values){for(const f of values){const n=el(f.id);if(n.tagName==='SELECT'&&f.value&&!Array.from(n.options).some(o=>o.value===f.value)){const o=document.createElement('option');o.value=f.value;o.textContent='Previously selected';n.append(o)}n.value=f.value;n.checked=f.checked;n.hidden=f.hidden}}
 function markRightsDraft(name){const d=rightsDrafts[name];if(!d.dirty){d.dirty=true;d.revision=rightsRevision;d.stale=d.revision!==rightsRevision}updateRightsDraftControls()}
@@ -338,7 +353,7 @@ function rightsReadbackMatches(listed,reply,edit,context={}){
   }
   return !listed.rules.some(exact);
  }
- if(!expected.length||expected.some(r=>!subject(r)||r.Permit!==edit.permit||(!edit.ttl_ms&&r.Expires)||(edit.ttl_ms&&(!r.Expires||!Number.isFinite(Date.parse(r.Expires))))))return false;
+ if(!expected.length||expected.some(r=>!subject(r)||r.Permit!==edit.permit||r.Expires))return false;
  if(edit.bundle_ref){
   const b=context.bundle,o=reply.BundleOrigin;
   if(!b||b.BundleRef!==edit.bundle_ref||!Array.isArray(b.Members)||!o?.ID||o.BundleRef!==b.BundleRef||o.Digest!==b.DefinitionDigest||expected.length!==b.Members.length)return false;
@@ -346,6 +361,18 @@ function rightsReadbackMatches(listed,reply,edit,context={}){
  }else if(expected.length!==1||!(edit.resource_profile?typed(expected[0],{Action:edit.action,ResourceProfile:edit.resource_profile})&&!expected[0].Selector.Origin:exact(expected[0])))return false;
  return expected.every(rule=>listed.rules.some(r=>same(r,rule)));
 }
+// Ruling 36: allowing the answer-for-you permission belongs to Answering
+// access; the editor points there instead of reporting an invalid rule.
+const answerForYouAction='abstraction.asks/question.answer',answerForYouText='Use Answering access to let an app answer for you.';
+function answerForYouAllow(e){return e.edit==='set'&&e.permit===true&&e.action===answerForYouAction}
+function showAnswerForYou(){show('rights-status',answerForYouText+' ');const a=document.createElement('a');a.href='#assistant';a.id='rights-answering-link';a.textContent='Open Answering access';el('rights-status').append(a)}
+// rightsRevokeRow removes every rule a row stands for: the folded rules
+// (Also) first, each at the revision the last one returned, then the row's
+// own rule through rightsEdit.
+async function rightsRevokeRow(r){
+ for(const a of r.Also||[]){if(!rightsAvailable)return;
+  try{const x=await call('/rights',{edit:'revoke',account:r.Subject.Account,program:r.Subject.Program,action:a.Action,resource:a.Resource,revision:rightsRevision});if(x.Outcome!=='applied'){show('rights-status',rightsStatus(x.Outcome));return}rightsRevision=x.Revision||rightsRevision}catch(err){fail('rights-status',err);return}}
+ return rightsEdit({edit:'revoke',account:r.Subject.Account,program:r.Subject.Program,action:r.Action,resource:r.Resource},undefined,r.Removed)}
 async function rightsEdit(e,name,removed){
  const revision=name?beginRightsDraftEdit(name):rightsAvailable?rightsRevision:'';if(!revision)return;
  const operation=e.edit==='set'?(name==='grant'?rightsGrantOperation():'Update'):'Remove';
@@ -363,9 +390,10 @@ async function rightsEdit(e,name,removed){
    const line=operation==='Remove'?(removed||'Permission removed. Saved permissions refreshed.'):(operation==='Add'?'Permission added':'Permission updated')+' for '+rightsAppName(e.program)+'. Saved permissions refreshed.';
    oaShowResult('rights-status',line,r.Current||undefined);return;
   }
+  if(r.Outcome==='invalid'&&answerForYouAllow(e)){showAnswerForYou();return}
   if(name&&r.Outcome==='conflict'){rightsDrafts[name].stale=true;await rightsList(undefined,true);updateRightsDraftControls()}
   show('rights-status',rightsStatus(r.Outcome)+(r.Outcome==='conflict'&&r.Current&&!Array.isArray(r.Current)?'\nCurrent rule: '+ruleText(r.Current):''));
- }catch(err){fail('rights-status',err)}finally{endRightsDraftEdit(name)}
+ }catch(err){if(answerForYouAllow(e)){showAnswerForYou();return}fail('rights-status',err)}finally{endRightsDraftEdit(name)}
 }
 function accountLabel(account){return exploreSelf&&account===exploreSelf.account?'this account':account}
 // Save rule's Account field used to open blank and required, with no
@@ -388,11 +416,10 @@ function rulePlain(map,action){const phrase=map&&map[action];return phrase?capit
 // rulePhrase is the same phrase inside a sentence, as the table words it
 // ("Allow Notes to read stored content"), never capitalized mid-sentence.
 function rulePhrase(map,action){const phrase=map&&map[action];return phrase||oaActionFallback(action)}
-const rightsLifetimeLabels={'0':'Until removed','300000':'Five minutes','3600000':'One hour','86400000':'One day'};
 function selectorActionValue(key){return 'selector:'+JSON.stringify([key.Action,key.ResourceProfile])}
 function chosenSelectorCapability(){const value=el('rights-action').value;return rightsDefinitions.find(d=>selectorActionValue({Action:d.Definition.Action,ResourceProfile:d.Definition.ResourceProfile})===value)||rightsBundles.find(b=>'bundle:'+b.BundleRef===value)}
 function selectorScopeLabel(scope,name){return scope==='all'?'All saved application secrets in this account':name||'one exact saved secret name'}
-function updateSelectorControls(){const capability=chosenSelectorCapability(),origin=!!el('rights-origin-id').value,typed=!!capability||origin,selectors=capability?.SupportedSelectors||[],retainedRemoval=capability&&!capability.Editable&&capability.CodecAvailable&&el('rights-permit').value==='remove';el('rights-scope').disabled=!!retainedRemoval;el('rights-name').readOnly=!!retainedRemoval;for(const option of Array.from(el('rights-scope').options||el('rights-scope').children||[]))option.disabled=typed&&!selectors.includes(option.value);if(typed&&!origin&&!retainedRemoval&&!selectors.includes(el('rights-scope').value))el('rights-scope').value=selectors[0]||'';const all=el('rights-scope').value==='all';el('rights-exact-target').hidden=typed;el('rights-resource').required=!typed;el('rights-scope-field').hidden=!typed||origin;el('rights-name-field').hidden=!typed||all||origin;el('rights-name').required=typed&&!all&&!origin;el('rights-broad-confirm-field').hidden=!typed||(!all&&!capability?.BundleRef&&!origin);el('rights-broad-confirm').required=!el('rights-broad-confirm-field').hidden;el('rights-permit').disabled=origin||!!capability?.BundleRef||!!retainedRemoval;if(capability?.BundleRef)el('rights-permit').value='permit';el('rights-ttl').disabled=origin||el('rights-permit').value==='remove';el('rights-why').disabled=el('rights-ttl').disabled}
+function updateSelectorControls(){const capability=chosenSelectorCapability(),origin=!!el('rights-origin-id').value,typed=!!capability||origin,selectors=capability?.SupportedSelectors||[],retainedRemoval=capability&&!capability.Editable&&capability.CodecAvailable&&el('rights-permit').value==='remove';el('rights-scope').disabled=!!retainedRemoval;el('rights-name').readOnly=!!retainedRemoval;for(const option of Array.from(el('rights-scope').options||el('rights-scope').children||[]))option.disabled=typed&&!selectors.includes(option.value);if(typed&&!origin&&!retainedRemoval&&!selectors.includes(el('rights-scope').value))el('rights-scope').value=selectors[0]||'';const all=el('rights-scope').value==='all';el('rights-exact-target').hidden=typed;el('rights-resource').required=!typed;el('rights-scope-field').hidden=!typed||origin;el('rights-name-field').hidden=!typed||all||origin;el('rights-name').required=typed&&!all&&!origin;el('rights-broad-confirm-field').hidden=!typed||(!all&&!capability?.BundleRef&&!origin);el('rights-broad-confirm').required=!el('rights-broad-confirm-field').hidden;el('rights-permit').disabled=origin||!!capability?.BundleRef||!!retainedRemoval;if(capability?.BundleRef)el('rights-permit').value='permit';el('rights-why').disabled=origin||el('rights-permit').value==='remove'}
 function rebuildPermissionChooser(catalog){const select=el('rights-action');select.replaceChildren();for(const action of catalog){const option=document.createElement('option');option.value=action;option.textContent=rulePlain(rightsActionPlainCache,action)+' (exact resource)';option.title=action;select.append(option)}for(const d of rightsDefinitions){const option=document.createElement('option');option.value=selectorActionValue({Action:d.Definition.Action,ResourceProfile:d.Definition.ResourceProfile});option.textContent=permissionLabel(d.Label,d.Definition.Action)+' ('+profilePhrase(d.Definition.ResourceProfile)+(d.Editable?'':', view-only')+')';option.title=d.Definition.Action+' — '+d.Definition.ResourceProfile;option.disabled=!d.Editable;select.append(option)}for(const bundle of rightsBundles){const option=document.createElement('option');option.value='bundle:'+bundle.BundleRef;option.textContent=permissionLabel(bundle.Label,bundle.BundleRef)+' (a set of permissions'+(bundle.Editable?'':', view-only')+')';option.title=bundle.BundleRef;option.disabled=!bundle.Editable;select.append(option)}}
 function rebuildCapabilityFilter(){const select=el('rights-capability-filter'),value=select.value;select.replaceChildren();const all=document.createElement('option');all.value='';all.textContent='All capabilities';select.append(all);for(const source of Array.from(el('rights-action').options||el('rights-action').children||[])){if(source.value.startsWith('bundle:'))continue;const option=document.createElement('option');option.value=source.value;option.textContent=source.textContent;option.title=source.title||'';select.append(option)}select.value=Array.from(select.options||select.children||[]).some(o=>o.value===value)?value:''}
 el('rights-capability-filter').onchange=()=>{rightsCursor='';return rightsList(undefined,true)};
@@ -414,7 +441,7 @@ function appendSelectorDetails(box,r){
  details.className='oa-expander';details.append(summary,rightsBody(text),rightsExpander('Technical details',exact));box.append(details)
 }
 function editBundleOrigin(r){editListedRule(r,'remove');rightsOriginDraft=r.Selector.Origin;el('rights-origin-id').value=rightsOriginDraft.ID;rightsSummary(el('rights-editor-heading'),'Review remaining bundle rules for '+rightsAppName(r.Subject.Program));el('rights-broad-confirm').checked=false;rightsGrantPreview()}
-function rightsGrantPayload(){const subject={account:el('rights-account').value,program:el('rights-program').value},capability=chosenSelectorCapability();if(el('rights-origin-id').value){if(!el('rights-broad-confirm').checked){show('rights-status','Review the original bundle and confirm removing its remaining rules.');return null}return {edit:'remove_bundle',...subject,bundle_origin_id:el('rights-origin-id').value}}const base=capability?{...subject,scope:el('rights-scope').value,...(el('rights-scope').value==='one'?{credential_name:el('rights-name').value}:{})}: {...subject,action:el('rights-action').value,resource:el('rights-resource').value};if(capability){if(!rightsSelectorAvailable||!(el('rights-permit').value==='remove'?capability.CodecAvailable:capability.Editable)||!(el('rights-permit').value==='remove'?['one','all']:capability.SupportedSelectors).includes(base.scope)){show('rights-status','This permission profile is view-only or no longer available.');return null}if((base.scope==='all'||capability.BundleRef)&&!el('rights-broad-confirm').checked){show('rights-status','Review the complete scope and effects, then confirm before saving.');return null}if(capability.BundleRef)base.bundle_ref=capability.BundleRef;else{base.action=capability.Definition.Action;base.resource_profile=capability.Definition.ResourceProfile}}else if(/^(selector|bundle):/.test(base.action)){show('rights-status','This permission profile is no longer available.');return null}if(el('rights-permit').value==='remove')return {edit:'revoke',...base};const lifetime=el('rights-ttl').value;if(!Object.hasOwn(rightsLifetimeLabels,lifetime)){show('rights-status','Choose a lifetime before saving this permission.');return null}const edit={edit:'set',...base,permit:el('rights-permit').value==='permit'};if(Number(lifetime))edit.ttl_ms=Number(lifetime);if(el('rights-why').value)edit.why=el('rights-why').value;return edit}
+function rightsGrantPayload(){const subject={account:el('rights-account').value,program:el('rights-program').value},capability=chosenSelectorCapability();if(el('rights-origin-id').value){if(!el('rights-broad-confirm').checked){show('rights-status','Review the original bundle and confirm removing its remaining rules.');return null}return {edit:'remove_bundle',...subject,bundle_origin_id:el('rights-origin-id').value}}const base=capability?{...subject,scope:el('rights-scope').value,...(el('rights-scope').value==='one'?{credential_name:el('rights-name').value}:{})}: {...subject,action:el('rights-action').value,resource:el('rights-resource').value};if(capability){if(!rightsSelectorAvailable||!(el('rights-permit').value==='remove'?capability.CodecAvailable:capability.Editable)||!(el('rights-permit').value==='remove'?['one','all']:capability.SupportedSelectors).includes(base.scope)){show('rights-status','This permission profile is view-only or no longer available.');return null}if((base.scope==='all'||capability.BundleRef)&&!el('rights-broad-confirm').checked){show('rights-status','Review the complete scope and effects, then confirm before saving.');return null}if(capability.BundleRef)base.bundle_ref=capability.BundleRef;else{base.action=capability.Definition.Action;base.resource_profile=capability.Definition.ResourceProfile}}else if(/^(selector|bundle):/.test(base.action)){show('rights-status','This permission profile is no longer available.');return null}if(el('rights-permit').value==='remove')return {edit:'revoke',...base};const edit={edit:'set',...base,permit:el('rights-permit').value==='permit'};if(el('rights-why').value)edit.why=el('rights-why').value;return edit}
 // permissionLabel is the one source of a permission's words: a definition's
 // or bundle's label when it reads as a phrase, else the action's plain
 // phrase (rulePlain). An id-shaped label ("abstraction.<layer>/…") never
@@ -426,7 +453,7 @@ function selectorPermissionLabel(key){const d=rightsDefinitions.find(d=>d.Defini
 function selectorGrantPreview(capability){
  const out=el('rights-preview'),origin=el('rights-origin-id').value?rightsOriginDraft:null,scope=origin?origin.Members[0]?.Scope:el('rights-scope').value,name=origin?origin.Members[0]?.Name:el('rights-name').value,remove=!!origin||el('rights-permit').value==='remove';
  const keys=origin?(origin.LinkedMembers||[]).map(m=>m.Permission):capability.BundleRef?capability.Members:[{Action:capability.Definition.Action,ResourceProfile:capability.Definition.ResourceProfile}];
- const words=document.createElement('p');words.textContent=(remove?'Remove ':el('rights-permit').value==='deny'?'Block ':'Allow ')+(origin?'the remaining rules of this set of permissions':(capability.Label&&!/^abstraction\.[a-z0-9_-]+\//.test(capability.Label)?capability.Label:rulePhrase(rightsActionPlainCache,capability.BundleRef||capability.Definition.Action)))+' for '+(el('rights-program').value?rightsAppName(el('rights-program').value):'the selected application')+' on '+selectorTargetWords({Permission:keys[0]||{},Scope:scope,Name:name})+'.'+(remove?' Other saved permissions remain unchanged.':' Lifetime: '+(rightsLifetimeWords[rightsLifetimeLabels[el('rights-ttl').value]]||'choose a lifetime')+'.');out.append(words);
+ const words=document.createElement('p');words.textContent=(remove?'Remove ':el('rights-permit').value==='deny'?'Block ':'Allow ')+(origin?'the remaining rules of this set of permissions':(capability.Label&&!/^abstraction\.[a-z0-9_-]+\//.test(capability.Label)?capability.Label:rulePhrase(rightsActionPlainCache,capability.BundleRef||capability.Definition.Action)))+' for '+(el('rights-program').value?rightsAppName(el('rights-program').value):'the selected application')+' on '+selectorTargetWords({Permission:keys[0]||{},Scope:scope,Name:name})+'.'+(remove?' Other saved permissions remain unchanged.':'');out.append(words);
  if(scope==='all'){const warning=document.createElement('p');warning.textContent=(keys.every(k=>profilePhrase(k.ResourceProfile)==='saved secrets')?'Broad scope: this affects current and future saved application secrets in this account. Runtime-managed local keys are excluded. ':'Broad scope: this applies to all selected targets. ')+(capability?.AllEffect||'');out.append(warning)}
  // The long explanations sit behind Learn more; the caption stays one line.
  const more=[];if(capability?.BundleRef||origin){more.push('Full control is a fixed set of six saved-secret operations: Use, read value, create, rotate, revoke and named metadata inspection. It excludes secret enumeration, audit, permission administration, runtime-managed local keys and future operations. A later bundle version requires another grant.');if(capability?.Disclosure)para(out,capability.Disclosure)}
@@ -435,13 +462,11 @@ function selectorGrantPreview(capability){
  if(origin)para(out,'Current original grants: '+origin.Remaining+' of '+origin.Original+' ('+origin.State+'). Remove these '+keys.length+' currently linked rules, including retained expired rules:');
  const members=document.createElement('ul');for(const key of keys){const item=document.createElement('li');item.textContent=selectorPermissionLabel(key)+' — '+selectorTargetWords({Permission:key,Scope:scope,Name:name});members.append(item)}out.append(members);
  if(origin){const original=document.createElement('details'),heading=document.createElement('summary'),list=document.createElement('div');rightsSummary(heading,'Immutable original bundle expansion');list.textContent=origin.Members.map(m=>selectorPermissionLabel(m.Permission)+' — '+profilePhrase(m.Permission.ResourceProfile)+' — '+selectorTargetWords(m)).join('\n');original.className='oa-expander';original.append(heading,rightsBody(list));out.append(original)}
- const details=oaTechnical(document.createElement('details')),summary=document.createElement('summary'),text=document.createElement('div');rightsSummary(summary,'Technical details');text.textContent='Account: '+el('rights-account').value+'\nProgram: '+el('rights-program').value+'\nScope: '+scope+'\nTarget: '+selectorScopeLabel(scope,name)+'\nChoice: '+(remove?'Remove':el('rights-permit').value==='deny'?'Block':'Allow')+'\nLifetime: '+(remove?'existing rules removed':rightsLifetimeLabels[el('rights-ttl').value]||'choose a lifetime')+'\nReason: '+(remove?'none':el('rights-why').value)+'\nRevision: '+(rightsDrafts.grant.dirty?rightsDrafts.grant.revision:rightsRevision)+'\n'+keys.map(k=>'Action: '+k.Action+'\nProfile: '+k.ResourceProfile).join('\n');if(capability?.BundleRef||origin)text.textContent+='\nBundle: '+(origin?origin.BundleRef:capability.BundleRef)+'\nDefinition digest: '+(origin?origin.Digest:capability.DefinitionDigest)+(origin?'\nOriginal grant: '+origin.ID+'\nCurrent original members: '+origin.Remaining+'/'+origin.Original+' ('+origin.State+')\nOriginal expansion:\n'+origin.Members.map(m=>m.Permission.Action+' | '+m.Permission.ResourceProfile+' | '+m.Scope+' | '+m.Target).join('\n'):'');else text.textContent+='\nOwner contract: '+capability.Definition.OwnerContract+'\nCollection: '+capability.Collection+'\nTarget type: '+capability.RequestType+'\nReceiving operations: '+(capability.Definition.Operations||[]).join(', ')+'\nEnforced by: '+(capability.Definition.EnforcedBy||[]).join(', ')+'\nLifecycle: '+(capability.Definition.Lifecycle||'')+'\nDisclosure: '+(capability.Definition.Disclosure||'')+'\nSupported selectors: '+capability.SupportedSelectors.join(', ');details.className='oa-expander';details.append(summary,rightsBody(text));out.append(details);
+ const details=oaTechnical(document.createElement('details')),summary=document.createElement('summary'),text=document.createElement('div');rightsSummary(summary,'Technical details');text.textContent='Account: '+el('rights-account').value+'\nProgram: '+el('rights-program').value+'\nScope: '+scope+'\nTarget: '+selectorScopeLabel(scope,name)+'\nChoice: '+(remove?'Remove':el('rights-permit').value==='deny'?'Block':'Allow')+'\nReason: '+(remove?'none':el('rights-why').value)+'\nRevision: '+(rightsDrafts.grant.dirty?rightsDrafts.grant.revision:rightsRevision)+'\n'+keys.map(k=>'Action: '+k.Action+'\nProfile: '+k.ResourceProfile).join('\n');if(capability?.BundleRef||origin)text.textContent+='\nBundle: '+(origin?origin.BundleRef:capability.BundleRef)+'\nDefinition digest: '+(origin?origin.Digest:capability.DefinitionDigest)+(origin?'\nOriginal grant: '+origin.ID+'\nCurrent original members: '+origin.Remaining+'/'+origin.Original+' ('+origin.State+')\nOriginal expansion:\n'+origin.Members.map(m=>m.Permission.Action+' | '+m.Permission.ResourceProfile+' | '+m.Scope+' | '+m.Target).join('\n'):'');else text.textContent+='\nOwner contract: '+capability.Definition.OwnerContract+'\nCollection: '+capability.Collection+'\nTarget type: '+capability.RequestType+'\nReceiving operations: '+(capability.Definition.Operations||[]).join(', ')+'\nEnforced by: '+(capability.Definition.EnforcedBy||[]).join(', ')+'\nLifecycle: '+(capability.Definition.Lifecycle||'')+'\nDisclosure: '+(capability.Definition.Disclosure||'')+'\nSupported selectors: '+capability.SupportedSelectors.join(', ');details.className='oa-expander';details.append(summary,rightsBody(text));out.append(details);
 }
-// The lifetime as it reads inside a sentence.
-var rightsLifetimeWords={'Until removed':'until removed','Five minutes':'five minutes','One hour':'one hour','One day':'one day','Choose a lifetime':'choose a lifetime'};
 function rightsGrantOperation(){if(el('rights-permit').value==='remove'||el('rights-origin-id').value)return 'Remove';const capability=chosenSelectorCapability();return rightsListedRules.some(r=>r.Subject.Account===el('rights-account').value&&r.Subject.Program===el('rights-program').value&&(capability?r.Selector&&selectorActionValue(r.Selector.Permission)===el('rights-action').value&&r.Selector.Scope===el('rights-scope').value&&(r.Selector.Name||'')===(el('rights-scope').value==='one'?el('rights-name').value:''):!r.Selector&&r.Action===el('rights-action').value&&r.Resource===el('rights-resource').value))?'Update':'Add'}
-function rightsGrantPreview(){el('rights-submit').textContent=rightsGrantOperation()+' permission';updateSelectorControls();const out=el('rights-preview');out.replaceChildren();const capability=chosenSelectorCapability();if(capability||el('rights-origin-id').value){selectorGrantPreview(capability);return}const choice=el('rights-permit').value,remove=choice==='remove',program=el('rights-program').value,resource=el('rights-resource').value,action=el('rights-action').value,lifetime=rightsLifetimeLabels[el('rights-ttl').value]||'Choose a lifetime';el('rights-ttl').disabled=remove;el('rights-why').disabled=remove;const words=document.createElement('p');words.textContent=remove?'Remove the saved exact rule for '+(program?rightsAppName(program):'the selected application')+' on '+(resource||'the selected resource')+'. Other permissions remain unchanged.':(choice==='deny'?'Block ':'Allow ')+(program?rightsAppName(program):'the selected application')+' to '+(action?rulePhrase(rightsActionPlainCache,action):'the selected action')+' on '+(resource||'the selected resource')+'. Lifetime: '+(rightsLifetimeWords[lifetime]||'choose a lifetime')+'.';out.append(words);const details=oaTechnical(document.createElement('details')),summary=document.createElement('summary'),text=document.createElement('div');rightsSummary(summary,'Technical details');text.textContent='Account: '+el('rights-account').value+'\nProgram: '+program+'\nAction: '+action+'\nExact resource: '+resource+'\nChoice: '+(remove?'Remove rule':choice==='deny'?'Block':'Allow')+(remove?'':'\nLifetime: '+lifetime+'\nReason: '+el('rights-why').value)+'\nRevision: '+(rightsDrafts.grant.dirty?rightsDrafts.grant.revision:rightsRevision);details.className='oa-expander';details.append(summary,rightsBody(text));out.append(details);if(resource==='*'){const note=document.createElement('p');note.textContent='This is an exact resource named *. It does not select all resources.';out.append(note)}}
-function editListedRule(r,choice){if(!rightsAvailable||(r.Selector&&(!r.Selector.Editable||(choice!=='remove'&&!r.Selector.CanGrant))))return;resetRightsDraft('grant');rightsProgramsSeen.add(r.Subject.Program);rightsProgramChooser.rebuild();el('rights-program-select').value=r.Subject.Program;el('rights-program-select').onchange();el('rights-program').value=r.Subject.Program;el('rights-account-select').value=exploreSelf&&r.Subject.Account===exploreSelf.account?r.Subject.Account:'__other__';el('rights-account-select').onchange();el('rights-account').value=r.Subject.Account;el('rights-action').value=r.Selector?selectorActionValue(r.Selector.Permission):r.Action;if(r.Selector){el('rights-scope').value=r.Selector.Scope;el('rights-name').value=r.Selector.Name||'';loadRightsSecretNames()}rememberResource(r.Action,r.Resource);rebuildResourceChooser();el('rights-resource-select').value=r.Resource;resourceChooserSync();el('rights-permit').value=choice;el('rights-ttl').value=r.Expires&&!r.Expired?'':'0';el('rights-why').value=r.Why||'';rightsSummary(el('rights-editor-heading'),'Review permission for '+rightsAppName(r.Subject.Program));markRightsDraft('grant');openRightsEditor()}
+function rightsGrantPreview(){el('rights-submit').textContent=rightsGrantOperation()+' permission';updateSelectorControls();const out=el('rights-preview');out.replaceChildren();const capability=chosenSelectorCapability();if(capability||el('rights-origin-id').value){selectorGrantPreview(capability);return}const choice=el('rights-permit').value,remove=choice==='remove',program=el('rights-program').value,resource=el('rights-resource').value,action=el('rights-action').value;el('rights-why').disabled=remove;const words=document.createElement('p');words.textContent=remove?'Remove the saved exact rule for '+(program?rightsAppName(program):'the selected application')+' on '+(resource||'the selected resource')+'. Other permissions remain unchanged.':(choice==='deny'?'Block ':'Allow ')+(program?rightsAppName(program):'the selected application')+' to '+(action?rulePhrase(rightsActionPlainCache,action):'the selected action')+' on '+(resource||'the selected resource')+'.';out.append(words);const details=oaTechnical(document.createElement('details')),summary=document.createElement('summary'),text=document.createElement('div');rightsSummary(summary,'Technical details');text.textContent='Account: '+el('rights-account').value+'\nProgram: '+program+'\nAction: '+action+'\nExact resource: '+resource+'\nChoice: '+(remove?'Remove rule':choice==='deny'?'Block':'Allow')+(remove?'':'\nReason: '+el('rights-why').value)+'\nRevision: '+(rightsDrafts.grant.dirty?rightsDrafts.grant.revision:rightsRevision);details.className='oa-expander';details.append(summary,rightsBody(text));out.append(details);if(resource==='*'){const note=document.createElement('p');note.textContent='This is an exact resource named *. It does not select all resources.';out.append(note)}}
+function editListedRule(r,choice){if(!rightsAvailable||(r.Selector&&(!r.Selector.Editable||(choice!=='remove'&&!r.Selector.CanGrant))))return;resetRightsDraft('grant');rightsProgramsSeen.add(r.Subject.Program);rightsProgramChooser.rebuild();el('rights-program-select').value=r.Subject.Program;el('rights-program-select').onchange();el('rights-program').value=r.Subject.Program;el('rights-account-select').value=exploreSelf&&r.Subject.Account===exploreSelf.account?r.Subject.Account:'__other__';el('rights-account-select').onchange();el('rights-account').value=r.Subject.Account;el('rights-action').value=r.Selector?selectorActionValue(r.Selector.Permission):r.Action;if(r.Selector){el('rights-scope').value=r.Selector.Scope;el('rights-name').value=r.Selector.Name||'';loadRightsSecretNames()}rememberResource(r.Action,r.Resource);rebuildResourceChooser();el('rights-resource-select').value=r.Resource;resourceChooserSync();el('rights-permit').value=choice;el('rights-why').value=r.Why||'';rightsSummary(el('rights-editor-heading'),'Review permission for '+rightsAppName(r.Subject.Program));markRightsDraft('grant');openRightsEditor()}
 function openRightsEditor(){const editor=el('rights-editor');editor.open=true;const field=el('rights-program-select');if(editor.scrollIntoView)editor.scrollIntoView({behavior:'smooth',block:'nearest'});if(field.focus)field.focus()}
 // Opening the editor with no draft names it again (a reviewed draft renamed it).
 el('rights-editor').ontoggle=()=>{if(el('rights-editor').open&&!rightsDrafts.grant.dirty)rightsSummary(el('rights-editor-heading'),'Permission editor')};
@@ -463,17 +488,17 @@ function rightsStem(program){const n=shortName(program),i=n.lastIndexOf('.');ret
 // rightsNamed keeps the names every reply carries (Names, names), so a
 // program read once keeps its name across the page's lists.
 function rightsNamed(names){if(names)Object.assign(rightsNames,names)}
-function rightsAppName(program){if(rightsNames&&rightsNames[program])return rightsNames[program];return rightsStem(program)+' (not registered)'}
+function rightsAppName(program){if(rightsNames&&rightsNames[program])return rightsNames[program];if(oaPublisherName(program))return oaPublisherName(program);return rightsStem(program)+' (not registered)'}
 function appendRightsRows(box,rules){
   for(const r of rules){const row=document.createElement('div'),text=document.createElement('div'),label=document.createElement('span'),caption=document.createElement('span'),control=document.createElement('div'),state=document.createElement('span'),edit=document.createElement('button');
    row.className='oa-row';row.permission=r;text.className='oa-row-text';label.className='oa-row-label';caption.className='oa-row-caption';control.className='oa-row-control';
    // An exact rule reads in the app page's words (oaRuleWords): the same
    // label and lifetime on both pages, and no target for a device hold,
    // whose label names the device.
-   const words=oaRuleWords(rulePlain(rightsActionPlainCache,r.Action),r),lifetime=words.caption.split(' · ').pop();
+   const words=oaRuleWords(rulePlain(rightsActionPlainCache,r.Action),r),lifetime=oaRuleWhen(r);
    label.textContent=r.Sentence||(r.Selector?selectorPermissionLabel(r.Selector.Permission):words.label);
-   caption.textContent=r.Sentence?lifetime:r.Selector?selectorTargetWords(r.Selector)+' · '+lifetime:[r.Action==='abstraction.resource/hold'?'':capitalize(rightsTargetLabel(r.Resource)),lifetime].filter(Boolean).join(' · ');
-   state.textContent=(r.Expired?'Expired · ':'')+(r.Permit?'Allowed':'Blocked');
+   caption.textContent=r.Sentence?lifetime:r.Selector?[selectorTargetWords(r.Selector),lifetime].filter(Boolean).join(' · '):r.Label?words.caption:[r.Action==='abstraction.resource/hold'?'':capitalize(rightsTargetLabel(r.Resource)),lifetime].filter(Boolean).join(' · ');
+   state.textContent=r.Stale?'Needs your answer':(r.Expired?'Expired · ':'')+(r.Permit?'Allowed':'Blocked');
    edit.textContent='Edit';edit.viewOnly=!!r.Selector&&!r.Selector.Editable;edit.disabled=edit.viewOnly;const said=document.createElement('p');said.className='oa-status';said.setAttribute('role','status');said.setAttribute('aria-live','polite');said.setAttribute('data-state','idle');
    edit.onclick=()=>{editListedRule(r,r.Selector&&!r.Selector.CanGrant?'remove':r.Permit?'permit':'deny');if(el('rights-editor').open){said.textContent='Review the change in the permission editor below.';said.setAttribute('data-state','ok')}};
    const remove=document.createElement('button');remove.textContent=r.Sentence?'Remove':'Remove…';remove.viewOnly=!!r.Selector&&!r.Selector.Editable;remove.disabled=remove.viewOnly;row.remove=remove;
@@ -481,8 +506,12 @@ function appendRightsRows(box,rules){
    remove.onclick=()=>{if(!remove.armed||Date.now()-remove.armed>10000){remove.armed=Date.now();said.textContent='Select Remove again within ten seconds to remove this permission.';said.setAttribute('data-state','idle');return}
     remove.armed=0;
     if(r.Selector){editListedRule(r,'remove');said.textContent='Review the removal in the permission editor below.';said.setAttribute('data-state','ok');return}
-    return rightsEdit({edit:'revoke',account:r.Subject.Account,program:r.Subject.Program,action:r.Action,resource:r.Resource},undefined,r.Removed)};
-   text.append(label,caption);control.append(state,edit,remove);row.append(text,control,said);box.append(row)}
+    return rightsRevokeRow(r)};
+   text.append(label,caption);
+   // Ruling 40: an Allow that lets a script host use your models repeats
+   // the script-host warning beside it.
+   if(r.Warning){const warning=document.createElement('span');warning.className='oa-row-caption';warning.textContent=r.Warning;text.append(warning)}
+   control.append(state,edit,remove);row.append(text,control,said);box.append(row)}
 }
 // appendRightsTable draws one group per app: its name as the heading, its
 // rows, then the rules OpenAbstractions set up for it in one closed expander,
@@ -640,9 +669,9 @@ async function agentToolsSave(box,on){if(box.saving)return;box.saving=true;box.t
 let defaultsRevision='',defaultsShown='',defaultsReadMark=0;const defaultsRows={rows:new Map(),order:[],drawn:false};
 const defaultsText={unsupported:'This version of OpenAbstractions has no defaults for all apps. Update OpenAbstractions to change them.'};
 function defaultStatus(o){return defaultsText[o]||rightsStatus(o)}
-function invalidateDefaultsSnapshot(){defaultsReadMark++;defaultsRevision='';defaultsShown='';el('defaults-list').replaceChildren();defaultsRows.rows.clear();defaultsRows.order=[];defaultsRows.drawn=false;agentAskHold('This setting is unavailable right now.')}
+function invalidateDefaultsSnapshot(){defaultsReadMark++;defaultsRevision='';defaultsShown='';el('rights-box-own').hidden=true;el('defaults-list').replaceChildren();defaultsRows.rows.clear();defaultsRows.order=[];defaultsRows.drawn=false;agentAskHold('This setting is unavailable right now.')}
 function defaultCaption(d){return [d.Caption||'',d.SetBy?(d.On?'Turned on':'Turned off')+' by '+rightsAppName(d.SetBy.Program)+(d.SetAt?', '+new Date(d.SetAt).toLocaleString():'')+'.':''].filter(Boolean).join(' ')}
-async function defaultsList(){if(rightsClosed)return;void messageToolsList();const readMark=++defaultsReadMark;try{const v=await call('/rights/defaults');if(rightsClosed||readMark!==defaultsReadMark||!rightsAvailable)return;if(v.Outcome!=='page'){invalidateDefaultsSnapshot();agentAskShow(v);show('defaults-status',defaultStatus(v.Outcome));return}defaultsRevision=v.Revision;agentAskShow(v);const shown=JSON.stringify(v.Defaults);if(shown===defaultsShown)return;defaultsShown=shown;rightsRows(el('defaults-list'),defaultsRows,v.Defaults,d=>d.Name,defaultItem,defaultFill,'No defaults.')}catch(e){if(rightsClosed||readMark!==defaultsReadMark||!rightsAvailable)return;invalidateDefaultsSnapshot();fail('defaults-status',e)}}
+async function defaultsList(refresh=false){if(rightsClosed||!rightsAvailable)return;if(!refresh)void messageToolsList();const readMark=++defaultsReadMark;try{const v=await call('/rights/defaults');if(rightsClosed||readMark!==defaultsReadMark||!rightsAvailable)return;if(v.Outcome!=='page'){invalidateDefaultsSnapshot();agentAskShow(v);show('defaults-status',defaultStatus(v.Outcome));return}el('rights-box-own-label').textContent=v.BoxOwn===true?v.BoxOwnLabel||'':'';el('rights-box-own').hidden=v.BoxOwn!==true;defaultsRevision=v.Revision;agentAskShow(v);const shown=JSON.stringify(v.Defaults);if(shown===defaultsShown)return;defaultsShown=shown;rightsRows(el('defaults-list'),defaultsRows,v.Defaults,d=>d.Name,defaultItem,defaultFill,'No defaults.')}catch(e){if(rightsClosed||readMark!==defaultsReadMark||!rightsAvailable)return;invalidateDefaultsSnapshot();fail('defaults-status',e)}}
 // defaultFill shows a default's saved state; a switch that is saving keeps
 // the person's choice until its saves finish.
 function defaultFill(box,d){box.d=d;box.saved=!!d.On;rightsFill(box,d.Label,defaultCaption(d));if(!box.saving){box.wanted=box.saved;box.toggle.checked=box.saved}}
@@ -657,7 +686,7 @@ async function defaultWrites(box){let retried=false;while(box.wanted!==box.saved
 // defaultRevert shows the saved state again and, when given, why the change
 // was not saved.
 function defaultRevert(box,sentence){box.wanted=box.saved;box.toggle.checked=box.saved;if(sentence)show('defaults-status',sentence)}
-el('rights-ttl').value='0';el('rights-scope').value='one';
+el('rights-scope').value='one';
 // rightsFirstPage settles once Saved permissions first shows rows, or once
 // its first read failed and said so: the page is ready either way.
 let rightsFirstDrawn=()=>{};var rightsFirstPage=new Promise(resolve=>{rightsFirstDrawn=resolve});
@@ -682,7 +711,7 @@ async function assistantsPass(){try{const p=await call('/rights/assistant');assi
  assistantChooser.rebuild();if(p.candidates.length&&el('assistant-program-select').value==='__other__'){el('assistant-program-select').value=p.candidates[0];el('assistant-program-select').onchange()}assistantWarning();assistantReady()}catch(e){assistantSnapshot=null;assistantsShown='';assistantWarning();assistantReady();fail('assistant-status',e)}}
 el('assistant-program-select').addEventListener('change',()=>{assistantWarning();assistantReady()});el('assistant-program').oninput=()=>{assistantWarning();assistantReady()};el('assistant-confirm').onchange=assistantReady;
 el('assistant-form').onsubmit=async e=>{e.preventDefault();if(!assistantSnapshot||!el('assistant-confirm').checked)return;try{const r=await call('/rights/assistant',{action:'enroll',program:el('assistant-program').value,revision:assistantSnapshot.revision,confirm:true});el('assistant-confirm').checked=false;await loadAssistants();show('assistant-status',r.message)}catch(err){fail('assistant-status',err)}};
-const answeredStateText={in_force:'',changed:' This permission changed since.',ended:' This permission has ended.',refused:''};
+const answeredStateText={in_force:'',changed:' This permission changed since.',ended:' '+delegatedAnswerText,refused:''};
 let answeredChain=Promise.resolve();
 function loadAnswered(){const run=answeredChain.then(answeredPass);answeredChain=run.catch(()=>{});return run}
 function answeredRow(){const undo=document.createElement('button');undo.textContent='Undo';const box=rightsItem({label:'',controls:[undo]});box.undo=undo;undo.onclick=async()=>{try{const r=await call('/rights/answered',{id:box.answerId});await loadAnswered();show('answered-status',r.message)}catch(e){fail('answered-status',e)}};return box}
@@ -741,7 +770,7 @@ el('rights-grant').onsubmit=e=>{e.preventDefault();const edit=rightsGrantPayload
 el('rights-grant').addEventListener('input',rightsGrantPreview);el('rights-grant').addEventListener('change',rightsGrantPreview);
 // The screenshot tool waits for data-ready once the first reads finished.
 var rightsArrived=Promise.all([rightsFirstPage,defaultsFirstRead,questionsReady,choicesReady,permissionsReady,assistantReadyPromise,answeredReady]).then(()=>{if(typeof oaReady==='function')oaReady()});
-function rightsLive(){if(document.visibilityState==='hidden')return Promise.resolve();return Promise.all([questions(),choicesList(),permissionsList(),loadAnswered(),loadAssistants()])}
+function rightsLive(){if(document.visibilityState==='hidden')return Promise.resolve();return Promise.all([questions(),choicesList(),permissionsList(),loadAnswered(),loadAssistants(),defaultsList(true)])}
 if(typeof document.addEventListener==='function'){const tick=()=>setTimeout(async()=>{await rightsLive();tick()},5000);tick();document.addEventListener('visibilitychange',rightsLive)}
 if(typeof oaOnRuntimeBack==='function')oaOnRuntimeBack(rightsLive);
 </script>`

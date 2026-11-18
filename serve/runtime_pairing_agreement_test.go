@@ -27,12 +27,12 @@ func TestPairingApprovedDirectionalCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fragment := range []string{"Pair these computers?", "Check that both computers show 123456.", "This computer allows: Completion and embedding requests through selected model server " + name + ".", "Names/details of ALL model servers registered for that user account; OA connections needed for those operations.", "The other computer allows: No access.", "Permissions stay until removed in the Panel.", "Replacing the model server registered under " + name + " keeps this permission.", "Each computer approves separately.", preview.PeerKey, preview.Given.ServiceAddress} {
+	for _, fragment := range []string{"Pair these computers?", "Check that both computers show 123456.", "This computer allows: Completion and embedding requests through selected model server " + name + ".", "Names/details of ALL model servers registered for that user account; OA connections needed for those operations.", "The other computer allows: No access.", "Permissions stay until removed in the Panel.", "If this model server is updated by the same publisher, this agreement stays. If it's replaced by something else, you'll be asked again.", "Each computer approves separately.", preview.PeerKey, preview.Given.ServiceAddress} {
 		if !strings.Contains(text, fragment) {
 			t.Fatalf("approved text missing %q: %s", fragment, text)
 		}
 	}
-	if strings.Count(text, "Replacing the model server") != 1 {
+	if strings.Count(text, "this agreement stays.") != 1 {
 		t.Fatal("empty reverse direction acquired a replacement permission")
 	}
 	slots["given"] = "mutated display copy"
@@ -42,6 +42,13 @@ func TestPairingApprovedDirectionalCopy(t *testing.T) {
 	}
 	if !bytes.Equal(before, after) || pairingQuestionSlots(preview, "local", "later")["given"] == slots["given"] {
 		t.Fatal("display slots changed frozen facts")
+	}
+	comfy := preview
+	comfy.Received, comfy.Given = comfy.Given, comfy.Received
+	comfy.Received.Host = "comfyui"
+	comfySlots := pairingQuestionSlots(comfy, "local", "later")
+	if got, want := comfySlots["receivedreplacement"], "If this ComfyUI host is updated by the same publisher, this agreement stays. If it's replaced by something else, you'll be asked again."; got != want || comfySlots["givenreplacement"] != "" {
+		t.Fatalf("ComfyUI replacement wording: %q, want %q; empty offer: %q", got, want, comfySlots["givenreplacement"])
 	}
 	if yes, ok := q.Option("once"); !ok || !yes.Yes || yes.Kept {
 		t.Fatal("positive option changed authority")

@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"sync"
 	"unsafe"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
+	watch "github.com/openabstractions/abstraction-watch/go"
 	"golang.org/x/sys/windows"
 )
 
@@ -89,6 +91,56 @@ func (root runningFolder) mayContain(image string) bool {
 // folderProcesses lists the processes running a program inside one of
 // folders. A process this account cannot query is not one of its apps.
 func folderProcesses(folders []string) ([]uint32, error) {
+	return scanFolderProcesses(folders, nil)
+}
+
+type folderProcessExitHandle windows.Handle
+
+func (h folderProcessExitHandle) DuplicateExitHandle() (uintptr, func() error, error) {
+	current := windows.CurrentProcess()
+	var duplicate windows.Handle
+	if err := windows.DuplicateHandle(current, windows.Handle(h), current, &duplicate, windows.SYNCHRONIZE, false, 0); err != nil {
+		return 0, nil, err
+	}
+	return uintptr(duplicate), func() error { return windows.CloseHandle(duplicate) }, nil
+}
+
+func observeFolderExits(ctx context.Context, folders []string, observe func(*watch.ExitSource)) ([]uint32, bool, error) {
+	return observeScannedExits(ctx, func(arm func(windows.Handle)) ([]uint32, error) {
+		return scanFolderProcesses(folders, arm)
+	}, observe)
+}
+
+// Coverage is complete when every verified process found by the scan has
+// an armed native exit source. A query-only verified process still blocks
+// the operation, and its missing exit signal is visible to the caller.
+func observeScannedExits(ctx context.Context, scan func(func(windows.Handle)) ([]uint32, error), observe func(*watch.ExitSource)) ([]uint32, bool, error) {
+	var armed []*watch.ExitSource
+	pids, err := scan(func(handle windows.Handle) {
+		source, err := watch.Exits(ctx, folderProcessExitHandle(handle))
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("setup: application process exit: %v", err)
+			}
+			return
+		}
+		if source.Mechanism() != watch.Native {
+			source.Close()
+			return
+		}
+		armed = append(armed, source)
+	})
+	for _, source := range armed {
+		if err == nil {
+			observe(source)
+		} else {
+			source.Close()
+		}
+	}
+	return pids, err == nil && len(armed) == len(pids), err
+}
+
+func scanFolderProcesses(folders []string, observe func(windows.Handle)) ([]uint32, error) {
 	var roots []runningFolder
 	defer func() {
 		for _, root := range roots {
@@ -124,11 +176,26 @@ func folderProcesses(folders []string) ([]uint32, error) {
 	var found []uint32
 	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
 	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
-		handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, entry.ProcessID)
+		access := uint32(windows.PROCESS_QUERY_LIMITED_INFORMATION)
+		if observe != nil {
+			access |= windows.SYNCHRONIZE
+		}
+		handle, err := windows.OpenProcess(access, false, entry.ProcessID)
+		canWait := observe != nil && err == nil
+		if err != nil && observe != nil {
+			handle, err = windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, entry.ProcessID)
+		}
 		if err != nil {
 			continue
 		}
 		inside, imageErr := observedImageInFolders(handle, roots)
+		if inside && observe != nil {
+			if canWait {
+				observe(handle)
+			} else {
+				log.Printf("setup: native exit wait unavailable for an observed application process")
+			}
+		}
 		windows.CloseHandle(handle)
 		if imageErr != nil {
 			return found, imageErr

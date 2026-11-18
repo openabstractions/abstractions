@@ -495,3 +495,13 @@ func TestModelReconcileWaitsForActivePrivateStage(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func (f *codingAcceptanceFake) Follow(ctx context.Context, work WorkIdentity, _ string, _ int64) (TransferObservation, string, error) {
+	observation, err := f.Observe(ctx, work)
+	return observation, "next", err
+}
+
+func (f *modelTransferFake) Follow(ctx context.Context, work WorkIdentity, _ string, _ int64) (TransferObservation, string, error) {
+	observation, err := f.Observe(ctx, work)
+	return observation, "next", err
+}

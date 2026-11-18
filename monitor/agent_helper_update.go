@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,7 +58,7 @@ func finishAgentHelperUpdateWithReady(ctx context.Context, update agentHelperUpd
 		}
 	}()
 	if update == nil || enroll == nil || admit == nil {
-		return result, errors.New("integration update unavailable")
+		return result, setup.AgentStop(setup.ErrAgentStopSave, errors.New("integration update unavailable"))
 	}
 	image, changed, backup, err := update(ctx, verify)
 	result.Backup = backup
@@ -64,7 +66,7 @@ func finishAgentHelperUpdateWithReady(ctx context.Context, update agentHelperUpd
 		return result, err
 	}
 	if image == nil {
-		return result, errors.New("updated integration unavailable")
+		return result, setup.AgentStop(setup.ErrAgentStopSave, errors.New("updated integration unavailable"))
 	}
 	defer func() { err = errors.Join(err, image.Close()) }()
 	current = image.Program()
@@ -80,11 +82,11 @@ func finishAgentHelperUpdateWithReady(ctx context.Context, update agentHelperUpd
 				return result, admitErr
 			}
 			if held == nil {
-				return result, errors.New("current native enrollment unavailable")
+				return result, setup.AgentStop(setup.ErrAgentStopSave, errors.New("current native enrollment unavailable"))
 			}
 			defer func() { err = errors.Join(err, held.Close()) }()
 			if held.FileKey() != image.FileKey() {
-				return result, errors.New("current integration admission changed")
+				return result, setup.AgentStop(setup.ErrAgentStopChanged, errors.New("current integration admission changed"))
 			}
 			if err := held.Check(ctx); err != nil {
 				return result, err
@@ -108,11 +110,11 @@ func finishAgentHelperUpdateWithReady(ctx context.Context, update agentHelperUpd
 		return result, err
 	}
 	if held == nil {
-		return result, errors.New("updated native enrollment unavailable")
+		return result, setup.AgentStop(setup.ErrAgentStopSave, errors.New("updated native enrollment unavailable"))
 	}
 	defer func() { err = errors.Join(err, held.Close()) }()
 	if held.FileKey() != image.FileKey() {
-		return result, errors.New("integration changed during Keep")
+		return result, setup.AgentStop(setup.ErrAgentStopChanged, errors.New("integration changed during Keep"))
 	}
 	result.Outcome = "updated"
 	if err := errors.Join(image.Check(ctx), held.Check(ctx), ctx.Err()); err != nil {
@@ -126,7 +128,7 @@ func finishAgentHelperUpdateWithReady(ctx context.Context, update agentHelperUpd
 
 func (c *codexPanelConnections) updateHelper(ctx context.Context, revision string) (agentHelperUpdateResult, error) {
 	if !c.action.TryLock() {
-		return agentHelperUpdateResult{}, errors.New("Codex setup is in progress")
+		return agentHelperUpdateResult{}, setup.AgentStop(setup.ErrAgentChangeInProgress, errors.New("Codex setup is in progress"))
 	}
 	defer c.action.Unlock()
 	ctx, cancel := context.WithCancel(ctx)
@@ -135,7 +137,7 @@ func (c *codexPanelConnections) updateHelper(ctx context.Context, revision strin
 	snapshot := c.current
 	if c.closed || revision != fmt.Sprint(c.revision) || !snapshot.Owned || snapshot.Registration != "saved" {
 		c.mu.Unlock()
-		return agentHelperUpdateResult{}, errors.New("owned Codex connection changed; check again")
+		return agentHelperUpdateResult{}, setup.AgentStop(setup.ErrAgentStopChanged, errors.New("owned Codex connection changed; check again"))
 	}
 	c.cancel = cancel
 	c.mu.Unlock()
@@ -151,12 +153,12 @@ func (c *codexPanelConnections) updateHelper(ctx context.Context, revision strin
 			return err
 		}
 		if !view.Owned || view.Registration != "saved" || view.Program != program || snapshot.Program != program {
-			return errors.New("Codex connection ownership changed; preserved")
+			return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("Codex connection ownership changed; preserved"))
 		}
 		return ctx.Err()
 	}
 	update := selectedAgentUpdater(c.update, c.updateFrom, snapshot.Program)
-	if runtime.GOOS != "darwin" {
+	if !nativecli.VersionedAgentImages() {
 		return finishAgentHelperUpdate(ctx, update, verify, c.enroll, c.admit)
 	}
 	if snapshot.Previous != nil && c.retire != nil {
@@ -195,7 +197,7 @@ func (c *codexPanelConnections) updateHelper(ctx context.Context, revision strin
 
 func (c *claudePanelConnections) updateHelper(ctx context.Context, request claudeDisconnectRequest) (agentHelperUpdateResult, error) {
 	if !c.actionMu.TryLock() {
-		return agentHelperUpdateResult{}, errors.New("Claude setup is in progress")
+		return agentHelperUpdateResult{}, setup.AgentStop(setup.ErrAgentChangeInProgress, errors.New("Claude setup is in progress"))
 	}
 	defer c.actionMu.Unlock()
 	ctx, cancel := context.WithCancel(ctx)
@@ -203,7 +205,7 @@ func (c *claudePanelConnections) updateHelper(ctx context.Context, request claud
 	c.mu.Lock()
 	if c.closed || request.Revision != fmt.Sprint(c.revision) {
 		c.mu.Unlock()
-		return agentHelperUpdateResult{}, errors.New("saved connection changed; check again")
+		return agentHelperUpdateResult{}, setup.AgentStop(setup.ErrAgentStopChanged, errors.New("saved connection changed; check again"))
 	}
 	var selected *claudeSavedConnection
 	for _, row := range c.rows {
@@ -216,9 +218,9 @@ func (c *claudePanelConnections) updateHelper(ctx context.Context, request claud
 	c.activeCancel = cancel
 	c.mu.Unlock()
 	if selected == nil {
-		return agentHelperUpdateResult{}, errors.New("owned Claude connection unavailable")
+		return agentHelperUpdateResult{}, setup.AgentStop(setup.ErrAgentStopSave, errors.New("owned Claude connection unavailable"))
 	}
-	if runtime.GOOS == "darwin" && selected.Previous != nil && c.retire != nil {
+	if nativecli.VersionedAgentImages() && selected.Previous != nil && c.retire != nil {
 		if err := c.retire(ctx, *selected.Previous); err != nil {
 			return agentHelperUpdateResult{Outcome: "cleanup_pending", Backup: selected.Previous.Program}, nil
 		}
@@ -239,9 +241,9 @@ func (c *claudePanelConnections) updateHelper(ctx context.Context, request claud
 				return ctx.Err()
 			}
 		}
-		return errors.New("Claude connection ownership changed; preserved")
+		return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("Claude connection ownership changed; preserved"))
 	}
-	if runtime.GOOS != "darwin" {
+	if !nativecli.VersionedAgentImages() {
 		var ready func(context.Context, claudePanelImage) error
 		if selected.Kind == "plugin" {
 			ready = func(ctx context.Context, image claudePanelImage) error { return c.updatePlugin(ctx, *selected, image) }

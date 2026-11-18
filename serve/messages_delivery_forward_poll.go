@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
@@ -42,7 +41,7 @@ func (h *applicationsHost) observeForwardDelivery(ctx context.Context, key strin
 		}
 		return nil
 	}
-	observing, cancel := context.WithTimeout(ctx, time.Second)
+	observing, cancel := context.WithTimeout(ctx, messageForwardObserveBudget(ctx))
 	defer cancel()
 	gate := messageDeliveryPairState(observing, h.messagePairing, f.Reference.OwnerPeerKey, f.LocalKey, f.Generation)
 	if gate == msg.DeliveryObservationOutcomeForbidden {

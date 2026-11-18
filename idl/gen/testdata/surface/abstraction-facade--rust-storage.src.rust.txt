@@ -1,0 +1,18 @@
+pub use abstraction_storage_content_api as wire
+pub const STORAGE_CONTRACT: &str
+pub const STORAGE_WRITER_CONTRACT: &str
+pub const STORAGE_CHANGES_CONTRACT: &str
+pub const STORAGE_HOLDS_CONTRACT: &str
+pub const STORAGE_MANIFESTS_CONTRACT: &str
+pub const STORAGE_INVENTORY_CONTRACT: &str
+pub const STORAGE_REMOVER_CONTRACT: &str
+pub const STORAGE_REMOVAL_INVENTORY_CONTRACT: &str
+pub trait StorageMachine<C: abstraction_facade_service::Connector>
+  fn resolve_storage(
+  fn resolve_storage_writer(
+  fn resolve_storage_changes(
+  fn resolve_storage_holds(
+  fn resolve_storage_manifests(
+  fn resolve_storage_inventory(
+  fn resolve_storage_remover(
+  fn resolve_storage_removal_inventory(

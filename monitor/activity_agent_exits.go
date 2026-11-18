@@ -12,7 +12,6 @@ import (
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	wire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
-	logclient "github.com/openabstractions/abstraction-logging/go/client"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -21,15 +20,21 @@ type activityAgentImage interface {
 	Check(context.Context) error
 	Close() error
 }
+
+// activityAgentHistory is reader@2's Read, bound to the request's context.
 type activityAgentHistory interface {
-	ReadContext(context.Context, logclient.ApplicationLogTarget, string, int64, int64) (logclient.ApplicationLogPage, error)
+	Read(wire.ApplicationLogTarget, string, int64, int64) (wire.ApplicationLogPage, error)
 }
 
 var activityAgentHold = func(ctx context.Context, party setup.AgentParty) (activityAgentImage, error) {
 	return setup.HoldEnrolledAgentImage(ctx, panelMachine(), party)
 }
 var activityAgentReader = func(ctx context.Context) (activityAgentHistory, error) {
-	return panelMachine().ResolveLogApplicationReader(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	reader, err := panelMachine().ResolveLoggingReaderV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		return nil, err
+	}
+	return reader.WithContext(ctx), nil
 }
 
 // Read only the selected, currently kept helper through the scoped @2 owner.
@@ -67,7 +72,7 @@ func (p *servicePanel) activityAgentExits(w http.ResponseWriter, r *http.Request
 		panelError(w, err)
 		return
 	}
-	page, err := reader.ReadContext(ctx, logclient.ApplicationLogTarget{Selection: wire.ApplicationLogSelectionOneApp, Program: image.Program()}, cursor, 64, 65536)
+	page, err := reader.Read(wire.ApplicationLogTarget{Selection: wire.ApplicationLogSelectionOneApp, Program: image.Program()}, cursor, 64, 65536)
 	if err != nil {
 		panelError(w, err)
 		return
@@ -113,7 +118,15 @@ func activityAgentExit(record wire.Record) (activityEvent, bool) {
 	if json.Unmarshal([]byte(raw), &m) != nil || m.Schema != "oa.agent.exit@1" || m.Provenance != "program_reported" {
 		return activityEvent{}, false
 	}
-	status := map[string]string{"success": "success", "error": "error", "error_during_execution": "execution error", "error_max_budget_usd": "cost limit", "error_max_turns": "turn limit", "error_max_structured_output_retries": "output retry limit", "unrecognized": "unrecognized status"}[m.VendorStatus]
+	status := map[string]string{
+		"success":                             "Finished",
+		"error":                               "Program reported error",
+		"error_during_execution":              "Program reported execution error",
+		"error_max_budget_usd":                "Program reported cost limit",
+		"error_max_turns":                     "Stopped at its turn limit",
+		"error_max_structured_output_retries": "Program reported output retry limit",
+		"unrecognized":                        "Program reported unrecognized status",
+	}[m.VendorStatus]
 	if status == "" || m.DurationMS > 1<<53 || m.StdoutBytes > 1<<53 || m.StderrBytes > 1<<53 {
 		return activityEvent{}, false
 	}
@@ -121,7 +134,7 @@ func activityAgentExit(record wire.Record) (activityEvent, bool) {
 	if err != nil {
 		return activityEvent{}, false
 	}
-	parts := []string{"Program reported " + status}
+	parts := []string{status}
 	if m.ExitCode != nil {
 		parts = append(parts, fmt.Sprintf("exit %d", *m.ExitCode))
 	}
@@ -141,13 +154,65 @@ func activityAgentExit(record wire.Record) (activityEvent, bool) {
 }
 
 var agentExitActivitySection = oaGroup("agent-exits", "Background agent runs", "How each run of Claude or Codex without a window ended, and what it used.",
-	`<label>Agent <select id="agent-exit-agent"><option value="">Choose an agent</option><option value="claude">Claude</option><option value="codex">Codex</option></select></label>`,
-	oaStatus("agent-exit-status"), oaTable("agent-exit-table", "Time", "Status"),
+	`<label>Agent <select id="agent-exit-agent"><option value="all">All agents</option><option value="claude">Claude</option><option value="codex">Codex</option></select></label>`,
+	oaStatus("agent-exit-status"),
+	`<div id="agent-exit-results" hidden>` + oaTable("agent-exit-table", "Time", "Agent", "Status") + `</div>`,
 	`<button id="agent-exit-more" type="button" hidden>Show more</button>`)
 
 const agentExitActivityScript = `
-let agentExitCursor='',agentExitGeneration=0,agentExitReadAt=0;
-function refreshAgentExits(){if(!agentExitReadAt||el('agent-exit-agent').value&&Date.now()-agentExitReadAt>30000){agentExitReadAt=Date.now();return readAgentExits()}}
-async function readAgentExits(more=false){const agent=el('agent-exit-agent').value,revision=++agentExitGeneration,body=el('agent-exit-table').querySelector('tbody');if(!more){if(body)body.replaceChildren();agentExitCursor=''}el('agent-exit-more').hidden=true;if(!agent){oaSetStatus('agent-exit-status','ok','Choose an agent to see its runs.');return}try{const p=await call('/activity/agent-exits?'+new URLSearchParams({agent,cursor:agentExitCursor}));if(revision!==agentExitGeneration||document.hidden)return;if(p.outcome!=='page'){oaSetStatus('agent-exit-status','ok',p.outcome==='not_permitted'?'Permission to read this agent\u2019s runs is off. Allow it for OpenAbstractions Panel on the Permissions page.':p.outcome==='unavailable'?'This agent\u2019s runs can\u2019t be read right now.':'Runs can\u2019t be shown: '+String(p.outcome).replace(/_/g,' ')+'.');return}for(const event of p.events||[]){const row=document.createElement('tr');for(const text of [oaLocalTime(new Date(event.at).toISOString()),event.result]){const cell=document.createElement('td');cell.textContent=text;row.append(cell)}body.append(row)}agentExitCursor=p.next||'';el('agent-exit-more').hidden=p.complete||!agentExitCursor;oaSetStatus('agent-exit-status','ok',p.complete?(body&&body.children&&body.children.length?'No earlier runs.':'No runs yet.'):'Select Show more for earlier runs.')}catch(e){if(revision===agentExitGeneration)fail('agent-exit-status',e)}}
-el('agent-exit-agent').onchange=()=>{agentExitReadAt=Date.now();return readAgentExits()};el('agent-exit-more').onclick=()=>readAgentExits(true);
+const agentExitNames={claude:'Claude',codex:'Codex'};
+let agentExitGeneration=0,agentExitExpanded=false,agentExitPages=new Map();
+function agentExitFilter(){return el('agent-exit-agent').value||'all'}
+async function agentExitPage(agent,cursor){
+ try{return await call('/activity/agent-exits?'+new URLSearchParams({agent,cursor}))}
+ catch(e){console.warn('Activity could not read background agent runs');return {outcome:'unavailable'}}
+}
+function agentExitStatus(filter,pages,hasRuns,hasMore){
+ const incomplete=pages.some(page=>page.outcome!=='page');
+ if(incomplete){
+  if(filter==='all')return hasRuns?'Some agent runs could not be read.':'Agent runs could not be read.';
+  if(pages.some(page=>page.outcome==='not_permitted'))return 'Permission to read this agent’s runs is off. Allow it for OpenAbstractions Panel on the Permissions page.';
+  return 'This agent’s runs can’t be read right now.';
+ }
+ if(hasMore)return 'Select Show more to see more runs.';
+ return hasRuns?'':'No runs yet.';
+}
+async function readAgentExits(more=false){
+ const filter=agentExitFilter(),generation=++agentExitGeneration,body=el('agent-exit-table').querySelector('tbody'),results=el('agent-exit-results'),next=el('agent-exit-more');
+ if(!more){
+  agentExitExpanded=false;
+  agentExitPages=new Map((filter==='all'?Object.keys(agentExitNames):[filter]).map(agent=>[agent,{events:[],next:''}]));
+  body.replaceChildren();
+  results.hidden=true;
+ }
+ const sources=Array.from(agentExitPages).filter(([,page])=>!more||page.next);
+ if(!sources.length)return;
+ if(more)agentExitExpanded=true;
+ next.hidden=true;
+ oaSetStatus('agent-exit-status','loading','Reading agent runs…');
+ const pages=await Promise.all(sources.map(([agent,prior])=>agentExitPage(agent,prior.next)));
+ if(generation!==agentExitGeneration||filter!==agentExitFilter())return;
+ sources.forEach(([agent,prior],i)=>{
+  const page=pages[i],read=page.outcome==='page';
+  agentExitPages.set(agent,{outcome:page.outcome,events:read?prior.events.concat(page.events||[]):[],next:read&&!page.complete?page.next||'':''});
+ });
+ const runs=[];
+ for(const [agent,page] of agentExitPages)for(const event of page.events)runs.push({agent,event});
+ runs.sort((a,b)=>b.event.at-a.event.at);
+ body.replaceChildren(...runs.map(({agent,event})=>{
+  const row=document.createElement('tr');
+  for(const text of [oaLocalTime(new Date(event.at).toISOString()),agentExitNames[agent],event.result]){
+   const cell=document.createElement('td');
+   cell.textContent=text;
+   row.append(cell);
+  }
+  return row;
+ }));
+ const current=Array.from(agentExitPages.values()),hasMore=current.some(page=>page.next);
+ results.hidden=runs.length===0;
+ next.hidden=!hasMore;
+ oaSetStatus('agent-exit-status','ok',agentExitStatus(filter,current,runs.length>0,hasMore));
+}
+function refreshAgentExits(){if(!agentExitExpanded)return readAgentExits()}
+el('agent-exit-agent').onchange=()=>readAgentExits();el('agent-exit-more').onclick=()=>readAgentExits(true);
 `

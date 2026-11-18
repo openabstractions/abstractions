@@ -146,10 +146,12 @@ pub mod service_error_code
   pub const UNKNOWN_SERVICE: &str
   pub const UNKNOWN_METHOD: &str
   pub const WRONG_MODE: &str
-  pub const ALL: [&str; 6]
+  pub const INTERNAL: &str
+  pub const ALL: [&str; 7]
 pub const OPERATIONS: [&str; 9]
 pub const KNOWN_RIGHTS: [&str; 1]
 pub const REFUSAL_CODES: [&str; 15]
+pub const LEGACY_EXACT_RESOURCE_PROFILE: &str
 pub const RESOURCE_ACTIONS: [&str; 11]
 pub struct Request
   op: ::std::string::String
@@ -283,6 +285,13 @@ pub struct DefaultPage
   outcome: PolicyPageOutcome
   revision: ::std::string::String
   defaults: ::std::vec::Vec<AccountDefault>
+pub struct CompiledDefault
+  name: ::std::string::String
+  action: ::std::string::String
+  resource: ::std::string::String
+pub struct CompiledDefaultPage
+  outcome: PolicyPageOutcome
+  defaults: ::std::vec::Vec<CompiledDefault>
 pub struct DefaultEdit
   outcome: PolicyEditOutcome
   revision: ::std::string::String
@@ -448,6 +457,7 @@ pub trait AuthorizationOperator
   fn register_action(&self, expected_revision: ::std::string::String, action: ::std::string::String) -> ::std::result::Result<ActionEdit, Self::Error>
   fn retire_action(&self, expected_revision: ::std::string::String, action: ::std::string::String) -> ::std::result::Result<ActionEdit, Self::Error>
   fn explain_for(&self, subject: Subject, action: ::std::string::String, resource: ::std::string::String) -> ::std::result::Result<DecisionExplanation, Self::Error>
+  fn list_compiled_defaults(&self) -> ::std::result::Result<CompiledDefaultPage, Self::Error>
   fn list_defaults(&self) -> ::std::result::Result<DefaultPage, Self::Error>
   fn request_change(&self, change: PolicyChange, wait_ms: i64) -> ::std::result::Result<ChangeRequestState, Self::Error>
   fn observe_change_request(&self, id: ::std::string::String, wait_ms: i64) -> ::std::result::Result<ChangeRequestState, Self::Error>
@@ -526,6 +536,10 @@ pub fn encode_account_default_document(v: &AccountDefault) -> ::std::result::Res
 pub fn decode_account_default_document(data: &[u8]) -> ::std::result::Result<AccountDefault, Refusal>
 pub fn encode_default_page_document(v: &DefaultPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_default_page_document(data: &[u8]) -> ::std::result::Result<DefaultPage, Refusal>
+pub fn encode_compiled_default_document(v: &CompiledDefault) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_compiled_default_document(data: &[u8]) -> ::std::result::Result<CompiledDefault, Refusal>
+pub fn encode_compiled_default_page_document(v: &CompiledDefaultPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_compiled_default_page_document(data: &[u8]) -> ::std::result::Result<CompiledDefaultPage, Refusal>
 pub fn encode_default_edit_document(v: &DefaultEdit) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_default_edit_document(data: &[u8]) -> ::std::result::Result<DefaultEdit, Refusal>
 pub fn encode_decision_explanation_document(v: &DecisionExplanation) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -644,6 +658,12 @@ pub mod internal
   pub fn decode_default_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::DefaultPage, usize), super::Refusal>
   pub fn check_default_page(v: &super::DefaultPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_default_page_at(v: &super::DefaultPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_compiled_default_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::CompiledDefault, usize), super::Refusal>
+  pub fn check_compiled_default(v: &super::CompiledDefault, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_compiled_default_at(v: &super::CompiledDefault, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_compiled_default_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::CompiledDefaultPage, usize), super::Refusal>
+  pub fn check_compiled_default_page(v: &super::CompiledDefaultPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_compiled_default_page_at(v: &super::CompiledDefaultPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_default_edit_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::DefaultEdit, usize), super::Refusal>
   pub fn check_default_edit(v: &super::DefaultEdit, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_default_edit_at(v: &super::DefaultEdit, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

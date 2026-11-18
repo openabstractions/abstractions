@@ -1,0 +1,23 @@
+{
+  "fault": "oversized-record",
+  "contract": "abstraction-logging/CONTRACT.md LOG-S12 (architect ruling 2026-11-24 generated-only 4(b))",
+  "options": {
+    "capacity": 8,
+    "initial_backoff_ms": 5,
+    "max_backoff_ms": 20,
+    "program": "oversized-record-fixture"
+  },
+  "refuse": "oversized",
+  "steps": [
+    {"log": ["ordinary-1", "oversized", "ordinary-2"]},
+    {"await": "settled"},
+    {"close": true}
+  ],
+  "expect": {
+    "counts": {"accepted": 3, "dropped": 0, "written": 2, "failed": 1, "abandoned": 0, "queued": 0, "failing": false},
+    "delivered": ["ordinary-1", "ordinary-2"],
+    "rebinds": 0,
+    "transitions": [],
+    "reporter": []
+  }
+}

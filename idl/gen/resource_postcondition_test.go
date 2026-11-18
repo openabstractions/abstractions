@@ -12,6 +12,82 @@ import (
 
 type resourceResultCase struct{ service, method, reply, want string }
 
+func TestResourceExtendedEndpointPublicGeneration(t *testing.T) {
+	resource := "abstraction-resource/resource.thrift"
+	rights := "abstraction-rights/rights.thrift"
+	source, err := os.ReadFile(productionFile(t, resource))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dependency, err := os.ReadFile(productionFile(t, rights))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const old = `BindProcess(1:string lease,2:i64 pid)`
+	const added = `BindProcess(1:string lease,2:i64 pid,3:optional string image_file_id(omit="absent"))`
+	text := string(source)
+	if strings.Count(text, old) == 1 {
+		// The generator can receive before the Resource product changes.
+		text = strings.Replace(text, old, added, 1)
+	}
+	if strings.Count(text, added) != 1 {
+		t.Fatal("the maintained Resource definition has an unexpected BindProcess shape")
+	}
+	profile, err := os.ReadFile("../LANGUAGE.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The docs backend resolves its rule citations from documents above the
+	// definition, so the isolated root carries the language profile.
+	root := t.TempDir()
+	writeNamespaceFile(t, root, "LANGUAGE.md", string(profile))
+	writeNamespaceFile(t, root, resource, text)
+	writeNamespaceFile(t, root, rights, string(dependency))
+	input, output := filepath.Join(root, resource), filepath.Join(root, "generated")
+	for _, target := range [][]string{
+		{"go", "cpp", "python", "rust", "docs", "--shared-rust-transport", "--go-import=rights=github.com/openabstractions/abstraction-rights/go/abstraction/rights/api", "--rust-import=rights=abstraction_rights_api"},
+		{"javascript", "--js-import=rights=@openabstractions/rights"},
+	} {
+		var report bytes.Buffer
+		if err := run(append([]string{input, output}, target...), &report); err != nil {
+			t.Fatal(target, err, report.String())
+		}
+	}
+	for _, check := range []struct{ path, member string }{
+		{"go/abstraction/resource/rec.go", "BindProcessWithImageFileID"},
+		{"cpp/abstraction/resource/rec.h", "bind_process_with_image_file_id"},
+		{"py/abstraction/resource/_codec.py", "bind_process_with_image_file_id"},
+		{"rs/abstraction/resource/rec.rs", "bind_process_with_image_file_id"},
+		{"js/abstraction/resource/internal.mjs", "bindProcessWithImageFileId"},
+	} {
+		body, err := os.ReadFile(filepath.Join(output, check.path))
+		if err != nil || !bytes.Contains(body, []byte(check.member)) {
+			t.Fatalf("%s is missing %q: %v", check.path, check.member, err)
+		}
+	}
+	javascript := filepath.Join(output, "js", "abstraction", "resource")
+	declarations, err := os.ReadFile(filepath.Join(javascript, "index.d.mts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range []string{
+		`| "encoded_size"`,
+		"withDescription(description: EndpointDescription): LeasesClient;",
+		"export declare function decodeHolder(",
+	} {
+		if !bytes.Contains(declarations, []byte(member)) {
+			t.Fatalf("generated Resource declaration is missing %q", member)
+		}
+	}
+	for _, name := range []string{"EndpointDescription", "EndpointDescriptionResult", "EndpointProducerCheck", "EndpointRefusalDetail", "EndpointServiceState"} {
+		for _, operation := range []string{"encode", "decode"} {
+			if bytes.Contains(declarations, []byte("export declare function "+operation+name+"(")) {
+				t.Fatalf("the intrinsic %s%s codec was declared as a public export", operation, name)
+			}
+		}
+	}
+}
+
 // This corpus comes from the actual Resource methods/enum vocabularies. Every
 // public generated language client receives precisely the same result bytes.
 func resourceResultCases(t *testing.T, d *Definition) []resourceResultCase {
@@ -35,7 +111,7 @@ func resourceResultCases(t *testing.T, d *Definition) []resourceResultCase {
 				if present {
 					record += fmt.Sprintf(`,%q:%s`, p.Payload.Name, data)
 				}
-				if m.Name == "AcquireFor" || m.Name == "Acquire" || m.Name == "AcquireFree" {
+				if m.Name == "AcquireFor" || m.Name == "Acquire" || m.Name == "AcquireRequest" || m.Name == "AcquireFree" {
 					record += `,"asked":[]`
 				}
 				record += `}`
@@ -57,7 +133,7 @@ func resourceResultCases(t *testing.T, d *Definition) []resourceResultCase {
 			appendCase("not-a-declared-outcome", false, "", "bad_enum")
 		}
 	}
-	if len(out) != 132 {
+	if len(out) != 148 {
 		t.Fatalf("Resource corpus changed: %d cases, review full enum/method coverage", len(out))
 	}
 	return out
@@ -90,7 +166,7 @@ func TestResourceResultPostconditionPublicClients(t *testing.T) {
 			t.Fatalf("%v: %v\n%s", args, e, out)
 		}
 	}
-	calls := map[string]string{"Resources": "", "Holders": `"memory",false`, "Acquire": `"memory",0,0`, "AcquireFree": `"memory",0`, "Renew": `"one"`, "Release": `"one"`, "Label": `"one",""`, "Observe": `"",0`, "Answer": `"one",YieldAnswerRefused,""`}
+	calls := map[string]string{"Resources": "", "Holders": `"memory",false`, "Acquire": `"memory",0,0`, "AcquireRequest": `"fixture-request-0001","memory",0,0`, "AcquireFree": `"memory",0`, "Renew": `"one"`, "Release": `"one"`, "Label": `"one",""`, "Observe": `"",0`, "Answer": `"one",YieldAnswerRefused,""`}
 	t.Run("go", func(t *testing.T) {
 		dir := filepath.Join(out, "go")
 		writeNamespaceFile(t, dir, "go.mod", "module resource.post.test\n\ngo 1.26\n")
@@ -139,6 +215,9 @@ func TestActualResourceResults(t *testing.T){
 			if c.method == "Acquire" {
 				args = `"memory",0n,0n`
 			}
+			if c.method == "AcquireRequest" {
+				args = `"fixture-request-0001","memory",0n,0n`
+			}
 			if c.method == "AcquireFor" {
 				args = `Object.assign(rights.newSubject(),{account:"fixture-account",program:"/fixture-program"}),"memory",0n,0n`
 			}
@@ -179,7 +258,7 @@ func TestActualResourceResults(t *testing.T){
 			if c.method == "AcquireFor" {
 				args = `rights_api::Subject{account:"fixture-account".into(),program:"/fixture-program".into()},"memory",0,0`
 			}
-			for _, text := range []string{`"memory"`, `"one"`, `""`} {
+			for _, text := range []string{`"fixture-request-0001"`, `"memory"`, `"one"`, `""`} {
 				args = strings.ReplaceAll(args, text, text+".into()")
 			}
 			fmt.Fprintf(&b, "{let got=match %sClient::new(Transport{raw:%q}).%s(%s){Ok(_)=>String::new(),Err(CallError::Service(e))=>e.code,Err(CallError::Refusal(e))=>e.word.into(),_=>panic!(\"unexpected result\")};assert_eq!(got,%q,\"case %d\");}\n", c.service, c.reply, rustIdent(c.method), args, c.want, i)

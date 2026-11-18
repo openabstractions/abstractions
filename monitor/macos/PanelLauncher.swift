@@ -303,6 +303,8 @@ struct NativeAsksFrame: Decodable {
     var aborted: Bool? = nil
     // An application notification (ASK-N7).
     var notification: NativeNotification? = nil
+    var notification_attempt: String? = nil
+    var notification_deadline_ms: Int64? = nil
 }
 
 /// One application notification Go prepared (ASK-N7): the app's text, the
@@ -320,6 +322,30 @@ struct NativeNotification: Decodable {
 struct NativeNotificationAction: Decodable {
     let title: String
     let args: String
+}
+
+enum AppNotificationConfirmation: Equatable {
+    case unrelated, accept, retire
+
+    func reply(id: String, attempt: String) -> [String: String] {
+        return ["kind": "notification-confirmed", "id": id, "notification_attempt": attempt,
+                "option": self == .accept ? "accepted" : "refused"]
+    }
+}
+
+struct AppNotificationPost {
+    let id: String
+    let attempt: String
+    let deadlineMS: Int64
+    var submitted = false
+    var canceled = false
+
+    func current(at nowMS: Int64) -> Bool { !canceled && nowMS < deadlineMS }
+
+    func confirmation(id: String, attempt: String, at nowMS: Int64) -> AppNotificationConfirmation {
+        guard self.id == id, self.attempt == attempt else { return .unrelated }
+        return current(at: nowMS) ? .accept : .retire
+    }
 }
 
 /// The category of one application notification. Each notification has its
@@ -447,14 +473,16 @@ func nativeApplicationRequestRun(_ arguments: [String]) -> Bool {
 }
 
 /// Incremental, bounded parser for the Go child's stdout: the Panel's
-/// readiness line and the private native frames. It ignores unrelated
-/// startup text, malformed JSON and overlong lines.
+/// readiness line and the private native frames. Unrelated startup text is
+/// ignored. A native frame that cannot be read goes to onMalformed with the
+/// frame's id when one can be read, so the launcher answers it and logs it.
 struct NativeLineParser {
     private var buffer = Data()
     private var droppingOversizeLine = false
 
     mutating func consume(_ data: Data, onPanelURL: (String) -> Void,
-                          onNative: (NativeAsksFrame) -> Void = { _ in }) {
+                          onNative: (NativeAsksFrame) -> Void = { _ in },
+                          onMalformed: (String?, String) -> Void = { _, _ in }) {
         for byte in data {
             if droppingOversizeLine {
                 if byte == 0x0A { droppingOversizeLine = false }
@@ -462,12 +490,15 @@ struct NativeLineParser {
             }
             if byte == 0x0A {
                 if buffer.last == 0x0D { buffer.removeLast() }
-                parse(buffer, onPanelURL: onPanelURL, onNative: onNative)
+                parse(buffer, onPanelURL: onPanelURL, onNative: onNative, onMalformed: onMalformed)
                 buffer.removeAll(keepingCapacity: true)
                 continue
             }
             buffer.append(byte)
             if buffer.count > maxNativeAsksLine {
+                if buffer.starts(with: Data(nativeAsksPrefix.utf8)) {
+                    onMalformed(nil, "frame longer than \(maxNativeAsksLine) bytes")
+                }
                 buffer.removeAll(keepingCapacity: true)
                 droppingOversizeLine = true
             }
@@ -475,8 +506,12 @@ struct NativeLineParser {
     }
 
     private func parse(_ line: Data, onPanelURL: (String) -> Void,
-                       onNative: (NativeAsksFrame) -> Void) {
-        guard let text = String(data: line, encoding: .utf8) else { return }
+                       onNative: (NativeAsksFrame) -> Void,
+                       onMalformed: (String?, String) -> Void) {
+        guard let text = String(data: line, encoding: .utf8) else {
+            if line.starts(with: Data(nativeAsksPrefix.utf8)) { onMalformed(nil, "frame is not UTF-8") }
+            return
+        }
         if text.hasPrefix(announcePrefix) {
             onPanelURL(String(text.dropFirst(announcePrefix.count)))
             return
@@ -485,13 +520,29 @@ struct NativeLineParser {
         // "level" is a report's header level: Go sends one with every report.
         let payload = Data(text.dropFirst(nativeAsksPrefix.count).utf8)
         guard let object = try? JSONSerialization.jsonObject(with: payload),
-              let fields = object as? [String: Any],
-              Set(fields.keys).isSubset(of: Set(["kind", "id", "prompt", "title", "instruction", "content", "level",
-                                                 "seq", "status", "headers", "body", "more", "aborted", "notification"])),
-              let frame = try? JSONDecoder().decode(NativeAsksFrame.self, from: payload) else { return }
+              let fields = object as? [String: Any] else {
+            onMalformed(nil, "frame is not a JSON object")
+            return
+        }
+        let id = fields["id"] as? String
+        let unknown = Set(fields.keys).subtracting(nativeAsksFrameKeys)
+        guard unknown.isEmpty else {
+            onMalformed(id, "frame carries unknown keys: " + unknown.sorted().joined(separator: ", "))
+            return
+        }
+        let frame: NativeAsksFrame
+        do { frame = try JSONDecoder().decode(NativeAsksFrame.self, from: payload) }
+        catch {
+            onMalformed(id, "frame does not decode: \(error)")
+            return
+        }
         onNative(frame)
     }
 }
+
+/// The keys a native frame from the Go child may carry.
+let nativeAsksFrameKeys: Set<String> = ["kind", "id", "prompt", "title", "instruction", "content", "level",
+                                        "seq", "status", "headers", "body", "more", "aborted", "notification"]
 
 // launchctl bootout sends SIGTERM to this launcher. Route it through AppKit's
 // normal termination path so the Process started below is stopped before the
@@ -797,7 +848,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     private var nativeInput: FileHandle?
     private var ownedChannel: NativeOwnedChannel?
     private let ownedHostRun = nativeOwnedHostRun(ProcessInfo.processInfo.arguments)
-    private var sessionTimer: Timer?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var screenObserver: NSObjectProtocol?
     private var workspaceSessionActive = true
@@ -826,7 +876,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     private var appCategories: [String: UNNotificationCategory] = [:]
     private var pendingNativeReplies: [[String: Any]] = []
     private var requestedPath: String?
-    private var notificationPermissionUnavailable = false
+    private var appPostAttempt: AppNotificationPost?
+    private var appConfirmedAttempts: [String: String] = [:]
+    private var appUnconfirmedPost: AppNotificationPost?
     // The System Settings-style window (research/panel-redesign/SPEC.md §5).
     private var sidebar: PanelSidebar?
     private var navItems: [PanelNavItem] = []
@@ -878,11 +930,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             self?.questionPanel?.place()
         }
         launchPanel()
-        sessionTimer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.refreshSession() }
-        if let sessionTimer {
-            RunLoop.main.add(sessionTimer, forMode: .common)
-            RunLoop.main.add(sessionTimer, forMode: .modalPanel)
-        }
+        // The screen lock and unlock are posted to every process of the
+        // session, and the lock evidence is read again at each. They are
+        // delivered immediately: the launcher is an inactive app most of the
+        // time, and a suspended unlock would hold every question back.
+        let distributed = DistributedNotificationCenter.default()
+        distributed.addObserver(self, selector: #selector(screenLocked(_:)), name: screenLockedNotification,
+                                object: nil, suspensionBehavior: .deliverImmediately)
+        distributed.addObserver(self, selector: #selector(screenUnlocked(_:)), name: screenUnlockedNotification,
+                                object: nil, suspensionBehavior: .deliverImmediately)
+        refreshSession()
         // Install after Process.run so the child keeps the normal SIGTERM
         // disposition rather than inheriting this dispatch source's SIG_IGN.
         terminationSignal = installTerminationSignalHandler { [weak self] in
@@ -907,7 +964,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
     func applicationWillTerminate(_ notification: Notification) {
         terminating = true
-        sessionTimer?.invalidate()
+        cancelCurrentAppPost()
+        DistributedNotificationCenter.default().removeObserver(self, name: screenLockedNotification, object: nil)
+        DistributedNotificationCenter.default().removeObserver(self, name: screenUnlockedNotification, object: nil)
         for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         workspaceObservers.removeAll()
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
@@ -939,6 +998,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         // One owned process occurrence has one mediation session. Reopen never
         // creates a replacement session after EOF or uncertain delivery.
         if ownedHostRun && panel != nil { return }
+        cancelCurrentAppPost()
         failPanelRequests()
         dialogFrames.removeAll()
         dismissNativeDialog()
@@ -972,6 +1032,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                 } else {
                     performPanelEvent { self.receiveNative(frame, from: process) }
                 }
+            }, onMalformed: { id, why in
+                performPanelEvent { self.refuseNative(id, why, from: process) }
             })
         }
 
@@ -1050,6 +1112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
     private func panelExited(_ status: Int32, from process: Process) {
         guard panel === process else { return }
+        cancelCurrentAppPost()
         ownedChannel?.retire()
         if applicationRequestRun {
             // The installer reads the outcome from this run's exit status.
@@ -1102,6 +1165,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             return false
         }
         return true
+    }
+
+    private let screenLockedNotification = Notification.Name("com.apple.screenIsLocked")
+    private let screenUnlockedNotification = Notification.Name("com.apple.screenIsUnlocked")
+
+    @objc private func screenLocked(_ notification: Notification) {
+        DispatchQueue.main.async { self.interruptSession() }
+    }
+
+    @objc private func screenUnlocked(_ notification: Notification) {
+        DispatchQueue.main.async { self.refreshSession() }
     }
 
     private func refreshSession() {
@@ -1170,8 +1244,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             if frame.content == "questions" { requestPanel("questions") }
             if let path = frame.content, path.hasPrefix("/work?") { openPath(path) }
         case "notification":
-            guard let id = frame.id, !id.isEmpty, let notification = frame.notification else { return }
-            deliverAppNotification(id, notification)
+            guard let id = frame.id, !id.isEmpty, let notification = frame.notification,
+                  let attempt = frame.notification_attempt, attempt.count == 32,
+                  let deadline = frame.notification_deadline_ms else { return }
+            deliverAppNotification(AppNotificationPost(id: id, attempt: attempt, deadlineMS: deadline), notification)
+        case "notification-cancel":
+            guard let id = frame.id, !id.isEmpty, let attempt = frame.notification_attempt, attempt.count == 32 else { return }
+            cancelAppNotification(id, attempt: attempt)
+        case "notification-confirm":
+            guard let id = frame.id, !id.isEmpty, let attempt = frame.notification_attempt,
+                  attempt.count == 32 else { return }
+            confirmAppNotification(id, attempt: attempt)
         case "notification-remove":
             guard let id = frame.id, !id.isEmpty else { return }
             removeAppNotification(id)
@@ -1191,8 +1274,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             refreshNav()
             showNextNativeDialog(from: process)
         default:
-            NSLog("OpenAbstractions Panel: unknown native presentation")
+            refuseNative(frame.id, "unknown frame kind " + frame.kind, from: process)
         }
+    }
+
+    /// Answers a native frame this launcher cannot act on: it is logged, and
+    /// a frame with an id gets a failed reply, so the Go side's wait for that
+    /// id ends with the reason.
+    private func refuseNative(_ id: String?, _ why: String, from process: Process) {
+        let reason = String(why.prefix(1024))
+        NSLog("OpenAbstractions Panel: native frame refused: %@", reason)
+        questionLog("\(id ?? "-") frame refused: \(reason)")
+        guard panel === process, let id, !id.isEmpty, id.count <= 128 else { return }
+        sendNative(["kind": "failed", "id": id, "error": "Native frame refused: " + reason])
     }
 
     /// Closes the open question without an answer. Its completion runs on the
@@ -1303,8 +1397,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         for choice in prompt.choices {
             question.addButton(withTitle: choice.label)
         }
-        let cancel = question.addButton(withTitle: prompt.pairingPrompt == true ? "Close" : "Cancel")
-        cancel.keyEquivalent = "\u{1b}"
+        // A pairing question has the same buttons as on Windows: its own
+        // choices, Pair and Cancel. Escape leaves it unanswered.
+        let cancel: NSButton
+        if prompt.pairingPrompt == true {
+            guard let refuse = prompt.choices.firstIndex(where: { $0.option == prompt.defaultOption }) else {
+                sendNative(["kind": "failed", "id": id, "error": "The pairing presentation has no default"])
+                finish()
+                return
+            }
+            cancel = question.buttons[refuse]
+            question.cancelsUnanswered = true
+        } else {
+            cancel = question.addButton(withTitle: "Cancel")
+            cancel.keyEquivalent = "\u{1b}"
+        }
         question.window.defaultButtonCell = nil
         let details = NativeQuestionDetails(text: prompt.details, alert: question)
         question.retained.append(details)
@@ -1382,58 +1489,138 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
     // MARK: - Application notifications (ASK-N7)
 
-    // Each step of an application notification is logged with the record id
-    // (notificationLog), so a run shows where delivery stopped:
-    // log show --predicate 'subsystem == "org.openabstractions.panel" AND category == "notifications"'
-    private func deliverAppNotification(_ id: String, _ notification: NativeNotification) {
-        notificationLog("\(id) frame received (\(notification.actions.count) actions)")
-        guard !notificationPermissionUnavailable else {
-            notificationLog("\(id) not posted: permission unavailable")
+    // A pipe write is not delivery. Only UserNotifications' result completes
+    // the matching attempt, and the child receives only a fixed outcome.
+    private func notificationClockMS() -> Int64 {
+        Int64(Date().timeIntervalSince1970 * 1000)
+    }
+
+    private func confirmAppNotification(_ id: String, attempt: String) {
+        let confirmation = appUnconfirmedPost?.confirmation(id: id, attempt: attempt, at: notificationClockMS()) ?? .unrelated
+        if confirmation == .retire { cancelAppNotification(id, attempt: attempt) }
+        let sent = sendNative(confirmation.reply(id: id, attempt: attempt))
+        guard confirmation == .accept else { return }
+        if sent { appUnconfirmedPost = nil }
+        else { cancelAppNotification(id, attempt: attempt) }
+    }
+
+    private func deliverAppNotification(_ post: AppNotificationPost, _ notification: NativeNotification) {
+        let now = notificationClockMS()
+        if let pending = appUnconfirmedPost, !pending.current(at: now) {
+            cancelAppNotification(pending.id, attempt: pending.attempt)
+        }
+        if let pending = appPostAttempt, !pending.current(at: now) {
+            cancelAppNotification(pending.id, attempt: pending.attempt)
+        }
+        // A canceled add keeps its slot until the OS replies. A late removal
+        // can then only affect this attempt's identifier, never a successor's.
+        guard appPostAttempt == nil, appUnconfirmedPost == nil, post.current(at: now) else {
+            sendNative(["kind": "notification-result", "id": post.attempt, "option": "unavailable"])
             return
         }
+        if appConfirmedAttempts[post.id] != nil { removeStoredAppNotification(post.id) }
+        appPostAttempt = post
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { [weak self] settings in
-            guard let self else { return }
-            notificationLog("\(id) authorization status \(settings.authorizationStatus.rawValue), alert setting \(settings.alertSetting.rawValue)")
-            switch settings.authorizationStatus {
-            case .authorized, .provisional, .ephemeral:
-                DispatchQueue.main.async { self.postAppNotification(id, notification) }
-            case .notDetermined:
-                notificationLog("\(id) requesting authorization")
-                center.requestAuthorization(options: [.alert, .sound]) { granted, error in
-                    notificationLog("\(id) authorization granted=\(granted) error=\(notificationErrorText(error))")
-                    DispatchQueue.main.async {
-                        if granted { self.postAppNotification(id, notification) }
-                        else { self.notificationPermissionUnavailable = true }
+            DispatchQueue.main.async {
+                guard let self, self.appPostIsCurrent(post.attempt) else { return }
+                switch settings.authorizationStatus {
+                case .authorized, .provisional, .ephemeral:
+                    self.postAppNotification(post, notification)
+                case .notDetermined:
+                    center.requestAuthorization(options: [.alert, .sound]) { granted, error in
+                        DispatchQueue.main.async {
+                            guard self.appPostIsCurrent(post.attempt) else { return }
+                            if granted { self.postAppNotification(post, notification) }
+                            else { self.finishAppNotification(post.attempt, outcome: error == nil ? "disabled" : "unavailable") }
+                        }
                     }
-                }
-            default:
-                DispatchQueue.main.async {
-                    self.notificationPermissionUnavailable = true
-                    notificationLog("\(id) not posted: status \(settings.authorizationStatus.rawValue)")
+                case .denied:
+                    self.finishAppNotification(post.attempt, outcome: "disabled")
+                @unknown default:
+                    self.finishAppNotification(post.attempt, outcome: "unavailable")
                 }
             }
         }
     }
 
-    private func postAppNotification(_ id: String, _ notification: NativeNotification) {
-        guard appCategories[id] != nil || appCategories.count < maxAppNotifications else {
-            notificationLog("\(id) not posted: notification limit reached")
+    private func appPostIsCurrent(_ attempt: String) -> Bool {
+        guard let post = appPostAttempt, post.attempt == attempt, !post.canceled else { return false }
+        if post.current(at: notificationClockMS()) { return true }
+        finishAppNotification(attempt, outcome: "unavailable")
+        return false
+    }
+
+    private func postAppNotification(_ post: AppNotificationPost, _ notification: NativeNotification) {
+        guard appCategories[post.id] != nil || appCategories.count < maxAppNotifications else {
+            finishAppNotification(post.attempt, outcome: "unavailable")
             return
         }
-        appCategories[id] = appNotificationCategory(id, notification)
+        appCategories[post.id] = appNotificationCategory(post.id, notification)
         let center = UNUserNotificationCenter.current()
         center.setNotificationCategories(Set(appCategories.values))
         // Reading the categories back orders the post after their registration.
-        center.getNotificationCategories { categories in
-            notificationLog("\(id) categories registered (\(categories.count))")
-            center.add(UNNotificationRequest(identifier: id, content: appNotificationContent(id, notification), trigger: nil)) { error in
-                notificationLog("\(id) add result: \(notificationErrorText(error))")
+        center.getNotificationCategories { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self, self.appPostIsCurrent(post.attempt) else { return }
+                self.appPostAttempt?.submitted = true
+                let content = appNotificationContent(post.id, notification)
+                var info = content.userInfo
+                info["oa-post-attempt"] = post.attempt
+                content.userInfo = info
+                center.add(UNNotificationRequest(identifier: post.id, content: content, trigger: nil)) { error in
+                    DispatchQueue.main.async {
+                        self.finishAppNotification(post.attempt, outcome: error == nil ? "posted" : "failed")
+                    }
+                }
             }
+        }
+    }
+
+    private func finishAppNotification(_ attempt: String, outcome: String) {
+        guard let post = appPostAttempt, post.attempt == attempt else { return }
+        appPostAttempt = nil
+        let current = post.current(at: notificationClockMS())
+        if current && outcome == "posted" {
+            // Keep the exact provisional attempt until the confirmation
+            // disposition. A delayed cancel may remove only this attempt.
+            appConfirmedAttempts[post.id] = attempt
+            appUnconfirmedPost = post
+        } else {
+            removeStoredAppNotification(post.id)
+        }
+        if !post.canceled {
+            let sent = sendNative(["kind": "notification-result", "id": attempt, "option": current ? outcome : "unavailable"])
+            if !sent && current && outcome == "posted" { cancelAppNotification(post.id, attempt: attempt) }
         }
     }
 
     private func removeAppNotification(_ id: String) {
+        if let post = appPostAttempt, post.id == id {
+            cancelAppNotification(id, attempt: post.attempt)
+        } else {
+            removeStoredAppNotification(id)
+        }
+    }
+
+    private func cancelCurrentAppPost() {
+        if let post = appPostAttempt { cancelAppNotification(post.id, attempt: post.attempt) }
+        if let post = appUnconfirmedPost { cancelAppNotification(post.id, attempt: post.attempt) }
+    }
+
+    private func cancelAppNotification(_ id: String, attempt: String) {
+        if var post = appPostAttempt, post.id == id, post.attempt == attempt {
+            post.canceled = true
+            appPostAttempt = post.submitted ? post : nil
+            removeStoredAppNotification(id)
+        } else if appConfirmedAttempts[id] == attempt {
+            removeStoredAppNotification(id)
+        }
+    }
+
+    private func removeStoredAppNotification(_ id: String) {
+        if appUnconfirmedPost?.id == id { appUnconfirmedPost = nil }
+        appConfirmedAttempts.removeValue(forKey: id)
         let center = UNUserNotificationCenter.current()
         center.removeDeliveredNotifications(withIdentifiers: [id])
         center.removePendingNotificationRequests(withIdentifiers: [id])
@@ -1468,8 +1655,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        notificationLog("\(notification.request.identifier) presenting while running")
-        completionHandler([.banner, .list, .sound])
+        let info = notification.request.content.userInfo
+        guard let id = info["oa-id"] as? String, let attempt = info["oa-post-attempt"] as? String else {
+            completionHandler([.banner, .list, .sound])
+            return
+        }
+        DispatchQueue.main.async {
+            let now = self.notificationClockMS()
+            let pending = self.appPostAttempt
+            let inFlight = pending?.attempt == attempt && pending?.current(at: now) == true
+            let unconfirmed = self.appUnconfirmedPost
+            let posted = self.appConfirmedAttempts[id] == attempt &&
+                (unconfirmed?.attempt != attempt || unconfirmed?.current(at: now) == true)
+            completionHandler(inFlight || posted ? [.banner, .list, .sound] : [])
+        }
     }
 
     // MARK: - The window
@@ -1630,8 +1829,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     /// Reads the sidebar from the shell's own navigation table. A failed read
     /// keeps the rows already shown.
     private func refreshNav() {
-        guard webView != nil, let base = panelURL, let url = panelNavURL(base) else { return }
-        sendPanelRequest(method: "GET", url: url, headers: [:], body: Data(),
+        guard webView != nil, let base = panelURL, let request = panelNavRequest(base), let url = request.url else { return }
+        sendPanelRequest(method: "GET", url: url, headers: request.allHTTPHeaderFields ?? [:], body: Data(),
                          PanelPending(task: nil) { [weak self] status, data in
             guard let self, self.panelURL == base, status == 200,
                   let nav = try? JSONDecoder().decode(PanelNav.self, from: data) else { return }
@@ -1985,13 +2184,17 @@ private func panelKeyItems(_ base: URL) -> [URLQueryItem] {
     return key.map { [URLQueryItem(name: "k", value: $0)] } ?? []
 }
 
-/// `/panel/nav.json?k=<key>` on the announced Panel origin.
-func panelNavURL(_ base: URL) -> URL? {
-    guard var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+/// A header-authenticated sidebar read on the announced Panel origin.
+func panelNavRequest(_ base: URL) -> URLRequest? {
+    guard isPanelOrigin(base), let key = panelKeyItems(base).first?.value,
+          var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
     parts.path = "/panel/nav.json"
-    parts.queryItems = panelKeyItems(base)
+    parts.queryItems = nil
     parts.fragment = nil
-    return parts.url
+    guard let url = parts.url else { return nil }
+    var request = URLRequest(url: url)
+    request.setValue(key, forHTTPHeaderField: "X-Panel-Key")
+    return request
 }
 
 /// A same-origin Panel path with the run's key and shell=native. A path that
@@ -2092,6 +2295,8 @@ let panelTileColors: [String: NSColor] = [
     "permissions": NSColor(srgbRed: 0.15, green: 0.54, blue: 0.46, alpha: 1),
     "work": NSColor(srgbRed: 0.74, green: 0.42, blue: 0.19, alpha: 1),
     "activity": NSColor(srgbRed: 0.74, green: 0.42, blue: 0.19, alpha: 1),
+    "downloads": NSColor(srgbRed: 0.18, green: 0.53, blue: 0.66, alpha: 1),
+    "logs": NSColor(srgbRed: 0.21, green: 0.55, blue: 0.61, alpha: 1),
     "card": NSColor(srgbRed: 0.33, green: 0.46, blue: 0.55, alpha: 1),
     "device": NSColor(srgbRed: 0.33, green: 0.46, blue: 0.55, alpha: 1),
     "registry": NSColor(srgbRed: 0.33, green: 0.51, blue: 0.29, alpha: 1),
@@ -2498,6 +2703,9 @@ final class NativeQuestionPanel: NSObject {
     var onArmed: (() -> Void)?
     var onRearm: (() -> Void)?
     private(set) var armed = false
+    /// Escape completes the panel with .abort, leaving the question
+    /// unanswered, instead of pressing an Escape button.
+    var cancelsUnanswered = false
     private var armTimer: Timer?
     private var placedScreen: NSRect?
     private var screenObserver: NSObjectProtocol?
@@ -2515,7 +2723,12 @@ final class NativeQuestionPanel: NSObject {
         window.becomesKeyOnlyIfNeeded = false
         window.animationBehavior = .alertPanel
         window.onCancel = { [weak self] in
-            self?.buttons.first { $0.keyEquivalent == "\u{1b}" && $0.isEnabled }?.performClick(nil)
+            guard let self else { return }
+            if self.cancelsUnanswered {
+                if self.armed { self.finish(.abort) }
+                return
+            }
+            self.buttons.first { $0.keyEquivalent == "\u{1b}" && $0.isEnabled }?.performClick(nil)
         }
         // A drag to another display moves the panel without place().
         screenObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeScreenNotification,
@@ -2927,7 +3140,7 @@ final class NativeAppModel: NativePanelModel {
     init?(instance: String, manifest: Data, output: @escaping (Data) -> Bool,
           activation: @escaping (UInt64, UInt64, Data) -> Bool) {
         self.output = output; self.activation = activation
-        guard oa_appmodel_abi_version() == 2 else { return nil }
+        guard oa_appmodel_abi_version() == 3 else { return nil }
         do {
             let (_, bounds) = try Self.copied { oa_appmodel_default_bounds($0) }
             var error = oa_appmodel_error(word: nil, offset: 0)

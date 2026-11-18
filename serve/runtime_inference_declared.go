@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"io"
 	"os"
 	"os/exec"
@@ -98,18 +101,45 @@ func openRuntimeProviders(options runtimeFlags, state string, config inferenceHo
 	if options.privateState && config.Declared == nil {
 		declared = false
 	}
+	endpointFor := providerEndpointPath
 	if options.endpointFor != nil {
-		return openProvidersWithEndpoint(state, declared, report, func(name string) (string, error) {
+		endpointFor = func(name string) (string, error) {
 			return providerEndpointPathFor(name, options.bootstrapEndpoint)
-		})
+		}
 	}
-	return openProviders(state, declared, report)
+	if options.xpc {
+		// Providers hand their anonymous XPC endpoints to this runtime's
+		// Mach service (macOS ruling A4, ruling 2026-12-06), which proves
+		// programs. Each launch draws its own handoff id.
+		runtimeEndpoint, err := options.defaultEndpoint("runtime-v1")
+		if err != nil {
+			return nil, err
+		}
+		// Each provider's callers hold one stable handoff endpoint; every
+		// launch draws its own id behind it (listen.DrawHandoff).
+		return openProvidersLimited(state, declared, report, func(string) (string, error) {
+			var id [16]byte
+			if _, err := rand.Read(id[:]); err != nil {
+				return "", err
+			}
+			return listen.HandoffEndpoint(runtimeEndpoint, hex.EncodeToString(id[:]))
+		}, options.engineCheck, runtimeEndpoint)
+	}
+	return openProvidersWith(state, declared, report, endpointFor, options.engineCheck)
 }
+
+// productSurveyBudget bounds one survey of the products' declared
+// endpoints. The survey refreshes the runtime's provider list and no caller
+// waits on it; a listener that has not answered within it reads absent until
+// the next survey.
+const productSurveyBudget = 2 * time.Second
 
 // declaredLocalHosts is the local hosts the products on this machine declare,
 // used when hosts.json names no local list.
 func declaredLocalHosts(report func(error), snapshot func() ([]router.HostState, time.Time)) ([]modelobserver.Reading, time.Time) {
-	return liveProductHosts(context.Background(), router.Declared(declarationEnv(report)), snapshot)
+	ctx, cancel := context.WithTimeout(context.Background(), productSurveyBudget)
+	defer cancel()
+	return liveProductHosts(ctx, router.Declared(declarationEnv(report)), snapshot)
 }
 
 // Every product candidate uses the same kit observer for present program and

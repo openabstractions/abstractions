@@ -110,8 +110,12 @@ func (w *countedResponse) Write(data []byte) (int, error) {
 	return n, err
 }
 
-func serveSource(out io.Writer) error {
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+func serveSource(out io.Writer, host string) error {
+	address := net.ParseIP(host)
+	if address == nil || address.To4() == nil {
+		return fmt.Errorf("--source needs an IPv4 address, not %q", host)
+	}
+	listener, err := net.Listen("tcp4", net.JoinHostPort(address.String(), "0"))
 	if err != nil {
 		return err
 	}

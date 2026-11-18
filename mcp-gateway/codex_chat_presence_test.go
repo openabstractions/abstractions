@@ -14,6 +14,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
+	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
 )
 
 type chatAllocationOutcomeProbe struct {
@@ -21,6 +22,150 @@ type chatAllocationOutcomeProbe struct {
 	result        msg.ChatInboxChange
 	allocationErr error
 	calls         int
+}
+
+func TestLegacyChatReplacementRequiresVerifiedRuntimeAndAllocation(t *testing.T) {
+	old := fixtureNativeChatContext(codexAttachThread)
+	fresh := nativecli.LegacyChatReplacement(old)
+	for _, tc := range []struct {
+		name       string
+		generation uint64
+		outcome    msg.Outcome
+		address    string
+		replace    bool
+	}{
+		{"verified successor", 2, msg.OutcomePage, fresh, true},
+		{"same runtime", 1, msg.OutcomePage, fresh, false},
+		{"unobserved runtime", 0, msg.OutcomePage, fresh, false},
+		{"unrelated address", 2, msg.OutcomePage, fixtureNativeChatContext(codexOtherThread), false},
+		{"opened instead of allocated", 2, msg.OutcomeOpened, fresh, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := &chatAllocationOutcomeProbe{result: msg.ChatInboxChange{Outcome: tc.outcome, Context: tc.address}}
+			status := &messagesInboxStatus{
+				chatReceiver: true, chatSource: true, admission: new(agentToolAdmission),
+				recovery: &upgradePresenceFixture{current: tc.generation}, admittedRuntime: 1,
+				chatReplaced:         make(chan struct{}),
+				authorizeChatReplace: func(from, to string) bool { return from == old && to == fresh },
+			}
+			_, err := status.openContext(t.Context(), probe, "instance", old, nil)
+			if tc.replace && !errors.Is(err, errAgentChatLegacyReplaced) || !tc.replace && !errors.Is(err, errAgentChatContextChanged) {
+				t.Fatal(err)
+			}
+			select {
+			case <-status.chatReplaced:
+				if !tc.replace {
+					t.Fatal("renewal changed the existing inbox without migration proof")
+				}
+			default:
+				if tc.replace {
+					t.Fatal("verified allocation did not retire the old receiver")
+				}
+			}
+		})
+	}
+}
+
+// The runtime's one-time legacy replacement arrives while the helper's image
+// is still current, seconds before Setup moves it aside. Accepting it keeps
+// the later handover open; a changed context still fences it.
+func TestAcceptedLegacyReplacementKeepsHandoverOpen(t *testing.T) {
+	old := fixtureNativeChatContext(codexAttachThread)
+	fresh := nativecli.LegacyChatReplacement(old)
+	for _, tc := range []struct {
+		name    string
+		address string
+		fenced  bool
+	}{
+		{"accepted replacement", fresh, false},
+		{"changed context", fixtureNativeChatContext(codexOtherThread), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdio := &agentStdio{imageMoved: func() bool { return false }}
+			setProcessAgentStdio(stdio)
+			t.Cleanup(func() { setProcessAgentStdio(nil) })
+			probe := &chatAllocationOutcomeProbe{result: msg.ChatInboxChange{Outcome: msg.OutcomePage, Context: tc.address}}
+			status := &messagesInboxStatus{
+				chatReceiver: true, chatSource: true, admission: new(agentToolAdmission),
+				recovery: &upgradePresenceFixture{current: 2}, admittedRuntime: 1,
+				chatReplaced:         make(chan struct{}),
+				authorizeChatReplace: func(from, to string) bool { return from == old && to == fresh },
+			}
+			if _, err := status.openContext(t.Context(), probe, "instance", old, nil); err == nil {
+				t.Fatal("a changed chat inbox kept the old receiver")
+			}
+			stdio.recMu.Lock()
+			fenced := stdio.fenced
+			stdio.recMu.Unlock()
+			if fenced != tc.fenced {
+				t.Fatalf("handover fenced %v, want %v", fenced, tc.fenced)
+			}
+		})
+	}
+}
+
+func TestLegacyChatReplacementStartsFreshReceiverOnSameSource(t *testing.T) {
+	ctx := testCaller(t)
+	old := fixtureNativeChatContext(codexAttachThread)
+	fresh := nativecli.LegacyChatReplacement(old)
+	generations := &upgradePresenceFixture{current: 1, changed: make(chan struct{})}
+	source := new(agentToolAdmission)
+	source.confirm(time.Now().Add(testBound(t)))
+	start := make(chan *messagesBackend, 2)
+	dispatched := make(chan string, 2)
+	b := &messagesBackend{
+		application: "oa-claude-integration", instance: "source-instance", contextName: "source",
+		chatID: codexAttachThread, requireChat: true,
+		status: &messagesInboxStatus{admission: source, recovery: generations},
+		native: func(context.Context) (nativeMessages, error) {
+			address := old
+			if generations.generation() > 1 {
+				address = fresh
+			}
+			return &chatAllocationOutcomeProbe{statusMessagesProbe: new(statusMessagesProbe),
+				result: msg.ChatInboxChange{Outcome: msg.OutcomePage, Context: address}}, nil
+		},
+		chatPresence: func(ctx context.Context, address string, status *messagesInboxStatus, ready func(string), _ bool) error {
+			status.admission.confirm(time.Now().Add(testBound(t)))
+			ready(address)
+			dispatched <- address
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	stop, err := b.followChatReceiver(ctx, func(_ context.Context, receiver *messagesBackend) error {
+		start <- receiver
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	expectReceiver := func(address string) *messagesBackend {
+		t.Helper()
+		select {
+		case actual := <-dispatched:
+			if actual != address {
+				t.Fatalf("receiving route %q, want %q", actual, address)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		return <-start
+	}
+	original := expectReceiver(old)
+	generations.publish(2)
+	if _, err := original.status.openContext(ctx, nil, old, old, nil); !errors.Is(err, errAgentChatLegacyReplaced) {
+		t.Fatal(err)
+	}
+	receiver := expectReceiver(fresh)
+	if receiver == original || receiver.chatID != original.chatID || receiver.status.chatSourceInstance() != b.instance || !source.current() {
+		t.Fatal("replacement changed the source binding or reused the retired receiver")
+	}
+	if _, closeCall, admitted := original.status.admission.begin(ctx); admitted {
+		closeCall()
+		t.Fatal("old receiver stayed admitted")
+	}
 }
 
 func (p *chatAllocationOutcomeProbe) InboxOpenChat(string, string, string, msg.ChatBinding) (msg.ChatInboxChange, error) {
@@ -38,7 +183,12 @@ func TestChatAllocationRefusalsAndMalformedSuccessNeverBecomeAdmissionRetry(t *t
 				return nil
 			}
 			receiver, stop, err := b.newChatReceiver(t.Context())
-			retry := outcome == msg.OutcomeUnavailable || outcome == msg.OutcomeUnknown
+			// Only the runtime's enrollment verdict (forbidden, ended) and a
+			// moved chat context are final; every other answer is a loss.
+			retry := outcome != msg.OutcomeForbidden && outcome != msg.OutcomeEnded
+			if outcome == msg.OutcomePage || outcome == msg.OutcomeOpened {
+				retry = !agentRoutingContext.MatchString(contextName)
+			}
 			if err == nil || errors.Is(err, errChatSourceAdmissionUnavailable) != retry || receiver != nil || stop != nil || b.chatReceiver != nil || p.calls != 1 {
 				t.Fatal(outcome, contextName, receiver, err, p.calls)
 			}
@@ -59,11 +209,11 @@ func TestChatAllocationFactoryAndReplyErrorClassification(t *testing.T) {
 		}{
 			{io.EOF, true},
 			{&client.ResolutionError{Status: client.RuntimeUnavailable}, true},
-			{&client.ResolutionError{Status: client.ResolutionErrorStatus("forbidden")}, false},
+			{&client.ResolutionError{Status: client.ResolutionErrorStatus("forbidden")}, true},
 			{&msg.Refusal{Word: "unknown_field"}, false},
-			{&msg.Refusal{Word: "bad_string"}, false},
-			{msg.DispatchError("mismatched_response"), false},
-			{listen.ErrServerUntrusted, false},
+			{&msg.Refusal{Word: "bad_string"}, true},
+			{msg.DispatchError("mismatched_response"), true},
+			{listen.ErrServerUntrusted, true},
 		} {
 			p := &chatAllocationOutcomeProbe{statusMessagesProbe: new(statusMessagesProbe), allocationErr: tc.err}
 			b := &messagesBackend{application: "oa-codex-integration", instance: "original-source", contextName: "original-context", chatID: codexAttachThread, native: func(context.Context) (nativeMessages, error) {
@@ -92,8 +242,9 @@ func TestChatAllocationFactoryAndReplyErrorClassification(t *testing.T) {
 			a.confirm(time.Now().Add(time.Minute))
 			b.status = &messagesInboxStatus{admission: a}
 		}
-		if _, _, err := b.newChatReceiver(t.Context()); !errors.Is(err, cause) || errors.Is(err, errChatSourceAdmissionUnavailable) {
-			t.Fatal("generic factory error replayed", sourceGate, err)
+		// A factory failure is a loss the presence admits again.
+		if _, _, err := b.newChatReceiver(t.Context()); !errors.Is(err, cause) || !errors.Is(err, errChatSourceAdmissionUnavailable) {
+			t.Fatal("generic factory error was not a loss", sourceGate, err)
 		}
 	}
 }

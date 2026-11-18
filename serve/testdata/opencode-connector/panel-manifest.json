@@ -1,0 +1,15 @@
+{
+  "name": "opencode",
+  "panel": {"sections": [
+    {"id": "assistant", "title": "Assistant", "kind": "agent"}
+  ]},
+  "agent_host": {
+    "program": "Programs/@opencode-aidesktop/OpenCode.exe",
+    "signer": "authenticode-dn-sha256:3274e033ec485fa437c2dd32dece1ff2e0239de186821285781ddc0f748ba7c8",
+    "uninstall_key": "d074f30d-5f88-5885-b075-be1348cc7676"
+  },
+  "box": {"widenings": [
+    {"kind": "ancestor-attributes", "reason": "The app resolves its folder by reading the attributes of every folder above it (https://github.com/anomalyco/opencode/issues/53508, fix https://github.com/anomalyco/opencode/pull/53509)"},
+    {"kind": "write-attributes", "reason": "Bun 1.3.14 opens every module it imports with FILE_WRITE_ATTRIBUTES (https://github.com/oven-sh/bun/issues/44626)"}
+  ]}
+}

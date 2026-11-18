@@ -22,7 +22,7 @@ func joinMachinePermissionSelectors(ctx context.Context, current machinePermissi
 	unavailable := func() machinePermissions {
 		return machinePermissions{Outcome: "unavailable", Rules: []policyRuleView{}, ActionPlain: rightsActionPlain}
 	}
-	reader, err := panelMachine().ResolveRightsSelector(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	reader, err := panelMachine().ResolveRightsAuthorizationV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if selectorUnsupported(err) {
 		current.Outcome = "partial"
 		current.Complete = false
@@ -31,11 +31,11 @@ func joinMachinePermissionSelectors(ctx context.Context, current machinePermissi
 	if err != nil {
 		return unavailable()
 	}
-	operator, err := panelMachine().ResolveRightsSelectorOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	operator, err := panelMachine().ResolveRightsOperatorV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return unavailable()
 	}
-	joined := joinPolicySelectors(ctx, policyPageView{Outcome: "page", Revision: current.Revision, Rules: current.Rules, Complete: true}, reader, operator)
+	joined := joinPolicySelectors(ctx, policyPageView{Outcome: "page", Revision: current.Revision, Rules: current.Rules, Complete: true}, reader.WithContext(ctx), operator)
 	if joined.Outcome != "page" {
 		return unavailable()
 	}

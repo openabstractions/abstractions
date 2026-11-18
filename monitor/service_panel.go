@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	neturl "net/url"
 	"os"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +23,7 @@ import (
 	facade "github.com/openabstractions/abstraction-facade/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-identity/listen"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -54,11 +57,14 @@ type servicePanel struct {
 	permissionReviewNonce     string
 	permissionReviewStarted   string
 	permissionReviewDecisions map[permissionReviewContext]permissionReviewDecision
+	// permissionReviewLinks is when each shown review stops accepting a
+	// choice (ruling 31(b) of 2026-11-24), guarded by permissionReviewActionMu.
+	permissionReviewLinks map[permissionReviewContext]time.Time
 	// notifications reaches the notification and Rights services for the
 	// Activity page's Notifications group; the zero value uses the runtime's.
 	notifications panelNotifications
 	setupJournal  *setup.Journal
-	setupTransfer *setup.PublicTransfer
+	setupTransfer setup.Transfer
 	setupActionMu sync.Mutex
 	// setupNotices are the Setup page's reason and failure sentences
 	// already logged (setup_notice.go).
@@ -80,15 +86,10 @@ type servicePanel struct {
 	modelProgress     map[string]modelProgress
 	setupFeatureCheck func() (setup.FeatureStatus, error)
 	modelControllerMu sync.Mutex
-	comfyPathsMu      sync.Mutex
-	comfyPaths        *setup.ComfyPaths
-	// comfyActivationOpen is a test seam for exercising explicit launch
-	// revalidation. Product handlers always use setup.OpenInstalledComfy.
-	comfyActivationOpen       func(context.Context, setup.Journal) (setup.ComfyPaths, error)
-	comfyAppsMu               sync.Mutex
-	comfyApps                 setupApplications
-	comfyRegisteredDescriptor *fwire.ApplicationDescriptor
-	comfyActivationStarted    bool
+	// setupApps is the applications@2 directory the Panel's Setup and Apps
+	// pages call; tests set it.
+	setupAppsMu sync.Mutex
+	setupApps   setupApplications
 	// packageRestarts tracks the host processes that were running when each integration changed.
 	packageRestarts map[string][]uint32
 	// ModelHost setup seams keep the guided local-model flow on the same
@@ -99,11 +100,19 @@ type servicePanel struct {
 	modelHostInventory        modelHostInventoryReader
 	modelHostInventoryResolve func(context.Context, client.Requirements) (modelHostInventoryReader, error)
 	modelHostFeatureCheck     func() (setup.FeatureStatus, error)
+	// modelHostProgram is the OA program whose installation the ModelHost
+	// feature is read from, and modelHostCore reads Windows Installer for
+	// it. Test seams: "" is this process and nil this computer's.
+	modelHostProgram string
+	modelHostCore    setup.CoreProduct
 	// stepModelFolder lists Setup's model folder store and its models for
 	// the setup step; a test seam, nil reads ModelHost's saved root.
 	stepModelFolder func(context.Context) (string, []modelHostChatModel, error)
 	// log is the Panel's own logging.
 	log panelLog
+	// downloads is the Downloads page's operators (downloads_panel.go); nil
+	// resolves them on the local runtime for each call. Tests set a fake.
+	downloads downloadWork
 }
 
 func (p *servicePanel) binding(ctx context.Context) (*client.JobsClient, *client.InventoryClient, api.HistoryWindow, error) {
@@ -116,7 +125,7 @@ func (p *servicePanel) binding(ctx context.Context) (*client.JobsClient, *client
 	if err != nil {
 		return nil, nil, api.HistoryWindow{}, err
 	}
-	jobs, err := panelMachine().ResolveJobs(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	jobs, err := panelMachine().ResolveJobAcceptance(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return nil, nil, api.HistoryWindow{}, err
 	}
@@ -128,14 +137,14 @@ func (p *servicePanel) binding(ctx context.Context) (*client.JobsClient, *client
 	return jobs, inventory, history, nil
 }
 func panelCall(r *http.Request) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(r.Context(), 5*time.Second)
+	return context.WithCancel(r.Context())
 }
 func panelJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(value)
 }
 func panelError(w http.ResponseWriter, err error) {
-	http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	panelFail(w, err, http.StatusServiceUnavailable)
 }
 func (p *servicePanel) serveBinding(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := panelCall(r)
@@ -301,19 +310,13 @@ func (p *servicePanel) settings(w http.ResponseWriter, r *http.Request) {
 	panelJSON(w, result)
 }
 
-// panelHTMLPage serves one page's document at its own path, keyed the way /
-// is: the per-run key in the query string, not the header guard() expects
-// from that page's own fetch calls.
+// panelHTMLPage serves a keyed GET document at its own path.
 func panelHTMLPage(key, active, title, fragment string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("k") != key {
-			http.Error(w, "panel key required", 403)
-			return
-		}
+	return panelDocumentGuard(key, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		//unchecked: a failed write means the client is already gone; there is no response left to recover
 		_, _ = io.WriteString(w, panelPage(r, key, active, title, fragment))
-	}
+	})
 }
 
 // pageOrAPI serves one path two ways, for the five paths that already carried
@@ -367,6 +370,8 @@ func (p *servicePanel) routes(key string) *http.ServeMux {
 	mux.HandleFunc("/notifications/act", guard(key, p.notificationsAct))
 	mux.HandleFunc("/result", guard(key, p.result))
 	mux.HandleFunc("/work", panelHTMLPage(key, "work", "OpenAbstractions activity", workPage))
+	mux.HandleFunc("/downloads", panelHTMLPage(key, "downloads", "OpenAbstractions downloads", downloadsPage))
+	mux.HandleFunc("/downloads/rows", guard(key, p.downloadsHandler))
 	mux.HandleFunc("/setup", panelHTMLPage(key, "setup", "OpenAbstractions Setup", setupPage))
 	p.claudeConnectionRoutes(mux, key)
 	p.codexConnectionRoutes(mux, key)
@@ -376,7 +381,6 @@ func (p *servicePanel) routes(key string) *http.ServeMux {
 	}
 	mux.HandleFunc("/setup/plan", guard(key, p.setupPlan))
 	mux.HandleFunc("/setup/desktop-integration", guard(key, p.setupApplyDesktopIntegration))
-	mux.HandleFunc("/setup/other-copies", guard(key, p.setupOtherCopies))
 	mux.HandleFunc("/setup/install", guard(key, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			p.setupInstallState(w, r)
@@ -388,7 +392,6 @@ func (p *servicePanel) routes(key string) *http.ServeMux {
 	mux.HandleFunc("/setup/install/continue", guard(key, p.setupInstallContinue))
 	mux.HandleFunc("/setup/install/failed", guard(key, p.setupInstallFailed))
 	mux.HandleFunc("/setup/notice", guard(key, p.setupNotice))
-	mux.HandleFunc("/setup/install/grants", guard(key, p.setupInstallGrants))
 	mux.HandleFunc("/setup/install/open", guard(key, p.setupInstallOpen))
 	mux.HandleFunc("/setup/intent", guard(key, p.setupIntent))
 	mux.HandleFunc("/setup/catalog", guard(key, p.setupCatalog))
@@ -410,10 +413,7 @@ func (p *servicePanel) routes(key string) *http.ServeMux {
 	mux.HandleFunc("/setup/model/configure", guard(key, func(w http.ResponseWriter, r *http.Request) { p.setupModelAction(w, r, "configure") }))
 	mux.HandleFunc("/setup/model/reconcile", guard(key, func(w http.ResponseWriter, r *http.Request) { p.setupModelAction(w, r, "reconcile") }))
 	mux.HandleFunc("/setup/engine/remove", guard(key, p.setupRemoveEngine))
-	mux.HandleFunc("/setup/uninstall", guard(key, p.setupUninstall))
-	mux.HandleFunc("/setup/reinstall", guard(key, p.setupReinstall))
 	mux.HandleFunc("/setup/repair", guard(key, p.setupRepair))
-	p.registerSetupExtensionRoutes(mux, key)
 	mux.HandleFunc("/setup/modelhost/chat", guard(key, p.setupModelHostChat))
 	mux.HandleFunc("/setup/modelhost/coding", guard(key, p.setupCodingModel))
 	mux.HandleFunc("/setup/step", guard(key, p.setupStepState))
@@ -440,12 +440,15 @@ func (p *servicePanel) routes(key string) *http.ServeMux {
 	mux.HandleFunc("/rights/assistant", guard(key, p.assistant))
 	mux.HandleFunc("/rights/answered", guard(key, p.answered))
 	p.activityRoutes(mux, key)
-	mux.HandleFunc("/credentials-page", p.credentialsPageHandler(key))
+	mux.HandleFunc("/credentials-page", panelHTMLPage(key, "credentials", "OpenAbstractions credentials", credentialsPage))
 	mux.HandleFunc("/credentials", guard(key, p.credentials))
 	mux.HandleFunc("/connect", guard(key, p.connectService))
 	mux.HandleFunc("/runtime", guard(key, serveReadiness))
 	p.applicationRoutes(mux, key)
 	mux.HandleFunc("/logging", apiOrPage(key, p.logging, "/settings"))
+	mux.HandleFunc("/logging/package", guard(key, p.loggingPackage))
+	mux.HandleFunc("/logs", panelHTMLPage(key, "logs", "OpenAbstractions logs", logsPage))
+	mux.HandleFunc("/logs/view", guard(key, p.logsView))
 	mux.HandleFunc("/identity", apiOrPage(key, p.identity, "/settings"))
 	mux.HandleFunc("/explore", apiOrPage(key, p.explore, "/settings"))
 	p.inferenceRoutes(mux, key)
@@ -454,21 +457,17 @@ func (p *servicePanel) routes(key string) *http.ServeMux {
 	mux.HandleFunc("/apps/registrations", guard(key, p.appsRegistrations))
 	p.appPageRoutes(mux, key)
 	p.cardRoutes(mux, key)
+	p.storageRoutes(mux, key)
 	p.navRoutes(mux, key)
 	return mux
-}
-
-// bindPanel starts listening on address and builds this run's key and URL.
-// Every front end this program offers — the browser page, the native
-// inventory window, the macOS notification launcher's window — shares this HTTP
-// server and per-run bearer key.
-func bindPanel(address string) (p *servicePanel, server *http.Server, listener net.Listener, url string, err error) {
-	return bindPanelPage(address, "overview")
 }
 
 type panelStartPage struct {
 	path        string
 	windowTitle string
+	// application is the registered name an agent:<app> page names; the
+	// Panel resolves it through the directory before it binds (PANEL-P1).
+	application string
 }
 
 // panelAccount is the runtime's observation of this Panel's native IPC
@@ -491,7 +490,7 @@ func parsePanelStartPage(name string) (panelStartPage, error) {
 		}
 		// The name selects the existing operator page. Its native service
 		// supplies current image/enrollment evidence and the person's Keep.
-		return panelStartPage{path: "/app/" + neturl.PathEscape(application) + "/agent", windowTitle: "OpenAbstractions Panel"}, nil
+		return panelStartPage{path: "/app/" + neturl.PathEscape(application) + "/agent", windowTitle: "OpenAbstractions Panel", application: application}, nil
 	}
 	switch name {
 	case "overview":
@@ -503,11 +502,6 @@ func parsePanelStartPage(name string) (panelStartPage, error) {
 	case "permission-review":
 		return panelStartPage{path: "/permission-review", windowTitle: "OpenAbstractions Panel"}, nil
 	case "credentials":
-		return panelStartPage{path: "/credentials-page", windowTitle: "OpenAbstractions Panel"}, nil
-	case "connect-deepseek":
-		// A launcher asking for the retired hosted-key page gets Credentials,
-		// whose first row, Connect a service, is the DeepSeek preset (P-M9);
-		// W1-12 removes this name.
 		return panelStartPage{path: "/credentials-page", windowTitle: "OpenAbstractions Panel"}, nil
 	case "setup":
 		return panelStartPage{path: "/setup", windowTitle: "OpenAbstractions Panel"}, nil
@@ -556,12 +550,63 @@ type panelRun struct {
 	owned *panelOwnedWindow
 }
 
-func newPanelRun(pageName string) (*panelRun, error) {
+func newPanelRun(ctx context.Context, pageName string) (*panelRun, error) {
 	startPage, err := parsePanelStartPage(pageName)
 	if err != nil {
 		return nil, err
 	}
-	return &panelRun{panel: &servicePanel{windowTitle: startPage.windowTitle}, key: mint(), start: startPage}, nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	panel := newStartPanel(startPage.windowTitle)
+	if startPage.application != "" {
+		if err := panel.requireRegisteredStartApplication(ctx, startPage.application); err != nil {
+			return nil, err
+		}
+	}
+	useArchiveSetting()
+	return &panelRun{panel: panel, key: mint(), start: startPage}, nil
+}
+
+// Interrupt can stop the directory lookup during launch. Once the Panel opens,
+// the process uses its normal signal handling.
+func newPanelRunForLaunch(pageName string) (*panelRun, error) {
+	startup, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return newPanelRun(startup, pageName)
+}
+
+// newStartPanel makes the panel one Panel run serves. A test supplies one
+// that holds its directory fixture.
+var newStartPanel = func(windowTitle string) *servicePanel {
+	return &servicePanel{windowTitle: windowTitle}
+}
+
+// requireRegisteredStartApplication refuses an agent:<app> start page whose
+// name the directory answers without (PANEL-P1). It reads the directory the
+// app page reads. A directory that cannot answer proves no absence: the
+// Panel opens the page, which says the list is unavailable, and logs why.
+func (p *servicePanel) requireRegisteredStartApplication(ctx context.Context, name string) error {
+	lookup := ctx
+	if _, bounded := ctx.Deadline(); !bounded {
+		// Share one IPC default budget across the entire directory lookup.
+		var cancel context.CancelFunc
+		lookup, cancel = context.WithTimeout(ctx, listen.DefaultFrameTimeout)
+		defer cancel()
+	}
+	_, entry, readable, err := p.appPageApplications(lookup, name)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	switch {
+	case entry != nil:
+		return nil
+	case err != nil || !readable:
+		log.Printf("panel start page agent:%s: the application directory did not answer; opening the page without a check: %v", name, err)
+		return nil
+	default:
+		return fmt.Errorf("unknown Panel page %q: no registered application is named %q", "agent:"+name, name)
+	}
 }
 
 // resources serves this run in process under origin, and the keyed start
@@ -587,16 +632,10 @@ func (run *panelRun) resources(origin string) (*panelResources, string) {
 // resource mode binds no listener.
 var panelListen = net.Listen
 
-func bindPanelPage(address, pageName string) (p *servicePanel, server *http.Server, listener net.Listener, url string, err error) {
-	return bindPanelPageWithSetupTransfer(address, pageName, nil)
-}
-
-func bindPanelPageWithSetupTransfer(address, pageName string, transfer *setup.PublicTransfer) (p *servicePanel, server *http.Server, listener net.Listener, url string, err error) {
-	run, err := newPanelRun(pageName)
-	if err != nil {
-		return nil, nil, nil, "", err
+func (run *panelRun) bindPage(address string, transfer *setup.PublicTransfer) (p *servicePanel, server *http.Server, listener net.Listener, url string, err error) {
+	if transfer != nil {
+		run.panel.setupTransfer = transfer
 	}
-	run.panel.setupTransfer = transfer
 	hostname, _, err := net.SplitHostPort(address)
 	if err != nil || !loopback(hostname) {
 		return nil, nil, nil, "", errors.New("service panel requires a loopback address")
@@ -638,20 +677,19 @@ func runServicePanelWithSetupTransfer(address string, open, native bool, pageNam
 		// The download service copies archive files into its own work now.
 		setup.RemoveArchiveSpool()
 	}
+	// Apply the developer page's runtime guard before its directory lookup.
+	guardLoopbackPage(native)
+	run, err := newPanelRunForLaunch(pageName)
+	if err != nil {
+		return err
+	}
 	if native {
 		// The native window is served as resources and binds nothing
 		// (panel_resource.go). The loopback HTTP below is the developer and
 		// automation mode, -native=false.
-		run, err := newPanelRun(pageName)
-		if err != nil {
-			return err
-		}
 		return runResourceWindow(run, quiet)
 	}
-	// Any program can drive the developer page; against the installed
-	// runtime it makes no change only the person's window makes.
-	guardLoopbackPage(native)
-	_, server, listener, panelURL, err := bindPanelPageWithSetupTransfer(address, pageName, transfer)
+	_, server, listener, panelURL, err := run.bindPage(address, transfer)
 	if err != nil {
 		return err
 	}

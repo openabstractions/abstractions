@@ -77,7 +77,7 @@ def main():
     build = ROOT / '.build/systemd-readiness'
     build.mkdir(parents=True, exist_ok=True)
     binary = build / 'openabstractions'
-    run(['go', 'build', '-o', binary, '.'], cwd=ROOT/'serve', timeout=120)
+    run(['go', 'build', '-buildvcs=false', '-o', binary, '.'], cwd=ROOT/'serve', timeout=120)
     run([binary, 'status', '--help'], check=False)
     evidence = {'source_revision': args.source_revision, 'uid': os.getuid(),
                 'go': run(['go','version']).stdout.strip(),

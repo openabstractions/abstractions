@@ -32,6 +32,8 @@ func ChangeRequestOutcomeValues() []ChangeRequestOutcome
 func ParseChangeRequestOutcome(word string) (ChangeRequestOutcome, bool)
 type ChangeRequestPage wire.ChangeRequestPage
 type ChangeRequestState wire.ChangeRequestState
+type CompiledDefault wire.CompiledDefault
+type CompiledDefaultPage wire.CompiledDefaultPage
 type DecisionOutcome wire.DecisionOutcome
 const DecisionOutcomePermitted
 const DecisionOutcomeDenied
@@ -93,4 +95,5 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode

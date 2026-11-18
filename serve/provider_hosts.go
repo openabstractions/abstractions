@@ -165,8 +165,21 @@ func (p *runtimeProviders) withCurrentProductObservations(canonical []providerFi
 
 // hostFiles is every host declaration in name order, disabled ones included.
 func (p *runtimeProviders) hostFiles() []providerFile {
-	files, _, err := p.read()
+	return p.hostFilesObserved(context.Background(), nil)
+}
+
+func (p *runtimeProviders) hostFilesObserved(ctx context.Context, evidence *providerReadEvidence) []providerFile {
+	if ctx.Err() != nil {
+		return nil
+	}
+	p.productDeclarationsContext(ctx)
+	files, _, _, err := p.readWithDisabledObservedContext(ctx, true, evidence, evidence != nil)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		p.invalidateHostBindings()
+		evidence.markIncomplete()
 		p.report(err)
 		return nil
 	}
@@ -181,13 +194,27 @@ func (p *runtimeProviders) hostFiles() []providerFile {
 
 // hostRouterHosts is the router hosts of every enabled host declaration.
 func (p *runtimeProviders) hostRouterHosts() []*router.Host {
+	return p.hostRouterHostsObserved(context.Background(), nil)
+}
+
+func (p *runtimeProviders) hostRouterHostsObserved(ctx context.Context, evidence *providerReadEvidence) []*router.Host {
 	var out []*router.Host
-	for _, f := range p.hostFiles() {
+	aliases := p.hostAliases
+	if survey := startupHostSurveyFrom(ctx); survey != nil && aliases != nil {
+		readAliases := aliases
+		aliases = func(call context.Context, bindingID, kind, base string) ([]string, error) {
+			call, release := survey.bind(call)
+			defer release()
+			return readAliases(call, bindingID, kind, base)
+		}
+	}
+	for _, f := range p.hostFilesObserved(ctx, evidence) {
 		if f.Disabled {
 			continue
 		}
-		h, err := f.routerHost(p.hostAliases)
+		h, err := f.routerHost(aliases)
 		if err != nil {
+			evidence.markIncomplete()
 			p.report(err)
 			continue
 		}
@@ -205,7 +232,7 @@ func (p *runtimeProviders) currentHostBinding(ctx context.Context, bindingID, ki
 		return false
 	}
 	matches := 0
-	for _, file := range p.hostFiles() {
+	for _, file := range p.hostFilesObserved(hostSurveyRegistryContext(ctx), nil) {
 		host := file.Declaration.Host
 		if !file.Disabled && host != nil && !host.Hosted && host.Kind == kind && host.Base == base && file.bindingID() == bindingID {
 			matches++
@@ -261,9 +288,6 @@ func (p *runtimeProviders) hostReadings() map[string]router.HostState {
 	}
 	return out
 }
-
-// routerHostSurveyAge re-reads the hosts for a listing older than this.
-const routerHostSurveyAge = 30 * time.Second
 
 // newHostFile is a host declaration a caller's entry becomes.
 func newHostFile(entry iwire.HostEntry, declaredBy string) providerFile {

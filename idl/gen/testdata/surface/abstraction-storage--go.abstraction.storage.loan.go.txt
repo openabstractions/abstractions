@@ -1,0 +1,363 @@
+type Raw string
+type Delivery uint32
+const DeliveryBytes
+const DeliveryMapping
+const DeliveryDevice
+const DeliveryPromise
+func (Delivery) String() string
+func (Delivery) WireName() (string, bool)
+func ParseDelivery(word string) (Delivery, bool)
+func (Delivery) MarshalText() ([]byte, error)
+func (Delivery) UnmarshalText(text []byte) error
+func (Delivery) MarshalJSON() ([]byte, error)
+func (Delivery) UnmarshalJSON(data []byte) error
+func DeliveryValues() []Delivery
+func (Delivery) IsKnown() bool
+func (Delivery) Known() bool
+type Backing uint32
+const BackingSection
+const BackingMemfd
+const BackingFile
+func (Backing) String() string
+func (Backing) WireName() (string, bool)
+func ParseBacking(word string) (Backing, bool)
+func (Backing) MarshalText() ([]byte, error)
+func (Backing) UnmarshalText(text []byte) error
+func (Backing) MarshalJSON() ([]byte, error)
+func (Backing) UnmarshalJSON(data []byte) error
+func BackingValues() []Backing
+func (Backing) IsKnown() bool
+func (Backing) Known() bool
+type DeviceHandle uint32
+const DeviceHandleVkNt
+const DeviceHandleVkFd
+const DeviceHandleHipIPC
+const DeviceHandleCudaVmm
+const DeviceHandleD3d12Heap
+const DeviceHandleDmabuf
+const DeviceHandleMetalShared
+func (DeviceHandle) String() string
+func (DeviceHandle) WireName() (string, bool)
+func ParseDeviceHandle(word string) (DeviceHandle, bool)
+func (DeviceHandle) MarshalText() ([]byte, error)
+func (DeviceHandle) UnmarshalText(text []byte) error
+func (DeviceHandle) MarshalJSON() ([]byte, error)
+func (DeviceHandle) UnmarshalJSON(data []byte) error
+func DeviceHandleValues() []DeviceHandle
+func (DeviceHandle) IsKnown() bool
+func (DeviceHandle) Known() bool
+type Residence string
+const ResidenceStored
+const ResidenceMemory
+const ResidenceDevice
+func ResidenceValues() []Residence
+func (Residence) IsKnown() bool
+func (Residence) Known() bool
+type BorrowOutcome uint32
+const BorrowOutcomeLent
+const BorrowOutcomeUnknownModel
+const BorrowOutcomeNoAcceptableDelivery
+const BorrowOutcomeBusy
+const BorrowOutcomeNotPermitted
+const BorrowOutcomeInvalid
+const BorrowOutcomeUnavailable
+const BorrowOutcomeForbidden
+func (BorrowOutcome) String() string
+func (BorrowOutcome) WireName() (string, bool)
+func ParseBorrowOutcome(word string) (BorrowOutcome, bool)
+func (BorrowOutcome) MarshalText() ([]byte, error)
+func (BorrowOutcome) UnmarshalText(text []byte) error
+func (BorrowOutcome) MarshalJSON() ([]byte, error)
+func (BorrowOutcome) UnmarshalJSON(data []byte) error
+func BorrowOutcomeValues() []BorrowOutcome
+func (BorrowOutcome) IsKnown() bool
+func (BorrowOutcome) Known() bool
+type ReturnOutcome uint32
+const ReturnOutcomeReturned
+const ReturnOutcomeUnknown
+const ReturnOutcomeNotPermitted
+const ReturnOutcomeInvalid
+const ReturnOutcomeUnavailable
+const ReturnOutcomeForbidden
+func (ReturnOutcome) String() string
+func (ReturnOutcome) WireName() (string, bool)
+func ParseReturnOutcome(word string) (ReturnOutcome, bool)
+func (ReturnOutcome) MarshalText() ([]byte, error)
+func (ReturnOutcome) UnmarshalText(text []byte) error
+func (ReturnOutcome) MarshalJSON() ([]byte, error)
+func (ReturnOutcome) UnmarshalJSON(data []byte) error
+func ReturnOutcomeValues() []ReturnOutcome
+func (ReturnOutcome) IsKnown() bool
+func (ReturnOutcome) Known() bool
+type LoansOutcome uint32
+const LoansOutcomePage
+const LoansOutcomeNotPermitted
+const LoansOutcomeInvalid
+const LoansOutcomeUnavailable
+const LoansOutcomeForbidden
+func (LoansOutcome) String() string
+func (LoansOutcome) WireName() (string, bool)
+func ParseLoansOutcome(word string) (LoansOutcome, bool)
+func (LoansOutcome) MarshalText() ([]byte, error)
+func (LoansOutcome) UnmarshalText(text []byte) error
+func (LoansOutcome) MarshalJSON() ([]byte, error)
+func (LoansOutcome) UnmarshalJSON(data []byte) error
+func LoansOutcomeValues() []LoansOutcome
+func (LoansOutcome) IsKnown() bool
+func (LoansOutcome) Known() bool
+type ServiceErrorCode string
+const ServiceErrorCodeHandlerError
+const ServiceErrorCodeInvalidResult
+const ServiceErrorCodeUnknownVersion
+const ServiceErrorCodeUnknownService
+const ServiceErrorCodeUnknownMethod
+const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
+const ServiceErrorCodeCallerUnavailable
+const ServiceErrorCodeIdentityRequired
+func ServiceErrorCodeValues() []ServiceErrorCode
+func (ServiceErrorCode) IsKnown() bool
+func (ServiceErrorCode) Known() bool
+type EndpointServiceReadiness uint32
+const EndpointServiceReadinessReady
+const EndpointServiceReadinessNotReady
+const EndpointServiceReadinessUnknown
+func (EndpointServiceReadiness) String() string
+func (EndpointServiceReadiness) WireName() (string, bool)
+func ParseEndpointServiceReadiness(word string) (EndpointServiceReadiness, bool)
+func (EndpointServiceReadiness) MarshalText() ([]byte, error)
+func (EndpointServiceReadiness) UnmarshalText(text []byte) error
+func (EndpointServiceReadiness) MarshalJSON() ([]byte, error)
+func (EndpointServiceReadiness) UnmarshalJSON(data []byte) error
+func EndpointServiceReadinessValues() []EndpointServiceReadiness
+func (EndpointServiceReadiness) IsKnown() bool
+func (EndpointServiceReadiness) Known() bool
+type EndpointRefusalSource string
+const EndpointRefusalSourceRights
+const EndpointRefusalSourceCredentials
+const EndpointRefusalSourceLicense
+const EndpointRefusalSourceTerms
+const EndpointRefusalSourceIdentity
+const EndpointRefusalSourceOS
+func EndpointRefusalSourceValues() []EndpointRefusalSource
+func (EndpointRefusalSource) IsKnown() bool
+func (EndpointRefusalSource) Known() bool
+type EndpointRefusalDecision uint32
+const EndpointRefusalDecisionDenied
+const EndpointRefusalDecisionNotGranted
+const EndpointRefusalDecisionPersonOnly
+func (EndpointRefusalDecision) String() string
+func (EndpointRefusalDecision) WireName() (string, bool)
+func ParseEndpointRefusalDecision(word string) (EndpointRefusalDecision, bool)
+func (EndpointRefusalDecision) MarshalText() ([]byte, error)
+func (EndpointRefusalDecision) UnmarshalText(text []byte) error
+func (EndpointRefusalDecision) MarshalJSON() ([]byte, error)
+func (EndpointRefusalDecision) UnmarshalJSON(data []byte) error
+func EndpointRefusalDecisionValues() []EndpointRefusalDecision
+func (EndpointRefusalDecision) IsKnown() bool
+func (EndpointRefusalDecision) Known() bool
+type EndpointRefusalAsk uint32
+const EndpointRefusalAskAvailable
+const EndpointRefusalAskNone
+func (EndpointRefusalAsk) String() string
+func (EndpointRefusalAsk) WireName() (string, bool)
+func ParseEndpointRefusalAsk(word string) (EndpointRefusalAsk, bool)
+func (EndpointRefusalAsk) MarshalText() ([]byte, error)
+func (EndpointRefusalAsk) UnmarshalText(text []byte) error
+func (EndpointRefusalAsk) MarshalJSON() ([]byte, error)
+func (EndpointRefusalAsk) UnmarshalJSON(data []byte) error
+func EndpointRefusalAskValues() []EndpointRefusalAsk
+func (EndpointRefusalAsk) IsKnown() bool
+func (EndpointRefusalAsk) Known() bool
+type EndpointProducerCheckState uint32
+const EndpointProducerCheckStateCurrent
+const EndpointProducerCheckStateRepaired
+const EndpointProducerCheckStateStale
+const EndpointProducerCheckStateRefused
+const EndpointProducerCheckStateUnverified
+func (EndpointProducerCheckState) String() string
+func (EndpointProducerCheckState) WireName() (string, bool)
+func ParseEndpointProducerCheckState(word string) (EndpointProducerCheckState, bool)
+func (EndpointProducerCheckState) MarshalText() ([]byte, error)
+func (EndpointProducerCheckState) UnmarshalText(text []byte) error
+func (EndpointProducerCheckState) MarshalJSON() ([]byte, error)
+func (EndpointProducerCheckState) UnmarshalJSON(data []byte) error
+func EndpointProducerCheckStateValues() []EndpointProducerCheckState
+func (EndpointProducerCheckState) IsKnown() bool
+func (EndpointProducerCheckState) Known() bool
+type EndpointDescriptionOutcome uint32
+const EndpointDescriptionOutcomeDescribed
+const EndpointDescriptionOutcomeForbidden
+const EndpointDescriptionOutcomeUnavailable
+const EndpointDescriptionOutcomeInvalid
+const EndpointDescriptionOutcomeUnsupported
+func (EndpointDescriptionOutcome) String() string
+func (EndpointDescriptionOutcome) WireName() (string, bool)
+func ParseEndpointDescriptionOutcome(word string) (EndpointDescriptionOutcome, bool)
+func (EndpointDescriptionOutcome) MarshalText() ([]byte, error)
+func (EndpointDescriptionOutcome) UnmarshalText(text []byte) error
+func (EndpointDescriptionOutcome) MarshalJSON() ([]byte, error)
+func (EndpointDescriptionOutcome) UnmarshalJSON(data []byte) error
+func EndpointDescriptionOutcomeValues() []EndpointDescriptionOutcome
+func (EndpointDescriptionOutcome) IsKnown() bool
+func (EndpointDescriptionOutcome) Known() bool
+var LoanErrorCodes
+const MaxLoanBytes
+type Part struct
+  Role string
+  Digest string
+  Length int64
+  Delivery Delivery
+  Backing *Backing
+  Device *DeviceHandle
+  Handle int64
+  Offset int64
+  Writable bool
+type Loan struct
+  ID string
+  Model string
+  Parts []Part
+  Lease int64
+  Residence Residence
+  Proven bool
+type BorrowResult struct
+  Outcome BorrowOutcome
+  Loan *Loan
+  Detail string
+  Refusal *oaImported0
+type ReturnResult struct
+  Outcome ReturnOutcome
+  Detail string
+type LoanPage struct
+  Outcome LoansOutcome
+  Loans []Loan
+  Continuation string
+  Complete bool
+type EndpointRefusalDetail struct
+  Source EndpointRefusalSource
+  Decision EndpointRefusalDecision
+  Ask EndpointRefusalAsk
+  Action string
+  Question string
+  Credential string
+  RetryAfterMs int64
+type EndpointProducerCheck struct
+  Kind string
+  Copy string
+  State EndpointProducerCheckState
+  Reason string
+  Checked string
+type EndpointServiceState struct
+  Service string
+  Readiness EndpointServiceReadiness
+  Reason string
+  Guarantees []string
+  Capabilities map[string]string
+  DefinitionHash string
+type EndpointDescription struct
+  Outcome EndpointDescriptionOutcome
+  Program string
+  Version string
+  Services []EndpointServiceState
+  Refusal *EndpointRefusalDetail
+  Reason string
+  Checks []EndpointProducerCheck
+type EndpointDescriptionResult struct
+  Value EndpointDescription
+func Encode(v *Loan) []byte
+type Refusal struct
+  Word string
+  Offset int
+func (Refusal) Error() string
+const TimestampLayout
+func FormatTimestamp(at time.Time) string
+func Decode(in []byte) (*Loan, error)
+func ToJSON(v any) (out []byte, err error)
+func FromJSON(data []byte, v any) error
+type FrameWriter interface
+  WriteFrame(frame []byte) error
+type DispatchError string
+func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
+type FrameExchanger interface
+  ExchangeFrame(frame []byte) ([]byte, error)
+type ServiceError struct
+  Code ServiceErrorCode
+  Message string
+func (ServiceError) Error() string
+const EndpointContract
+const EndpointV2Contract
+type DescribedService interface
+  DescribeService() (contract string, ready bool, why string)
+func DescribeEndpoint(frame []byte, program, version string, services ...DescribedService) ([]byte, error)
+func DescribeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...DescribedService) ([]byte, error)
+type ServedService interface
+  DescribedService
+  ServiceContract() string
+func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
+func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
+func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
+func RemoteMethodProfile(service interface{}, contract, method string) string
+type Borrowing interface
+  Borrow(model, launch string, accepts []Delivery, devices []DeviceHandle, resourceLease string) (BorrowResult, error)
+  Return(loan string) (ReturnResult, error)
+  Loans(continuation string, limit int64) (LoanPage, error)
+type BorrowingTransport interface
+  FrameExchanger
+type BorrowingClient struct
+func NewBorrowingClient(t BorrowingTransport) *BorrowingClient
+type BorrowingDispatcher struct
+  Handler Borrowing
+  HandlerFor func(ctx context.Context) Borrowing
+func (BorrowingClient) WithContext(ctx context.Context) *BorrowingClient
+func (BorrowingDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
+func (BorrowingClient) Borrow(model, launch string, accepts []Delivery, devices []DeviceHandle, resourceLease string) (result BorrowResult, err error)
+func (BorrowingClient) Return(loan string) (result ReturnResult, err error)
+func (BorrowingClient) Loans(continuation string, limit int64) (result LoanPage, err error)
+func (BorrowingDispatcher) DescribeService() (contract string, ready bool, why string)
+func (BorrowingDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
+func (BorrowingDispatcher) ServiceContract() string
+func (BorrowingDispatcher) DescribeServiceDefinitionHash() string
+func (BorrowingDispatcher) WriteFrame(frame []byte) error
+func (BorrowingDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (BorrowingDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+type HandleOps interface
+  ReadDocument(handle int64, limit int) ([]byte, error)
+  NoInherit(handle int64) error
+  MapReadonly(handle int64, kind string, offset, length int64) (HandleView, error)
+  Close(handle int64)
+type HandleView interface
+  Bytes() []byte
+  Unmap()
+type ReceiveError struct
+  Word string
+  Err error
+func (ReceiveError) Error() string
+func (ReceiveError) Unwrap() error
+type ReceivedLoan struct
+  Loan *Loan
+func ReceiveLoan(handle int64, ops HandleOps) (*ReceivedLoan, error)
+func (ReceivedLoan) Mapped(key string) ([]byte, bool)
+func (ReceivedLoan) Release()
+func DecodePartAt(in []byte, depth, limit int) (*Part, int, error)
+func EncodePartAt(v *Part, depth int) []byte
+func EncodePart(v *Part) []byte
+func DecodePart(in []byte) (*Part, error)
+func DecodeLoanAt(in []byte, depth, limit int) (*Loan, int, error)
+func EncodeLoanAt(v *Loan, depth int) []byte
+func EncodeLoan(v *Loan) []byte
+func DecodeLoan(in []byte) (*Loan, error)
+func DecodeBorrowResultAt(in []byte, depth, limit int) (*BorrowResult, int, error)
+func EncodeBorrowResultAt(v *BorrowResult, depth int) []byte
+func EncodeBorrowResult(v *BorrowResult) []byte
+func DecodeBorrowResult(in []byte) (*BorrowResult, error)
+func DecodeReturnResultAt(in []byte, depth, limit int) (*ReturnResult, int, error)
+func EncodeReturnResultAt(v *ReturnResult, depth int) []byte
+func EncodeReturnResult(v *ReturnResult) []byte
+func DecodeReturnResult(in []byte) (*ReturnResult, error)
+func DecodeLoanPageAt(in []byte, depth, limit int) (*LoanPage, int, error)
+func EncodeLoanPageAt(v *LoanPage, depth int) []byte
+func EncodeLoanPage(v *LoanPage) []byte
+func DecodeLoanPage(in []byte) (*LoanPage, error)

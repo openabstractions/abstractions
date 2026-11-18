@@ -1,109 +1,93 @@
 {
   "schema": 1,
-  "release_tag": "v0.8.1",
+  "release_tag": "v0.9.0",
   "apps": [],
   "release_admission": {
     "schema": 1,
-    "version": "0.8.1",
-    "scope_sha256": "9ef284e8fdc8594c84d47c1a29b10defc39abf3053011b85e58a2b8b468c943f",
+    "version": "0.9.0",
+    "scope_sha256": "66a6412dc1ee07ff54f057856cbc61ee7e70ccf9369385566b21cc6a78fb1991",
     "delivery_accepted": false,
     "outcomes": {
-      "adopters": [
-        {
-          "id": "opencode",
-          "target": "windows-x64",
-          "state": "pending"
-        },
-        {
-          "id": "comfyui",
-          "target": "windows-x64",
-          "state": "pending"
-        }
-      ],
+      "adopters": [],
       "journeys": [
         {
-          "id": "J-1",
+          "id": "U-1",
           "target": "windows-x64",
           "state": "pending"
         },
         {
-          "id": "P-M9",
+          "id": "U-1",
+          "target": "macos-arm64",
+          "state": "pending"
+        },
+        {
+          "id": "U-2",
           "target": "windows-x64",
           "state": "pending"
         },
         {
-          "id": "P-J1a",
-          "target": "windows-x64",
+          "id": "U-2",
+          "target": "macos-arm64",
           "state": "pending"
         },
         {
-          "id": "W2-17a",
+          "id": "W-090",
           "target": "web",
           "state": "pending"
         },
         {
-          "id": "F16",
+          "id": "B-1",
           "target": "windows-x64",
           "state": "pending"
         },
         {
-          "id": "F18-J1",
+          "id": "F-1",
           "target": "windows-x64",
           "state": "pending"
         },
         {
-          "id": "F19",
-          "target": "windows-x64",
-          "state": "pending"
-        },
-        {
-          "id": "F20",
-          "target": "windows-x64",
-          "state": "pending"
-        },
-        {
-          "id": "F21",
-          "target": "windows-x64",
-          "state": "pending"
-        },
-        {
-          "id": "AB-1",
-          "target": "windows-x64",
-          "state": "pending"
-        },
-        {
-          "id": "AB-2",
-          "target": "windows-x64",
-          "state": "pending"
-        },
-        {
-          "id": "AB-2",
+          "id": "F-1",
           "target": "macos-arm64",
           "state": "pending"
         },
         {
-          "id": "A-XM5",
+          "id": "F-1",
+          "target": "linux-x64",
+          "state": "pending"
+        },
+        {
+          "id": "A-1",
           "target": "windows-x64",
           "state": "pending"
         },
         {
-          "id": "A-XM5",
+          "id": "A-1",
           "target": "macos-arm64",
           "state": "pending"
         },
         {
-          "id": "AD-01",
+          "id": "A-1",
+          "target": "linux-x64",
+          "state": "pending"
+        },
+        {
+          "id": "D-1",
           "target": "windows-x64",
           "state": "pending"
         },
         {
-          "id": "HP5",
-          "target": "windows-x64",
+          "id": "D-1",
+          "target": "macos-arm64",
+          "state": "pending"
+        },
+        {
+          "id": "D-1",
+          "target": "linux-x64",
           "state": "pending"
         }
       ]
     },
     "selections": [],
-    "capsule_sha256": "d674f23b47c2dd6e4af88a2b62bd7c1b27e7fa5151fdb1601bb0f0ad8cde1b5d"
+    "capsule_sha256": "f47956401b3ab612e08b3e291d08909c31c67078c1f95dd2d0570ad576f3659b"
   }
 }

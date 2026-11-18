@@ -5,7 +5,6 @@ import (
 	"errors"
 	"reflect"
 	"testing"
-	"time"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -16,7 +15,7 @@ func TestPanelReadinessMatchesSDKWithIndependentFailures(t *testing.T) {
 	panelConfigRuntime(t)
 	machine := panelMachine()
 	evidence := wire.BootstrapObservation{State: wire.BootstrapStateInstalled, Detail: "isolated test registration"}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait(t))
 	defer cancel()
 	want, err := machine.Observe(ctx, facade.DefaultStatusRequests(), evidence)
 	if err != nil {

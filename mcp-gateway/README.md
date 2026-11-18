@@ -120,8 +120,8 @@ the use up. Nothing in this call downloads, selects or grants.
 use video). The caller's kept manifest or agent release declares a `video`
 ModelNeed. OA answers `already_set_up` when its router serves `ltx-2.5` for
 video on this computer, and `cannot_run` with one sentence when the memory free
-for models is below the set's need of about 53 GB. Otherwise OA asks "OpenCode
-asks to set up video with sound on this computer." naming the app, with the
+for models is below the set's need of about 53 GB. Otherwise OA asks "Set up video
+with sound for OpenCode?" naming the app, with the
 download and the free space it needs; Show details gives the licence, the
 Hugging Face sources, the memory need and the preset times. On Set up, OA gets
 the pinned engine and every file of the set through its download jobs and
@@ -142,8 +142,9 @@ Claude project approval and directional OA consent remain with their owners.
 
 For message receiving, keep the **OpenAbstractions MCP connection** running in
 both agent apps. An open window or a new chat alone proves no live connection.
-The helper maintains its 30-second native presence every 10 seconds while that
-connection lives. Transient receiving uncertainty suspends native tool work
+The helper holds its native presence through a process-bound runtime Hold while
+that connection lives, with no periodic renewal. An older runtime without Hold
+renews the 30-second presence every 10 seconds. Transient receiving uncertainty suspends native tool work
 within the original confirmed lease. Fresh proof can resume that same binding;
 terminal loss or confirmed expiry stops the server and withdraws the original
 instance. Model-turn completion has no separate helper lifecycle hook.
@@ -355,7 +356,7 @@ directional grant. The native tools are:
 
 | Tool | Input | Existing owner |
 |---|---|---|
-| `oa_messages_prepare` | `{"receiver":"Codex","body":"Can you review this change?"}`; optional `context` (an exact context from authorized inbox discovery), `kind` (`question` by default, or `note`), one-line `subject`, `ttl_ms` (600000 by default, 1000..604800000), and question `answer_within_ms` (defaults to its lifetime) | read-only intent construction using current native authorized inbox discovery; sends nothing and grants nothing |
+| `oa_messages_prepare` | `{"receiver":"Codex","body":"Can you review this change?"}`; optional `context` (an exact context from authorized inbox discovery), `kind` (`question` by default, or `note`), one-line `subject`, `ttl_ms` (86400000 by default, 1000..604800000), and question `answer_within_ms` (defaults to its lifetime) | read-only intent construction using current native authorized inbox discovery; sends nothing and grants nothing |
 | `oa_messages_request_access` | `{"receiver":"app:oa-claude-integration","idempotency_key":"access-1"}`; the exact program from `needs_permission`, or Claude, Claude Code, Codex or OpenCode, and an explicit operation key (1–128 UTF-8 bytes, no control characters); additional fields refused | caller-bound `abstraction.asks/permission@1 Request`, then up to four seconds of same-key observation and live inbox confirmation, using Facade's exact One `abstraction.facade/named-agent-message@1` profile. A pending question stays open. Resume only on the person's request, with the same receiver and key. |
 
 Guided setup registers Codex as `oa-codex-integration` and Claude as

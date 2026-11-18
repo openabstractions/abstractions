@@ -13,9 +13,7 @@ import * as asks from '@openabstractions/asks';
 import * as storage from '@openabstractions/storage-content';
 import * as transfer from '@openabstractions/storage-content/transfer';
 import {createHash, randomBytes} from 'node:crypto';
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {writeFileSync} from 'node:fs';
 
 const readAction = 'abstraction.storage/content.read', writeAction = 'abstraction.storage/content.write';
 
@@ -343,23 +341,28 @@ for (let at = 0n; ;) {
 assert.deepEqual(Buffer.concat(parts), Buffer.from(body), 'separate reader observes exact written bytes');
 assert.equal((await contentReader.close(opened.resource.handle)).outcome, 'closed');
 
-// Verified helpers: writeBytes and writeFile hash and upload; readVerified hashes while it reads.
+// The caller hashes and stages bytes through the generated writer; readVerified hashes while it reads.
 {
-const fromMemory = Uint8Array.from({length: 140000}, (_, i) => (i * 13 + 5) % 253);
-const fromFile = Uint8Array.from({length: 70000}, (_, i) => (i * 11 + 1) % 241);
-const folder = mkdtempSync(join(tmpdir(), 'oa-js-transfer-')), path = join(folder, 'body');
-writeFileSync(path, fromFile);
-try {
-  for (const [bytes, write] of [[fromMemory, (id) => transfer.writeBytes(writer, id, fromMemory)], [fromFile, (id) => transfer.writeFile(writer, id, path)]]) {
-    const named = sha(bytes);
-    await allow(readAction, named);
-    await allow(writeAction, named);
-    const stored = await write(transfer.newRequestId());
-    assert.deepEqual([stored.digest, stored.size, stored.evidence], [named, BigInt(bytes.length), 'hashed']);
-    assert.deepEqual(Buffer.from(await transfer.readVerified(contentReader, named)), Buffer.from(bytes), 'helper reads exact written bytes');
+const stage = async (request, bytes) => {
+  const begun = await writer.begin(request, sha(bytes), BigInt(bytes.length));
+  if (begun.outcome === 'committed' || begun.outcome === 'present') return begun.stored;
+  assert.equal(begun.outcome, 'started');
+  for (let at = Number(begun.upload.received); at < bytes.length;) {
+    const appended = await writer.append(begun.upload.handle, BigInt(at), bytes.subarray(at, at + 65536));
+    assert.ok(appended.outcome === 'accepted' || appended.outcome === 'out_of_order', appended.outcome);
+    at = Number(appended.received);
   }
-} finally {
-  rmSync(folder, {recursive: true, force: true});
+  const done = await writer.commit(begun.upload.handle);
+  assert.equal(done.outcome, 'committed');
+  return done.stored;
+};
+for (const bytes of [Uint8Array.from({length: 140000}, (_, i) => (i * 13 + 5) % 253), Uint8Array.from({length: 70000}, (_, i) => (i * 11 + 1) % 241)]) {
+  const named = sha(bytes);
+  await allow(readAction, named);
+  await allow(writeAction, named);
+  const stored = await stage(storage.newIdempotencyKey(), bytes);
+  assert.deepEqual([stored.digest, stored.size, stored.evidence], [named, BigInt(bytes.length), 'hashed']);
+  assert.deepEqual(Buffer.from(await transfer.readVerified(contentReader, named)), Buffer.from(bytes), 'helper reads exact written bytes');
 }
 await assert.rejects(transfer.readVerified(contentReader, 'sha256:' + '0'.repeat(64)),
   (e) => e instanceof transfer.OutcomeError && e.operation === 'open' && e.outcome === 'forbidden');

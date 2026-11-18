@@ -33,9 +33,7 @@ replaces this page's earlier unresolved comparison of those definitions.
 The [reference](https://openabstractions.org/reference.html),
 [catalogue](https://openabstractions.org/catalogue.html) and
 [coverage](https://openabstractions.org/coverage.html) describe capability scope
-and evidence. This repository carries the [OpenCode adapter](adopters/opencode/README.md),
-[MCP gateway](mcp-gateway/README.md) and
-[Comfy interaction example](adopters/comfyui-presentation/README.md).
+and evidence. This repository carries the [MCP gateway](mcp-gateway/README.md).
 [The ComfyUI integration](https://github.com/openabstractions/adopter-comfyui)
 also demonstrates service-owned model acquisition and observation.
 

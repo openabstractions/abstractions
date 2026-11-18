@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 
@@ -227,27 +228,27 @@ func (r Runner) installPyTorchComponentLocked(ctx context.Context, state State, 
 	if err != nil || !samePrivatePath(inputs, want) {
 		return state, errors.New("PyTorch inputs differ from the fixed approved package path")
 	}
-	state, created, err := r.Journal.allocatePyTorchRoot(ctx, state, component)
+	effect := state.Effects["pytorch-engine"]
+	if effect.ComponentRootKey != "" {
+		ready, err := pyTorchComponentReady(effect, component)
+		if err != nil || ready {
+			return state, err
+		}
+	}
+	if effect.ComponentRootKey != "" || explicitRetry {
+		return state, fmt.Errorf("The files in %s can't be safely reused, so nothing was changed.", component)
+	}
+	state, _, err = r.Journal.allocatePyTorchRoot(ctx, state, component)
 	if err != nil {
 		return state, err
-	}
-	ready, err := pyTorchComponentReady(state.Effects["pytorch-engine"], component)
-	if err != nil {
-		return state, err
-	}
-	if ready {
-		return state, nil
-	}
-	if !created && !explicitRetry {
-		return state, errors.New("PyTorch installation was interrupted; use the explicit same-root retry after inspection")
 	}
 	if err := pyTorchCLI(ctx, "setup", "install", "--root", component, "--python-home", filepath.Join(inputs, "python"),
 		"--wheels", filepath.Join(inputs, "wheels"), "--source", filepath.Join(inputs, "source", "infer"), "--state", providerState); err != nil {
 		return state, err
 	}
-	ready, err = pyTorchComponentReady(state.Effects["pytorch-engine"], component)
+	ready, err := pyTorchComponentReady(state.Effects["pytorch-engine"], component)
 	if err != nil || !ready {
-		return state, errors.New("PyTorch's CLI did not leave a same-root Ready component; inspect before retry")
+		return state, errors.New("PyTorch's CLI did not leave a same-root Ready component")
 	}
 	return state, nil
 }
@@ -272,6 +273,14 @@ func ownedPyTorchRoot(ctx context.Context, journal Journal) (State, Artifact, st
 		return state, a, "", err
 	}
 	return state, a, root, nil
+}
+
+// PyTorchEngineInstalled checks the existing engine package and owned
+// root. It does not require a prepared image model or start the engine.
+func PyTorchEngineInstalled(ctx context.Context, journal Journal) bool {
+	state, _, _, err := ownedPyTorchRoot(ctx, journal)
+	effect := state.Effects["pytorch-engine"]
+	return err == nil && effect.Phase == Installed && !effect.Removing
 }
 
 func ownedPyTorch(ctx context.Context, journal Journal) (State, Artifact, string, error) {
@@ -400,11 +409,33 @@ func pyTorchPair(installed []string, preferred string) []string {
 
 // pictureSetsInstalled is the image sets every file of which lies in OA's
 // picture folder at its pinned size, by the store's own rule
-// (localsource.Pinned.Complete). Tests replace it.
-var pictureSetsInstalled = func(home Home) []string {
+// (localsource.Pinned.Complete), or is held as an admitted package in OA's
+// model store once the runtime removed its plain file (provider kit
+// INF-MP16, "Listing"). A model store that cannot be read is the error;
+// the caller then counts the sets on disk and the sets it serves. An
+// isolated home reads no model store. Tests replace it.
+var pictureSetsInstalled = func(home Home) ([]string, error) {
+	files, models := pictureStoreCatalogue()
+	var packaged map[string]bool
+	if !home.Isolated {
+		var err error
+		if packaged, err = picturePackaged(); err != nil {
+			return nil, err
+		}
+	}
+	return picturesComplete(localsource.NewPinned(files, models), pictureStoreRoot(home), packaged), nil
+}
+
+// pictureSetsOnDisk is the image sets every file of which lies in OA's
+// picture folder at its pinned size. Tests replace it.
+var pictureSetsOnDisk = func(home Home) []string {
 	files, models := pictureStoreCatalogue()
 	return localsource.NewPinned(files, models).CompleteAt(pictureStoreRoot(home))
 }
+
+// pictureDefaultPolicy is the account's picture default (INF-R1's generic
+// name for the image profile).
+const pictureDefaultPolicy = "oa-image-default"
 
 // pictureDefaultModel is the first candidate of the person's picture
 // default (oa-image-default), or "" when none is set. A default that could
@@ -415,7 +446,7 @@ var pictureDefaultModel = func(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	read, err := operator.ReadAccountDefault(ctx, oaArchiveLayout.ImagePolicy)
+	read, err := operator.ReadAccountDefault(ctx, pictureDefaultPolicy)
 	if err != nil {
 		return "", err
 	}
@@ -431,26 +462,49 @@ var pictureDefaultModel = func(ctx context.Context) (string, error) {
 	return "", errors.New("the picture default could not be read: " + read.Outcome.String())
 }
 
-// pictureStoreRead reports whether the storage inventory has read OA's
-// picture store: listed, present and without error. Tests replace it.
+// pictureStoreRead verifies every page of the storage inventory's current
+// picture snapshot. Its caller separately brackets the snapshot in Registry.
 var pictureStoreRead = func(ctx context.Context) (bool, error) {
 	inventory, err := discoverRuntime().ResolveStorageInventory(ctx, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		return false, err
 	}
-	page, err := inventory.ListStore(ctx, localsource.SetupPictureStore, "", 1)
-	if err != nil {
-		return false, err
-	}
-	if page.Outcome != content.InventoryOutcomePage {
-		return false, nil
-	}
-	for _, s := range page.Stores {
-		if s.Name == localsource.SetupPictureStore && s.Present && len(s.Errors) == 0 {
-			return true, nil
+	return readPictureInventorySnapshot(ctx, inventory)
+}
+
+type pictureInventoryReader interface {
+	ListStore(context.Context, string, string, int64) (content.InventoryPage, error)
+}
+
+func readPictureInventorySnapshot(ctx context.Context, inventory pictureInventoryReader) (bool, error) {
+	var cursor, revision string
+	seen := make(map[string]bool)
+	for ctx.Err() == nil {
+		page, err := inventory.ListStore(ctx, localsource.SetupPictureStore, cursor, 128)
+		if err != nil {
+			return false, err
 		}
+		if page.Outcome != content.InventoryOutcomePage {
+			return false, errPictureStoreInventory
+		}
+		if cursor == "" {
+			revision = page.Cursor
+			if len(page.Stores) != 1 || page.Stores[0].Name != localsource.SetupPictureStore || !page.Stores[0].Present || len(page.Stores[0].Errors) != 0 {
+				return false, errPictureStoreInventory
+			}
+		} else if page.Cursor != revision || len(page.Stores) != 0 {
+			return false, errPictureStoreInventory
+		}
+		if page.Complete {
+			return page.Continuation == "", nil
+		}
+		if page.Continuation == "" || seen[page.Continuation] {
+			return false, errPictureStoreInventory
+		}
+		cursor = page.Continuation
+		seen[cursor] = true
 	}
-	return false, nil
+	return false, ctx.Err()
 }
 
 // pictureWake holds the machine awake while Setup proves picture model
@@ -494,6 +548,17 @@ func pyTorchDeclarationSets(declaration fwire.DeclarationWithExtensions, a Artif
 	}
 	if !sameEngineDeclaration(declaration, expected) {
 		return nil, nil
+	}
+	return sets, nil
+}
+
+func recordedPyTorchSets(declaration fwire.DeclarationWithExtensions, a Artifact) ([]string, error) {
+	sets, err := pyTorchDeclarationSets(declaration, a)
+	if err != nil {
+		return nil, err
+	}
+	if len(sets) == 0 {
+		return nil, errPyTorchRegistrationUnrecognized
 	}
 	return sets, nil
 }
@@ -549,36 +614,57 @@ func pyTorchModelsInstallArgs(model, models, state string) []string {
 		"--state", state}
 }
 
-func configurePyTorch(ctx context.Context, journal Journal, plan ModelPlan, files map[string]string, progress func(int64, int64) error) error {
-	_, a, _, err := ownedPyTorch(ctx, journal)
-	if err != nil {
-		return err
-	}
-	_, _, _, models, err := pyTorchFolders(a)
-	if err != nil {
-		return err
-	}
+func checkPyTorchConfigureFiles(ctx context.Context, plan ModelPlan, state ModelState, models string) error {
 	for _, asset := range plan.Assets {
-		path := files[asset.Role]
-		if !samePrivatePath(path, asset.reviewedStagePath(models)) {
-			return errors.New("PyTorch model input differs from its fixed reviewed stage")
+		effect := state.Effects[asset.ID]
+		if effect.Phase != Verified || effect.Shared || !samePrivatePath(effect.StagedPath, asset.reviewedStagePath(models)) {
+			return fmt.Errorf("PyTorch model file %s differs from its fixed verified stage", asset.Path)
 		}
-		if err := checkModelStage(ctx, path, asset.Download); err != nil {
-			return err
+		if err := checkModelStage(ctx, effect.StagedPath, asset.Download); err != nil {
+			return fmt.Errorf("check PyTorch model file %s: %w", asset.Path, err)
 		}
 	}
-	// The placed files join OA's picture store, which the router reads.
-	if err := registerPictureStore(ctx, journal); err != nil {
-		return err
-	}
-	// The registration follows what is installed, never this click: a set
-	// whose files are all placed joins it, the person's default first.
-	return reconcilePyTorchRegistration(ctx, journal, pictureStoreWait)
+	return nil
 }
 
 // pictureStoreWait bounds how long a preparation waits for the storage
 // inventory to read OA's picture store before replacing a registration.
 var pictureStoreWait = 2 * time.Minute
+
+var (
+	errPyTorchRegistrationMissing      = errors.New("the PyTorch registration is missing")
+	errPyTorchRegistrationUnrecognized = errors.New("Setup's saved PyTorch registration is unrecognized")
+)
+
+// checkPyTorchConfigureRegistration uses Configure's store snapshot. First
+// setup and files-only choices allow an absent declaration if Setup has no
+// saved declaration to protect.
+func checkPyTorchConfigureRegistration(page fwire.DeclarationListV2, state State, requireRecorded bool) error {
+	prior, recorded := state.EngineDeclarations[PyTorch]
+	if !recorded && !requireRecorded {
+		row, err := pictureRegistryRow(page, pyTorchProviderID)
+		if err != nil || row == nil {
+			return err
+		}
+	}
+	pending := state.PyTorchReplacement
+	if pending != nil {
+		// Only a valid saved attempt lets its exact new row pass in place
+		// of the recorded one (engine ruling, question 16).
+		a, err := activeArtifact(state, "pytorch-engine")
+		if err != nil {
+			return fmt.Errorf("PyTorch: %w", err)
+		}
+		if err := validatePyTorchReplacement(state, *pending, a); err != nil {
+			return err
+		}
+	}
+	err := diagnoseListedPyTorch(page, state, prior)
+	if pending != nil && errors.Is(err, errForeignDeclaration) {
+		return diagnoseListedPyTorch(page, state, pending.Next)
+	}
+	return err
+}
 
 // reconcilePyTorchRegistration brings Setup's PyTorch registration to the
 // pair of installed sets (pyTorchPair). A first registration is declared.
@@ -586,8 +672,8 @@ var pictureStoreWait = 2 * time.Minute
 // in one edit, and only once the storage inventory has read OA's picture
 // store, waiting up to wait for it: the router never hides a model the
 // registration listed. Until then the registration stays. A registration
-// the person removed or disabled stays so. Each set of the new pair is
-// proved in the provider once per engine package (pyTorchProveSets).
+// the registry no longer lists or lists disabled stays so. Each set of the
+// new pair is proved once per engine package (pyTorchProveSets).
 func reconcilePyTorchRegistration(ctx context.Context, journal Journal, wait time.Duration) error {
 	owned, a, err := installedPyTorch(ctx, journal)
 	if err != nil {
@@ -597,50 +683,119 @@ func reconcilePyTorchRegistration(ctx context.Context, journal Journal, wait tim
 	if err != nil {
 		return err
 	}
+	if owned.PyTorchReplacement != nil {
+		return reconcilePyTorchReplacement(ctx, journal, home, owned, a, wait)
+	}
 	preferred, err := pictureDefaultModel(ctx)
 	if err != nil {
 		return err
 	}
-	wanted := pyTorchPair(pictureSetsInstalled(home), preferred)
+	prior, recorded := owned.EngineDeclarations[PyTorch]
+	installed, err := pictureSetsInstalled(home)
+	if err != nil {
+		// Fail open: a model store Setup cannot read counts the sets whose
+		// files lie on disk and keeps each set the registration serves, so
+		// a set whose files are packages stays served and a set placed now
+		// joins it.
+		log.Printf("setup: the picture sets count by their files and the PyTorch registration keeps its sets: %v", err)
+		installed = pictureSetsOnDisk(home)
+		if recorded {
+			if served, servedErr := pyTorchDeclarationSets(prior, a); servedErr == nil {
+				for _, set := range served {
+					if !slices.Contains(installed, set) {
+						installed = append(installed, set)
+					}
+				}
+			}
+		}
+	}
+	wanted := pyTorchPair(installed, preferred)
 	if len(wanted) == 0 {
+		if recorded {
+			page, err := readPictureSetupDeclarations(ctx)
+			if err != nil {
+				return err
+			}
+			return diagnoseListedPyTorch(page, owned, prior)
+		}
 		return nil
 	}
 	next, err := expectedPyTorchDeclaration(a, wanted)
 	if err != nil {
 		return err
 	}
-	prior, recorded := owned.EngineDeclarations[PyTorch]
+	store, err := installedPictureStoreDeclaration(home)
+	if err != nil {
+		return err
+	}
 	if !recorded {
+		registry, err := setupEngineRegistry(ctx)
+		if err != nil {
+			return err
+		}
+		if _, found, err := registryDeclaration(ctx, registry, next); err != nil {
+			return err
+		} else if found {
+			return errForeignDeclaration
+		}
+		if _, err := waitPictureStoreRead(ctx, registry, store, wait); err != nil {
+			return err
+		}
 		if err := pyTorchProveSets(ctx, journal, a, wanted); err != nil {
 			return err
 		}
 		return registerSetupEngine(ctx, journal, owned, PyTorch, next)
 	}
-	served, err := pyTorchDeclarationSets(prior, a)
-	if err != nil || len(served) == 0 || slices.Equal(served, wanted) {
+	served, err := recordedPyTorchSets(prior, a)
+	if err != nil {
 		return err
 	}
 	registry, err := setupEngineRegistry(ctx)
 	if err != nil {
 		return err
 	}
-	if _, found, err := registryDeclaration(ctx, registry, prior); errors.Is(err, errForeignDeclaration) {
-		// A replacement whose reply was lost is listed already.
-		if _, current, nextErr := registryDeclaration(ctx, registry, next); nextErr == nil && current {
-			return journal.replaceEngineDeclaration(ctx, owned.Plan.ID, PyTorch, prior, next)
-		}
+	// A changed row is never adopted without Setup's exact saved attempt
+	// (engine ruling, question 16).
+	page, found, err := registryDeclaration(ctx, registry, prior)
+	if err != nil {
 		return err
-	} else if err != nil || !found {
+	} else if !found {
+		return errPyTorchRegistrationMissing
+	}
+	if err := checkListedPyTorchRegistration(page, prior); err != nil {
 		return err
 	}
-	if err := waitPictureStoreRead(ctx, wait); err != nil {
+	if slices.Equal(served, wanted) {
+		return nil
+	}
+	if _, err := waitPictureStoreRead(ctx, registry, store, wait); err != nil {
 		return err
 	}
 	if err := pyTorchProveSets(ctx, journal, a, wanted); err != nil {
 		return err
 	}
-	page, found, err := registryDeclaration(ctx, registry, prior)
-	if err != nil || !found {
+	page, found, err = registryDeclaration(ctx, registry, prior)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errPyTorchRegistrationMissing
+	}
+	row, err := pictureRegistryRow(page, pyTorchProviderID)
+	if err != nil {
+		return err
+	}
+	if row == nil {
+		return errPyTorchRegistrationMissing
+	}
+	if err := pictureRegistrationBlocked(row.State); err != nil {
+		return err
+	}
+	if err := confirmPictureStoreForWrite(ctx, registry, store, page.Revision); err != nil {
+		return err
+	}
+	pending := pyTorchReplacement{Prior: prior, Next: next}
+	if err := journal.changePyTorchReplacement(ctx, owned.Plan.ID, a, pending, recordPyTorchReplacement); err != nil {
 		return err
 	}
 	change, err := registry.ReplacePinned(ctx, page.Revision, fwire.PinnedDeclaration{Declaration: next.Declaration, SupportedExtensions: next.SupportedExtensions})
@@ -648,32 +803,36 @@ func reconcilePyTorchRegistration(ctx context.Context, journal Journal, wait tim
 		return err
 	}
 	if change.Outcome != fwire.DeclarationEditOutcomeApplied {
-		return errors.New("the registry did not replace the picture engine registration: " + change.Outcome.String() + " " + change.Reason)
+		refused := errors.New("the registry did not replace the picture engine registration: " + change.Outcome.String() + " " + change.Reason)
+		if change.Outcome == fwire.DeclarationEditOutcomeConflict || change.Outcome == fwire.DeclarationEditOutcomeInvalid {
+			return errors.Join(refused, journal.changePyTorchReplacement(ctx, owned.Plan.ID, a, pending, discardPyTorchReplacement))
+		}
+		return refused
 	}
-	return journal.replaceEngineDeclaration(ctx, owned.Plan.ID, PyTorch, prior, next)
+	return journal.changePyTorchReplacement(ctx, owned.Plan.ID, a, pending, adoptPyTorchReplacement)
 }
 
-// waitPictureStoreRead returns once the storage inventory has read OA's
-// picture store, asking every few seconds for at most wait.
-func waitPictureStoreRead(ctx context.Context, wait time.Duration) error {
-	deadline := time.Now().Add(wait)
-	for {
-		read, err := pictureStoreRead(ctx)
-		if err != nil {
-			return errors.Join(errPictureStoreUnread, err)
-		}
-		if read {
-			return nil
-		}
-		if !time.Now().Before(deadline) {
-			return errPictureStoreUnread
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(5 * time.Second):
-		}
+func reconcilePyTorchReplacement(ctx context.Context, journal Journal, home Home, owned State, a Artifact, wait time.Duration) error {
+	pending := *owned.PyTorchReplacement
+	if err := validatePyTorchReplacement(owned, pending, a); err != nil {
+		return err
 	}
+	store, err := installedPictureStoreDeclaration(home)
+	if err != nil {
+		return err
+	}
+	registry, err := setupEngineRegistry(ctx)
+	if err != nil {
+		return err
+	}
+	page, err := waitPictureStoreRead(ctx, registry, store, wait)
+	if err != nil {
+		return err
+	}
+	if err := checkListedPyTorchRegistration(page, pending.Next); err != nil {
+		return fmt.Errorf("%w: the earlier PyTorch replacement has no exact readback: %w", errPictureStoreInventory, err)
+	}
+	return journal.changePyTorchReplacement(ctx, owned.Plan.ID, a, pending, adoptPyTorchReplacement)
 }
 
 // pyTorchProveSets records each set in the provider where its files lie
@@ -690,15 +849,29 @@ func pyTorchProveSets(ctx context.Context, journal Journal, a Artifact, sets []s
 	if err != nil {
 		return err
 	}
+	home, err := CurrentHome()
+	if err != nil {
+		return err
+	}
+	onDisk := pictureSetsOnDisk(home)
 	var todo []string
 	for _, name := range sets {
 		set, ok := torch.TorchModelSetNamed(name)
 		if !ok {
 			return errors.New("no reviewed PyTorch set is named " + name)
 		}
-		if current.PyTorchProved[name] != a.SHA256 || !torch.TorchModelsProven(state, set) {
-			todo = append(todo, name)
+		proven := torch.TorchModelsProven(state, set)
+		if current.PyTorchProved[name] == a.SHA256 && proven {
+			continue
 		}
+		if proven && !slices.Contains(onDisk, name) {
+			// The runtime freed some of the set's plain files, and OA's
+			// model store holds them as packages the engine fills from
+			// (provider kit INF-MP16): the provider's earlier proof of
+			// where the set lies stands.
+			continue
+		}
+		todo = append(todo, name)
 	}
 	if len(todo) == 0 {
 		return nil
@@ -732,18 +905,65 @@ func (j Journal) recordPyTorchProved(ctx context.Context, set, pkg string) error
 	})
 }
 
-// replaceEngineDeclaration records next as engine's declaration in place of
-// prior, which the registry replaced in one edit.
-func (j Journal) replaceEngineDeclaration(ctx context.Context, planID string, engine AppID, prior, next fwire.DeclarationWithExtensions) error {
+type pyTorchReplacement struct {
+	Prior fwire.DeclarationWithExtensions `json:"prior"`
+	Next  fwire.DeclarationWithExtensions `json:"next"`
+}
+
+func validatePyTorchReplacement(state State, pending pyTorchReplacement, artifact Artifact) error {
+	prior, owned := state.EngineDeclarations[PyTorch]
+	if !owned || prior.Declaration.Name != pyTorchProviderID || !reflect.DeepEqual(prior, pending.Prior) ||
+		pending.Next.Declaration.Name != pyTorchProviderID || sameEngineDeclaration(prior, pending.Next) {
+		return errForeignDeclaration
+	}
+	for _, declaration := range []fwire.DeclarationWithExtensions{prior, pending.Next} {
+		sets, err := pyTorchDeclarationSets(declaration, artifact)
+		if err != nil {
+			return err
+		}
+		if len(sets) == 0 || len(sets) == 2 && sets[0] == sets[1] {
+			return errForeignDeclaration
+		}
+	}
+	return nil
+}
+
+type pyTorchReplacementAction uint8
+
+const (
+	recordPyTorchReplacement pyTorchReplacementAction = iota
+	discardPyTorchReplacement
+	adoptPyTorchReplacement
+)
+
+// changePyTorchReplacement records an attempted edit or settles its exact
+// result alongside the declaration it replaced.
+func (j Journal) changePyTorchReplacement(ctx context.Context, planID string, artifact Artifact, pending pyTorchReplacement, action pyTorchReplacementAction) error {
 	return cas.ChangeLimitContext(ctx, j.Path, maxJournalBytes, func(raw []byte) ([]byte, error) {
 		state, err := decodeState(raw)
 		if err != nil {
 			return nil, err
 		}
-		if state.Plan.ID != planID || !reflect.DeepEqual(state.EngineDeclarations[engine], prior) {
-			return nil, errors.New("the recorded engine declaration changed during its replacement")
+		if state.Plan.ID != planID {
+			return nil, errors.New("the PyTorch plan changed during its replacement")
 		}
-		state.EngineDeclarations[engine] = next
+		if err := validatePyTorchReplacement(state, pending, artifact); err != nil {
+			return nil, err
+		}
+		if action != recordPyTorchReplacement {
+			if !reflect.DeepEqual(state.PyTorchReplacement, &pending) {
+				return nil, errors.New("the PyTorch replacement intent changed")
+			}
+			if action == adoptPyTorchReplacement {
+				state.EngineDeclarations[PyTorch] = pending.Next
+			}
+			state.PyTorchReplacement = nil
+		} else {
+			if state.PyTorchReplacement != nil {
+				return nil, errors.New("an earlier PyTorch replacement has no exact readback")
+			}
+			state.PyTorchReplacement = &pending
+		}
 		return json.Marshal(state)
 	})
 }
@@ -755,12 +975,39 @@ func sharedPictureRuntime() starterPictureRecipe {
 			return PyTorchServedController(context.Background(), journal)
 		},
 		servedModel: PyTorchServedModel, starterJournal: "model-pytorch-compact.json", starterOfferJournal: true,
-		removePackage: Runner.RemovePyTorch, reviewedLayout: true,
+		reviewedLayout: true,
+		catalog:        catalogPictureRecipe{packageProof: sharedPicturePackageProof, pictureStore: true},
 		extraOffers: []pictureOfferRecipe{
 			{plan: PyTorchFullModelPlan, journal: "model-pytorch.json", caption: "Full precision, larger"},
-			retainedArchiveModelOffer,
+			{plan: PyTorchZImageModelPlan, journal: "model-pytorch-zimage.json", caption: "Photorealistic"},
 		},
 	}
+}
+
+func sharedPicturePackageProof(_ context.Context, journal Journal, state State, declaration fwire.DeclarationWithExtensions, plan ModelPlan) (catalogPicturePackage, error) {
+	component := optimizedEngine.Component
+	effect := state.Effects[component]
+	artifact, err := journal.ComponentArtifact(state, component)
+	if err != nil || effect.Phase != Installed || effect.Removing {
+		return catalogPicturePackage{}, errors.New("The current PyTorch package is unavailable in the approved Setup record.")
+	}
+	sets, err := pyTorchDeclarationSets(declaration, artifact)
+	if err != nil || !slices.Contains(sets, plan.Model) {
+		return catalogPicturePackage{}, errors.New("The live PyTorch declaration differs from the reviewed engine and model.")
+	}
+	inputs, root, _, _, err := pyTorchFolders(artifact)
+	if err != nil {
+		return catalogPicturePackage{}, errors.New("The current PyTorch package paths could not be checked.")
+	}
+	receipt, err := ArchiveReceiptMatches(artifact, inputs)
+	if err != nil || !receipt {
+		return catalogPicturePackage{}, errors.New("The current PyTorch package receipt could not be checked.")
+	}
+	owned, err := pyTorchComponentReady(effect, root)
+	if err != nil || !owned {
+		return catalogPicturePackage{}, errors.New("The installed PyTorch component does not match its saved root and sandbox.")
+	}
+	return catalogPicturePackage{artifact: artifact, rootKey: effect.ComponentRootKey}, nil
 }
 
 // DefaultPyTorchController prepares the PyTorch engine's starter picture
@@ -805,16 +1052,39 @@ func DefaultPyTorchChoiceController(journal Journal, plan ModelPlan) (ModelContr
 		OperationLock: pyTorchOperationLock(journal),
 		StageDir:      pyTorchModelStage(home), ProviderRoot: filepath.Join(home.Data, "OA", "p", "pt"), Transfer: PublicTransfer{},
 		Guard: func(ctx context.Context) error { _, _, _, err := ownedPyTorch(ctx, journal); return err },
-		StageModel: func(ctx context.Context, _, _ string, files map[string]string, progress func(int64, int64) error) error {
-			return configurePyTorch(ctx, journal, plan, files, progress)
+		pictureStorePrepare: func(ctx context.Context, state ModelState) error {
+			if err := checkPyTorchConfigureFiles(ctx, plan, state, pyTorchModelStage(home)); err != nil {
+				return err
+			}
+			program, err := installedPictureStoreProgram()
+			if err != nil {
+				return err
+			}
+			return registerPictureStoreAt(ctx, journal, home, program, func(page fwire.DeclarationListV2, setup State) error {
+				return checkPyTorchConfigureRegistration(page, setup, state.ProviderConfigured)
+			})
 		},
-		Probe:    func(ctx context.Context, _ string) (bool, error) { return pyTorchReady(ctx, journal, true) },
-		Selected: func(ctx context.Context) (bool, error) { return pyTorchReady(ctx, journal, false) },
+		StageModel: func(ctx context.Context, _, _ string, _ map[string]string, _ func(int64, int64) error) error {
+			// The registration follows the set of placed models and the person's default.
+			return reconcilePyTorchRegistration(ctx, journal, pictureStoreWait)
+		},
+		Probe: func(ctx context.Context, _ string) (bool, error) {
+			if ready, err := pyTorchReadyForModel(ctx, journal, plan.Model, true); !ready || err != nil {
+				return false, err
+			}
+			store, err := installedPictureStoreDeclaration(home)
+			if err != nil {
+				return false, err
+			}
+			registry, err := setupEngineRegistry(ctx)
+			if err != nil {
+				return false, err
+			}
+			_, err = checkCurrentPictureStore(ctx, registry, store)
+			return err == nil, err
+		},
+		Selected: func(ctx context.Context) (bool, error) { return pyTorchReadyForModel(ctx, journal, plan.Model, false) },
 		Refresh:  func(ctx context.Context) error { return reconcilePyTorchRegistration(ctx, journal, 0) }}
-	if plan.StagesPictureFilesOnly() {
-		c.Probe = func(context.Context, string) (bool, error) { return true, nil }
-		c.Selected = nil
-	}
 	return c, nil
 }
 
@@ -840,6 +1110,10 @@ func PyTorchEngineRegistered(ctx context.Context, journal Journal) (bool, error)
 }
 
 func pyTorchReady(ctx context.Context, journal Journal, verify bool) (bool, error) {
+	return pyTorchReadyForModel(ctx, journal, "", verify)
+}
+
+func pyTorchReadyForModel(ctx context.Context, journal Journal, model string, verify bool) (bool, error) {
 	state, err := journal.Load(ctx)
 	if err != nil {
 		return false, err
@@ -860,7 +1134,7 @@ func pyTorchReady(ctx context.Context, journal Journal, verify bool) (bool, erro
 		return false, nil
 	}
 	served, err := pyTorchDeclarationSets(declaration, a)
-	if err != nil || len(served) == 0 {
+	if err != nil || len(served) == 0 || model != "" && !slices.Contains(served, model) {
 		return false, err
 	}
 	expected, err := expectedPyTorchDeclaration(a, served)
@@ -895,154 +1169,4 @@ func pyTorchReady(ctx context.Context, journal Journal, verify bool) (bool, erro
 		}
 	}
 	return false, nil
-}
-
-func (r Runner) RemovePyTorch(ctx context.Context) error {
-	controller, err := DefaultPyTorchController(r.Journal)
-	if err != nil {
-		return err
-	}
-	return controller.withProviderOperation(ctx, func() error { return r.removePyTorchLocked(ctx) })
-}
-
-func (r Runner) removePyTorchLocked(ctx context.Context) error {
-	state, err := r.Journal.Load(ctx)
-	if err != nil {
-		return err
-	}
-	if err := guardCurrentArchiveEngine(state); err != nil {
-		return err
-	}
-	a, err := r.Journal.ComponentArtifact(state, "pytorch-engine")
-	if err != nil || state.Plan.ID == "" || state.ApprovedPlanID != state.Plan.ID || !planHasPyTorch(state.Plan) || !slices.Contains([]Phase{Staged, Checked, Installed}, state.Effects["pytorch-engine"].Phase) || state.Effects["pytorch-engine"].ComponentRootKey == "" {
-		return errors.New("Setup has no current journal-owned PyTorch installation")
-	}
-	inputs, root, _, _, err := pyTorchFolders(a)
-	if err != nil {
-		return err
-	}
-	if err := guardRetainedArchiveEngine(ctx, state, pyTorchSitePackages(root)); err != nil {
-		return err
-	}
-	if !state.Effects["pytorch-engine"].Removing {
-		if _, _, _, err := ownedPyTorchRoot(ctx, r.Journal); err != nil {
-			return err
-		}
-	}
-	served := []string{torch.Flux2Klein4BCompactTorch.Name}
-	declaration, configured := state.EngineDeclarations[PyTorch]
-	if configured {
-		if served, err = pyTorchDeclarationSets(declaration, a); err != nil {
-			return err
-		}
-		if len(served) == 0 {
-			return errors.New("the journal's PyTorch declaration differs from its fixed owned paths")
-		}
-	}
-	expected, err := expectedPyTorchDeclaration(a, served)
-	if err != nil {
-		return err
-	}
-	registry, err := setupEngineRegistry(ctx)
-	if err != nil {
-		return err
-	}
-	page, found, err := registryDeclaration(ctx, registry, expected)
-	if errors.Is(err, errRegistryProgramMissing) {
-		found, err = true, nil
-	}
-	if err != nil {
-		return err
-	}
-	if found {
-		if !configured {
-			return errors.New("the PyTorch declaration has no Setup ownership; it was preserved")
-		}
-		change, err := registry.Withdraw(ctx, page.Revision, declaration.Declaration.Name)
-		if err != nil {
-			return err
-		}
-		if change.Outcome != fwire.DeclarationEditOutcomeApplied {
-			return errors.New("PyTorch withdrawal did not confirm its processes stopped; the engine was preserved")
-		}
-	}
-	if !state.Effects["pytorch-engine"].Removing {
-		state, err = r.Journal.recordPyTorchRemoval(ctx, state, false)
-		if err != nil {
-			return err
-		}
-	}
-	if _, err := os.Lstat(root); err == nil {
-		if err := pyTorchRootMatches(state.Effects["pytorch-engine"], root); err != nil {
-			return err
-		}
-		if err := pyTorchCLI(ctx, "setup", "remove", "--root", root, "--expected-root-key", state.Effects["pytorch-engine"].ComponentRootKey); err != nil {
-			return err
-		}
-		if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
-			return errors.New("PyTorch component removal is incomplete; its data was preserved")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	// Only the pinned input receipt is removed by Setup. The CLI owns grants,
-	// profile and generated engine removal; model places/content/audit stay.
-	if _, err := removePackageTree(a, inputs); err != nil {
-		return err
-	}
-	// Each Klein model the engine served is unprepared; its files stay.
-	for _, set := range pyTorchPictureSets {
-		plan := PyTorchModelPlan()
-		if set.Name == torch.Flux2Klein4BTorch.Name {
-			plan = PyTorchFullModelPlan()
-		}
-		controller := ModelController{Plan: &plan, JournalPath: PictureModelJournal(r.Journal, plan)}
-		raw, err := cas.ReadLimitContext(ctx, controller.JournalPath, maxJournalBytes)
-		if err != nil {
-			return err
-		}
-		if raw == nil {
-			continue
-		}
-		if err := cas.ChangeLimitContext(ctx, controller.JournalPath, maxJournalBytes, func(raw []byte) ([]byte, error) {
-			model, err := controller.decode(raw)
-			if err != nil {
-				return nil, err
-			}
-			model.ProviderConfigured, model.ProviderConfiguring = false, false
-			model.ProviderFailure = "The owned engine was removed; reinstall it to configure these preserved model files"
-			return json.Marshal(model)
-		}); err != nil {
-			return err
-		}
-	}
-	_, err = r.Journal.recordPyTorchRemoval(ctx, state, true)
-	return err
-}
-
-func (j Journal) recordPyTorchRemoval(ctx context.Context, expected State, finished bool) (State, error) {
-	var saved State
-	err := cas.ChangeLimitContext(ctx, j.Path, maxJournalBytes, func(raw []byte) ([]byte, error) {
-		state, err := decodeState(raw)
-		if err != nil {
-			return nil, err
-		}
-		if state.Plan.ID != expected.Plan.ID || state.ApprovedPlanID != state.Plan.ID || !reflect.DeepEqual(state.Effects["pytorch-engine"], expected.Effects["pytorch-engine"]) {
-			return nil, errors.New("PyTorch removal journal changed")
-		}
-		if err := j.Authorize(state.Plan); err != nil {
-			return nil, err
-		}
-		effect := state.Effects["pytorch-engine"]
-		effect.Removing, effect.Revision = !finished, effect.Revision+1
-		if finished {
-			effect.Phase, effect.ComponentRootKey, effect.Reason = Pending, "", "The owned engine was removed; models, results and audit were preserved"
-			state.Configuration["pytorch-model"] = false
-			delete(state.EngineDeclarations, PyTorch)
-		}
-		state.Effects["pytorch-engine"] = effect
-		saved = state
-		return json.Marshal(state)
-	})
-	return saved, err
 }

@@ -6,14 +6,11 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/grants"
-	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
@@ -54,18 +51,23 @@ func (o policyOperator) set(t *testing.T, subject rightsclient.Subject, resource
 }
 
 // chatRights is a real rights policy with this Panel's operator and the
-// person's prompt as two setters, and the code app's program file.
+// person's prompt as two setters, and an app's program file.
 type chatRights struct {
 	policy        *rights.DecisionPolicy
 	panel, person policyOperator
-	app           setup.StepApp
 	subject       rightsclient.Subject
 }
 
 func newChatRights(t *testing.T) chatRights {
 	t.Helper()
 	dir := t.TempDir()
-	app := chatStepApp(t, dir)
+	program := filepath.Join(dir, "Programs", "app", "App.exe")
+	if err := os.MkdirAll(filepath.Dir(program), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(program, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	account, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
@@ -90,133 +92,8 @@ func newChatRights(t *testing.T) chatRights {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return chatRights{policy: policy, panel: policyOperator{policy, panel}, person: policyOperator{policy, person}, app: app,
-		subject: rightsclient.Subject{Account: account.Uid, Program: app.Program}}
-}
-
-// write settles rules for the app's program as Setup does.
-func (c chatRights) write(t *testing.T, rules, previous []setup.ApprovedRule) []setup.ApprovedRule {
-	t.Helper()
-	written, err := writeSetupChatRules(context.Background(), c.panel, c.panel.by, c.subject, rules, previous)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return written
-}
-
-func (c chatRights) decide(program, resource string) string {
-	return c.policy.Decide(rightsclient.Subject{Account: c.subject.Account, Program: program}, inference.ActionComplete, resource).Outcome.String()
-}
-
-// chatStepApp is the catalogue's app the setup step gives code, with a
-// program file in dir.
-func chatStepApp(t *testing.T, dir string) setup.StepApp {
-	t.Helper()
-	for _, choice := range setup.NewCatalog().StepChoices() {
-		if choice.Use != setup.UseCode {
-			continue
-		}
-		program := filepath.Join(dir, "Programs", "app", "App.exe")
-		if err := os.MkdirAll(filepath.Dir(program), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(program, []byte("fixture"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return setup.StepApp{Name: string(choice.ID), Title: choice.Title, Use: setup.UseCode, Program: program}
-	}
-	t.Fatal("the catalogue gives no app code")
-	return setup.StepApp{}
-}
-
-// Owner, 2026-11-01: Setup's answered question grants the app it set up the
-// use of the model Setup included. The offer states one sentence and the
-// one rule; the grant writes exactly that rule for the registered program,
-// and the rights policy then permits that program's chat on the model's
-// host, for the subject a first-use question would name, and nothing else.
-func TestSetupChatGrantPermitsTheIncludedModelOnly(t *testing.T) {
-	c := newChatRights(t)
-	official, ok := setup.OfficialProgramOf(setup.AppID(c.app.Name))
-	if !ok {
-		t.Fatal("the code app has no official program in the catalogue")
-	}
-	var granted []string
-	registered := fwire.ApplicationEntry{Descriptor: fwire.ApplicationDescriptor{Name: c.app.Name, Program: c.app.Program, Title: c.app.Title}}
-	o := stepChatOwners{
-		apps: func(context.Context) (setupApplications, error) {
-			return &setupApplicationsFake{page: fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomePage, Applications: []fwire.ApplicationEntry{registered}}}, nil
-		},
-		grant: func(ctx context.Context, program string, rules, previous []setup.ApprovedRule) ([]setup.ApprovedRule, error) {
-			granted = append(granted, program)
-			return writeSetupChatRules(ctx, c.panel, c.panel.by, rightsclient.Subject{Account: c.subject.Account, Program: program}, rules, previous)
-		},
-		signer: func(string) (string, bool) { return official.Signer, true },
-	}
-	offer, err := o.offer(context.Background(), c.app, setup.StepPick{Title: "Qwen3.6 35B"})
-	if err != nil || offer.Reason != "" {
-		t.Fatalf("offer = %+v, %v", offer, err)
-	}
-	if offer.Permission != c.app.Title+" can use Qwen3.6 35B on this computer." || len(offer.Rules) != 1 ||
-		offer.Rules[0] != (setup.ApprovedRule{Action: inference.ActionComplete, Resource: "host:" + setup.ChatHost}) {
-		t.Fatalf("offer = %+v", offer)
-	}
-	written, settled, err := o.grantOffer(context.Background(), offer, nil)
-	if err != nil || !settled || !slices.Equal(written, offer.Rules) {
-		t.Fatalf("grant = %+v %v, %v", written, settled, err)
-	}
-	// The rule names the registered program, as a first-use question does.
-	if len(granted) != 1 || granted[0] != c.app.Program {
-		t.Fatalf("granted for %v", granted)
-	}
-	if got := c.decide(identity.CanonicalProgramPath(c.app.Program), "host:"+setup.ChatHost); got != "permitted" {
-		t.Fatalf("the app's chat on the included model's host decided %s", got)
-	}
-	if got := c.decide(c.app.Program, "host:other-engine"); got == "permitted" {
-		t.Fatal("the grant reached another host")
-	}
-	if got := c.decide(filepath.Join(filepath.Dir(c.app.Program), "Other.exe"), "host:"+setup.ChatHost); got == "permitted" {
-		t.Fatal("the grant reached another program")
-	}
-	read := c.policy.ReadRule(c.subject, inference.ActionComplete, "host:"+setup.ChatHost)
-	if !setupWrote(read.Record, c.panel.by) {
-		t.Fatalf("provenance = %+v", read)
-	}
-	// Settling again writes nothing new and keeps the rule as Setup's.
-	if again := c.write(t, offer.Rules, written); !slices.Equal(again, offer.Rules) {
-		t.Fatalf("settled again = %+v", again)
-	}
-}
-
-// Review of 17b1c8dea: a rule the person already holds for the same
-// program, action and resource stays exactly as they set it. A first-use
-// permit keeps its reason and gets no Undo row; a Don't allow stays a deny.
-func TestSetupChatGrantLeavesThePersonsRuleAsItIs(t *testing.T) {
-	host := "host:" + setup.ChatHost
-	rules := []setup.ApprovedRule{{Action: inference.ActionComplete, Resource: host}}
-	c := newChatRights(t)
-	c.person.set(t, c.subject, host, true, "allowed at first use")
-	if written := c.write(t, rules, nil); len(written) != 0 {
-		t.Fatalf("Setup claimed the person's permit: %+v", written)
-	}
-	read := c.policy.ReadRule(c.subject, inference.ActionComplete, host)
-	if read.Record == nil || read.Record.Why != "allowed at first use" || !read.Record.Rule.Permit {
-		t.Fatalf("the person's permit changed: %+v", read)
-	}
-	if records, _, err := setupGrantRecords(context.Background(), policyList{c.panel}, c.panel.by); err != nil || len(records) != 0 {
-		t.Fatalf("Activity offers Undo on the person's permit: %+v, %v", records, err)
-	}
-
-	c = newChatRights(t)
-	c.person.set(t, c.subject, host, false, "Don't allow")
-	if written := c.write(t, rules, nil); len(written) != 0 {
-		t.Fatalf("Setup claimed the person's deny: %+v", written)
-	}
-	if got := c.decide(c.app.Program, host); got == "permitted" {
-		t.Fatal("a reused answer turned the person's Don't allow into an allow")
-	}
-	if read := c.policy.ReadRule(c.subject, inference.ActionComplete, host); read.Record == nil || read.Record.Rule.Permit || read.Record.Why != "Don't allow" {
-		t.Fatalf("the person's deny changed: %+v", read)
-	}
+	return chatRights{policy: policy, panel: policyOperator{policy, panel}, person: policyOperator{policy, person},
+		subject: rightsclient.Subject{Account: account.Uid, Program: program}}
 }
 
 // Shared owner (grants.WriteProduct): a picture Setup writes its approved
@@ -251,88 +128,6 @@ func TestPictureSetupLeavesThePersonsRule(t *testing.T) {
 	}
 }
 
-// When the model's host is renamed, the rule Setup wrote for the old host
-// goes with the renewal, while it is still Setup's; a rule the person set
-// on the old host since stays.
-func TestSetupChatGrantRemovesItsOldHostRuleOnly(t *testing.T) {
-	old := []setup.ApprovedRule{{Action: inference.ActionComplete, Resource: "host:" + setup.ChatHost}}
-	renamed := []setup.ApprovedRule{{Action: inference.ActionComplete, Resource: "host:modelhost-renamed"}}
-	c := newChatRights(t)
-	written := c.write(t, old, nil)
-	if written = c.write(t, renamed, written); !slices.Equal(written, renamed) {
-		t.Fatalf("renewal wrote %+v", written)
-	}
-	if read := c.policy.ReadRule(c.subject, inference.ActionComplete, old[0].Resource); read.Outcome != rightsclient.RuleReadOutcomeUnknown {
-		t.Fatalf("Setup's old-host rule stayed: %+v", read)
-	}
-	if got := c.decide(c.app.Program, renamed[0].Resource); got != "permitted" {
-		t.Fatalf("the renamed host decided %s", got)
-	}
-
-	c = newChatRights(t)
-	written = c.write(t, old, nil)
-	c.person.set(t, c.subject, old[0].Resource, true, "mine")
-	c.write(t, renamed, written)
-	if read := c.policy.ReadRule(c.subject, inference.ActionComplete, old[0].Resource); read.Record == nil || read.Record.Why != "mine" {
-		t.Fatalf("the person's rule on the old host was removed: %+v", read)
-	}
-}
-
-// policyList lists a real policy's rules for Activity's reader.
-type policyList struct{ policyOperator }
-
-func (l policyList) ListPolicyContext(context.Context, string, int64) (rightsclient.PolicyPage, error) {
-	snapshot, err := l.p.OperatorSnapshot()
-	if err != nil {
-		return rightsclient.PolicyPage{}, err
-	}
-	return rightsclient.PolicyPage{Outcome: rightsclient.PolicyPageOutcomePage, Revision: snapshot.Revision, Catalog: snapshot.Catalog, Rules: snapshot.Rules, Complete: true}, nil
-}
-
-// Nothing is granted to a registration not confirmed yet, to a program that
-// changed since the question, to a file without the publisher's signature
-// or to a shared interpreter.
-func TestSetupChatGrantRefusesWhatTheQuestionDidNotName(t *testing.T) {
-	dir := t.TempDir()
-	app := chatStepApp(t, dir)
-	official, _ := setup.OfficialProgramOf(setup.AppID(app.Name))
-	entry := fwire.ApplicationEntry{Descriptor: fwire.ApplicationDescriptor{Name: app.Name, Program: app.Program, Title: app.Title}, SelfRegistered: true}
-	writes := 0
-	signed := true
-	o := stepChatOwners{
-		apps: func(context.Context) (setupApplications, error) {
-			return &setupApplicationsFake{page: fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomePage, Applications: []fwire.ApplicationEntry{entry}}}, nil
-		},
-		grant: func(_ context.Context, _ string, rules, _ []setup.ApprovedRule) ([]setup.ApprovedRule, error) {
-			writes++
-			return rules, nil
-		},
-		signer: func(string) (string, bool) { return official.Signer, signed },
-	}
-	offer, err := o.offer(context.Background(), app, setup.StepPick{Title: "Qwen3.6 35B"})
-	if err != nil || offer.Reason != "" {
-		t.Fatalf("offer = %+v, %v", offer, err)
-	}
-	if _, settled, err := o.grantOffer(context.Background(), offer, nil); err != nil || settled || writes != 0 {
-		t.Fatalf("unconfirmed registration: %v, %v writes %d", settled, err, writes)
-	}
-	entry.SelfRegistered, entry.Descriptor.Program = false, filepath.Join(dir, "Elsewhere.exe")
-	if _, settled, err := o.grantOffer(context.Background(), offer, nil); err == nil || settled || writes != 0 {
-		t.Fatalf("changed program: %v, %v writes %d", settled, err, writes)
-	}
-	signed = false
-	if offer, err := o.offer(context.Background(), app, setup.StepPick{Title: "Qwen3.6 35B"}); err != nil || !strings.Contains(offer.Reason, "signature") {
-		t.Fatalf("unsigned offer = %+v, %v", offer, err)
-	}
-	shared := app
-	shared.Program = filepath.Join(dir, "python.exe")
-	signed = true
-	if offer, err := o.offer(context.Background(), shared, setup.StepPick{Title: "Qwen3.6 35B"}); err != nil || offer.Reason == "" {
-		t.Fatalf("shared interpreter offer = %+v, %v", offer, err)
-	}
-}
-
-// fakeGrantRules is the rights operator Activity's Setup permissions read.
 type fakeGrantRules struct {
 	rules   []rightsclient.PolicyRule
 	why     map[string]string
@@ -368,8 +163,10 @@ func (f *fakeGrantRules) RevokeRuleContext(_ context.Context, expected string, s
 	return rightsclient.PolicyEdit{Outcome: rightsclient.PolicyEditOutcomeConflict, Revision: "r1"}, nil
 }
 
-// CONV-U1: Activity lists the chat permission Setup wrote once, as a
-// timeline row with Undo, and Undo removes exactly that rule. A rule with
+// CONV-U1: Activity lists each chat permission Setup wrote once, as a
+// timeline row with Undo, and Undo removes exactly that rule. Setup's
+// setters are this Panel and OpenAbstractions' runtime, which writes the
+// requesting app's rule (ruling 2026-12-05 batch 2, item 6). A rule with
 // another reason, or with Setup's reason text but another setter, is
 // neither listed nor undone here.
 func TestActivityListsSetupPermissionsWithUndo(t *testing.T) {
@@ -382,18 +179,24 @@ func TestActivityListsSetupPermissionsWithUndo(t *testing.T) {
 	rule := func(program string) rightsclient.PolicyRule {
 		return rightsclient.PolicyRule{Subject: rightsclient.Subject{Account: account.Uid, Program: filepath.Join(root, program)}, Action: inference.ActionComplete, Resource: "host:" + setup.ChatHost, Permit: true}
 	}
-	setupRule, personRule, lookalike := rule("coder.exe"), rule("other.exe"), rule("copy.exe")
-	f := &fakeGrantRules{rules: []rightsclient.PolicyRule{setupRule, personRule, lookalike},
-		why: map[string]string{setupRule.Subject.Program: setupChatProvenance, personRule.Subject.Program: "allowed at first use", lookalike.Subject.Program: setupChatProvenance},
-		setBy: map[string]rightsclient.Subject{setupRule.Subject.Program: panel, personRule.Subject.Program: panel,
-			lookalike.Subject.Program: lookalike.Subject}}
-	before := setupGrantOperator
-	t.Cleanup(func() { setupGrantOperator = before })
+	runtime := rightsclient.Subject{Account: account.Uid, Program: filepath.Join(root, "openabstractions.exe")}
+	setupRule, requested, personRule, lookalike := rule("coder.exe"), rule("requester.exe"), rule("other.exe"), rule("copy.exe")
+	f := &fakeGrantRules{rules: []rightsclient.PolicyRule{setupRule, requested, personRule, lookalike},
+		why: map[string]string{setupRule.Subject.Program: setupChatProvenance, requested.Subject.Program: setupChatProvenance,
+			personRule.Subject.Program: "allowed at first use", lookalike.Subject.Program: setupChatProvenance},
+		setBy: map[string]rightsclient.Subject{setupRule.Subject.Program: panel, requested.Subject.Program: runtime,
+			personRule.Subject.Program: panel, lookalike.Subject.Program: lookalike.Subject}}
+	before, titles := setupGrantOperator, ownProgramTitles
+	t.Cleanup(func() { setupGrantOperator, ownProgramTitles = before, titles })
+	ownProgramTitles = func() []oaProgramTitle {
+		return []oaProgramTitle{{panel.Program, oaPanelTitle}, {runtime.Program, oaProductTitle}}
+	}
 	setupGrantOperator = func(context.Context) (setupGrantRules, rightsclient.Subject, error) { return f, panel, nil }
 	h := newTestPanel(t).handler("test-key")
 	got := panelRequest(t, h, "/activity/setup-grants", nil)
 	body := got.Body.String()
-	if got.Code != http.StatusOK || strings.Count(body, `"undo"`) != 1 || !strings.Contains(body, `coder.exe`) || strings.Contains(body, "other.exe") || strings.Contains(body, "copy.exe") ||
+	if got.Code != http.StatusOK || strings.Count(body, `"undo"`) != 2 || !strings.Contains(body, `coder.exe`) || !strings.Contains(body, `requester.exe`) ||
+		strings.Contains(body, "other.exe") || strings.Contains(body, "copy.exe") ||
 		!strings.Contains(body, "Setup let it use the coding model on this computer") {
 		t.Fatalf("list: %d %s", got.Code, body)
 	}
@@ -410,5 +213,9 @@ func TestActivityListsSetupPermissionsWithUndo(t *testing.T) {
 	}
 	if got := panelRequest(t, h, "/activity/setup-grants", undo); got.Code != http.StatusConflict {
 		t.Fatalf("a second undo: %d", got.Code)
+	}
+	undo = activityUndo{Program: requested.Subject.Program, Action: requested.Action, Resource: requested.Resource}
+	if got := panelRequest(t, h, "/activity/setup-grants", undo); got.Code != http.StatusOK || len(f.revoked) != 2 || f.revoked[1] != requested {
+		t.Fatalf("undo of the runtime's rule: %d revoked %v", got.Code, f.revoked)
 	}
 }

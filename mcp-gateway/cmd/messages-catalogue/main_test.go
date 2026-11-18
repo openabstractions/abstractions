@@ -61,13 +61,13 @@ func TestMessagesCatalogueFresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join("..", "..", "..", "adopters", "opencode", "generated", "messages-tools.json")
+	path := filepath.Join("..", "..", "generated", "messages-tools.json")
 	current, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(current, data) {
-		t.Fatal("Messages catalogue drift: go -C mcp-gateway run ./cmd/messages-catalogue --out ../adopters/opencode/generated/messages-tools.json")
+		t.Fatal("Messages catalogue drift: go -C mcp-gateway run ./cmd/messages-catalogue --out generated/messages-tools.json")
 	}
 }
 
@@ -76,7 +76,7 @@ func TestAgentCatalogueFresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := os.ReadFile(filepath.Join("..", "..", "..", "adopters", "opencode", "generated", "agent-tools.json"))
+	current, err := os.ReadFile(filepath.Join("..", "..", "generated", "agent-tools.json"))
 	if err != nil || !bytes.Equal(current, data) {
 		t.Fatal("native agent catalogue drift", err)
 	}
@@ -95,7 +95,7 @@ func TestMessagesCatalogueCarriesReceiverInstructions(t *testing.T) {
 	}
 	for _, text := range []string{
 		"ping or message Claude", "oa_messages_prepare", "never look them up as models",
-		"OA accepts it only for a question addressed to this chat that is still open",
+		"OA accepts a note, or a question that is still open, addressed to this chat",
 		"If a wake prompt includes a ticket, pass it to oa_messages_wait as wake_ticket",
 		"In 'OpenAbstractions: another message (...)', the code in parentheses is the ticket",
 	} {
@@ -181,7 +181,7 @@ func TestMessagesCatalogueEmptyDiscoveryGuidance(t *testing.T) {
 		"oa_messages_prepare checks reach or permission first and sends nothing; its outcome gives the next step.",
 	}
 	for _, name := range []string{
-		"adopters/opencode/generated/messages-tools.json",
+		"mcp-gateway/generated/messages-tools.json",
 		"mcp-gateway/claude-plugin/hooks/messages-tools.json",
 	} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "..", filepath.FromSlash(name)))
@@ -230,7 +230,7 @@ func TestAsksCatalogueFresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := os.ReadFile(filepath.Join("..", "..", "..", "adopters", "opencode", "generated", "asks-tools.json"))
+	current, err := os.ReadFile(filepath.Join("..", "..", "generated", "asks-tools.json"))
 	if err != nil || !bytes.Equal(current, data) {
 		t.Fatal("Asks catalogue drift", err)
 	}

@@ -9,21 +9,41 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/fileid"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
 func TestShippedProviderPublisherContinuity(t *testing.T) {
-	trusted := identity.Code{Trusted: true, Subject: "publisher", Issuer: "issuer", TeamID: "team"}
+	trusted := identity.Code{Trusted: true, Subject: "publisher", Issuer: "issuer", TeamID: "team", CommonName: "publisher"}
 	prior := &applicationV3Source{Code: trusted}
 	if !shippedPublisherContinuous(prior, trusted, identity.ProofBound, trusted, identity.ProofBound) {
 		t.Fatal("continuous publisher refused")
+	}
+	if shippedPublisherContinuous(prior, trusted, identity.ProofBound, identity.Code{}, identity.ProofUnsigned) {
+		t.Fatal("unsigned runtime vouched for signed replacement")
+	}
+	catalog := trusted
+	catalog.Catalog = true
+	if shippedPublisherContinuous(prior, catalog, identity.ProofBound, trusted, identity.ProofBound) {
+		t.Fatal("catalog vouched for an embedded signer")
+	}
+	unidentified := trusted
+	unidentified.CommonName = ""
+	if shippedPublisherContinuous(prior, unidentified, identity.ProofBound, unidentified, identity.ProofBound) {
+		t.Fatal("display name vouched for an unidentified embedded signer")
+	}
+	registeredElsewhere := trusted
+	registeredElsewhere.SerialNumber = "another company"
+	if shippedPublisherContinuous(prior, registeredElsewhere, identity.ProofBound, registeredElsewhere, identity.ProofBound) {
+		t.Fatal("matching display name displaced a registered publisher")
 	}
 	if shippedPublisherContinuous(prior, identity.Code{}, identity.ProofBound, identity.Code{}, 0) {
 		t.Fatal("trusted predecessor downgraded")
@@ -53,6 +73,44 @@ func registry3LegacyFixture(t *testing.T) (*runtimeProviders, *applicationDirect
 	return p, d, program
 }
 
+func registry3KeptLegacyFixtureImage(t *testing.T, d *applicationDirectory, program string) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return
+	}
+	ctx := t.Context()
+	key := identity.NormalizeSubjectProgram(program)
+	source, revision, err := d.programImage(ctx, key)
+	if err != nil || source == nil {
+		t.Fatal("legacy fixture source", source, err)
+	}
+	if source.Proof != identity.ProofUnsigned || source.ImageSHA256 != "" {
+		return
+	}
+	held, err := openRegistryProgramImage(ctx, fileid.Self, source.Program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	pinned, err := registryHeldImageSHA256(ctx, held)
+	if err != nil || applicationV3HeldKey(held) != source.FileKey {
+		t.Fatal("legacy fixture never proved its original bytes", err)
+	}
+	out := d.editProgramRegistration(ctx, func(s *applicationV3Registrations, _ map[string]applicationV3Registration) (registration.Change, error) {
+		row, ok := s.programRecord(key)
+		if !ok || row.Revision != revision || s.programSources[key] != *source || held.Recheck(ctx) != nil {
+			return registration.Change{Outcome: registration.OutcomeConflict}, nil
+		}
+		kept := *source
+		kept.ImageSHA256 = pinned
+		s.keepProgramSource(key, kept)
+		return registration.Change{Outcome: registration.OutcomeApplied, Revision: revision}, nil
+	})
+	if out.Outcome != registration.OutcomeApplied {
+		t.Fatal(out)
+	}
+}
+
 func TestRegistryV3LegacyAddMissingImagePersistsWithoutIdentityEvidence(t *testing.T) {
 	p, d, _ := registry3LegacyFixture(t)
 	program := filepath.Join(t.TempDir(), "missing-provider.exe")
@@ -80,6 +138,92 @@ func TestRegistryV3LegacyAddMissingImagePersistsWithoutIdentityEvidence(t *testi
 	list, _, err := p.list()
 	if err != nil || len(list) != 1 || list[0].Readiness == wire.DeclarationReadinessReady {
 		t.Fatal("missing image became ready", list, err)
+	}
+}
+
+func TestRegistryV3InstalledChangedImageListsReviewUnlessOff(t *testing.T) {
+	for _, mode := range []string{"review", "installed-name-off", "registry-off"} {
+		t.Run(mode, func(t *testing.T) {
+			p, d, program := registry3LegacyFixture(t)
+			ctx := t.Context()
+			const name = "installed-image"
+			facet := registration.FacetReference{Kind: registration.FacetKindProvider, Name: name}
+			registry3WriteLegacy(t, p.installation, registry3LegacyFile(name, program))
+			if err := p.adoptProgramRegistrations(ctx); err != nil {
+				t.Fatal(err)
+			}
+			rows, _, _, _, _, err := d.programRegistrations(ctx)
+			if err != nil || len(rows) != 1 || rows[0].State != registration.StatePendingApproval || rows[0].Source != registration.SourceInstallation {
+				t.Fatal("expected a pending installation record", rows, err)
+			}
+			first := rows[0]
+			saved, _, err := d.programImage(ctx, first.Key)
+			if err != nil || saved == nil || saved.FileKey == "" {
+				t.Fatal("expected saved native image evidence", saved, err)
+			}
+			// Seed a previously kept record and its changed image reading.
+			// This fixture verifies the disabled projection.
+			changed := d.editProgramRegistration(ctx, func(s *applicationV3Registrations, _ map[string]applicationV3Registration) (registration.Change, error) {
+				observed := first
+				observed.State = registration.StateEnabled
+				observed.Verification, observed.VerificationReason = registration.VerificationChanged, "identity:changed"
+				s.programApprovals[first.Key] = registrationProgramApproval{KeptGeneration: first.Epoch}
+				s.programFacetConditions[first.Key][facet] = registrationFacetCondition{}
+				s.keepProgramShape(first.Key, observed, observed.Spec)
+				return registration.Change{Outcome: registration.OutcomeApplied, Revision: observed.Revision}, nil
+			})
+			if changed.Outcome != registration.OutcomeApplied {
+				t.Fatal(changed)
+			}
+			wantWhy, wantInternal, wantIntent, wantRevision := programChangedReason, programChangedReason, registration.StateEnabled, first.Revision
+			switch mode {
+			case "installed-name-off":
+				p.mu.Lock()
+				_, mask, err := p.disabledDeclarations()
+				if err == nil {
+					err = p.setDisabledObserved(ctx, name, true, mask, nil)
+				}
+				p.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantWhy, wantInternal = "operator", ""
+			case "registry-off":
+				enabled := false
+				off := d.changeProgramFacet(ctx, first.Revision, facet, &enabled)
+				if off.Outcome != registration.OutcomeApplied {
+					t.Fatal(off)
+				}
+				wantWhy, wantInternal, wantIntent, wantRevision = registrationDisabledReason, registrationDisabledReason, registration.StateDisabled, off.Revision
+			}
+			v1, _, err := p.list()
+			if err != nil || len(v1) != 1 || v1[0].Why != wantWhy || v1[0].Readiness != wire.DeclarationReadinessDisabled || v1[0].DeclaredBy != declaredByInstallation {
+				t.Fatalf("Registry@1: %+v, %v, want disabled/%s", v1, err, wantWhy)
+			}
+			v2, _, err := p.listV2(t.Context())
+			if err != nil || len(v2) != 1 || v2[0].State.Why != wantWhy || v2[0].State.Readiness != wire.DeclarationReadinessDisabled {
+				t.Fatalf("Registry@2: %+v, %v, want disabled/%s", v2, err, wantWhy)
+			}
+			rows, _, _, _, _, err = d.programRegistrations(ctx)
+			if err != nil || len(rows) != 1 || rows[0].Revision != wantRevision || rows[0].Epoch != first.Epoch ||
+				rows[0].State != wantIntent || rows[0].Verification != registration.VerificationChanged || rows[0].VerificationReason != "identity:changed" {
+				t.Fatal("Registry@3 changed while listing held image", rows, err)
+			}
+			image, _, err := d.programImage(ctx, first.Key)
+			if err != nil || image == nil || *image != *saved {
+				t.Fatal("listing did not preserve the saved image", image, err)
+			}
+			files, _, err := p.readCached()
+			if err != nil || len(files) != 1 || !files[0].Disabled || files[0].disabledWhy != wantInternal {
+				t.Fatal("routing's blocked reason changed", files, err)
+			}
+			p.mu.Lock()
+			eligible := p.registrationBindingCurrentLocked(name, files[0].bindingID())
+			p.mu.Unlock()
+			if eligible {
+				t.Fatal("a held provider became eligible")
+			}
+		})
 	}
 }
 
@@ -162,6 +306,18 @@ func TestRegistryV3LegacyPendingSiblingNeverBorrowsEnabledIntent(t *testing.T) {
 func registry3LegacyFile(name, program string) providerFile {
 	return providerFile{Version: providerFileVersion, Declaration: providerDeclaration{Name: name, Program: program, Arguments: []string{}, Endpoint: name, Transport: transportNative, Contracts: []string{inference.Contract}, Activation: "on_demand", Models: []string{"chat:model"}}}
 }
+
+// registry3InventoryFile is an inventory source shaped like the installer's
+// local-stores declaration: no inference profile, so discovery registers it
+// without an engine's Keep.
+func registry3InventoryFile(name, program string) providerFile {
+	f := registry3LegacyFile(name, program)
+	f.Declaration.Contracts = []string{inventorySourceContract}
+	f.Declaration.Models = nil
+	f.Declaration.Resources = []string{"store:" + name}
+	return f
+}
+
 func registry3WriteLegacy(t *testing.T, dir string, file providerFile) {
 	t.Helper()
 	if invalid := validProviderDeclaration(file.Declaration); invalid != "" {
@@ -180,6 +336,9 @@ func TestRegistryV3LegacyMixedSourceAndDisabledIntent(t *testing.T) {
 	p, d, program := registry3LegacyFixture(t)
 	ctx := t.Context()
 	a := registry3LegacyFile("installed", program)
+	a.Declaration.Contracts = []string{"abstraction.storage/inventory-source@1"}
+	a.Declaration.Models = nil
+	a.Declaration.Resources = []string{"store:installed"}
 	b := registry3LegacyFile("operator", program)
 	registry3WriteLegacy(t, p.installation, a)
 	registry3WriteLegacy(t, p.dir, b)
@@ -219,13 +378,48 @@ func TestRegistryV3LegacyMixedSourceAndDisabledIntent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(old1) != 2 || len(old2) != len(old1) || len(new1) != len(old1) || len(new2) != len(old2) {
+		t.Fatalf("legacy projection row counts changed: %d/%d -> %d/%d", len(old1), len(old2), len(new1), len(new2))
+	}
+	if runtime.GOOS == "windows" {
+		source, _, err := d.programImage(ctx, identity.NormalizeSubjectProgram(program))
+		if err != nil || source == nil || source.Proof != identity.ProofUnsigned || source.ImageSHA256 != "" {
+			t.Fatalf("legacy fixture lost its unpinned unsigned image: %+v %v", source, err)
+		}
+	}
 	for i := range old1 {
-		if string(wire.EncodeDeclarationState(&old1[i])) != string(wire.EncodeDeclarationState(&new1[i])) || string(wire.EncodePinnedDeclarationState(&old2[i])) != string(wire.EncodePinnedDeclarationState(&new2[i])) {
-			t.Fatal("old1/2 frame changed during adoption")
+		want1, want2 := old1[i], old2[i]
+		if runtime.GOOS == "windows" && want1.Declaration.Name == "operator" {
+			if want1.Readiness != wire.DeclarationReadinessIdle || want1.Why != "" ||
+				want2.State.Readiness != wire.DeclarationReadinessIdle || want2.State.Why != "" {
+				t.Fatalf("legacy operator fixture was not idle: %+v %+v", want1, want2)
+			}
+			want1.Readiness, want1.Why = wire.DeclarationReadinessNotReady, programUnverifiedReason
+			want2.State.Readiness, want2.State.Why = want1.Readiness, want1.Why
+		}
+		if string(wire.EncodeDeclarationState(&want1)) != string(wire.EncodeDeclarationState(&new1[i])) ||
+			string(wire.EncodePinnedDeclarationState(&want2)) != string(wire.EncodePinnedDeclarationState(&new2[i])) {
+			t.Fatalf("old1/2 frame changed during adoption for %s: %+v %+v", want1.Declaration.Name, new1[i], new2[i])
+		}
+	}
+	if runtime.GOOS == "windows" {
+		supervisor := p.lookup("operator")
+		if supervisor == nil || supervisor.imageBlockReason() != programUnverifiedReason || len(p.nativeInferenceHosts()) != 0 {
+			t.Fatal("unpinned image was not held out of the serving routes")
+		}
+		supervisor.mu.Lock()
+		started := supervisor.started || supervisor.child != nil
+		supervisor.mu.Unlock()
+		if started {
+			t.Fatal("unverified legacy provider started during adoption")
 		}
 	}
 	for _, before := range old {
-		after := current[slicesIndexProvider(current, before.Declaration.Name)]
+		i := slicesIndexProvider(current, before.Declaration.Name)
+		if i < 0 {
+			t.Fatalf("missing legacy declaration: %s", before.Declaration.Name)
+		}
+		after := current[i]
 		if !reflect.DeepEqual(before.Declaration, after.Declaration) || before.Source != after.Source || before.Disabled != after.Disabled {
 			t.Fatal("legacy projection changed", before, after)
 		}
@@ -248,13 +442,38 @@ func TestRegistryV3LegacyMixedSourceAndDisabledIntent(t *testing.T) {
 	}
 }
 
+func TestRegistryV3LegacyHostCommitHoldsProviderReservation(t *testing.T) {
+	p, d, _ := registry3LegacyFixture(t)
+	writes := 0
+	d.v3.beforeWrite = func(context.Context, map[string]applicationV3Registration) error {
+		writes++
+		if p.mu.TryLock() {
+			p.mu.Unlock()
+			t.Error("the canonical host write released its provider admission before the CAS")
+		}
+		return nil
+	}
+	_, revision, err := p.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := providerFile{Version: providerFileVersion, Declaration: serverFacetCompatibility(registration.ServerFacet{
+		Name: "host-commit", Base: "https://host.fixture.invalid", Kind: "openai-compatible", Hosted: true, Modalities: []string{"chat"},
+	})}
+	if out := p.add(revision, file); out.Outcome != wire.DeclarationEditOutcomeApplied || writes != 1 {
+		t.Fatalf("canonical no-image host write: %+v, writes %d", out, writes)
+	}
+}
+
 func TestRegistryV3LegacyRemoveRestoresActualFallback(t *testing.T) {
 	for _, alreadyDisabled := range []bool{false, true} {
 		t.Run(fmt.Sprint(alreadyDisabled), func(t *testing.T) {
 			p, d, program := registry3LegacyFixture(t)
 			ctx := t.Context()
 			installed := registry3LegacyFile("fallback", program)
-			installed.Declaration.Models = []string{"chat:installed"}
+			installed.Declaration.Contracts = []string{"abstraction.storage/inventory-source@1"}
+			installed.Declaration.Models = nil
+			installed.Declaration.Resources = []string{"store:installed"}
 			operator := registry3LegacyFile("fallback", program)
 			operator.Declaration.Models = []string{"chat:operator"}
 			registry3WriteLegacy(t, p.installation, installed)
@@ -275,7 +494,7 @@ func TestRegistryV3LegacyRemoveRestoresActualFallback(t *testing.T) {
 				t.Fatal(out)
 			}
 			files, _, err := p.readCached()
-			if err != nil || len(files) != 1 || files[0].Disabled != alreadyDisabled || files[0].Source != declarationSourceInstallation || !reflect.DeepEqual(files[0].Declaration.Models, installed.Declaration.Models) {
+			if err != nil || len(files) != 1 || files[0].Disabled != alreadyDisabled || files[0].Source != declarationSourceInstallation || !reflect.DeepEqual(files[0].Declaration.Resources, installed.Declaration.Resources) {
 				t.Fatal("actual lower-source fallback", files, err)
 			}
 			d = registration1459Directory(t, filepath.Dir(d.dir))
@@ -284,20 +503,11 @@ func TestRegistryV3LegacyRemoveRestoresActualFallback(t *testing.T) {
 				t.Fatal(err)
 			}
 			files, _, err = p.readCached()
-			if err != nil || len(files) != 1 || files[0].Disabled != alreadyDisabled || files[0].Source != declarationSourceInstallation || !reflect.DeepEqual(files[0].Declaration.Models, installed.Declaration.Models) {
+			if err != nil || len(files) != 1 || files[0].Disabled != alreadyDisabled || files[0].Source != declarationSourceInstallation || !reflect.DeepEqual(files[0].Declaration.Resources, installed.Declaration.Resources) {
 				t.Fatal("old raw operator resurrected after restart", files, err)
 			}
 		})
 	}
-}
-
-func slicesIndexProvider(files []providerFile, name string) int {
-	for i, f := range files {
-		if f.Declaration.Name == name {
-			return i
-		}
-	}
-	return -1
 }
 
 func TestRegistryV3LegacyMeasuredPayloadCustodyAndReclaim(t *testing.T) {
@@ -352,6 +562,7 @@ func TestRegistryV3LegacyCapacityReceivingRoundTrip(t *testing.T) {
 	if err := p.adoptProgramRegistrations(ctx); err != nil {
 		t.Fatal(err)
 	}
+	registry3KeptLegacyFixtureImage(t, d, program)
 	rows, _, _, _, _, err := d.programRegistrations(ctx)
 	if err != nil || len(rows) != 1 {
 		t.Fatal(rows, err)

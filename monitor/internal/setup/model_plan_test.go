@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	imageprovider "github.com/openabstractions/abstraction-provider-lemonade/go/server"
 )
 
 func TestCodingPlanBindsRetainedArtifactAndLicense(t *testing.T) {
@@ -237,10 +239,38 @@ func TestProviderOwnedPictureFactsPreserveApprovedPlanIDs(t *testing.T) {
 	}{
 		{choices[0], "3f7db93ab9bc9076abcfd55d3ece366ab6d3c6564b3dbaee2e1b0372e1a035d8"},
 		{choices[1], "0b2c5837f855cf190f55b3956169deccaa8999bccc8d0f07babe4244824e9c5a"},
-		{ZImageComfyModelPlan(), "fac481977fec914568d09fe8124c6774867b9fc9f95e9fbb4850c6a8131227a5"},
 	} {
 		if item.plan.ID != item.want {
 			t.Errorf("%s identity %q, want %q", item.plan.Model, item.plan.ID, item.want)
+		}
+	}
+}
+
+func TestPictureOfferBindsTheModelDeclarationLicense(t *testing.T) {
+	declaration, ok := imageprovider.FindImageModel(zImageOffer.id)
+	if !ok {
+		t.Fatal("reviewed offer has no model declaration")
+	}
+	before := PictureModelChoices()[0]
+	declaration.License = imageprovider.ModelLicense{
+		Name: "LicenseRef-ReviewedFixture", URL: "https://licences.example.invalid/reviewed", Text: "Reviewed fixture terms.",
+	}
+	model, ok := declaredPictureModel(zImageOffer, declaration)
+	if !ok {
+		t.Fatal("declaration was refused")
+	}
+	after := pictureOfferPlan(model)
+	if after.ID == before.ID || after.Model != before.Model || after.LicenseText != declaration.License.Text ||
+		len(after.Licenses) != 1 || after.Licenses[0] != declaration.License.Name {
+		t.Fatalf("plan did not bind the changed terms while preserving the model: %+v", after)
+	}
+	if len(after.Assets) != len(before.Assets) {
+		t.Fatalf("model files changed: %d versus %d", len(after.Assets), len(before.Assets))
+	}
+	for i, asset := range after.Assets {
+		if asset.ID != before.Assets[i].ID || asset.Path != before.Assets[i].Path || asset.Download != before.Assets[i].Download ||
+			asset.License != declaration.License.Name || asset.LicenseURL != declaration.License.URL {
+			t.Fatalf("asset %d did not preserve its reviewed file and adopt the declared terms: %+v", i, asset)
 		}
 	}
 }

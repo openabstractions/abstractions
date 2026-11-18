@@ -41,7 +41,7 @@ func TestRevokingWakeEndsTheProgramsKeepAwakeHold(t *testing.T) {
 	subject := rightswire.Subject{Account: r.owner, Program: program}
 	who := resourceservice.Subject{Account: subject.Account, Program: subject.Program}
 
-	composed := composeResources("", router.New(), nil, func(error) {})
+	composed := composeResources("", router.New(), nil, nil, func(error) {})
 	t.Cleanup(composed.close)
 	composed.path = t.TempDir()
 	wake := &standInWake{}

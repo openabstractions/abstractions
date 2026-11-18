@@ -9,6 +9,15 @@ import (
 	"testing"
 )
 
+func panelResourceTestVersion(t *testing.T, panel []byte) string {
+	t.Helper()
+	version := regexp.MustCompile(`VALUE "FileVersion",\s*"([0-9]+\.[0-9]+\.[0-9]+)\.0"`).FindSubmatch(panel)
+	if version == nil {
+		t.Fatal("panel.rc names no version")
+	}
+	return string(version[1])
+}
+
 // The presenter's resource script names the process "OpenAbstractions" in
 // Task Manager, keeps the Panel's icon and native manifest, carries no
 // application manifest, and the committed script is this generator's output
@@ -18,11 +27,7 @@ func TestPresenterResourceScriptNamesOpenAbstractions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	version := regexp.MustCompile(`VALUE "FileVersion",\s*"([0-9]+\.[0-9]+\.[0-9]+)\.0"`).FindSubmatch(panel)
-	if version == nil {
-		t.Fatal("panel.rc names no version")
-	}
-	want, err := presenterResourceScript(string(version[1]))
+	want, err := presenterResourceScript(panelResourceTestVersion(t, panel))
 	if err != nil {
 		t.Fatal(err)
 	}

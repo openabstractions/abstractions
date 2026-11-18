@@ -54,9 +54,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -74,9 +72,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	credentials "github.com/openabstractions/abstraction-credentials/go"
 	identity "github.com/openabstractions/abstraction-identity"
 	websocket "github.com/openabstractions/abstraction-inference/adapters/go/testsocket"
 	inference "github.com/openabstractions/abstraction-inference/go"
@@ -112,11 +112,6 @@ func gwWAV(tag byte) []byte {
 	return b
 }
 
-func gwDigest(data []byte) string {
-	sum := sha256.Sum256(data)
-	return "sha256:" + hex.EncodeToString(sum[:])
-}
-
 // gwChatFixture answers every path an openai-compatible hosted host built by
 // abstraction-router/go/hosted.go's NewHosted addresses beside its base: no
 // /v1 prefix. It checks the Authorization bearer the runtime's credential
@@ -124,6 +119,9 @@ func gwDigest(data []byte) string {
 // the credential path, not just the route, is exercised.
 type gwChatFixture struct {
 	server *httptest.Server
+	// images counts the chat requests whose body carried gwPNG as an
+	// image_url data URL.
+	images atomic.Int64
 }
 
 func newGwChatFixture(t *testing.T) *gwChatFixture {
@@ -148,7 +146,10 @@ func newGwChatFixture(t *testing.T) *gwChatFixture {
 		if !auth(w, r) {
 			return
 		}
-		io.Copy(io.Discard, r.Body)
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), `"url":"data:image/png;base64,`+base64.StdEncoding.EncodeToString(gwPNG)+`"`) {
+			f.images.Add(1)
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, word := range strings.SplitAfter("Hello from the gateway route test", " ") {
 			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", word)
@@ -309,6 +310,24 @@ func gwGrant(t *testing.T, options runtimeFlags, self, action, resource string) 
 	}
 }
 
+// gwGrantWindowClient gives self the person's own permit to apply
+// credential. The runtime runs in this process, so self is also the runtime's
+// image, and the runtime writes its own apply rule on the credential when it
+// is stored (runtime_inference_operator.go credentialStored). That rule
+// admits only the serving runtime (runtime_serving.go servingStanding), and
+// the window's loopback peer is proven at ProofBound, short of the
+// ProofKernel that names the serving process (logging ServingProcess,
+// security review 6ac908cab2). A grant with the person's own reason replaces
+// the runtime's rule and admits this process as an ordinary application.
+func gwGrantWindowClient(t *testing.T, options runtimeFlags, self, credential string) {
+	t.Helper()
+	out, err := runRights(t, "grant", "--program", self, "--action", credentials.ActionApply, "--resource", credentials.ResourceFor(credential),
+		"--why", "the person allows the window client", "--endpoint", options.endpoint, "--timeout", "30s")
+	if err != nil {
+		t.Fatalf("rights grant --action %s: %v\n%s", credentials.ActionApply, err, out)
+	}
+}
+
 // gwAuditCompleted asserts the audit carries one "completed" entry the
 // window's route wrote for this call: RouteWindow, the profile the route's
 // admission records (embed.go's comment: "" for chat), and a model name
@@ -356,7 +375,9 @@ func TestGatewayRouteSetEqualsContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, section, ok := strings.Cut(string(raw), "## The gateway\n")
+	// A checkout may carry the contract with CRLF line ends; the route list
+	// reads the same either way.
+	_, section, ok := strings.Cut(strings.ReplaceAll(string(raw), "\r\n", "\n"), "## The gateway\n")
 	if !ok {
 		t.Fatal("gateway contract section missing")
 	}
@@ -367,7 +388,7 @@ func TestGatewayRouteSetEqualsContract(t *testing.T) {
 	want := []string{}
 	for _, span := range regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(section, -1) {
 		words := strings.Fields(span[1])
-		if len(words) == 2 && (words[0] == "GET" || words[0] == "POST") && strings.HasPrefix(words[1], "/v1/") {
+		if len(words) == 2 && (words[0] == "GET" || words[0] == "POST") && (strings.HasPrefix(words[1], "/v1/") || strings.HasPrefix(words[1], "/api/")) {
 			want = append(want, strings.Join(words, " "))
 		}
 	}
@@ -425,7 +446,7 @@ func TestGatewayRouteSetEqualsContract(t *testing.T) {
 				return true
 			})
 			method = strings.ToUpper(method)
-			if methods != 1 || paths != 1 || (method != "GET" && method != "POST") || !strings.HasPrefix(path, "/v1/") || len(clause.List) != 1 {
+			if methods != 1 || paths != 1 || (method != "GET" && method != "POST") || !strings.HasPrefix(path, "/v1/") && !strings.HasPrefix(path, "/api/") || len(clause.List) != 1 {
 				t.Fatalf("unrecognized gateway route case at %v", clause.Pos())
 			}
 			got = append(got, method+" "+path)
@@ -501,14 +522,14 @@ func TestGatewayRoutes(t *testing.T) {
 	endpoint := []string{"--endpoint", options.endpoint, "--timeout", "30s"}
 
 	// The hosted credential every route below spends under. --for lists every
-	// contract a route in this file calls; --use-by self covers both the
-	// runtime's own host survey and this process's own window requests,
-	// because both run as this one executable in-process.
-	out, diagnostics, err := runCredentials(t, gwFixtureSecret+"\n", append([]string{"add", "gw-cred", "--target", "127.0.0.1",
+	// contract a route in this file calls; --use-by self covers the runtime's
+	// own host survey, and gwGrantWindowClient this process's window requests.
+	out, diagnostics, err := runCredentialsWithRuntimeProof(t, gwFixtureSecret+"\n", append([]string{"add", "gw-cred", "--target", "127.0.0.1",
 		"--for", inference.Contract, "--for", inference.EmbedContract, "--for", inference.TranscriptionContract,
 		"--for", inference.SpeechContract, "--for", inference.ImageContract, "--for", inference.LiveContract,
 		"--for", "abstraction.router/router@1", "--from-stdin", "--use-by", self}, endpoint...)...)
 	requireUserScopeAdd(t, err, out+diagnostics)
+	gwGrantWindowClient(t, options, self, "gw-cred")
 
 	gwGrant(t, options, self, inference.ActionComplete, inference.ResourceHost("gwhost"))
 	gwGrant(t, options, self, inference.ActionComplete, inference.ResourceHost("gwlive"))
@@ -620,38 +641,97 @@ func TestGatewayRoutes(t *testing.T) {
 		t.Logf("messages: %v", time.Since(started))
 	})
 
+	// An image a client sends inline is stored for the program through the
+	// runtime's content store and reaches the model server as the same bytes
+	// (INF-W13), on both wires.
+	t.Run("chat_image_input", func(t *testing.T) {
+		image := base64.StdEncoding.EncodeToString(gwPNG)
+		before := chatFixture.images.Load()
+		code, body, _ := post(t, "/v1/chat/completions", "application/json",
+			[]byte(`{"model":"gw-chat-model","messages":[{"role":"user","content":[{"type":"text","text":"what is this?"},`+
+				`{"type":"image_url","image_url":{"url":"data:image/png;base64,`+image+`"}}]}]}`))
+		if code != http.StatusOK || !strings.Contains(body, "Hello from the gateway route test") {
+			t.Fatalf("chat completions: status %d: %s", code, body)
+		}
+		code, body, _ = post(t, "/v1/messages", "application/json",
+			[]byte(`{"model":"gw-messages-model","max_tokens":64,"messages":[{"role":"user","content":[`+
+				`{"type":"image","source":{"type":"base64","media_type":"image/png","data":"`+image+`"}},{"type":"text","text":"what is this?"}]}]}`))
+		if code != http.StatusOK || !strings.Contains(body, "Hello from the gateway route test") {
+			t.Fatalf("messages: status %d: %s", code, body)
+		}
+		if got := chatFixture.images.Load() - before; got != 2 {
+			t.Fatalf("the model server received the image %d times, want 2", got)
+		}
+	})
+
 	t.Run("models", func(t *testing.T) {
 		started := time.Now()
-		req, _ := http.NewRequest(http.MethodGet, "http://"+options.gateway+"/v1/models", nil)
-		req.Header.Set("Authorization", "Bearer "+key)
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("GET /v1/models: %v", err)
-		}
-		defer resp.Body.Close()
-		raw, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("status %d: %s", resp.StatusCode, raw)
-		}
-		var list struct {
-			Object string
-			Data   []struct{ ID string }
-		}
-		if err := json.Unmarshal(raw, &list); err != nil || list.Object != "list" {
-			t.Fatalf("malformed reply: %v\n%s", err, raw)
-		}
-		found := false
-		for _, m := range list.Data {
-			if m.ID == "gw-chat-model" {
-				found = true
+		readNames := func() []string {
+			t.Helper()
+			status, body := ollamaCall(t, http.MethodGet, options.gateway, "/v1/models", "", map[string]string{"Authorization": "Bearer " + key})
+			var list struct {
+				Object string
+				Data   []struct{ ID string }
 			}
+			if status != http.StatusOK || json.Unmarshal([]byte(body), &list) != nil || list.Object != "list" {
+				t.Fatalf("OpenAI model list: %d %s", status, body)
+			}
+			names := make([]string, 0, len(list.Data))
+			for _, model := range list.Data {
+				names = append(names, model.ID)
+			}
+			return names
 		}
-		if !found {
-			t.Fatalf("gw-chat-model missing from the surveyed list: %s", raw)
+		eventually(t, runtimeWait, "both gateway fixture models listed", func() bool {
+			names := readNames()
+			return slices.Contains(names, "gw-chat-model") && slices.Contains(names, "gw-live-model")
+		})
+		setCompleteRule(t, options.endpoint, self, "gwhost", false)
+		t.Cleanup(func() { setCompleteRule(t, options.endpoint, self, "gwhost", true) })
+		if names := readNames(); slices.Contains(names, "gw-chat-model") || !slices.Contains(names, "gw-live-model") {
+			t.Fatalf("model list after blocking only the chat host: %v", names)
 		}
 		// models writes no audit line: window.go's models handler has no
 		// admission to decide, so there is nothing to check beyond the reply.
 		t.Logf("models: %v", time.Since(started))
+	})
+
+	// The window's Ollama routes on the composed runtime (INF-W14): the
+	// router's reading names and describes the model, a chat under the
+	// program's key reaches the hosted server, and the same chat with no key
+	// is local-only, which no local server here serves.
+	t.Run("ollama", func(t *testing.T) {
+		ollama := func(method, path, body string, keyed bool) (int, string) {
+			t.Helper()
+			req, err := http.NewRequest(method, "http://"+options.gateway+path, strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if keyed {
+				req.Header.Set("Authorization", "Bearer "+key)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("%s %s: %v", method, path, err)
+			}
+			defer resp.Body.Close()
+			raw, _ := io.ReadAll(resp.Body)
+			return resp.StatusCode, string(raw)
+		}
+		if code, body := ollama(http.MethodGet, "/api/tags", "", false); code != http.StatusOK || !strings.Contains(body, `"name":"gw-chat-model:latest"`) {
+			t.Fatalf("tags: %d %s", code, body)
+		}
+		if code, body := ollama(http.MethodPost, "/api/show", `{"model":"gw-chat-model"}`, false); code != http.StatusOK || !strings.Contains(body, `"capabilities":["completion"`) {
+			t.Fatalf("show: %d %s", code, body)
+		}
+		chat := `{"model":"gw-chat-model:latest","stream":false,"messages":[{"role":"user","content":"hi"}]}`
+		code, body := ollama(http.MethodPost, "/api/chat", chat, true)
+		if code != http.StatusOK || !strings.Contains(body, "Hello from the gateway route test") || !strings.Contains(body, `"done":true`) {
+			t.Fatalf("keyed chat: %d %s", code, body)
+		}
+		if code, body := ollama(http.MethodPost, "/api/chat", chat, false); code == http.StatusOK {
+			t.Fatalf("a keyless chat reached the hosted server: %s", body)
+		}
 	})
 
 	t.Run("embeddings", func(t *testing.T) {
@@ -855,5 +935,38 @@ func TestGatewayRoutes(t *testing.T) {
 		}
 		gwAuditCompleted(t, options, self, "live", "gw-live-model")
 		t.Logf("realtime: %v", time.Since(started))
+	})
+
+	// INF-W8, credentials Holder.OnLocalKeyChange: a local key revoked while
+	// a realtime session runs has ended the session, with forbidden, when
+	// the revoke returns. Nothing else sends forbidden to a session that
+	// says nothing: its idle limit answers cancelled. It runs last, since it
+	// revokes the key every route above spends under.
+	t.Run("realtime_key_revoked", func(t *testing.T) {
+		dial, stop := context.WithTimeout(t.Context(), runtimeWait)
+		defer stop()
+		conn, resp, err := websocket.Dial(dial, "ws://"+options.gateway+"/v1/realtime?model=gw-live-model",
+			&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + key}}})
+		if err != nil {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			t.Fatalf("dial: %v", err)
+		}
+		defer conn.CloseNow()
+		ctx := t.Context()
+		if event, err := readWindowLive(ctx, conn); err != nil || event.Type != "session.created" {
+			t.Fatalf("session.created: %+v %v", event, err)
+		}
+		if out, err := runInference(t, append([]string{"key", "revoke", "--for", self}, endpoint...)...); err != nil {
+			t.Fatalf("key revoke: %v: %s", err, out)
+		}
+		event, err := readWindowLive(ctx, conn)
+		if event.Type != "error" || event.Error == nil || event.Error.Code != "forbidden" {
+			t.Fatalf("after the revoke the session read %+v %v", event, err)
+		}
+		if _, _, err := conn.Read(ctx); err == nil || ctx.Err() != nil {
+			t.Fatalf("the session stayed open after its forbidden error: %v", err)
+		}
 	})
 }

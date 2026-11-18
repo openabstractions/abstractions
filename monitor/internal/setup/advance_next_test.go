@@ -5,8 +5,7 @@ import "testing"
 // The one package driver (architect review 25, A2): NextAutomatic chooses
 // for both the setup step and the Setup page. Dependencies come first, a
 // running transfer waits, a finished one advances, a failed or uncertain
-// component waits for the person, and an installed ComfyUI's earlier
-// version waits for its updated registration.
+// component waits for the person, and kept copies do not block another install.
 func TestNextAutomaticIsTheOneDriver(t *testing.T) {
 	plan := Plan{Preparable: true, Components: []PlannedComponent{
 		{Component: Component{ID: "lemonade-engine"}},
@@ -29,9 +28,10 @@ func TestNextAutomaticIsTheOneDriver(t *testing.T) {
 		{"then the app", status(installed, pending), "comfyui-app"},
 		{"failed waits for the person", status(installed, ComponentStatus{Effect: Effect{Phase: Failed}}), ""},
 		{"uncertain waits for the person", status(installed, ComponentStatus{Effect: Effect{Phase: Uncertain}}), ""},
-		{"an engine's earlier version is removed", status(ComponentStatus{Effect: Effect{Phase: Installed, Retired: []Artifact{{Version: "1"}}}}, installed), "lemonade-engine"},
-		{"ComfyUI's waits for its registration", status(installed, ComponentStatus{Effect: Effect{Phase: Installed, Retired: []Artifact{{Version: "1"}}}}), ""},
-		{"a failed ComfyUI update is removed", status(installed, ComponentStatus{Effect: Effect{Phase: Failed, Retired: []Artifact{{Version: "2"}}}}), "comfyui-app"},
+		{"an engine's earlier version stays", status(ComponentStatus{Effect: Effect{Phase: Installed, Retired: []Artifact{{Version: "1"}}}}, installed), ""},
+		{"an earlier copy leaves the next install free", status(ComponentStatus{Effect: Effect{Phase: Installed, Retired: []Artifact{{Version: "1"}}}}, pending), "comfyui-app"},
+		{"an app's earlier version stays", status(installed, ComponentStatus{Effect: Effect{Phase: Installed, Retired: []Artifact{{Version: "1"}}}}), ""},
+		{"a failed app update stays", status(installed, ComponentStatus{Effect: Effect{Phase: Failed, Retired: []Artifact{{Version: "2"}}}}), ""},
 		{"removing is left alone", status(ComponentStatus{Effect: Effect{Phase: Pending, Removing: true}}, installed), ""},
 		{"a removed package is never installed again", status(installed, ComponentStatus{Effect: Effect{Phase: Removed}}), ""},
 		{"all installed", status(installed, installed), ""},

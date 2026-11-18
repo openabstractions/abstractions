@@ -1,0 +1,7 @@
+diff --git a/lib/plat/windows/windows-pipe.c b/lib/plat/windows/windows-pipe.c
+index bbfa31972acf3136a7a6f2a5dab651669be94a34..7faa88b5ac30248f0f98e53f732e9cca95de4e7a 100644
+--- a/lib/plat/windows/windows-pipe.c
++++ b/lib/plat/windows/windows-pipe.c
+@@ -71,0 +72,2 @@
++	if (bind(fd[1], (const struct sockaddr *)si, sizeof(*si)) < 0)
++		goto bail;

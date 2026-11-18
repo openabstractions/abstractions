@@ -12,6 +12,7 @@ var jsonSchemaPatterns = map[string]string{
 	"no_control":        `^[^\u0000-\u001f\u007f-\u009f]*$`,
 	"ascii_name":        `^[A-Za-z0-9_.-]*$`,
 	"ascii_lower_token": `^[a-z0-9_.:-]*(?![\s\S])`,
+	"request_key":       `^[` + requestKeyCharacters() + `]*(?![\s\S])`,
 }
 
 // jsonSchemaBounds states f's declared length, range and pattern ([DEF-A11])

@@ -3,6 +3,7 @@
 import * as dependencyAppmodel from "../appmodel/internal.mjs";
 import * as dependencyFacade from "../internal.mjs";
 import * as dependencyRegistration from "../registration/internal.mjs";
+import * as dependencyAcceptance from "@openabstractions/job-acceptance/internal";
 
 const HEX = "0123456789abcdef";
 const ENC = new TextEncoder();
@@ -143,6 +144,12 @@ export const HostActivationOutcome = Object.freeze({
   Unavailable: "unavailable",
 });
 
+export const BoxSource = Object.freeze({
+  None: "none",
+  Declaration: "declaration",
+  Person: "person",
+});
+
 export const AgentEnrollmentState = Object.freeze({
   None: "none",
   Pending: "pending",
@@ -169,6 +176,12 @@ export const SetupReceiptOutcome = Object.freeze({
   Completed: "completed",
 });
 
+export const OwnRegistrationState = Object.freeze({
+  Pending: "pending",
+  Kept: "kept",
+  Disabled: "disabled",
+});
+
 export const ServiceErrorCode = Object.freeze({
   HandlerError: "handler_error",
   InvalidResult: "invalid_result",
@@ -176,6 +189,7 @@ export const ServiceErrorCode = Object.freeze({
   UnknownService: "unknown_service",
   UnknownMethod: "unknown_method",
   WrongMode: "wrong_mode",
+  Internal: "internal",
 });
 
 function writeNamedApplicationTarget(out, v, depth) {
@@ -311,6 +325,187 @@ function writeConnectExpectation(out, v, depth) {
   esc(out, "sha256");
   out.ascii(": ");
   esc(out, v.sha256);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeApplicationBox(out, v, depth) {
+  { const n = ENC.encode(v.application).length; if (n > 40) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.reason).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw new Refusal("bad_value",0);
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+    if (typeof v.source !== "string") throw new Refusal("wrong_type",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "application");
+  out.ascii(": ");
+  esc(out, v.application);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "boxed");
+  out.ascii(": ");
+  out.ascii(v.boxed ? "true" : "false");
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "source");
+  out.ascii(": ");
+  esc(out, v.source);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeBoxGrant(out, v, depth) {
+  { const n = ENC.encode(v.folder).length; if (n < 1 || n > 1024) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.folder)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "folder");
+  out.ascii(": ");
+  esc(out, v.folder);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "read");
+  out.ascii(": ");
+  out.ascii(v.read ? "true" : "false");
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "picked");
+  out.ascii(": ");
+  out.ascii(v.picked ? "true" : "false");
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeBoxWorkspace(out, v, depth) {
+  { const n = ENC.encode(v.workspace).length; if (n < 1 || n > 1024) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.workspace)) throw new Refusal("bad_value",0);
+  { const n = v.grants.length; if (n > 32) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "workspace");
+  out.ascii(": ");
+  esc(out, v.workspace);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "grants");
+  out.ascii(": ");
+  writeList(out, v.grants, depth + 1, writeBoxGrant);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeBoxGrants(out, v, depth) {
+  { const n = ENC.encode(v.application).length; if (n > 40) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw new Refusal("bad_value",0);
+  { const n = v.workspaces.length; if (n > 8) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.reason).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw new Refusal("bad_value",0);
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "application");
+  out.ascii(": ");
+  esc(out, v.application);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "workspaces");
+  out.ascii(": ");
+  writeList(out, v.workspaces, depth + 1, writeBoxWorkspace);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "omitted");
+  out.ascii(": ");
+  num(out, v.omitted);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writePanelReading(out, v, depth) {
+  { const n = ENC.encode(v.application).length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.digest).length; if (n > 71) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.digest)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.reason).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw new Refusal("bad_value",0);
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "application");
+  out.ascii(": ");
+  esc(out, v.application);
+  if (v.manifest !== undefined && v.manifest !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "manifest");
+    out.ascii(": ");
+    writeOAImported0(out, v.manifest, depth + 1);
+  }
+  if (v.digest !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "digest");
+    out.ascii(": ");
+    esc(out, v.digest);
+  }
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -977,7 +1172,111 @@ function writePage(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "registrations");
   out.ascii(": ");
-  writeList(out, v.registrations, depth + 1, writeOAImported0);
+  writeList(out, v.registrations, depth + 1, writeOAImported1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOwnRegistrationKeep(out, v, depth) {
+  { const n = ENC.encode(v.question).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.question)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.requestedRevision).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.requestedRevision)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.committedRevision).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.committedRevision)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "question");
+  out.ascii(": ");
+  esc(out, v.question);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "requested_revision");
+  out.ascii(": ");
+  esc(out, v.requestedRevision);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "committed_revision");
+  out.ascii(": ");
+  esc(out, v.committedRevision);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOwnRegistration(out, v, depth) {
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.revision).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.revision)) throw new Refusal("bad_value",0);
+    if (typeof v.state !== "string") throw new Refusal("wrong_type",0);
+    if (v.state !== "pending" && v.state !== "kept" && v.state !== "disabled") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "name");
+  out.ascii(": ");
+  esc(out, v.name);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "revision");
+  out.ascii(": ");
+  esc(out, v.revision);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "state");
+  out.ascii(": ");
+  esc(out, v.state);
+  if (v.keep !== undefined && v.keep !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "keep");
+    out.ascii(": ");
+    writeOwnRegistrationKeep(out, v.keep, depth + 1);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOwnRegistrationPage(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw new Refusal("bad_value",0);
+  { const n = v.registrations.length; if (n > 64) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.reason).length; if (n > 4096) throw new Refusal("bad_value",0); }
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "registrations");
+  out.ascii(": ");
+  writeList(out, v.registrations, depth + 1, writeOwnRegistration);
   out.byte(0x2c);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -1106,7 +1405,7 @@ function writeDescribeResult(out, v, depth) {
     pad(out, depth + 1);
     esc(out, "answer");
     out.ascii(": ");
-    writeOAImported1(out, v.answer, depth + 1);
+    writeOAImported2(out, v.answer, depth + 1);
   }
   out.byte(0x2c);
   out.byte(0x0a);
@@ -1135,7 +1434,7 @@ function writeCommandsResult(out, v, depth) {
     pad(out, depth + 1);
     esc(out, "answer");
     out.ascii(": ");
-    writeOAImported2(out, v.answer, depth + 1);
+    writeOAImported3(out, v.answer, depth + 1);
   }
   out.byte(0x2c);
   out.byte(0x0a);
@@ -1164,7 +1463,7 @@ function writeCallResult(out, v, depth) {
     pad(out, depth + 1);
     esc(out, "answer");
     out.ascii(": ");
-    writeOAImported3(out, v.answer, depth + 1);
+    writeOAImported4(out, v.answer, depth + 1);
   }
   out.byte(0x2c);
   out.byte(0x0a);
@@ -1177,21 +1476,257 @@ function writeCallResult(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeCallWithDetailResult(out, v, depth) {
+  { const n = ENC.encode(v.reason).length; if (n > 4096) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.detail).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.detail)) throw new Refusal("bad_value",0);
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  if (v.answer !== undefined && v.answer !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "answer");
+    out.ascii(": ");
+    writeOAImported4(out, v.answer, depth + 1);
+  }
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
+  if (v.detail !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "detail");
+    out.ascii(": ");
+    esc(out, v.detail);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeActivationConfiguration(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
   esc(out, "expected");
   out.ascii(": ");
-  writeOAImported4(out, v.expected, depth + 1);
+  writeOAImported5(out, v.expected, depth + 1);
   if (v.activation !== undefined && v.activation !== null) {
     out.byte(0x2c);
     out.byte(0x0a);
     pad(out, depth + 1);
     esc(out, "activation");
     out.ascii(": ");
-    writeOAImported5(out, v.activation, depth + 1);
+    writeOAImported6(out, v.activation, depth + 1);
   }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeLocalHostDeclaration(out, v, depth) {
+  if (v.job !== undefined && (typeof v.job !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.job !== undefined && v.job !== null && (v.job < -9223372036854775808n || v.job > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
+  { const n = ENC.encode(v.base).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.base)) throw new Refusal("bad_value",0);
+  { const n = v.profiles.length; if (n < 1 || n > 16) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.profiles)) { for (const oaElement of v.profiles) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  } } }
+  if (Array.isArray(v.profiles)) { for (const oaElement of v.profiles) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+  if (v.job !== undefined && v.job !== null) {
+  if (v.job < 1n || v.job > 9223372036854775807n) throw new Refusal("bad_value",0);
+  }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "base");
+  out.ascii(": ");
+  esc(out, v.base);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "profiles");
+  out.ascii(": ");
+  strs(out, v.profiles, depth + 1);
+  if (v.job !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "job");
+    out.ascii(": ");
+    num(out, v.job);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeDeclareLocalHostResult(out, v, depth) {
+  { const n = ENC.encode(v.reason).length; if (n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw new Refusal("bad_value",0);
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeModelOfferDownloadPlan(out, v, depth) {
+  if (v.totalSize !== undefined && (typeof v.totalSize !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.totalSize !== undefined && v.totalSize !== null && (v.totalSize < -9223372036854775808n || v.totalSize > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
+  { const n = ENC.encode(v.reason).length; if (n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw new Refusal("bad_value",0);
+  if (v.totalSize !== undefined && v.totalSize !== null) {
+  if (v.totalSize < 1n || v.totalSize > 9223372036854775807n) throw new Refusal("bad_value",0);
+  }
+  { const n = ENC.encode(v.token).length; if (n !== 0 && (n < 48 || n > 48)) throw new Refusal("bad_value",0); }
+  if (!/^[A-Za-z0-9_.-]*$/.test(v.token)) throw new Refusal("bad_value",0);
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
+  if (v.offer !== undefined && v.offer !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "offer");
+    out.ascii(": ");
+    writeOAImported7(out, v.offer, depth + 1);
+  }
+  if (v.totalSize !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "total_size");
+    out.ascii(": ");
+    num(out, v.totalSize);
+  }
+  if (v.token !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "token");
+    out.ascii(": ");
+    esc(out, v.token);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeModelOfferRow(out, v, depth) {
+  { const n = ENC.encode(v.provider).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.provider)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.model).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.model)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.engine).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.engine)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.title).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw new Refusal("bad_value",0);
+  if (v.totalSize < 1n || v.totalSize > 9223372036854775807n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "provider");
+  out.ascii(": ");
+  esc(out, v.provider);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "model");
+  out.ascii(": ");
+  esc(out, v.model);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "engine");
+  out.ascii(": ");
+  esc(out, v.engine);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "title");
+  out.ascii(": ");
+  esc(out, v.title);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "total_size");
+  out.ascii(": ");
+  num(out, v.totalSize);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeModelOfferPage(out, v, depth) {
+  { const n = ENC.encode(v.reason).length; if (n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw new Refusal("bad_value",0);
+  { const n = v.rows.length; if (n > 256) throw new Refusal("bad_value",0); }
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "rows");
+  out.ascii(": ");
+  writeList(out, v.rows, depth + 1, writeModelOfferRow);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1253,7 +1788,7 @@ function writeOAApplicationsReconcileActivationArguments(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "expected");
   out.ascii(": ");
-  writeOAImported4(out, v.expected, depth + 1);
+  writeOAImported5(out, v.expected, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1351,7 +1886,7 @@ function writeOAApplicationsAnnounceArguments(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "presence");
   out.ascii(": ");
-  writeOAImported7(out, v.presence, depth + 1);
+  writeOAImported9(out, v.presence, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1379,6 +1914,35 @@ function writeOAApplicationsWithdrawArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAApplicationsHoldArguments(out, v, depth) {
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.instance).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.instance)) throw new Refusal("bad_value",0);
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "application");
+  out.ascii(": ");
+  esc(out, v.application);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "instance");
+  out.ascii(": ");
+  esc(out, v.instance);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAApplicationsObserveArguments(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -1386,6 +1950,26 @@ function writeOAApplicationsObserveArguments(out, v, depth) {
   esc(out, "query");
   out.ascii(": ");
   writeQuery(out, v.query, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsObserveOwnArguments(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1417,7 +2001,7 @@ function writeOAApplicationsDescribeArguments(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "query");
   out.ascii(": ");
-  writeOAImported8(out, v.query, depth + 1);
+  writeOAImported10(out, v.query, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1449,7 +2033,7 @@ function writeOAApplicationsDescribeOpenArguments(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "query");
   out.ascii(": ");
-  writeOAImported9(out, v.query, depth + 1);
+  writeOAImported11(out, v.query, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1461,7 +2045,7 @@ function writeOAApplicationsCommandsArguments(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "query");
   out.ascii(": ");
-  writeOAImported10(out, v.query, depth + 1);
+  writeOAImported12(out, v.query, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1481,7 +2065,27 @@ function writeOAApplicationsCallArguments(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "call");
   out.ascii(": ");
-  writeOAImported11(out, v.call, depth + 1);
+  writeOAImported13(out, v.call, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsCallWithDetailArguments(out, v, depth) {
+  { const n = ENC.encode(v.key).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.key)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "key");
+  out.ascii(": ");
+  esc(out, v.key);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "call");
+  out.ascii(": ");
+  writeOAImported13(out, v.call, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1532,6 +2136,84 @@ function writeOAApplicationsReportSetupStepArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAApplicationsDeclareLocalHostArguments(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "host");
+  out.ascii(": ");
+  writeLocalHostDeclaration(out, v.host, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorListModelOffersArguments(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorReadModelOfferArguments(out, v, depth) {
+  { const n = ENC.encode(v.provider).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.provider)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.model).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.model)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.engine).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.engine)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "provider");
+  out.ascii(": ");
+  esc(out, v.provider);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "model");
+  out.ascii(": ");
+  esc(out, v.model);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "engine");
+  out.ascii(": ");
+  esc(out, v.engine);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorReserveOfferDownloadArguments(out, v, depth) {
+  { const n = ENC.encode(v.plan).length; if (n < 48 || n > 48) throw new Refusal("bad_value",0); }
+  if (!/^[A-Za-z0-9_.-]*$/.test(v.plan)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.key).length; if (n < 1 || n > 1024) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.key)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "plan");
+  out.ascii(": ");
+  esc(out, v.plan);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "key");
+  out.ascii(": ");
+  esc(out, v.key);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAApplicationsOperatorExpectConnectArguments(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -1544,7 +2226,107 @@ function writeOAApplicationsOperatorExpectConnectArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAApplicationsOperatorReadBoxArguments(out, v, depth) {
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 40) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "application");
+  out.ascii(": ");
+  esc(out, v.application);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorSetBoxArguments(out, v, depth) {
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 40) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "application");
+  out.ascii(": ");
+  esc(out, v.application);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "boxed");
+  out.ascii(": ");
+  out.ascii(v.boxed ? "true" : "false");
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorReadPanelArguments(out, v, depth) {
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "application");
+  out.ascii(": ");
+  esc(out, v.application);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorReadBoxGrantsArguments(out, v, depth) {
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 40) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "application");
+  out.ascii(": ");
+  esc(out, v.application);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorGrantBoxFolderArguments(out, v, depth) {
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 40) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.workspace).length; if (n < 1 || n > 1024) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.workspace)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.folder).length; if (n < 1 || n > 1024) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.folder)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "application");
+  out.ascii(": ");
+  esc(out, v.application);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "workspace");
+  out.ascii(": ");
+  esc(out, v.workspace);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "folder");
+  out.ascii(": ");
+  esc(out, v.folder);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "read");
+  out.ascii(": ");
+  out.ascii(v.read ? "true" : "false");
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAServiceFrame(out, v, depth) {
+  if (v.timeoutMs !== undefined && (typeof v.timeoutMs !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.timeoutMs !== undefined && v.timeoutMs !== null && (v.timeoutMs < -9223372036854775808n || v.timeoutMs > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -1569,6 +2351,14 @@ function writeOAServiceFrame(out, v, depth) {
   esc(out, "arguments");
   out.ascii(": ");
   for (const byte of (typeof v.arguments === "string" ? ENC.encode(v.arguments) : v.arguments)) out.byte(byte);
+  if (v.timeoutMs !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "timeout_ms");
+    out.ascii(": ");
+    num(out, v.timeoutMs);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1670,7 +2460,7 @@ function writeOAApplicationsSetActivationResult(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "value");
   out.ascii(": ");
-  writeOAImported6(out, v.value, depth + 1);
+  writeOAImported8(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1682,7 +2472,7 @@ function writeOAApplicationsReconcileActivationResult(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "value");
   out.ascii(": ");
-  writeOAImported6(out, v.value, depth + 1);
+  writeOAImported8(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1694,7 +2484,7 @@ function writeOAApplicationsConfirmReceiverStartResult(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "value");
   out.ascii(": ");
-  writeOAImported6(out, v.value, depth + 1);
+  writeOAImported8(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1742,7 +2532,7 @@ function writeOAApplicationsAskConfirmationResult(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "value");
   out.ascii(": ");
-  writeOAImported6(out, v.value, depth + 1);
+  writeOAImported8(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1766,7 +2556,7 @@ function writeOAApplicationsAnnounceResult(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "value");
   out.ascii(": ");
-  writeOAImported6(out, v.value, depth + 1);
+  writeOAImported8(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1778,7 +2568,19 @@ function writeOAApplicationsWithdrawResult(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "value");
   out.ascii(": ");
-  writeOAImported6(out, v.value, depth + 1);
+  writeOAImported8(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsHoldResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeOAImported8(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1791,6 +2593,18 @@ function writeOAApplicationsObserveResult(out, v, depth) {
   esc(out, "value");
   out.ascii(": ");
   writePage(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsObserveOwnResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeOwnRegistrationPage(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1868,6 +2682,18 @@ function writeOAApplicationsCallResult(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAApplicationsCallWithDetailResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeCallWithDetailResult(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAApplicationsReadSignInStartResult(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -1916,13 +2742,121 @@ function writeOAApplicationsReportSetupStepResult(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAApplicationsDeclareLocalHostResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeDeclareLocalHostResult(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorListModelOffersResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeModelOfferPage(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorReadModelOfferResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeModelOfferDownloadPlan(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorReserveOfferDownloadResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeOAImported14(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAApplicationsOperatorExpectConnectResult(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
   esc(out, "value");
   out.ascii(": ");
-  writeOAImported6(out, v.value, depth + 1);
+  writeOAImported8(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorReadBoxResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeApplicationBox(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorSetBoxResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeApplicationBox(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorReadPanelResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writePanelReading(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorReadBoxGrantsResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeBoxGrants(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorGrantBoxFolderResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeBoxGrants(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -2306,6 +3240,49 @@ export function newConnectExpectation() {
   return { application: "", program: "", sha256: "" };
 }
 
+// One app's box state: whether OA starts it in its box, and who set that.
+// application is the box's app name, the <app> of box:<app>/<workspace>. page
+// answers ReadBox and applied answers SetBox, each with the state now in force.
+// forbidden, invalid and unavailable carry boxed false, source none, an empty
+// application and a reason; they change nothing. Open: a later release adds
+// optional members, and an older reader skips them (box state wire ruling
+// 2026-11-23).
+export function newApplicationBox() {
+  return { outcome: "", application: "", boxed: false, source: "", reason: "" };
+}
+
+// One folder the person gave an app's box, kept until removed (box ruling O4).
+// read is read and run access; otherwise change access. picked is true when the
+// person picked it (GrantBoxFolder or openabstractions box grant) rather than
+// allowed the app's request.
+export function newBoxGrant() {
+  return { folder: "", read: false, picked: false };
+}
+
+// One box of the app, box:<app>/<workspace>, with its kept grants.
+export function newBoxWorkspace() {
+  return { workspace: "", grants: [] };
+}
+
+// An app's boxes and their kept grants (ruling 2026-11-27 panel-declarations
+// item 3). page answers ReadBoxGrants and applied answers GrantBoxFolder, each
+// with the grants now in force. omitted counts the workspaces and grants left
+// out: at most 8 workspaces with 32 grants each, and a path over 1024 bytes is
+// left out. forbidden, invalid and unavailable carry no workspaces and a
+// reason.
+export function newBoxGrants() {
+  return { outcome: "", application: "", workspaces: [], omitted: 0n, reason: "" };
+}
+
+// One registered app's kept Panel manifest (ruling 2026-11-27
+// panel-declarations ruling 0). page carries the kept document and its
+// sha256:<hex> digest, or neither when the app declares none. unknown means no
+// registered app has the name. forbidden, invalid and unavailable carry a
+// reason.
+export function newPanelReading() {
+  return { outcome: "", application: "", manifest: null, digest: "", reason: "" };
+}
+
 export function newChangeRequest() {
   return { application: "", expectedRevision: "" };
 }
@@ -2482,6 +3459,25 @@ export function newPage() {
   return { outcome: "", cursor: "", registrations: [], reason: "" };
 }
 
+// The exact question and the two revisions of the committed Keep. A prior
+// receipt does not describe a changed registration.
+export function newOwnRegistrationKeep() {
+  return { question: "", requestedRevision: "", committedRevision: "" };
+}
+
+// A caller's own registration. Keep is present only for the exact committed
+// Keep revision. A legacy record may have no recoverable receipt.
+export function newOwnRegistration() {
+  return { name: "", revision: "", state: "", keep: null };
+}
+
+// Complete bounded snapshot of registrations belonging to the native caller's
+// exact program. A stale cursor or refusal carries no records. No operator
+// directory or grant is returned.
+export function newOwnRegistrationPage() {
+  return { outcome: "", cursor: "", registrations: [], reason: "" };
+}
+
 // title is the kept application's display name, present once the request named
 // a kept application. Unknown signature/platform support refuses with typed
 // identity_refused or unavailable. ready requires exact
@@ -2541,13 +3537,63 @@ export function newCallResult() {
   return { outcome: "", answer: null, reason: "" };
 }
 
+// A Call answer and the application's one sentence beside its cause (architect
+// ruling 2026-11-27, by_person and detail outside the published records).
+// outcome, answer and reason are Call's. detail is present only when the
+// answer's reason is app:<word>: at most 256 bytes of UTF-8 with no control
+// characters, holding no value the caller sent in a declared secret field
+// (FAC-M5, FAC-M11). It is untrusted application text from the application's
+// own fixed wording.
+export function newCallWithDetailResult() {
+  return { outcome: "", answer: null, reason: "", detail: "" };
+}
+
 // Conditional activation-only configuration for an operator-controlled legacy
 // descriptor. The expected full descriptor supplies no authority. Absent
 // activation disables startup. Native operator/manage authority and current
 // exact-image enrollment are independently checked. Signed-manifest entries
 // refuse. No launch, enrollment answer or permission is created.
 export function newActivationConfiguration() {
-  return { expected: newOAImported4(), activation: null };
+  return { expected: newOAImported5(), activation: null };
+}
+
+// A kept app's loopback HTTP listener and profiles. job is a handle value in
+// the exact calling process. The receiver can duplicate it with query access
+// alone. Owner, generation and epoch come from the native binding and its kept
+// registration.
+export function newLocalHostDeclaration() {
+  return { base: "", profiles: [], job: undefined };
+}
+
+// Applied means the runtime verified the listener and retained a declaration
+// for the calling connection and kept epoch.
+export function newDeclareLocalHostResult() {
+  return { outcome: "", reason: "" };
+}
+
+// A native Panel read of one current offer. Only page carries the selected
+// offer, its total positive file size and one opaque plan token. It carries no
+// Registry occurrence, file path or other offer. The ordered files already hold
+// their exact source and artifact pins. A later Download click and the same
+// caller and offer must pass reservation separately. The read starts no work.
+export function newModelOfferDownloadPlan() {
+  return { outcome: "", reason: "", offer: null, totalSize: undefined, token: "" };
+}
+
+// One Panel Download row. provider, model and engine are the selection
+// ReadModelOffer takes. title is display text and total_size the offer's whole
+// positive file size. A row carries no file, source, plan token or readiness.
+export function newModelOfferRow() {
+  return { provider: "", model: "", engine: "", title: "", totalSize: 0n };
+}
+
+// A page of the Panel's Download rows, ordered bytewise by provider, model and
+// engine. Only page carries rows and cursor; an empty cursor on page marks the
+// last page. A foreign, unreadable or changed-reading cursor answers stale with
+// no rows, and the Panel starts again from an empty cursor. Every other outcome
+// carries no rows, an empty cursor and a reason.
+export function newModelOfferPage() {
+  return { outcome: "", reason: "", cursor: "", rows: [] };
 }
 
 function newOAApplicationsFindAgentUpdateArguments() {
@@ -2567,7 +3613,7 @@ function newOAApplicationsSetActivationArguments() {
 }
 
 function newOAApplicationsReconcileActivationArguments() {
-  return { expected: newOAImported4() };
+  return { expected: newOAImported5() };
 }
 
 function newOAApplicationsConfirmReceiverStartArguments() {
@@ -2595,15 +3641,23 @@ function newOAApplicationsRemoveArguments() {
 }
 
 function newOAApplicationsAnnounceArguments() {
-  return { key: "", presence: newOAImported7() };
+  return { key: "", presence: newOAImported9() };
 }
 
 function newOAApplicationsWithdrawArguments() {
   return { application: "", instance: "" };
 }
 
+function newOAApplicationsHoldArguments() {
+  return { application: "", instance: "", waitMs: 0n };
+}
+
 function newOAApplicationsObserveArguments() {
   return { query: newQuery() };
+}
+
+function newOAApplicationsObserveOwnArguments() {
+  return { cursor: "", waitMs: 0n };
 }
 
 function newOAApplicationsActivateArguments() {
@@ -2611,7 +3665,7 @@ function newOAApplicationsActivateArguments() {
 }
 
 function newOAApplicationsDescribeArguments() {
-  return { query: newOAImported8() };
+  return { query: newOAImported10() };
 }
 
 function newOAApplicationsOpenArguments() {
@@ -2619,15 +3673,19 @@ function newOAApplicationsOpenArguments() {
 }
 
 function newOAApplicationsDescribeOpenArguments() {
-  return { query: newOAImported9() };
+  return { query: newOAImported11() };
 }
 
 function newOAApplicationsCommandsArguments() {
-  return { query: newOAImported10() };
+  return { query: newOAImported12() };
 }
 
 function newOAApplicationsCallArguments() {
-  return { key: "", call: newOAImported11() };
+  return { key: "", call: newOAImported13() };
+}
+
+function newOAApplicationsCallWithDetailArguments() {
+  return { key: "", call: newOAImported13() };
 }
 
 function newOAApplicationsReadSignInStartArguments() {
@@ -2646,12 +3704,48 @@ function newOAApplicationsReportSetupStepArguments() {
   return { receipt: newSetupPresenterReceipt() };
 }
 
+function newOAApplicationsDeclareLocalHostArguments() {
+  return { host: newLocalHostDeclaration() };
+}
+
+function newOAApplicationsOperatorListModelOffersArguments() {
+  return { cursor: "" };
+}
+
+function newOAApplicationsOperatorReadModelOfferArguments() {
+  return { provider: "", model: "", engine: "" };
+}
+
+function newOAApplicationsOperatorReserveOfferDownloadArguments() {
+  return { plan: "", key: "" };
+}
+
 function newOAApplicationsOperatorExpectConnectArguments() {
   return { expectation: newConnectExpectation() };
 }
 
+function newOAApplicationsOperatorReadBoxArguments() {
+  return { application: "" };
+}
+
+function newOAApplicationsOperatorSetBoxArguments() {
+  return { application: "", boxed: false };
+}
+
+function newOAApplicationsOperatorReadPanelArguments() {
+  return { application: "" };
+}
+
+function newOAApplicationsOperatorReadBoxGrantsArguments() {
+  return { application: "" };
+}
+
+function newOAApplicationsOperatorGrantBoxFolderArguments() {
+  return { application: "", workspace: "", folder: "", read: false };
+}
+
 function newOAServiceFrame() {
-  return { version: 0, service: "", method: "", arguments: "" };
+  return { version: 0, service: "", method: "", arguments: "", timeoutMs: undefined };
 }
 
 function newOAServiceReply() {
@@ -2675,15 +3769,15 @@ function newOAApplicationsCommitAgentUpdateResult() {
 }
 
 function newOAApplicationsSetActivationResult() {
-  return { value: newOAImported6() };
+  return { value: newOAImported8() };
 }
 
 function newOAApplicationsReconcileActivationResult() {
-  return { value: newOAImported6() };
+  return { value: newOAImported8() };
 }
 
 function newOAApplicationsConfirmReceiverStartResult() {
-  return { value: newOAImported6() };
+  return { value: newOAImported8() };
 }
 
 function newOAApplicationsReadAgentEnrollmentResult() {
@@ -2699,7 +3793,7 @@ function newOAApplicationsRegisterResult() {
 }
 
 function newOAApplicationsAskConfirmationResult() {
-  return { value: newOAImported6() };
+  return { value: newOAImported8() };
 }
 
 function newOAApplicationsRemoveResult() {
@@ -2707,15 +3801,23 @@ function newOAApplicationsRemoveResult() {
 }
 
 function newOAApplicationsAnnounceResult() {
-  return { value: newOAImported6() };
+  return { value: newOAImported8() };
 }
 
 function newOAApplicationsWithdrawResult() {
-  return { value: newOAImported6() };
+  return { value: newOAImported8() };
+}
+
+function newOAApplicationsHoldResult() {
+  return { value: newOAImported8() };
 }
 
 function newOAApplicationsObserveResult() {
   return { value: newPage() };
+}
+
+function newOAApplicationsObserveOwnResult() {
+  return { value: newOwnRegistrationPage() };
 }
 
 function newOAApplicationsActivateResult() {
@@ -2742,6 +3844,10 @@ function newOAApplicationsCallResult() {
   return { value: newCallResult() };
 }
 
+function newOAApplicationsCallWithDetailResult() {
+  return { value: newCallWithDetailResult() };
+}
+
 function newOAApplicationsReadSignInStartResult() {
   return { value: newSignInStartResult() };
 }
@@ -2758,8 +3864,44 @@ function newOAApplicationsReportSetupStepResult() {
   return { value: newSetupStepReport() };
 }
 
+function newOAApplicationsDeclareLocalHostResult() {
+  return { value: newDeclareLocalHostResult() };
+}
+
+function newOAApplicationsOperatorListModelOffersResult() {
+  return { value: newModelOfferPage() };
+}
+
+function newOAApplicationsOperatorReadModelOfferResult() {
+  return { value: newModelOfferDownloadPlan() };
+}
+
+function newOAApplicationsOperatorReserveOfferDownloadResult() {
+  return { value: newOAImported14() };
+}
+
 function newOAApplicationsOperatorExpectConnectResult() {
-  return { value: newOAImported6() };
+  return { value: newOAImported8() };
+}
+
+function newOAApplicationsOperatorReadBoxResult() {
+  return { value: newApplicationBox() };
+}
+
+function newOAApplicationsOperatorSetBoxResult() {
+  return { value: newApplicationBox() };
+}
+
+function newOAApplicationsOperatorReadPanelResult() {
+  return { value: newPanelReading() };
+}
+
+function newOAApplicationsOperatorReadBoxGrantsResult() {
+  return { value: newBoxGrants() };
+}
+
+function newOAApplicationsOperatorGrantBoxFolderResult() {
+  return { value: newBoxGrants() };
 }
 
 function readNamedApplicationTarget(r) {
@@ -3018,6 +4160,279 @@ function readConnectExpectation(r) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.program)) throw r.refuse("bad_value");
   { const n = ENC.encode(v.sha256).length; if (n < 64 || n > 64) throw r.refuse("bad_value"); }
   if (!/^[A-Za-z0-9_.-]*$/.test(v.sha256)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readApplicationBox(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newApplicationBox();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "application") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.application = r.string();
+      } else if (key === "boxed") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.boxed = r.boolean();
+      } else if (key === "source") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.source = r.string();
+      } else if (key === "reason") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.reason = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 31) >>> 0) !== 31) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.application).length; if (n > 40) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.reason).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw r.refuse("bad_value");
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readBoxGrant(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newBoxGrant();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "folder") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.folder = r.string();
+      } else if (key === "read") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.read = r.boolean();
+      } else if (key === "picked") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.picked = r.boolean();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.folder).length; if (n < 1 || n > 1024) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.folder)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readBoxWorkspace(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newBoxWorkspace();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "workspace") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.workspace = r.string();
+      } else if (key === "grants") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.grants = readList(r, readBoxGrant);
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.workspace).length; if (n < 1 || n > 1024) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.workspace)) throw r.refuse("bad_value");
+  { const n = v.grants.length; if (n > 32) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readBoxGrants(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newBoxGrants();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "application") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.application = r.string();
+      } else if (key === "workspaces") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.workspaces = readList(r, readBoxWorkspace);
+      } else if (key === "omitted") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.omitted = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "reason") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.reason = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 31) >>> 0) !== 31) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.application).length; if (n > 40) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw r.refuse("bad_value");
+  { const n = v.workspaces.length; if (n > 8) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.reason).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw r.refuse("bad_value");
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readPanelReading(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newPanelReading();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "application") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.application = r.string();
+      } else if (key === "manifest") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.manifest = readOAImported0(r);
+      } else if (key === "digest") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.digest = r.string();
+      } else if (key === "reason") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.reason = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 19) >>> 0) !== 19) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.application).length; if (n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.digest).length; if (n > 71) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.digest)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.reason).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw r.refuse("bad_value");
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
   return v;
 }
 
@@ -3967,13 +5382,175 @@ function readPage(r) {
       } else if (key === "registrations") {
         if (seen & 4) throw r.refuse("duplicate_field");
         seen |= 4;
-        v.registrations = readList(r, readOAImported0);
+        v.registrations = readList(r, readOAImported1);
       } else if (key === "reason") {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.reason = r.string();
       } else {
         throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw r.refuse("bad_value");
+  { const n = v.registrations.length; if (n > 64) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.reason).length; if (n > 4096) throw r.refuse("bad_value"); }
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readOwnRegistrationKeep(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOwnRegistrationKeep();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "question") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.question = r.string();
+      } else if (key === "requested_revision") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.requestedRevision = r.string();
+      } else if (key === "committed_revision") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.committedRevision = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.question).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.question)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.requestedRevision).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.requestedRevision)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.committedRevision).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.committedRevision)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOwnRegistration(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOwnRegistration();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "name") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.name = r.string();
+      } else if (key === "revision") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.revision = r.string();
+      } else if (key === "state") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.state = r.string();
+      } else if (key === "keep") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.keep = readOwnRegistrationKeep(r);
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.revision).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.revision)) throw r.refuse("bad_value");
+    if (v.state !== "pending" && v.state !== "kept" && v.state !== "disabled") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readOwnRegistrationPage(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOwnRegistrationPage();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "cursor") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.cursor = r.string();
+      } else if (key === "registrations") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.registrations = readList(r, readOwnRegistration);
+      } else if (key === "reason") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.reason = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
       }
       r.ws();
       if (r.at() !== 0x2c) break;
@@ -4163,7 +5740,7 @@ function readDescribeResult(r) {
       } else if (key === "answer") {
         if (seen & 2) throw r.refuse("duplicate_field");
         seen |= 2;
-        v.answer = readOAImported1(r);
+        v.answer = readOAImported2(r);
       } else if (key === "reason") {
         if (seen & 4) throw r.refuse("duplicate_field");
         seen |= 4;
@@ -4208,7 +5785,7 @@ function readCommandsResult(r) {
       } else if (key === "answer") {
         if (seen & 2) throw r.refuse("duplicate_field");
         seen |= 2;
-        v.answer = readOAImported2(r);
+        v.answer = readOAImported3(r);
       } else if (key === "reason") {
         if (seen & 4) throw r.refuse("duplicate_field");
         seen |= 4;
@@ -4253,7 +5830,7 @@ function readCallResult(r) {
       } else if (key === "answer") {
         if (seen & 2) throw r.refuse("duplicate_field");
         seen |= 2;
-        v.answer = readOAImported3(r);
+        v.answer = readOAImported4(r);
       } else if (key === "reason") {
         if (seen & 4) throw r.refuse("duplicate_field");
         seen |= 4;
@@ -4271,6 +5848,60 @@ function readCallResult(r) {
   r.depth--;
   if (((seen & 5) >>> 0) !== 5) throw r.refuse("missing_field");
   { const n = ENC.encode(v.reason).length; if (n > 4096) throw r.refuse("bad_value"); }
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readCallWithDetailResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newCallWithDetailResult();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "answer") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.answer = readOAImported4(r);
+      } else if (key === "reason") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.reason = r.string();
+      } else if (key === "detail") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.detail = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 5) >>> 0) !== 5) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.reason).length; if (n > 4096) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.detail).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.detail)) throw r.refuse("bad_value");
     if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
   return v;
 }
@@ -4294,11 +5925,11 @@ function readActivationConfiguration(r) {
       if (key === "expected") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.expected = readOAImported4(r);
+        v.expected = readOAImported5(r);
       } else if (key === "activation") {
         if (seen & 2) throw r.refuse("duplicate_field");
         seen |= 2;
-        v.activation = readOAImported5(r);
+        v.activation = readOAImported6(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -4311,6 +5942,275 @@ function readActivationConfiguration(r) {
   r.pos++;
   r.depth--;
   if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readLocalHostDeclaration(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newLocalHostDeclaration();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "base") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.base = r.string();
+      } else if (key === "profiles") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.profiles = r.strList();
+      } else if (key === "job") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.job = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.base).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.base)) throw r.refuse("bad_value");
+  { const n = v.profiles.length; if (n < 1 || n > 16) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.profiles)) { for (const oaElement of v.profiles) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  } } }
+  if (Array.isArray(v.profiles)) { for (const oaElement of v.profiles) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
+  if (v.job !== undefined && v.job !== null) {
+  if (v.job < 1n || v.job > 9223372036854775807n) throw r.refuse("bad_value");
+  }
+  return v;
+}
+
+function readDeclareLocalHostResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newDeclareLocalHostResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "reason") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.reason = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.reason).length; if (n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw r.refuse("bad_value");
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readModelOfferDownloadPlan(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newModelOfferDownloadPlan();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "reason") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.reason = r.string();
+      } else if (key === "offer") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.offer = readOAImported7(r);
+      } else if (key === "total_size") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.totalSize = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "token") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.token = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.reason).length; if (n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw r.refuse("bad_value");
+  if (v.totalSize !== undefined && v.totalSize !== null) {
+  if (v.totalSize < 1n || v.totalSize > 9223372036854775807n) throw r.refuse("bad_value");
+  }
+  { const n = ENC.encode(v.token).length; if (n !== 0 && (n < 48 || n > 48)) throw r.refuse("bad_value"); }
+  if (!/^[A-Za-z0-9_.-]*$/.test(v.token)) throw r.refuse("bad_value");
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readModelOfferRow(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newModelOfferRow();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "provider") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.provider = r.string();
+      } else if (key === "model") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.model = r.string();
+      } else if (key === "engine") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.engine = r.string();
+      } else if (key === "title") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.title = r.string();
+      } else if (key === "total_size") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.totalSize = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 31) >>> 0) !== 31) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.provider).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.provider)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.model).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.model)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.engine).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.engine)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.title).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw r.refuse("bad_value");
+  if (v.totalSize < 1n || v.totalSize > 9223372036854775807n) throw r.refuse("bad_value");
+  return v;
+}
+
+function readModelOfferPage(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newModelOfferPage();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "reason") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.reason = r.string();
+      } else if (key === "cursor") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.cursor = r.string();
+      } else if (key === "rows") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.rows = readList(r, readModelOfferRow);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.reason).length; if (n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw r.refuse("bad_value");
+  { const n = v.rows.length; if (n > 256) throw r.refuse("bad_value"); }
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
   return v;
 }
 
@@ -4475,7 +6375,7 @@ function readOAApplicationsReconcileActivationArguments(r) {
       if (key === "expected") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.expected = readOAImported4(r);
+        v.expected = readOAImported5(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -4730,7 +6630,7 @@ function readOAApplicationsAnnounceArguments(r) {
       } else if (key === "presence") {
         if (seen & 2) throw r.refuse("duplicate_field");
         seen |= 2;
-        v.presence = readOAImported7(r);
+        v.presence = readOAImported9(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -4791,6 +6691,54 @@ function readOAApplicationsWithdrawArguments(r) {
   return v;
 }
 
+function readOAApplicationsHoldArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsHoldArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "application") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.application = r.string();
+      } else if (key === "instance") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.instance = r.string();
+      } else if (key === "wait_ms") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.instance).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.instance)) throw r.refuse("bad_value");
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw r.refuse("bad_value");
+  return v;
+}
+
 function readOAApplicationsObserveArguments(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -4823,6 +6771,47 @@ function readOAApplicationsObserveArguments(r) {
   r.pos++;
   r.depth--;
   if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsObserveOwnArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsObserveOwnArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "cursor") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.cursor = r.string();
+      } else if (key === "wait_ms") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw r.refuse("bad_value");
   return v;
 }
 
@@ -4886,7 +6875,7 @@ function readOAApplicationsDescribeArguments(r) {
       if (key === "query") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.query = readOAImported8(r);
+        v.query = readOAImported10(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -4962,7 +6951,7 @@ function readOAApplicationsDescribeOpenArguments(r) {
       if (key === "query") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.query = readOAImported9(r);
+        v.query = readOAImported11(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -4997,7 +6986,7 @@ function readOAApplicationsCommandsArguments(r) {
       if (key === "query") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.query = readOAImported10(r);
+        v.query = readOAImported12(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -5036,7 +7025,48 @@ function readOAApplicationsCallArguments(r) {
       } else if (key === "call") {
         if (seen & 2) throw r.refuse("duplicate_field");
         seen |= 2;
-        v.call = readOAImported11(r);
+        v.call = readOAImported13(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.key).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.key)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAApplicationsCallWithDetailArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsCallWithDetailArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "key") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.key = r.string();
+      } else if (key === "call") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.call = readOAImported13(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -5194,6 +7224,170 @@ function readOAApplicationsReportSetupStepArguments(r) {
   return v;
 }
 
+function readOAApplicationsDeclareLocalHostArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsDeclareLocalHostArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "host") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.host = readLocalHostDeclaration(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsOperatorListModelOffersArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorListModelOffersArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "cursor") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.cursor = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAApplicationsOperatorReadModelOfferArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorReadModelOfferArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "provider") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.provider = r.string();
+      } else if (key === "model") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.model = r.string();
+      } else if (key === "engine") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.engine = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.provider).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.provider)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.model).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.model)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.engine).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.engine)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAApplicationsOperatorReserveOfferDownloadArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorReserveOfferDownloadArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "plan") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.plan = r.string();
+      } else if (key === "key") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.key = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.plan).length; if (n < 48 || n > 48) throw r.refuse("bad_value"); }
+  if (!/^[A-Za-z0-9_.-]*$/.test(v.plan)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.key).length; if (n < 1 || n > 1024) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.key)) throw r.refuse("bad_value");
+  return v;
+}
+
 function readOAApplicationsOperatorExpectConnectArguments(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -5229,6 +7423,211 @@ function readOAApplicationsOperatorExpectConnectArguments(r) {
   return v;
 }
 
+function readOAApplicationsOperatorReadBoxArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorReadBoxArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "application") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.application = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 40) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAApplicationsOperatorSetBoxArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorSetBoxArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "application") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.application = r.string();
+      } else if (key === "boxed") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.boxed = r.boolean();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 40) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAApplicationsOperatorReadPanelArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorReadPanelArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "application") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.application = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAApplicationsOperatorReadBoxGrantsArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorReadBoxGrantsArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "application") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.application = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 40) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAApplicationsOperatorGrantBoxFolderArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorGrantBoxFolderArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "application") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.application = r.string();
+      } else if (key === "workspace") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.workspace = r.string();
+      } else if (key === "folder") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.folder = r.string();
+      } else if (key === "read") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.read = r.boolean();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 40) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.workspace).length; if (n < 1 || n > 1024) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.workspace)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.folder).length; if (n < 1 || n > 1024) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.folder)) throw r.refuse("bad_value");
+  return v;
+}
+
 function readOAServiceFrame(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -5261,6 +7660,10 @@ function readOAServiceFrame(r) {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.arguments = r.rawValue();
+      } else if (key === "timeout_ms") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.timeoutMs = r.integer(-9223372036854775808n, 9223372036854775807n);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -5490,7 +7893,7 @@ function readOAApplicationsSetActivationResult(r) {
       if (key === "value") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.value = readOAImported6(r);
+        v.value = readOAImported8(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -5525,7 +7928,7 @@ function readOAApplicationsReconcileActivationResult(r) {
       if (key === "value") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.value = readOAImported6(r);
+        v.value = readOAImported8(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -5560,7 +7963,7 @@ function readOAApplicationsConfirmReceiverStartResult(r) {
       if (key === "value") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.value = readOAImported6(r);
+        v.value = readOAImported8(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -5700,7 +8103,7 @@ function readOAApplicationsAskConfirmationResult(r) {
       if (key === "value") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.value = readOAImported6(r);
+        v.value = readOAImported8(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -5770,7 +8173,7 @@ function readOAApplicationsAnnounceResult(r) {
       if (key === "value") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.value = readOAImported6(r);
+        v.value = readOAImported8(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -5805,7 +8208,42 @@ function readOAApplicationsWithdrawResult(r) {
       if (key === "value") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.value = readOAImported6(r);
+        v.value = readOAImported8(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsHoldResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsHoldResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readOAImported8(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -5841,6 +8279,41 @@ function readOAApplicationsObserveResult(r) {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
         v.value = readPage(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsObserveOwnResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsObserveOwnResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readOwnRegistrationPage(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -6066,6 +8539,41 @@ function readOAApplicationsCallResult(r) {
   return v;
 }
 
+function readOAApplicationsCallWithDetailResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsCallWithDetailResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readCallWithDetailResult(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 function readOAApplicationsReadSignInStartResult(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -6206,6 +8714,146 @@ function readOAApplicationsReportSetupStepResult(r) {
   return v;
 }
 
+function readOAApplicationsDeclareLocalHostResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsDeclareLocalHostResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readDeclareLocalHostResult(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsOperatorListModelOffersResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorListModelOffersResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readModelOfferPage(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsOperatorReadModelOfferResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorReadModelOfferResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readModelOfferDownloadPlan(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsOperatorReserveOfferDownloadResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorReserveOfferDownloadResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readOAImported14(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 function readOAApplicationsOperatorExpectConnectResult(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -6225,7 +8873,182 @@ function readOAApplicationsOperatorExpectConnectResult(r) {
       if (key === "value") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.value = readOAImported6(r);
+        v.value = readOAImported8(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsOperatorReadBoxResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorReadBoxResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readApplicationBox(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsOperatorSetBoxResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorSetBoxResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readApplicationBox(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsOperatorReadPanelResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorReadPanelResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readPanelReading(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsOperatorReadBoxGrantsResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorReadBoxGrantsResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readBoxGrants(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsOperatorGrantBoxFolderResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorGrantBoxFolderResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readBoxGrants(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -6257,6 +9080,11 @@ const JSON_RECORDS = Object.freeze({
   HostActivationResult: [writeHostActivationResult, readHostActivationResult],
   RegisterRequest: [writeRegisterRequest, readRegisterRequest],
   ConnectExpectation: [writeConnectExpectation, readConnectExpectation],
+  ApplicationBox: [writeApplicationBox, readApplicationBox],
+  BoxGrant: [writeBoxGrant, readBoxGrant],
+  BoxWorkspace: [writeBoxWorkspace, readBoxWorkspace],
+  BoxGrants: [writeBoxGrants, readBoxGrants],
+  PanelReading: [writePanelReading, readPanelReading],
   ChangeRequest: [writeChangeRequest, readChangeRequest],
   AgentEnrollmentRequest: [writeAgentEnrollmentRequest, readAgentEnrollmentRequest],
   AgentEnrollment: [writeAgentEnrollment, readAgentEnrollment],
@@ -6276,13 +9104,22 @@ const JSON_RECORDS = Object.freeze({
   Query: [writeQuery, readQuery],
   Change: [writeChange, readChange],
   Page: [writePage, readPage],
+  OwnRegistrationKeep: [writeOwnRegistrationKeep, readOwnRegistrationKeep],
+  OwnRegistration: [writeOwnRegistration, readOwnRegistration],
+  OwnRegistrationPage: [writeOwnRegistrationPage, readOwnRegistrationPage],
   ActivationResult: [writeActivationResult, readActivationResult],
   OpenRequest: [writeOpenRequest, readOpenRequest],
   OpenResult: [writeOpenResult, readOpenResult],
   DescribeResult: [writeDescribeResult, readDescribeResult],
   CommandsResult: [writeCommandsResult, readCommandsResult],
   CallResult: [writeCallResult, readCallResult],
+  CallWithDetailResult: [writeCallWithDetailResult, readCallWithDetailResult],
   ActivationConfiguration: [writeActivationConfiguration, readActivationConfiguration],
+  LocalHostDeclaration: [writeLocalHostDeclaration, readLocalHostDeclaration],
+  DeclareLocalHostResult: [writeDeclareLocalHostResult, readDeclareLocalHostResult],
+  ModelOfferDownloadPlan: [writeModelOfferDownloadPlan, readModelOfferDownloadPlan],
+  ModelOfferRow: [writeModelOfferRow, readModelOfferRow],
+  ModelOfferPage: [writeModelOfferPage, readModelOfferPage],
 });
 
 // toJson writes one record, named by kind, as JSON laid out as this module's
@@ -6376,6 +9213,11 @@ _serviceRecords["AgentMessageResource"] = [["sender","CapturedAgentApplication",
 _serviceRecords["HostActivationResult"] = [["outcome","string","never"],["reason","string","never"],];
 _serviceRecords["RegisterRequest"] = [["program","string","never"],["expectedRevision","string","never"],];
 _serviceRecords["ConnectExpectation"] = [["application","string","never"],["program","string","never"],["sha256","string","never"],];
+_serviceRecords["ApplicationBox"] = [["outcome","string","never"],["application","string","never"],["boxed","bool","never"],["source","string","never"],["reason","string","never"],];
+_serviceRecords["BoxGrant"] = [["folder","string","never"],["read","bool","never"],["picked","bool","never"],];
+_serviceRecords["BoxWorkspace"] = [["workspace","string","never"],["grants","list<BoxGrant>","never"],];
+_serviceRecords["BoxGrants"] = [["outcome","string","never"],["application","string","never"],["workspaces","list<BoxWorkspace>","never"],["omitted","i64","never"],["reason","string","never"],];
+_serviceRecords["PanelReading"] = [["outcome","string","never"],["application","string","never"],["manifest","OAImported0","absent"],["digest","string","zero"],["reason","string","never"],];
 _serviceRecords["ChangeRequest"] = [["application","string","never"],["expectedRevision","string","never"],];
 _serviceRecords["AgentEnrollmentRequest"] = [["application","string","never"],["expectedRevision","string","never"],["enabled","bool","never"],["bindCatalogueHost","bool","absent"],];
 _serviceRecords["AgentEnrollment"] = [["application","string","never"],["program","string","never"],["revision","string","never"],["state","string","never"],];
@@ -6394,74 +9236,119 @@ _serviceRecords["SetupStepReport"] = [["outcome","string","never"],["reason","st
 _serviceRecords["ActivateRequest"] = [["application","string","never"],["verb","string","absent"],["payload","json","never"],["context","string","absent"],["defaultVerb","bool","absent"],];
 _serviceRecords["Query"] = [["application","string","never"],["cursor","string","never"],["limit","i32","never"],["waitMs","i32","never"],];
 _serviceRecords["Change"] = [["outcome","string","never"],["revision","string","never"],["reason","string","never"],];
-_serviceRecords["Page"] = [["outcome","string","never"],["cursor","string","never"],["registrations","list<OAImported0>","never"],["reason","string","never"],];
+_serviceRecords["Page"] = [["outcome","string","never"],["cursor","string","never"],["registrations","list<OAImported1>","never"],["reason","string","never"],];
+_serviceRecords["OwnRegistrationKeep"] = [["question","string","never"],["requestedRevision","string","never"],["committedRevision","string","never"],];
+_serviceRecords["OwnRegistration"] = [["name","string","never"],["revision","string","never"],["state","string","never"],["keep","OwnRegistrationKeep","absent"],];
+_serviceRecords["OwnRegistrationPage"] = [["outcome","string","never"],["cursor","string","never"],["registrations","list<OwnRegistration>","never"],["reason","string","never"],];
 _serviceRecords["ActivationResult"] = [["outcome","string","never"],["instance","string","never"],["started","bool","never"],["reason","string","never"],["title","string","absent"],];
 _serviceRecords["OpenRequest"] = [["request","ActivateRequest","never"],["waitMs","i64","absent"],];
 _serviceRecords["OpenResult"] = [["result","ActivationResult","never"],["question","string","absent"],["handle","string","absent"],];
-_serviceRecords["DescribeResult"] = [["outcome","string","never"],["answer","OAImported1","absent"],["reason","string","never"],];
-_serviceRecords["CommandsResult"] = [["outcome","string","never"],["answer","OAImported2","absent"],["reason","string","never"],];
-_serviceRecords["CallResult"] = [["outcome","string","never"],["answer","OAImported3","absent"],["reason","string","never"],];
-_serviceRecords["ActivationConfiguration"] = [["expected","OAImported4","never"],["activation","OAImported5","absent"],];
+_serviceRecords["DescribeResult"] = [["outcome","string","never"],["answer","OAImported2","absent"],["reason","string","never"],];
+_serviceRecords["CommandsResult"] = [["outcome","string","never"],["answer","OAImported3","absent"],["reason","string","never"],];
+_serviceRecords["CallResult"] = [["outcome","string","never"],["answer","OAImported4","absent"],["reason","string","never"],];
+_serviceRecords["CallWithDetailResult"] = [["outcome","string","never"],["answer","OAImported4","absent"],["reason","string","never"],["detail","string","zero"],];
+_serviceRecords["ActivationConfiguration"] = [["expected","OAImported5","never"],["activation","OAImported6","absent"],];
+_serviceRecords["LocalHostDeclaration"] = [["base","string","never"],["profiles","list<string>","never"],["job","i64","absent"],];
+_serviceRecords["DeclareLocalHostResult"] = [["outcome","string","never"],["reason","string","never"],];
+_serviceRecords["ModelOfferDownloadPlan"] = [["outcome","string","never"],["reason","string","never"],["offer","OAImported7","absent"],["totalSize","i64","absent"],["token","string","absent"],];
+_serviceRecords["ModelOfferRow"] = [["provider","string","never"],["model","string","never"],["engine","string","never"],["title","string","never"],["totalSize","i64","never"],];
+_serviceRecords["ModelOfferPage"] = [["outcome","string","never"],["reason","string","never"],["cursor","string","never"],["rows","list<ModelOfferRow>","never"],];
 _serviceRecords["OAApplicationsFindAgentUpdateArguments"] = [["request","AgentUpdateRequest","never"],];
 _serviceRecords["OAApplicationsPrepareAgentUpdateArguments"] = [["request","AgentUpdateRequest","never"],];
 _serviceRecords["OAApplicationsCommitAgentUpdateArguments"] = [["intent","string","never"],];
 _serviceRecords["OAApplicationsSetActivationArguments"] = [["request","ActivationConfiguration","never"],];
-_serviceRecords["OAApplicationsReconcileActivationArguments"] = [["expected","OAImported4","never"],];
+_serviceRecords["OAApplicationsReconcileActivationArguments"] = [["expected","OAImported5","never"],];
 _serviceRecords["OAApplicationsConfirmReceiverStartArguments"] = [["recipeDigest","string","never"],];
 _serviceRecords["OAApplicationsReadAgentEnrollmentArguments"] = [["application","string","never"],];
 _serviceRecords["OAApplicationsSetAgentEnrollmentArguments"] = [["request","AgentEnrollmentRequest","never"],];
 _serviceRecords["OAApplicationsRegisterArguments"] = [["request","RegisterRequest","never"],];
 _serviceRecords["OAApplicationsAskConfirmationArguments"] = [["application","string","never"],];
 _serviceRecords["OAApplicationsRemoveArguments"] = [["request","ChangeRequest","never"],];
-_serviceRecords["OAApplicationsAnnounceArguments"] = [["key","string","never"],["presence","OAImported7","never"],];
+_serviceRecords["OAApplicationsAnnounceArguments"] = [["key","string","never"],["presence","OAImported9","never"],];
 _serviceRecords["OAApplicationsWithdrawArguments"] = [["application","string","never"],["instance","string","never"],];
+_serviceRecords["OAApplicationsHoldArguments"] = [["application","string","never"],["instance","string","never"],["waitMs","i64","never"],];
 _serviceRecords["OAApplicationsObserveArguments"] = [["query","Query","never"],];
+_serviceRecords["OAApplicationsObserveOwnArguments"] = [["cursor","string","never"],["waitMs","i64","never"],];
 _serviceRecords["OAApplicationsActivateArguments"] = [["key","string","never"],["request","ActivateRequest","never"],];
-_serviceRecords["OAApplicationsDescribeArguments"] = [["query","OAImported8","never"],];
+_serviceRecords["OAApplicationsDescribeArguments"] = [["query","OAImported10","never"],];
 _serviceRecords["OAApplicationsOpenArguments"] = [["key","string","never"],["request","OpenRequest","never"],];
-_serviceRecords["OAApplicationsDescribeOpenArguments"] = [["query","OAImported9","never"],];
-_serviceRecords["OAApplicationsCommandsArguments"] = [["query","OAImported10","never"],];
-_serviceRecords["OAApplicationsCallArguments"] = [["key","string","never"],["call","OAImported11","never"],];
+_serviceRecords["OAApplicationsDescribeOpenArguments"] = [["query","OAImported11","never"],];
+_serviceRecords["OAApplicationsCommandsArguments"] = [["query","OAImported12","never"],];
+_serviceRecords["OAApplicationsCallArguments"] = [["key","string","never"],["call","OAImported13","never"],];
+_serviceRecords["OAApplicationsCallWithDetailArguments"] = [["key","string","never"],["call","OAImported13","never"],];
 _serviceRecords["OAApplicationsReadSignInStartArguments"] = [];
 _serviceRecords["OAApplicationsRequestSetupArguments"] = [["use","string","never"],];
 _serviceRecords["OAApplicationsReceiveSetupRequestArguments"] = [["after","string","never"],];
 _serviceRecords["OAApplicationsReportSetupStepArguments"] = [["receipt","SetupPresenterReceipt","never"],];
+_serviceRecords["OAApplicationsDeclareLocalHostArguments"] = [["host","LocalHostDeclaration","never"],];
+_serviceRecords["OAApplicationsOperatorListModelOffersArguments"] = [["cursor","string","never"],];
+_serviceRecords["OAApplicationsOperatorReadModelOfferArguments"] = [["provider","string","never"],["model","string","never"],["engine","string","never"],];
+_serviceRecords["OAApplicationsOperatorReserveOfferDownloadArguments"] = [["plan","string","never"],["key","string","never"],];
 _serviceRecords["OAApplicationsOperatorExpectConnectArguments"] = [["expectation","ConnectExpectation","never"],];
-_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],];
+_serviceRecords["OAApplicationsOperatorReadBoxArguments"] = [["application","string","never"],];
+_serviceRecords["OAApplicationsOperatorSetBoxArguments"] = [["application","string","never"],["boxed","bool","never"],];
+_serviceRecords["OAApplicationsOperatorReadPanelArguments"] = [["application","string","never"],];
+_serviceRecords["OAApplicationsOperatorReadBoxGrantsArguments"] = [["application","string","never"],];
+_serviceRecords["OAApplicationsOperatorGrantBoxFolderArguments"] = [["application","string","never"],["workspace","string","never"],["folder","string","never"],["read","bool","never"],];
+_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],["timeoutMs","i64","absent"],];
 _serviceRecords["OAServiceReply"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["ok","bool","never"],["payload","json","never"],];
 _serviceRecords["OAServiceError"] = [["code","string","never"],["message","string","never"],];
 _serviceRecords["OAApplicationsFindAgentUpdateResult"] = [["value","AgentUpdateResult","never"],];
 _serviceRecords["OAApplicationsPrepareAgentUpdateResult"] = [["value","AgentUpdateResult","never"],];
 _serviceRecords["OAApplicationsCommitAgentUpdateResult"] = [["value","AgentUpdateResult","never"],];
-_serviceRecords["OAApplicationsSetActivationResult"] = [["value","OAImported6","never"],];
-_serviceRecords["OAApplicationsReconcileActivationResult"] = [["value","OAImported6","never"],];
-_serviceRecords["OAApplicationsConfirmReceiverStartResult"] = [["value","OAImported6","never"],];
+_serviceRecords["OAApplicationsSetActivationResult"] = [["value","OAImported8","never"],];
+_serviceRecords["OAApplicationsReconcileActivationResult"] = [["value","OAImported8","never"],];
+_serviceRecords["OAApplicationsConfirmReceiverStartResult"] = [["value","OAImported8","never"],];
 _serviceRecords["OAApplicationsReadAgentEnrollmentResult"] = [["value","AgentEnrollmentResult","never"],];
 _serviceRecords["OAApplicationsSetAgentEnrollmentResult"] = [["value","AgentEnrollmentResult","never"],];
 _serviceRecords["OAApplicationsRegisterResult"] = [["value","Change","never"],];
-_serviceRecords["OAApplicationsAskConfirmationResult"] = [["value","OAImported6","never"],];
+_serviceRecords["OAApplicationsAskConfirmationResult"] = [["value","OAImported8","never"],];
 _serviceRecords["OAApplicationsRemoveResult"] = [["value","Change","never"],];
-_serviceRecords["OAApplicationsAnnounceResult"] = [["value","OAImported6","never"],];
-_serviceRecords["OAApplicationsWithdrawResult"] = [["value","OAImported6","never"],];
+_serviceRecords["OAApplicationsAnnounceResult"] = [["value","OAImported8","never"],];
+_serviceRecords["OAApplicationsWithdrawResult"] = [["value","OAImported8","never"],];
+_serviceRecords["OAApplicationsHoldResult"] = [["value","OAImported8","never"],];
 _serviceRecords["OAApplicationsObserveResult"] = [["value","Page","never"],];
+_serviceRecords["OAApplicationsObserveOwnResult"] = [["value","OwnRegistrationPage","never"],];
 _serviceRecords["OAApplicationsActivateResult"] = [["value","ActivationResult","never"],];
 _serviceRecords["OAApplicationsDescribeResult"] = [["value","DescribeResult","never"],];
 _serviceRecords["OAApplicationsOpenResult"] = [["value","OpenResult","never"],];
 _serviceRecords["OAApplicationsDescribeOpenResult"] = [["value","DescribeResult","never"],];
 _serviceRecords["OAApplicationsCommandsResult"] = [["value","CommandsResult","never"],];
 _serviceRecords["OAApplicationsCallResult"] = [["value","CallResult","never"],];
+_serviceRecords["OAApplicationsCallWithDetailResult"] = [["value","CallWithDetailResult","never"],];
 _serviceRecords["OAApplicationsReadSignInStartResult"] = [["value","SignInStartResult","never"],];
 _serviceRecords["OAApplicationsRequestSetupResult"] = [["value","SetupResult","never"],];
 _serviceRecords["OAApplicationsReceiveSetupRequestResult"] = [["value","SetupRequestRead","never"],];
 _serviceRecords["OAApplicationsReportSetupStepResult"] = [["value","SetupStepReport","never"],];
-_serviceRecords["OAApplicationsOperatorExpectConnectResult"] = [["value","OAImported6","never"],];
+_serviceRecords["OAApplicationsDeclareLocalHostResult"] = [["value","DeclareLocalHostResult","never"],];
+_serviceRecords["OAApplicationsOperatorListModelOffersResult"] = [["value","ModelOfferPage","never"],];
+_serviceRecords["OAApplicationsOperatorReadModelOfferResult"] = [["value","ModelOfferDownloadPlan","never"],];
+_serviceRecords["OAApplicationsOperatorReserveOfferDownloadResult"] = [["value","OAImported14","never"],];
+_serviceRecords["OAApplicationsOperatorExpectConnectResult"] = [["value","OAImported8","never"],];
+_serviceRecords["OAApplicationsOperatorReadBoxResult"] = [["value","ApplicationBox","never"],];
+_serviceRecords["OAApplicationsOperatorSetBoxResult"] = [["value","ApplicationBox","never"],];
+_serviceRecords["OAApplicationsOperatorReadPanelResult"] = [["value","PanelReading","never"],];
+_serviceRecords["OAApplicationsOperatorReadBoxGrantsResult"] = [["value","BoxGrants","never"],];
+_serviceRecords["OAApplicationsOperatorGrantBoxFolderResult"] = [["value","BoxGrants","never"],];
 
-function _serviceRequest(service, method, argumentsBytes) {
+function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   return _serviceEncode(writeOAServiceFrame, {
-    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes)
+    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes), timeoutMs
   },0);
 }
 
+function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+  const timedExchange = transport.exchangeFrameTimed;
+  if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
+  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
+  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
+  // The generated depth-zero writer ends its last member with 0, LF, and }.
+  const at = timed.length - 3;
+  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+    throw new Refusal("malformed", Math.max(0,at));
+  }
+  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+}
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
   const reply = _serviceDecode(readOAServiceReply, frame, 0);
@@ -6485,7 +9372,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsFindAgentUpdateArguments, _args, 1);
     _serviceDecode(readOAApplicationsFindAgentUpdateArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "FindAgentUpdate", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "FindAgentUpdate");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "FindAgentUpdate", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "FindAgentUpdate");
     const _result = _serviceDecode(readOAApplicationsFindAgentUpdateResult, _reply, 1);
     return _result.value;
   }
@@ -6497,7 +9385,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsPrepareAgentUpdateArguments, _args, 1);
     _serviceDecode(readOAApplicationsPrepareAgentUpdateArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "PrepareAgentUpdate", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "PrepareAgentUpdate");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "PrepareAgentUpdate", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "PrepareAgentUpdate");
     const _result = _serviceDecode(readOAApplicationsPrepareAgentUpdateResult, _reply, 1);
     return _result.value;
   }
@@ -6509,7 +9398,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsCommitAgentUpdateArguments, _args, 1);
     _serviceDecode(readOAApplicationsCommitAgentUpdateArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "CommitAgentUpdate", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "CommitAgentUpdate");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "CommitAgentUpdate", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "CommitAgentUpdate");
     const _result = _serviceDecode(readOAApplicationsCommitAgentUpdateResult, _reply, 1);
     return _result.value;
   }
@@ -6521,7 +9411,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsSetActivationArguments, _args, 1);
     _serviceDecode(readOAApplicationsSetActivationArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "SetActivation", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "SetActivation");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "SetActivation", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "SetActivation");
     const _result = _serviceDecode(readOAApplicationsSetActivationResult, _reply, 1);
     return _result.value;
   }
@@ -6533,7 +9424,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsReconcileActivationArguments, _args, 1);
     _serviceDecode(readOAApplicationsReconcileActivationArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "ReconcileActivation", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "ReconcileActivation");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "ReconcileActivation", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ReconcileActivation");
     const _result = _serviceDecode(readOAApplicationsReconcileActivationResult, _reply, 1);
     return _result.value;
   }
@@ -6545,7 +9437,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsConfirmReceiverStartArguments, _args, 1);
     _serviceDecode(readOAApplicationsConfirmReceiverStartArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "ConfirmReceiverStart", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "ConfirmReceiverStart");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "ConfirmReceiverStart", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ConfirmReceiverStart");
     const _result = _serviceDecode(readOAApplicationsConfirmReceiverStartResult, _reply, 1);
     return _result.value;
   }
@@ -6557,7 +9450,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsReadAgentEnrollmentArguments, _args, 1);
     _serviceDecode(readOAApplicationsReadAgentEnrollmentArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "ReadAgentEnrollment", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "ReadAgentEnrollment");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "ReadAgentEnrollment", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ReadAgentEnrollment");
     const _result = _serviceDecode(readOAApplicationsReadAgentEnrollmentResult, _reply, 1);
     return _result.value;
   }
@@ -6569,7 +9463,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsSetAgentEnrollmentArguments, _args, 1);
     _serviceDecode(readOAApplicationsSetAgentEnrollmentArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "SetAgentEnrollment", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "SetAgentEnrollment");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "SetAgentEnrollment", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "SetAgentEnrollment");
     const _result = _serviceDecode(readOAApplicationsSetAgentEnrollmentResult, _reply, 1);
     return _result.value;
   }
@@ -6581,7 +9476,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsRegisterArguments, _args, 1);
     _serviceDecode(readOAApplicationsRegisterArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "Register", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "Register");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Register", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Register");
     const _result = _serviceDecode(readOAApplicationsRegisterResult, _reply, 1);
     return _result.value;
   }
@@ -6593,7 +9489,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsAskConfirmationArguments, _args, 1);
     _serviceDecode(readOAApplicationsAskConfirmationArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "AskConfirmation", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "AskConfirmation");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "AskConfirmation", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "AskConfirmation");
     const _result = _serviceDecode(readOAApplicationsAskConfirmationResult, _reply, 1);
     return _result.value;
   }
@@ -6605,7 +9502,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsRemoveArguments, _args, 1);
     _serviceDecode(readOAApplicationsRemoveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "Remove", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "Remove");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Remove", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Remove");
     const _result = _serviceDecode(readOAApplicationsRemoveResult, _reply, 1);
     return _result.value;
   }
@@ -6618,7 +9516,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsAnnounceArguments, _args, 1);
     _serviceDecode(readOAApplicationsAnnounceArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "Announce", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "Announce");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Announce", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Announce");
     const _result = _serviceDecode(readOAApplicationsAnnounceResult, _reply, 1);
     return _result.value;
   }
@@ -6631,8 +9530,24 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsWithdrawArguments, _args, 1);
     _serviceDecode(readOAApplicationsWithdrawArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "Withdraw", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "Withdraw");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Withdraw", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Withdraw");
     const _result = _serviceDecode(readOAApplicationsWithdrawResult, _reply, 1);
+    return _result.value;
+  }
+
+  async hold(application, instance, waitMs) {
+    const _args = newOAApplicationsHoldArguments();
+    _args.application = application;
+    _args.instance = instance;
+    _args.waitMs = waitMs;
+    _serviceCheck("OAApplicationsHoldArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsHoldArguments, _args, 1);
+    _serviceDecode(readOAApplicationsHoldArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.facade/applications@3", "Hold", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Hold", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Hold");
+    const _result = _serviceDecode(readOAApplicationsHoldResult, _reply, 1);
     return _result.value;
   }
 
@@ -6643,8 +9558,23 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsObserveArguments, _args, 1);
     _serviceDecode(readOAApplicationsObserveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "Observe", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "Observe");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Observe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Observe");
     const _result = _serviceDecode(readOAApplicationsObserveResult, _reply, 1);
+    return _result.value;
+  }
+
+  async observeOwn(cursor, waitMs) {
+    const _args = newOAApplicationsObserveOwnArguments();
+    _args.cursor = cursor;
+    _args.waitMs = waitMs;
+    _serviceCheck("OAApplicationsObserveOwnArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsObserveOwnArguments, _args, 1);
+    _serviceDecode(readOAApplicationsObserveOwnArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.facade/applications@3", "ObserveOwn", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "ObserveOwn", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ObserveOwn");
+    const _result = _serviceDecode(readOAApplicationsObserveOwnResult, _reply, 1);
     return _result.value;
   }
 
@@ -6656,7 +9586,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsActivateArguments, _args, 1);
     _serviceDecode(readOAApplicationsActivateArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "Activate", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "Activate");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Activate", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Activate");
     const _result = _serviceDecode(readOAApplicationsActivateResult, _reply, 1);
     return _result.value;
   }
@@ -6668,7 +9599,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsDescribeArguments, _args, 1);
     _serviceDecode(readOAApplicationsDescribeArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "Describe", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "Describe");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Describe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Describe");
     const _result = _serviceDecode(readOAApplicationsDescribeResult, _reply, 1);
     return _result.value;
   }
@@ -6681,7 +9613,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsOpenArguments, _args, 1);
     _serviceDecode(readOAApplicationsOpenArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "Open", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "Open");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Open", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Open");
     const _result = _serviceDecode(readOAApplicationsOpenResult, _reply, 1);
     return _result.value;
   }
@@ -6693,7 +9626,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsDescribeOpenArguments, _args, 1);
     _serviceDecode(readOAApplicationsDescribeOpenArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "DescribeOpen", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "DescribeOpen");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "DescribeOpen", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "DescribeOpen");
     const _result = _serviceDecode(readOAApplicationsDescribeOpenResult, _reply, 1);
     return _result.value;
   }
@@ -6705,7 +9639,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsCommandsArguments, _args, 1);
     _serviceDecode(readOAApplicationsCommandsArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "Commands", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "Commands");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Commands", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Commands");
     const _result = _serviceDecode(readOAApplicationsCommandsResult, _reply, 1);
     return _result.value;
   }
@@ -6718,8 +9653,23 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsCallArguments, _args, 1);
     _serviceDecode(readOAApplicationsCallArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "Call", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "Call");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Call", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Call");
     const _result = _serviceDecode(readOAApplicationsCallResult, _reply, 1);
+    return _result.value;
+  }
+
+  async callWithDetail(key, call) {
+    const _args = newOAApplicationsCallWithDetailArguments();
+    _args.key = key;
+    _args.call = call;
+    _serviceCheck("OAApplicationsCallWithDetailArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsCallWithDetailArguments, _args, 1);
+    _serviceDecode(readOAApplicationsCallWithDetailArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.facade/applications@3", "CallWithDetail", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "CallWithDetail", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "CallWithDetail");
+    const _result = _serviceDecode(readOAApplicationsCallWithDetailResult, _reply, 1);
     return _result.value;
   }
 
@@ -6729,7 +9679,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsReadSignInStartArguments, _args, 1);
     _serviceDecode(readOAApplicationsReadSignInStartArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "ReadSignInStart", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "ReadSignInStart");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "ReadSignInStart", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ReadSignInStart");
     const _result = _serviceDecode(readOAApplicationsReadSignInStartResult, _reply, 1);
     return _result.value;
   }
@@ -6741,7 +9692,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsRequestSetupArguments, _args, 1);
     _serviceDecode(readOAApplicationsRequestSetupArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "RequestSetup", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "RequestSetup");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "RequestSetup", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "RequestSetup");
     const _result = _serviceDecode(readOAApplicationsRequestSetupResult, _reply, 1);
     return _result.value;
   }
@@ -6753,7 +9705,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsReceiveSetupRequestArguments, _args, 1);
     _serviceDecode(readOAApplicationsReceiveSetupRequestArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "ReceiveSetupRequest", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "ReceiveSetupRequest");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "ReceiveSetupRequest", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ReceiveSetupRequest");
     const _result = _serviceDecode(readOAApplicationsReceiveSetupRequestResult, _reply, 1);
     return _result.value;
   }
@@ -6765,8 +9718,22 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsReportSetupStepArguments, _args, 1);
     _serviceDecode(readOAApplicationsReportSetupStepArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@3", "ReportSetupStep", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@3", "ReportSetupStep");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "ReportSetupStep", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ReportSetupStep");
     const _result = _serviceDecode(readOAApplicationsReportSetupStepResult, _reply, 1);
+    return _result.value;
+  }
+
+  async declareLocalHost(host) {
+    const _args = newOAApplicationsDeclareLocalHostArguments();
+    _args.host = host;
+    _serviceCheck("OAApplicationsDeclareLocalHostArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsDeclareLocalHostArguments, _args, 1);
+    _serviceDecode(readOAApplicationsDeclareLocalHostArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.facade/applications@3", "DeclareLocalHost", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "DeclareLocalHost", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "DeclareLocalHost");
+    const _result = _serviceDecode(readOAApplicationsDeclareLocalHostResult, _reply, 1);
     return _result.value;
   }
 }
@@ -6775,6 +9742,48 @@ export const ApplicationsService = Object.freeze({wireName:"abstraction.facade/a
 export class ApplicationsOperatorClient {
   constructor(transport) { this._transport = transport; }
 
+  async listModelOffers(cursor) {
+    const _args = newOAApplicationsOperatorListModelOffersArguments();
+    _args.cursor = cursor;
+    _serviceCheck("OAApplicationsOperatorListModelOffersArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsOperatorListModelOffersArguments, _args, 1);
+    _serviceDecode(readOAApplicationsOperatorListModelOffersArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.applications/operator@1", "ListModelOffers", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "ListModelOffers", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ListModelOffers");
+    const _result = _serviceDecode(readOAApplicationsOperatorListModelOffersResult, _reply, 1);
+    return _result.value;
+  }
+
+  async readModelOffer(provider, model, engine) {
+    const _args = newOAApplicationsOperatorReadModelOfferArguments();
+    _args.provider = provider;
+    _args.model = model;
+    _args.engine = engine;
+    _serviceCheck("OAApplicationsOperatorReadModelOfferArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsOperatorReadModelOfferArguments, _args, 1);
+    _serviceDecode(readOAApplicationsOperatorReadModelOfferArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.applications/operator@1", "ReadModelOffer", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "ReadModelOffer", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ReadModelOffer");
+    const _result = _serviceDecode(readOAApplicationsOperatorReadModelOfferResult, _reply, 1);
+    return _result.value;
+  }
+
+  async reserveOfferDownload(plan, key) {
+    const _args = newOAApplicationsOperatorReserveOfferDownloadArguments();
+    _args.plan = plan;
+    _args.key = key;
+    _serviceCheck("OAApplicationsOperatorReserveOfferDownloadArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsOperatorReserveOfferDownloadArguments, _args, 1);
+    _serviceDecode(readOAApplicationsOperatorReserveOfferDownloadArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.applications/operator@1", "ReserveOfferDownload", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "ReserveOfferDownload", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ReserveOfferDownload");
+    const _result = _serviceDecode(readOAApplicationsOperatorReserveOfferDownloadResult, _reply, 1);
+    return _result.value;
+  }
+
   async expectConnect(expectation) {
     const _args = newOAApplicationsOperatorExpectConnectArguments();
     _args.expectation = expectation;
@@ -6782,19 +9791,114 @@ export class ApplicationsOperatorClient {
     const _payload = _serviceEncode(writeOAApplicationsOperatorExpectConnectArguments, _args, 1);
     _serviceDecode(readOAApplicationsOperatorExpectConnectArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.applications/operator@1", "ExpectConnect", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.applications/operator@1", "ExpectConnect");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "ExpectConnect", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ExpectConnect");
     const _result = _serviceDecode(readOAApplicationsOperatorExpectConnectResult, _reply, 1);
+    return _result.value;
+  }
+
+  async readBox(application) {
+    const _args = newOAApplicationsOperatorReadBoxArguments();
+    _args.application = application;
+    _serviceCheck("OAApplicationsOperatorReadBoxArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsOperatorReadBoxArguments, _args, 1);
+    _serviceDecode(readOAApplicationsOperatorReadBoxArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.applications/operator@1", "ReadBox", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "ReadBox", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ReadBox");
+    const _result = _serviceDecode(readOAApplicationsOperatorReadBoxResult, _reply, 1);
+    return _result.value;
+  }
+
+  async setBox(application, boxed) {
+    const _args = newOAApplicationsOperatorSetBoxArguments();
+    _args.application = application;
+    _args.boxed = boxed;
+    _serviceCheck("OAApplicationsOperatorSetBoxArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsOperatorSetBoxArguments, _args, 1);
+    _serviceDecode(readOAApplicationsOperatorSetBoxArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.applications/operator@1", "SetBox", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "SetBox", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "SetBox");
+    const _result = _serviceDecode(readOAApplicationsOperatorSetBoxResult, _reply, 1);
+    return _result.value;
+  }
+
+  async readPanel(application) {
+    const _args = newOAApplicationsOperatorReadPanelArguments();
+    _args.application = application;
+    _serviceCheck("OAApplicationsOperatorReadPanelArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsOperatorReadPanelArguments, _args, 1);
+    _serviceDecode(readOAApplicationsOperatorReadPanelArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.applications/operator@1", "ReadPanel", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "ReadPanel", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ReadPanel");
+    const _result = _serviceDecode(readOAApplicationsOperatorReadPanelResult, _reply, 1);
+    return _result.value;
+  }
+
+  async readBoxGrants(application) {
+    const _args = newOAApplicationsOperatorReadBoxGrantsArguments();
+    _args.application = application;
+    _serviceCheck("OAApplicationsOperatorReadBoxGrantsArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsOperatorReadBoxGrantsArguments, _args, 1);
+    _serviceDecode(readOAApplicationsOperatorReadBoxGrantsArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.applications/operator@1", "ReadBoxGrants", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "ReadBoxGrants", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ReadBoxGrants");
+    const _result = _serviceDecode(readOAApplicationsOperatorReadBoxGrantsResult, _reply, 1);
+    return _result.value;
+  }
+
+  async grantBoxFolder(application, workspace, folder, read) {
+    const _args = newOAApplicationsOperatorGrantBoxFolderArguments();
+    _args.application = application;
+    _args.workspace = workspace;
+    _args.folder = folder;
+    _args.read = read;
+    _serviceCheck("OAApplicationsOperatorGrantBoxFolderArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsOperatorGrantBoxFolderArguments, _args, 1);
+    _serviceDecode(readOAApplicationsOperatorGrantBoxFolderArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.applications/operator@1", "GrantBoxFolder", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "GrantBoxFolder", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "GrantBoxFolder");
+    const _result = _serviceDecode(readOAApplicationsOperatorGrantBoxFolderResult, _reply, 1);
     return _result.value;
   }
 }
 export const ApplicationsOperatorService = Object.freeze({wireName:"abstraction.applications/operator@1",Client:ApplicationsOperatorClient});
 
-function newOAImported0() { return dependencyRegistration.newRegistration(); }
+/** A fresh key for the keyed methods of abstraction.facade/applications@3: a3.<unix ms>.<32 base64url characters from 24 random bytes>; the caller forms the key of Applications.ReportSetupStep, ApplicationsOperator.ReserveOfferDownload as its doc states. Keep the key to retry the same request; a new operation needs a new key. */
+export function newIdempotencyKey() {
+  const nonce = globalThis.crypto.getRandomValues(new Uint8Array(24));
+  const text = btoa(String.fromCharCode(...nonce)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return "a3." + String(Date.now()) + "." + text;
+}
+
+/** The contract identity resolveApplicationsV3 requests. */
+export const applicationsV3Contract = "abstraction.facade/applications@3";
+/** Bind abstraction.facade/applications@3 through a facade Machine. Signed owned native application mediation. */
+export async function resolveApplicationsV3(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(applicationsV3Contract, {guarantees, scope, waitMs: 30000});
+  return new ApplicationsClient(binding);
+}
+
+/** The contract identity resolveApplicationsOperator requests. */
+export const applicationsOperatorContract = "abstraction.applications/operator@1";
+/** Bind abstraction.applications/operator@1 through a facade Machine. Operator-only applications service. */
+export async function resolveApplicationsOperator(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(applicationsOperatorContract, {guarantees, scope});
+  return new ApplicationsOperatorClient(binding);
+}
+
+function newOAImported0() { return dependencyRegistration.newPanelManifest(); }
 
 function writeOAImported0(out, v, depth) {
   let bytes;
   try {
-    bytes = dependencyRegistration.encodeRegistrationAt(v, depth);
+    bytes = dependencyRegistration.encodePanelManifestAt(v, depth);
   } catch (e) {
     if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, e.offset);
     throw e;
@@ -6804,7 +9908,7 @@ function writeOAImported0(out, v, depth) {
 
 function readOAImported0(r) {
   try {
-    const [v, n] = dependencyRegistration.decodeRegistrationAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    const [v, n] = dependencyRegistration.decodePanelManifestAt(r.buf.subarray(r.pos), r.depth, r.limit);
     r.pos += n;
     return v;
   } catch (e) {
@@ -6815,21 +9919,21 @@ function readOAImported0(r) {
 
 function checkImportedOAImported0(v, depth, limit) {
   try {
-    dependencyRegistration.checkRegistration(v, depth, limit);
+    dependencyRegistration.checkPanelManifest(v, depth, limit);
   } catch (e) {
     if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, e.offset);
     throw e;
   }
 }
 
-function newOAImported1() { return dependencyAppmodel.newApplicationListing(); }
+function newOAImported1() { return dependencyRegistration.newRegistration(); }
 
 function writeOAImported1(out, v, depth) {
   let bytes;
   try {
-    bytes = dependencyAppmodel.encodeApplicationListingAt(v, depth);
+    bytes = dependencyRegistration.encodeRegistrationAt(v, depth);
   } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, e.offset);
     throw e;
   }
   for (const c of bytes) out.byte(c);
@@ -6837,291 +9941,27 @@ function writeOAImported1(out, v, depth) {
 
 function readOAImported1(r) {
   try {
-    const [v, n] = dependencyAppmodel.decodeApplicationListingAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    const [v, n] = dependencyRegistration.decodeRegistrationAt(r.buf.subarray(r.pos), r.depth, r.limit);
     r.pos += n;
     return v;
   } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, r.pos + e.offset);
     throw e;
   }
 }
 
 function checkImportedOAImported1(v, depth, limit) {
   try {
-    dependencyAppmodel.checkApplicationListing(v, depth, limit);
+    dependencyRegistration.checkRegistration(v, depth, limit);
   } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, e.offset);
     throw e;
   }
 }
 
-function newOAImported10() { return dependencyAppmodel.newCommandsQuery(); }
+function newOAImported10() { return dependencyAppmodel.newApplicationsQuery(); }
 
 function writeOAImported10(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyAppmodel.encodeCommandsQueryAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported10(r) {
-  try {
-    const [v, n] = dependencyAppmodel.decodeCommandsQueryAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported10(v, depth, limit) {
-  try {
-    dependencyAppmodel.checkCommandsQuery(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported11() { return dependencyAppmodel.newGatewayCall(); }
-
-function writeOAImported11(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyAppmodel.encodeGatewayCallAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported11(r) {
-  try {
-    const [v, n] = dependencyAppmodel.decodeGatewayCallAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported11(v, depth, limit) {
-  try {
-    dependencyAppmodel.checkGatewayCall(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported2() { return dependencyAppmodel.newCommandListing(); }
-
-function writeOAImported2(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyAppmodel.encodeCommandListingAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported2(r) {
-  try {
-    const [v, n] = dependencyAppmodel.decodeCommandListingAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported2(v, depth, limit) {
-  try {
-    dependencyAppmodel.checkCommandListing(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported3() { return dependencyAppmodel.newEnvelope(); }
-
-function writeOAImported3(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyAppmodel.encodeEnvelopeAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported3(r) {
-  try {
-    const [v, n] = dependencyAppmodel.decodeEnvelopeAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported3(v, depth, limit) {
-  try {
-    dependencyAppmodel.checkEnvelope(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported4() { return dependencyFacade.newApplicationDescriptor(); }
-
-function writeOAImported4(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyFacade.encodeApplicationDescriptorAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported4(r) {
-  try {
-    const [v, n] = dependencyFacade.decodeApplicationDescriptorAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported4(v, depth, limit) {
-  try {
-    dependencyFacade.checkApplicationDescriptor(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported5() { return dependencyFacade.newApplicationActivationRecipe(); }
-
-function writeOAImported5(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyFacade.encodeApplicationActivationRecipeAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported5(r) {
-  try {
-    const [v, n] = dependencyFacade.decodeApplicationActivationRecipeAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported5(v, depth, limit) {
-  try {
-    dependencyFacade.checkApplicationActivationRecipe(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported6() { return dependencyFacade.newApplicationChange(); }
-
-function writeOAImported6(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyFacade.encodeApplicationChangeAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported6(r) {
-  try {
-    const [v, n] = dependencyFacade.decodeApplicationChangeAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported6(v, depth, limit) {
-  try {
-    dependencyFacade.checkApplicationChange(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported7() { return dependencyFacade.newApplicationPresence(); }
-
-function writeOAImported7(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyFacade.encodeApplicationPresenceAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported7(r) {
-  try {
-    const [v, n] = dependencyFacade.decodeApplicationPresenceAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported7(v, depth, limit) {
-  try {
-    dependencyFacade.checkApplicationPresence(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported8() { return dependencyAppmodel.newApplicationsQuery(); }
-
-function writeOAImported8(out, v, depth) {
   let bytes;
   try {
     bytes = dependencyAppmodel.encodeApplicationsQueryAt(v, depth);
@@ -7132,7 +9972,7 @@ function writeOAImported8(out, v, depth) {
   for (const c of bytes) out.byte(c);
 }
 
-function readOAImported8(r) {
+function readOAImported10(r) {
   try {
     const [v, n] = dependencyAppmodel.decodeApplicationsQueryAt(r.buf.subarray(r.pos), r.depth, r.limit);
     r.pos += n;
@@ -7143,7 +9983,7 @@ function readOAImported8(r) {
   }
 }
 
-function checkImportedOAImported8(v, depth, limit) {
+function checkImportedOAImported10(v, depth, limit) {
   try {
     dependencyAppmodel.checkApplicationsQuery(v, depth, limit);
   } catch (e) {
@@ -7152,9 +9992,9 @@ function checkImportedOAImported8(v, depth, limit) {
   }
 }
 
-function newOAImported9() { return dependencyAppmodel.newOpenHandleQuery(); }
+function newOAImported11() { return dependencyAppmodel.newOpenHandleQuery(); }
 
-function writeOAImported9(out, v, depth) {
+function writeOAImported11(out, v, depth) {
   let bytes;
   try {
     bytes = dependencyAppmodel.encodeOpenHandleQueryAt(v, depth);
@@ -7165,7 +10005,7 @@ function writeOAImported9(out, v, depth) {
   for (const c of bytes) out.byte(c);
 }
 
-function readOAImported9(r) {
+function readOAImported11(r) {
   try {
     const [v, n] = dependencyAppmodel.decodeOpenHandleQueryAt(r.buf.subarray(r.pos), r.depth, r.limit);
     r.pos += n;
@@ -7176,11 +10016,374 @@ function readOAImported9(r) {
   }
 }
 
-function checkImportedOAImported9(v, depth, limit) {
+function checkImportedOAImported11(v, depth, limit) {
   try {
     dependencyAppmodel.checkOpenHandleQuery(v, depth, limit);
   } catch (e) {
     if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported12() { return dependencyAppmodel.newCommandsQuery(); }
+
+function writeOAImported12(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyAppmodel.encodeCommandsQueryAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported12(r) {
+  try {
+    const [v, n] = dependencyAppmodel.decodeCommandsQueryAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported12(v, depth, limit) {
+  try {
+    dependencyAppmodel.checkCommandsQuery(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported13() { return dependencyAppmodel.newGatewayCall(); }
+
+function writeOAImported13(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyAppmodel.encodeGatewayCallAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported13(r) {
+  try {
+    const [v, n] = dependencyAppmodel.decodeGatewayCallAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported13(v, depth, limit) {
+  try {
+    dependencyAppmodel.checkGatewayCall(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported14() { return dependencyAcceptance.newSetAcceptance(); }
+
+function writeOAImported14(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyAcceptance.encodeSetAcceptanceAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyAcceptance.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported14(r) {
+  try {
+    const [v, n] = dependencyAcceptance.decodeSetAcceptanceAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyAcceptance.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported14(v, depth, limit) {
+  try {
+    dependencyAcceptance.checkSetAcceptance(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyAcceptance.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported2() { return dependencyAppmodel.newApplicationListing(); }
+
+function writeOAImported2(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyAppmodel.encodeApplicationListingAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported2(r) {
+  try {
+    const [v, n] = dependencyAppmodel.decodeApplicationListingAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported2(v, depth, limit) {
+  try {
+    dependencyAppmodel.checkApplicationListing(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported3() { return dependencyAppmodel.newCommandListing(); }
+
+function writeOAImported3(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyAppmodel.encodeCommandListingAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported3(r) {
+  try {
+    const [v, n] = dependencyAppmodel.decodeCommandListingAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported3(v, depth, limit) {
+  try {
+    dependencyAppmodel.checkCommandListing(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported4() { return dependencyAppmodel.newEnvelope(); }
+
+function writeOAImported4(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyAppmodel.encodeEnvelopeAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported4(r) {
+  try {
+    const [v, n] = dependencyAppmodel.decodeEnvelopeAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported4(v, depth, limit) {
+  try {
+    dependencyAppmodel.checkEnvelope(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported5() { return dependencyFacade.newApplicationDescriptor(); }
+
+function writeOAImported5(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyFacade.encodeApplicationDescriptorAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported5(r) {
+  try {
+    const [v, n] = dependencyFacade.decodeApplicationDescriptorAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported5(v, depth, limit) {
+  try {
+    dependencyFacade.checkApplicationDescriptor(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported6() { return dependencyFacade.newApplicationActivationRecipe(); }
+
+function writeOAImported6(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyFacade.encodeApplicationActivationRecipeAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported6(r) {
+  try {
+    const [v, n] = dependencyFacade.decodeApplicationActivationRecipeAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported6(v, depth, limit) {
+  try {
+    dependencyFacade.checkApplicationActivationRecipe(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported7() { return dependencyRegistration.newModelOffer(); }
+
+function writeOAImported7(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyRegistration.encodeModelOfferAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported7(r) {
+  try {
+    const [v, n] = dependencyRegistration.decodeModelOfferAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported7(v, depth, limit) {
+  try {
+    dependencyRegistration.checkModelOffer(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported8() { return dependencyFacade.newApplicationChange(); }
+
+function writeOAImported8(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyFacade.encodeApplicationChangeAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported8(r) {
+  try {
+    const [v, n] = dependencyFacade.decodeApplicationChangeAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported8(v, depth, limit) {
+  try {
+    dependencyFacade.checkApplicationChange(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported9() { return dependencyFacade.newApplicationPresence(); }
+
+function writeOAImported9(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyFacade.encodeApplicationPresenceAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported9(r) {
+  try {
+    const [v, n] = dependencyFacade.decodeApplicationPresenceAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported9(v, depth, limit) {
+  try {
+    dependencyFacade.checkApplicationPresence(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
     throw e;
   }
 }
@@ -7190,6 +10393,9 @@ _importedChecks["OAImported0"] = checkImportedOAImported0;
 _importedChecks["OAImported1"] = checkImportedOAImported1;
 _importedChecks["OAImported10"] = checkImportedOAImported10;
 _importedChecks["OAImported11"] = checkImportedOAImported11;
+_importedChecks["OAImported12"] = checkImportedOAImported12;
+_importedChecks["OAImported13"] = checkImportedOAImported13;
+_importedChecks["OAImported14"] = checkImportedOAImported14;
 _importedChecks["OAImported2"] = checkImportedOAImported2;
 _importedChecks["OAImported3"] = checkImportedOAImported3;
 _importedChecks["OAImported4"] = checkImportedOAImported4;
@@ -7206,6 +10412,11 @@ _namedRecords["AgentMessageResource"] = [["sender","CapturedAgentApplication","n
 _namedRecords["HostActivationResult"] = [["outcome","string","never"],["reason","string","never"],];
 _namedRecords["RegisterRequest"] = [["program","string","never"],["expectedRevision","string","never"],];
 _namedRecords["ConnectExpectation"] = [["application","string","never"],["program","string","never"],["sha256","string","never"],];
+_namedRecords["ApplicationBox"] = [["outcome","string","never"],["application","string","never"],["boxed","bool","never"],["source","string","never"],["reason","string","never"],];
+_namedRecords["BoxGrant"] = [["folder","string","never"],["read","bool","never"],["picked","bool","never"],];
+_namedRecords["BoxWorkspace"] = [["workspace","string","never"],["grants","list<BoxGrant>","never"],];
+_namedRecords["BoxGrants"] = [["outcome","string","never"],["application","string","never"],["workspaces","list<BoxWorkspace>","never"],["omitted","i64","never"],["reason","string","never"],];
+_namedRecords["PanelReading"] = [["outcome","string","never"],["application","string","never"],["manifest","OAImported0","absent"],["digest","string","zero"],["reason","string","never"],];
 _namedRecords["ChangeRequest"] = [["application","string","never"],["expectedRevision","string","never"],];
 _namedRecords["AgentEnrollmentRequest"] = [["application","string","never"],["expectedRevision","string","never"],["enabled","bool","never"],["bindCatalogueHost","bool","absent"],];
 _namedRecords["AgentEnrollment"] = [["application","string","never"],["program","string","never"],["revision","string","never"],["state","string","never"],];
@@ -7224,14 +10435,23 @@ _namedRecords["SetupStepReport"] = [["outcome","string","never"],["reason","stri
 _namedRecords["ActivateRequest"] = [["application","string","never"],["verb","string","absent"],["payload","json","never"],["context","string","absent"],["defaultVerb","bool","absent"],];
 _namedRecords["Query"] = [["application","string","never"],["cursor","string","never"],["limit","i32","never"],["waitMs","i32","never"],];
 _namedRecords["Change"] = [["outcome","string","never"],["revision","string","never"],["reason","string","never"],];
-_namedRecords["Page"] = [["outcome","string","never"],["cursor","string","never"],["registrations","list<OAImported0>","never"],["reason","string","never"],];
+_namedRecords["Page"] = [["outcome","string","never"],["cursor","string","never"],["registrations","list<OAImported1>","never"],["reason","string","never"],];
+_namedRecords["OwnRegistrationKeep"] = [["question","string","never"],["requestedRevision","string","never"],["committedRevision","string","never"],];
+_namedRecords["OwnRegistration"] = [["name","string","never"],["revision","string","never"],["state","string","never"],["keep","OwnRegistrationKeep","absent"],];
+_namedRecords["OwnRegistrationPage"] = [["outcome","string","never"],["cursor","string","never"],["registrations","list<OwnRegistration>","never"],["reason","string","never"],];
 _namedRecords["ActivationResult"] = [["outcome","string","never"],["instance","string","never"],["started","bool","never"],["reason","string","never"],["title","string","absent"],];
 _namedRecords["OpenRequest"] = [["request","ActivateRequest","never"],["waitMs","i64","absent"],];
 _namedRecords["OpenResult"] = [["result","ActivationResult","never"],["question","string","absent"],["handle","string","absent"],];
-_namedRecords["DescribeResult"] = [["outcome","string","never"],["answer","OAImported1","absent"],["reason","string","never"],];
-_namedRecords["CommandsResult"] = [["outcome","string","never"],["answer","OAImported2","absent"],["reason","string","never"],];
-_namedRecords["CallResult"] = [["outcome","string","never"],["answer","OAImported3","absent"],["reason","string","never"],];
-_namedRecords["ActivationConfiguration"] = [["expected","OAImported4","never"],["activation","OAImported5","absent"],];
+_namedRecords["DescribeResult"] = [["outcome","string","never"],["answer","OAImported2","absent"],["reason","string","never"],];
+_namedRecords["CommandsResult"] = [["outcome","string","never"],["answer","OAImported3","absent"],["reason","string","never"],];
+_namedRecords["CallResult"] = [["outcome","string","never"],["answer","OAImported4","absent"],["reason","string","never"],];
+_namedRecords["CallWithDetailResult"] = [["outcome","string","never"],["answer","OAImported4","absent"],["reason","string","never"],["detail","string","zero"],];
+_namedRecords["ActivationConfiguration"] = [["expected","OAImported5","never"],["activation","OAImported6","absent"],];
+_namedRecords["LocalHostDeclaration"] = [["base","string","never"],["profiles","list<string>","never"],["job","i64","absent"],];
+_namedRecords["DeclareLocalHostResult"] = [["outcome","string","never"],["reason","string","never"],];
+_namedRecords["ModelOfferDownloadPlan"] = [["outcome","string","never"],["reason","string","never"],["offer","OAImported7","absent"],["totalSize","i64","absent"],["token","string","absent"],];
+_namedRecords["ModelOfferRow"] = [["provider","string","never"],["model","string","never"],["engine","string","never"],["title","string","never"],["totalSize","i64","never"],];
+_namedRecords["ModelOfferPage"] = [["outcome","string","never"],["reason","string","never"],["cursor","string","never"],["rows","list<ModelOfferRow>","never"],];
 function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   if (depth > limit) throw new Refusal("depth_exceeded", 0);
   let valid = false;
@@ -7293,6 +10513,26 @@ export function checkRegisterRequest(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkConnectExpectation(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("ConnectExpectation", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkApplicationBox(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ApplicationBox", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkBoxGrant(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("BoxGrant", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkBoxWorkspace(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("BoxWorkspace", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkBoxGrants(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("BoxGrants", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkPanelReading(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("PanelReading", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkChangeRequest(v, depth = 0, limit = DEPTH_LIMIT) {
@@ -7371,6 +10611,18 @@ export function checkPage(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("Page", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
+export function checkOwnRegistrationKeep(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("OwnRegistrationKeep", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkOwnRegistration(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("OwnRegistration", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkOwnRegistrationPage(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("OwnRegistrationPage", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
 export function checkActivationResult(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("ActivationResult", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
@@ -7395,8 +10647,32 @@ export function checkCallResult(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("CallResult", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
+export function checkCallWithDetailResult(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("CallWithDetailResult", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
 export function checkActivationConfiguration(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("ActivationConfiguration", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkLocalHostDeclaration(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("LocalHostDeclaration", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkDeclareLocalHostResult(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("DeclareLocalHostResult", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkModelOfferDownloadPlan(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ModelOfferDownloadPlan", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkModelOfferRow(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ModelOfferRow", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkModelOfferPage(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ModelOfferPage", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function decodeNamedApplicationTargetAt(data, depth, limit) {
@@ -7614,6 +10890,191 @@ export function encodeConnectExpectation(v) {
 
 export function decodeConnectExpectation(data) {
   const [v, n] = decodeConnectExpectationAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeApplicationBoxAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readApplicationBox(r);
+  return [v, r.pos];
+}
+
+export function encodeApplicationBoxAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkApplicationBox(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeApplicationBox(out, v, depth);
+  const bytes = out.bytes();
+  decodeApplicationBoxAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeApplicationBox(v) {
+  const bytes = encodeApplicationBoxAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeApplicationBox(data) {
+  const [v, n] = decodeApplicationBoxAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeBoxGrantAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readBoxGrant(r);
+  return [v, r.pos];
+}
+
+export function encodeBoxGrantAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkBoxGrant(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeBoxGrant(out, v, depth);
+  const bytes = out.bytes();
+  decodeBoxGrantAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeBoxGrant(v) {
+  const bytes = encodeBoxGrantAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeBoxGrant(data) {
+  const [v, n] = decodeBoxGrantAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeBoxWorkspaceAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readBoxWorkspace(r);
+  return [v, r.pos];
+}
+
+export function encodeBoxWorkspaceAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkBoxWorkspace(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeBoxWorkspace(out, v, depth);
+  const bytes = out.bytes();
+  decodeBoxWorkspaceAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeBoxWorkspace(v) {
+  const bytes = encodeBoxWorkspaceAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeBoxWorkspace(data) {
+  const [v, n] = decodeBoxWorkspaceAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeBoxGrantsAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readBoxGrants(r);
+  return [v, r.pos];
+}
+
+export function encodeBoxGrantsAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkBoxGrants(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeBoxGrants(out, v, depth);
+  const bytes = out.bytes();
+  decodeBoxGrantsAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeBoxGrants(v) {
+  const bytes = encodeBoxGrantsAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeBoxGrants(data) {
+  const [v, n] = decodeBoxGrantsAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodePanelReadingAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readPanelReading(r);
+  return [v, r.pos];
+}
+
+export function encodePanelReadingAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkPanelReading(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writePanelReading(out, v, depth);
+  const bytes = out.bytes();
+  decodePanelReadingAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodePanelReading(v) {
+  const bytes = encodePanelReadingAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodePanelReading(data) {
+  const [v, n] = decodePanelReadingAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();
@@ -8324,6 +11785,117 @@ export function decodePage(data) {
   return v;
 }
 
+export function decodeOwnRegistrationKeepAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readOwnRegistrationKeep(r);
+  return [v, r.pos];
+}
+
+export function encodeOwnRegistrationKeepAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkOwnRegistrationKeep(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeOwnRegistrationKeep(out, v, depth);
+  const bytes = out.bytes();
+  decodeOwnRegistrationKeepAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeOwnRegistrationKeep(v) {
+  const bytes = encodeOwnRegistrationKeepAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeOwnRegistrationKeep(data) {
+  const [v, n] = decodeOwnRegistrationKeepAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeOwnRegistrationAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readOwnRegistration(r);
+  return [v, r.pos];
+}
+
+export function encodeOwnRegistrationAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkOwnRegistration(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeOwnRegistration(out, v, depth);
+  const bytes = out.bytes();
+  decodeOwnRegistrationAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeOwnRegistration(v) {
+  const bytes = encodeOwnRegistrationAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeOwnRegistration(data) {
+  const [v, n] = decodeOwnRegistrationAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeOwnRegistrationPageAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readOwnRegistrationPage(r);
+  return [v, r.pos];
+}
+
+export function encodeOwnRegistrationPageAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkOwnRegistrationPage(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeOwnRegistrationPage(out, v, depth);
+  const bytes = out.bytes();
+  decodeOwnRegistrationPageAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeOwnRegistrationPage(v) {
+  const bytes = encodeOwnRegistrationPageAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeOwnRegistrationPage(data) {
+  const [v, n] = decodeOwnRegistrationPageAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
 export function decodeActivationResultAt(data, depth, limit) {
   const r = new Reader(data);
   if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
@@ -8546,6 +12118,43 @@ export function decodeCallResult(data) {
   return v;
 }
 
+export function decodeCallWithDetailResultAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readCallWithDetailResult(r);
+  return [v, r.pos];
+}
+
+export function encodeCallWithDetailResultAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkCallWithDetailResult(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeCallWithDetailResult(out, v, depth);
+  const bytes = out.bytes();
+  decodeCallWithDetailResultAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeCallWithDetailResult(v) {
+  const bytes = encodeCallWithDetailResultAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeCallWithDetailResult(data) {
+  const [v, n] = decodeCallWithDetailResultAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
 export function decodeActivationConfigurationAt(data, depth, limit) {
   const r = new Reader(data);
   if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
@@ -8576,6 +12185,191 @@ export function encodeActivationConfiguration(v) {
 
 export function decodeActivationConfiguration(data) {
   const [v, n] = decodeActivationConfigurationAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeLocalHostDeclarationAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readLocalHostDeclaration(r);
+  return [v, r.pos];
+}
+
+export function encodeLocalHostDeclarationAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkLocalHostDeclaration(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeLocalHostDeclaration(out, v, depth);
+  const bytes = out.bytes();
+  decodeLocalHostDeclarationAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeLocalHostDeclaration(v) {
+  const bytes = encodeLocalHostDeclarationAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeLocalHostDeclaration(data) {
+  const [v, n] = decodeLocalHostDeclarationAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeDeclareLocalHostResultAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readDeclareLocalHostResult(r);
+  return [v, r.pos];
+}
+
+export function encodeDeclareLocalHostResultAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkDeclareLocalHostResult(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeDeclareLocalHostResult(out, v, depth);
+  const bytes = out.bytes();
+  decodeDeclareLocalHostResultAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeDeclareLocalHostResult(v) {
+  const bytes = encodeDeclareLocalHostResultAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeDeclareLocalHostResult(data) {
+  const [v, n] = decodeDeclareLocalHostResultAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeModelOfferDownloadPlanAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readModelOfferDownloadPlan(r);
+  return [v, r.pos];
+}
+
+export function encodeModelOfferDownloadPlanAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkModelOfferDownloadPlan(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeModelOfferDownloadPlan(out, v, depth);
+  const bytes = out.bytes();
+  decodeModelOfferDownloadPlanAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeModelOfferDownloadPlan(v) {
+  const bytes = encodeModelOfferDownloadPlanAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeModelOfferDownloadPlan(data) {
+  const [v, n] = decodeModelOfferDownloadPlanAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeModelOfferRowAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readModelOfferRow(r);
+  return [v, r.pos];
+}
+
+export function encodeModelOfferRowAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkModelOfferRow(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeModelOfferRow(out, v, depth);
+  const bytes = out.bytes();
+  decodeModelOfferRowAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeModelOfferRow(v) {
+  const bytes = encodeModelOfferRowAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeModelOfferRow(data) {
+  const [v, n] = decodeModelOfferRowAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeModelOfferPageAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readModelOfferPage(r);
+  return [v, r.pos];
+}
+
+export function encodeModelOfferPageAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkModelOfferPage(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeModelOfferPage(out, v, depth);
+  const bytes = out.bytes();
+  decodeModelOfferPageAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeModelOfferPage(v) {
+  const bytes = encodeModelOfferPageAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeModelOfferPage(data) {
+  const [v, n] = decodeModelOfferPageAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();

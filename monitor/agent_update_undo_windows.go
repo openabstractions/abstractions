@@ -106,5 +106,5 @@ func runAgentConnectionUndo(ctx context.Context, parent string) (err error) {
 	if len(stages) == 0 {
 		return errors.New("connection Undo has no retained members")
 	}
-	return finishAgentConnectionUpdateBatch(ctx, child.Intent, api.CommitAgentUpdate, func() error { return setup.PublishAgentUpdates(ctx, stages) }, nil, func(result applications.AgentUpdateResult) error { return postAgentConnectionCompletion(ctx, result) })
+	return finishAgentConnectionUpdateBatch(ctx, child.Intent, api.CommitAgentUpdate, func() error { return setup.PublishAgentUpdates(ctx, stages) }, awaitPanelQuestionAnswer, nil, func(result applications.AgentUpdateResult) error { return postAgentConnectionCompletion(ctx, result) })
 }

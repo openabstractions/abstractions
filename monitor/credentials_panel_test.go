@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -123,9 +122,7 @@ func panelCredentialsRuntime(t *testing.T) *rights.DecisionPolicy {
 
 func panelCredentialsRuntimeWith(t *testing.T, configure func(*host.Options)) *rights.DecisionPolicy {
 	t.Helper()
-	if runtime.GOOS == "darwin" {
-		t.Skip("Program proof unavailable")
-	}
+	skipWithoutProgramProof(t, "Program proof on macOS needs XPC (ruling 11)")
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "policy.json"),
 		[]string{credentials.ActionManage, credentials.ActionRead, credentials.ActionApply, inference.ActionComplete})
 	if err != nil {
@@ -175,6 +172,7 @@ func panelCredentialsRuntimeWith(t *testing.T, configure func(*host.Options)) *r
 	if configure != nil {
 		configure(&o)
 	}
+	onFixtureNamespace(t, &o)
 	h, err := host.Listen(o)
 	if err != nil {
 		t.Fatal(err)

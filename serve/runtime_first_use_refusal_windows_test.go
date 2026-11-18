@@ -9,12 +9,12 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 func TestRuntimeFirstUseRequireRetainsQuestionAndDecisionShape(t *testing.T) {
 	peer, _ := applicationV3NativePeer(t)
-	subject, err := rightsclient.SubjectFromPeer(peer)
+	subject, err := enforce.SubjectFromPeer(peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestRuntimeFirstUseRequireRetainsQuestionAndDecisionShape(t *testing.T) {
 	}
 	asked := new(inference.Asked)
 	err = r.Require(inference.WithAsked(t.Context(), asked), peer, grants.JobSubmitAction, "job:inference")
-	var decision *rightsclient.DecisionError
+	var decision *enforce.DecisionError
 	var pending interface{ PermissionRefusalReason() string }
 	if !errors.As(err, &decision) || decision.Outcome != "not_granted" || !errors.As(err, &pending) || pending.PermissionRefusalReason() != "rights:not_granted rights:question_pending:q1" || calls != 1 || len(asked.IDs()) != 1 {
 		t.Fatal(err, decision, calls, asked.IDs())

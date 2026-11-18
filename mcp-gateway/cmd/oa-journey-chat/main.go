@@ -36,7 +36,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "oa-journey-chat:", err)
 		os.Exit(1)
 	}
-	leaf, err := service.ListenDesignatedLeaf(*endpoint, provider, inference.ExecutionLocal, *runtimeProgram)
+	leaf, err := service.ListenDesignatedLeaf(provider, inference.ExecutionLocal, *runtimeProgram)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "oa-journey-chat:", err)
 		os.Exit(1)

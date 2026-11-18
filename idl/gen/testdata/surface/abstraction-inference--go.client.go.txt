@@ -136,6 +136,18 @@ type LiveRequest wire.LiveRequest
 type LiveTranscript wire.LiveTranscript
 type LocalKey wire.LocalKey
 type Message wire.Message
+type OllamaChange wire.OllamaChange
+type OllamaState wire.OllamaState
+type OperatorObservation wire.OperatorObservation
+type OperatorObservationOutcome wire.OperatorObservationOutcome
+const OperatorObservationOutcomeChanged
+const OperatorObservationOutcomeUnchanged
+const OperatorObservationOutcomeGap
+const OperatorObservationOutcomeForbidden
+const OperatorObservationOutcomeUnavailable
+const OperatorObservationOutcomeInvalid
+func OperatorObservationOutcomeValues() []OperatorObservationOutcome
+func ParseOperatorObservationOutcome(word string) (OperatorObservationOutcome, bool)
 type Options wire.Options
 type PageOutcome wire.PageOutcome
 const PageOutcomePage
@@ -191,6 +203,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode
 type SpeechFormat wire.SpeechFormat
 const SpeechFormatMp3

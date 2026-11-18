@@ -9,13 +9,14 @@ import (
 	"slices"
 	"strings"
 
+	facade "github.com/openabstractions/abstraction-facade/go"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
 // The Setup page's facts beside its ticks (architect ruling 2026-11-09 in
-// backlog/hp4-hp5-adopter-updates.md): which catalog rows this computer is
+// done/hp4-hp5-adopter-updates.md): which catalog rows this computer is
 // offered, the engine OA chose for pictures, each installed package's size
 // and folder, the picture and coding models with whether each is ready, and
 // the coding app and its integration. The plan, its
@@ -35,6 +36,10 @@ type setupOverview struct {
 	Installed map[string]setupInstalledPackage `json:"installed"`
 	// PictureModels are PictureEngine's models, the recommended one first.
 	PictureModels []setupPictureOffer `json:"picture_models"`
+	// PictureNeededBy are the titles of the registered apps whose kept
+	// manifest declares an image ModelNeed (setupDeclaredNeeds). With one,
+	// the page ticks the recommended picture model on arrival.
+	PictureNeededBy []string `json:"picture_needed_by"`
 	// CodingModel is the coding model for chat apps.
 	CodingModel setupChatModel `json:"coding_model"`
 	// DesktopIntegration reports the desktop app and this release's action.
@@ -46,9 +51,6 @@ type setupOverview struct {
 	// is offered, each under its upstream name with the capabilities it
 	// serves for OA (architect ruling 2026-11-09, option c).
 	Engines []setupEngine `json:"engines"`
-	// PictureApplication reports the official picture app and the presence
-	// of an earlier native build.
-	PictureApplication setupPictureApplication `json:"picture_application"`
 	// Integrations are the apps and agents OA can add or connect, each with
 	// its state button (setup_integrations.go).
 	Integrations []setupIntegration `json:"integrations"`
@@ -56,20 +58,59 @@ type setupOverview struct {
 	// Setup could read it. The page ticks no model on arrival that does not
 	// fit, and the model's row says so.
 	Disk *setupDisk `json:"disk,omitempty"`
+	// CheckedEngine is the engine package whose declaration names a
+	// readiness check (setup.CheckedEngine). Its row counts as installed
+	// only once its provider registration is ready.
+	CheckedEngine setupCheckedEngine `json:"checked_engine"`
+}
+
+// setupCheckedEngine names the checked engine by its choice ID, package
+// component and title; all empty when no engine declares the check.
+type setupCheckedEngine struct {
+	ID        setup.AppID `json:"id"`
+	Component string      `json:"component"`
+	Title     string      `json:"title"`
+}
+
+func checkedEngineFacts() setupCheckedEngine {
+	id, component, title := setup.CheckedEngine()
+	return setupCheckedEngine{ID: id, Component: component, Title: title}
 }
 
 // setupEngine is one Engines row. Kind is "included" for the model host's
-// llama.cpp, "provider" for an engine the core installs whose state the
-// page shows without a tick, and "package"
-// for a catalogue choice the page ticks. Ready is a provider's picture
-// model in place.
+// llama.cpp, "provider" for an installed engine whose state the page shows
+// without a tick, and "package" for a catalogue choice the page ticks. Ready
+// is a provider's picture model in place. Adapter is the state of the
+// engine's own installer (installer/engines): a missing one carries the
+// sentence that names it and the release page "Get engine" opens.
 type setupEngine struct {
-	ID        setup.AppID `json:"id"`
-	Title     string      `json:"title"`
-	Caption   string      `json:"caption"`
-	Kind      string      `json:"kind"`
-	Ready     bool        `json:"ready,omitempty"`
-	CanRemove bool        `json:"can_remove,omitempty"`
+	ID              setup.AppID             `json:"id"`
+	Title           string                  `json:"title"`
+	Caption         string                  `json:"caption"`
+	Kind            string                  `json:"kind"`
+	Ready           bool                    `json:"ready,omitempty"`
+	CanRemove       bool                    `json:"can_remove,omitempty"`
+	Adapter         *setup.FeatureStatus    `json:"adapter,omitempty"`
+	ReadinessState  string                  `json:"readiness_state,omitempty"`
+	ReadinessReason string                  `json:"readiness_reason,omitempty"`
+	TurnOn          *registryProviderTurnOn `json:"turn_on,omitempty"`
+}
+
+var setupEngineAdapter = setup.EngineFeatureStatus
+
+// engineAdapter is the engine's own installer's state, nil for an engine
+// without one or when the read fails; a failed read is logged and the row
+// shows without it.
+func engineAdapter(id setup.AppID) *setup.FeatureStatus {
+	if _, ok := setup.EngineInstallerOf(id); !ok {
+		return nil
+	}
+	status, err := setupEngineAdapter(id)
+	if err != nil {
+		log.Printf("setup: reading the %s engine installer's program: %v", id, err)
+		return nil
+	}
+	return &status
 }
 
 // modelHostEngineWords are the model host's upstream engine and what it
@@ -81,6 +122,46 @@ type setupEngine struct {
 var modelHostEngineWords = [2]string{shippedEngineTitle(product.ModelHost), "Chat and embeddings"}
 
 var setupInstalledEngineOverview = setup.InstalledEngineOverview
+
+func setupOffered(catalog setup.Catalog) []setup.AppID {
+	offered := []setup.AppID{}
+	for _, choice := range catalog.Choices {
+		if catalog.Available(choice.ID) {
+			offered = append(offered, choice.ID)
+		}
+	}
+	return offered
+}
+
+// setupCatalogPictureChoice is the engine shown under Chosen for this computer.
+// The same catalogue choice also orders a model's offered downloads. Setup's
+// ranked picture engines decide it; a catalogue without them falls back to
+// the first choice that lists engines.
+func setupCatalogPictureChoice(catalog setup.Catalog, offered []setup.AppID) setup.Choice {
+	if engine := catalog.RankedPictureEngine(); engine != "" {
+		for _, choice := range catalog.Choices {
+			if choice.ID == engine && slices.Contains(offered, engine) {
+				return choice
+			}
+		}
+		return setup.Choice{}
+	}
+	for _, app := range catalog.Choices {
+		if len(app.Engines) == 0 {
+			continue
+		}
+		engine := catalog.PictureEngine(app.ID)
+		if slices.Contains(offered, engine) {
+			for _, choice := range catalog.Choices {
+				if choice.ID == engine {
+					return choice
+				}
+			}
+		}
+		break
+	}
+	return setup.Choice{}
+}
 
 // setupEngines lists the Engines rows: the model host's llama.cpp, then
 // each offered catalogue engine or its installed core provider fallback.
@@ -98,11 +179,12 @@ func setupEngines(ctx context.Context, catalog setup.Catalog, journal setup.Jour
 			engines = append(engines, setupEngine{
 				ID: choice.ID, Title: title, Caption: caption, Kind: "package",
 				CanRemove: setup.PictureEngineRemoval(choice.ID) != nil,
+				Adapter:   engineAdapter(choice.ID),
 			})
 			continue
 		}
 		if installed, ready := setupInstalledEngineOverview(ctx, journal, choice.ID); installed {
-			engines = append(engines, setupEngine{ID: choice.ID, Title: title, Caption: caption, Kind: "provider", Ready: ready})
+			engines = append(engines, setupEngine{ID: choice.ID, Title: title, Caption: caption, Kind: "provider", Ready: ready, Adapter: engineAdapter(choice.ID)})
 		}
 	}
 	// One order for listing and routing (architect ruling 2026-11-09):
@@ -133,9 +215,7 @@ type setupChatModel struct {
 	// Installed is whether the model is on this computer: Setup's own
 	// download is verified, or the setup step set it up.
 	Installed bool `json:"installed"`
-	// UsedBy are the titles of the apps the setup step gave it.
-	UsedBy   []string `json:"used_by"`
-	Archived bool     `json:"archived,omitempty"`
+	Archived  bool `json:"archived,omitempty"`
 }
 
 type setupDesktopIntegrationFacts struct {
@@ -154,12 +234,13 @@ type setupDesktopIntegrationFacts struct {
 // setupOverviewStep reads the setup step's journal; tests replace it.
 var setupOverviewStep = func(p *servicePanel, ctx context.Context) setup.StepState { return p.readStepState(ctx) }
 
-// desktopProgramPresent reports the app's official program in the
+// desktopProgramPresent reports the declared official program in the
 // account's local application data; tests replace it.
-var desktopProgramPresent = func(app setup.AppID) bool {
-	official, ok := setup.OfficialProgramOf(app)
+var desktopProgramPresent = officialProgramPresent
+
+func officialProgramPresent(official setup.OfficialProgram) bool {
 	local, err := layout.LocalAppData()
-	if !ok || err != nil {
+	if err != nil {
 		return false
 	}
 	info, err := os.Stat(filepath.Join(local, filepath.FromSlash(official.LocalAppData)))
@@ -190,29 +271,16 @@ func (p *servicePanel) setupOverview(w http.ResponseWriter, r *http.Request) {
 // readSetupOverview gathers the overview. A fact Setup cannot read is left
 // at its zero value and logged; the page then shows less, never an error.
 func (p *servicePanel) readSetupOverview(ctx context.Context, journal setup.Journal) setupOverview {
-	catalog := journal.Catalog()
-	overview := setupOverview{Offered: []setup.AppID{}, Installed: map[string]setupInstalledPackage{}, PictureModels: []setupPictureOffer{}, Fixes: []setup.FixupStatus{}}
+	catalog := setupDeclaredCatalog(ctx, journal.Catalog())
+	overview := setupOverview{Installed: map[string]setupInstalledPackage{}, PictureModels: []setupPictureOffer{}, PictureNeededBy: []string{}, Fixes: []setup.FixupStatus{}, CheckedEngine: checkedEngineFacts()}
 	if version, err := setup.ReleaseVersion(); err == nil {
 		overview.Version = version
 	}
 	if volume, free, err := setupInstallDisk(); err == nil {
 		overview.Disk = &setupDisk{Volume: volume, FreeBytes: free}
 	}
-	for _, choice := range catalog.Choices {
-		if catalog.Available(choice.ID) {
-			overview.Offered = append(overview.Offered, choice.ID)
-		}
-	}
-	// The picture app's catalogue choice selects the engine for this computer.
-	// The engine can be offered independently of the app.
-	for _, choice := range catalog.Choices {
-		if len(choice.Engines) > 0 {
-			if engine := catalog.PictureEngine(choice.ID); slices.Contains(overview.Offered, engine) {
-				overview.PictureEngine = engine
-			}
-			break
-		}
-	}
+	overview.Offered = setupOffered(catalog)
+	overview.PictureEngine = setupCatalogPictureChoice(catalog, overview.Offered).ID
 	if installed, err := journal.InstalledVersions(ctx); err != nil {
 		log.Printf("setup: installed versions: %v", err)
 	} else {
@@ -232,8 +300,14 @@ func (p *servicePanel) readSetupOverview(ctx context.Context, journal setup.Jour
 			overview.PictureModels = append(overview.PictureModels, offers...)
 		}
 	}
+	if titles, err := setupDeclaredNeeds(ctx, "image"); err != nil {
+		log.Printf("setup: declared picture needs: %v", err)
+	} else if titles != nil {
+		overview.PictureNeededBy = titles
+	}
 	overview.Engines = setupEngines(ctx, catalog, journal, overview.Offered)
-	overview.PictureApplication = p.readPictureApplication(ctx, catalog, journal)
+	overview.observeCatalogPictures(ctx, journal)
+	overview.observeEngineRegistrationIntent(ctx, catalog)
 	overview.CodingModel = p.setupCodingFacts(ctx, catalog)
 	// A model the archive's listing does not hold lists the archive again in
 	// the background, at most every ten minutes; this read waits for none.
@@ -247,17 +321,8 @@ func (p *servicePanel) readSetupOverview(ctx context.Context, journal setup.Jour
 		wanted = append(wanted, overview.CodingModel.Downloads()...)
 	}
 	setup.ArchiveLookFor(wanted)
-	if catalog.DesktopIntegration != nil {
-		overview.DesktopIntegration = readDesktopIntegration(catalog, catalog.DesktopIntegration.App)
-	} else {
-		for _, choice := range catalog.Choices {
-			if choice.Application && choice.Official != nil && choice.Use == setup.UseCode {
-				overview.DesktopIntegration = readDesktopIntegration(catalog, choice.ID)
-				break
-			}
-		}
-	}
-	overview.Integrations = setupIntegrations(ctx, overview.PictureApplication, overview.DesktopIntegration)
+	overview.DesktopIntegration = setupDesktopApp(catalog)
+	overview.Integrations = setupIntegrations(ctx, overview.DesktopIntegration)
 	if fixes, err := setupFixups(ctx, catalog); err != nil {
 		log.Printf("setup: fix-ups: %v", err)
 	} else {
@@ -266,11 +331,87 @@ func (p *servicePanel) readSetupOverview(ctx context.Context, journal setup.Jour
 	return overview
 }
 
+func (o *setupOverview) observeEngineRegistrationIntent(ctx context.Context, catalog setup.Catalog) {
+	registry, err := panelMachine().ResolveRegistry(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		return
+	}
+	list, err := registry.WithContext(ctx).Declarations()
+	if err != nil {
+		return
+	}
+	rows := registryTurnOnRows(list)
+	readings := make(map[string]string, len(list.Declarations))
+	for _, row := range list.Declarations {
+		readings[row.Declaration.Name] = row.Why
+	}
+	names := map[setup.AppID]string{"modelhost": product.ModelHost}
+	for _, choice := range catalog.Choices {
+		if !choice.Application && choice.Host != "" {
+			names[choice.ID] = choice.Host
+		}
+	}
+	for i := range o.Engines {
+		engine := &o.Engines[i]
+		if engine.Adapter != nil && !engine.Adapter.Installed {
+			continue
+		}
+		name := names[engine.ID]
+		if target, ok := rows[name]; ok {
+			engine.TurnOn = &target
+			engine.ReadinessState, engine.ReadinessReason = "turned_off", "Turned off"
+			engine.Ready = false
+		} else if readings[name] == "registration:preparing" {
+			engine.ReadinessState, engine.ReadinessReason = "preparing", "Preparing"
+			engine.Ready = false
+		} else if readings[name] == "approval:pending" {
+			engine.ReadinessState, engine.ReadinessReason = "program_question", "Waiting for your answer"
+			engine.Ready = false
+		}
+	}
+}
+
+// observeCatalogPictures keeps prepared files distinct from picture
+// readiness on arrival. It does not change offer selection or staged files.
+func (o *setupOverview) observeCatalogPictures(ctx context.Context, journal setup.Journal) {
+	for i := range o.Engines {
+		engine := &o.Engines[i]
+		var feature setup.FeatureStatus
+		if engine.Adapter != nil {
+			feature = *engine.Adapter
+		}
+		observation := setup.ReadCatalogPicture(ctx, journal, engine.ID, feature)
+		if !observation.Applies() {
+			continue
+		}
+		engine.ReadinessState, engine.ReadinessReason = observation.State, observation.Reason
+		if engine.Ready {
+			// The fallback's prior Ready names preparation only.
+			engine.Ready = false
+			if engine.ReadinessState == "" {
+				engine.ReadinessState = "could_not_check"
+				engine.ReadinessReason = "The picture model's current readiness could not be verified."
+			}
+		}
+		if engine.ID != o.PictureEngine {
+			continue
+		}
+		for i := range o.PictureModels {
+			model := &o.PictureModels[i]
+			if !model.Prepared {
+				continue
+			}
+			status := observation.ForModel(ctx, engine.ID, setup.ModelStatus{Plan: model.ModelPlan, ProviderConfigured: true})
+			model.ReadinessState, model.ReadinessReason = status.ReadinessState, status.ReadinessReason
+		}
+	}
+}
+
 // setupCodingFacts is the coding model's row: ready when Setup's own
 // download is verified or the setup step set it up and it was not removed
 // from OA since, used by the apps the step gave it.
 func (p *servicePanel) setupCodingFacts(ctx context.Context, catalog setup.Catalog) setupChatModel {
-	model := setupChatModel{ModelPlan: setup.CodingModelPlan(), UsedBy: []string{}}
+	model := setupChatModel{ModelPlan: setup.CodingModelPlan()}
 	if c, err := p.codingModelController(); err == nil {
 		if status, err := c.Status(ctx); err == nil {
 			model.Installed = len(status.Assets) > 0 && status.Assets[0].Phase == setup.Verified
@@ -282,13 +423,6 @@ func (p *servicePanel) setupCodingFacts(ctx context.Context, catalog setup.Catal
 	sameModel := step.ModelPlanID == model.ID || (step.ModelPlanID == "" && step.Family != "" && strings.EqualFold(step.Family, model.Model))
 	if step.Ready() && sameModel && !step.RemovedFromOA {
 		model.Installed = true
-		for _, app := range step.Apps {
-			for _, choice := range catalog.Choices {
-				if string(choice.ID) == app && !slices.Contains(model.UsedBy, choice.Name()) {
-					model.UsedBy = append(model.UsedBy, choice.Name())
-				}
-			}
-		}
 	}
 	model.Archived = !model.Installed && setup.ArchiveHolds(model.Downloads())
 	return model

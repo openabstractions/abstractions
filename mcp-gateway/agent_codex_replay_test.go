@@ -128,7 +128,7 @@ func (h *replayedHelper) request(t *testing.T, method string, params map[string]
 	if notify {
 		return nil
 	}
-	timeout := time.After(30 * time.Second)
+	timeout := time.After(testBound(t))
 	for {
 		select {
 		case reply, ok := <-h.lines:
@@ -265,9 +265,10 @@ func TestReplayObservedCodexSession(t *testing.T) {
 				time.Sleep(20 * time.Millisecond)
 			}
 		}
-		// After the standby the working helper answers again.
+		// After the standby the working helper answers again. Host load sets
+		// how long re-admission takes; the test's deadline bounds the wait.
 		ok := false
-		for i := 0; i < 40 && !ok; i++ {
+		for i, until := 0, time.Now().Add(testBound(t)); !ok && time.Now().Before(until); i++ {
 			ok, _ = session.call(t, script, thread, 1000+i)
 			if !ok {
 				time.Sleep(250 * time.Millisecond)

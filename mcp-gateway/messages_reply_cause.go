@@ -68,7 +68,7 @@ func messageVersionSkew(cause string) bool {
 func messagePrepareLostGuidance(cause string) string {
 	switch cause {
 	case messageReplyTimeout:
-		return "OpenAbstractions did not answer within 35 seconds because it is busy. Nothing was sent by this operation. Try again once; if it repeats, tell the person OpenAbstractions is too busy to message now."
+		return "OpenAbstractions did not answer within this call's time because it is busy. Nothing was sent by this operation. Try again once; if it repeats, tell the person OpenAbstractions is too busy to message now."
 	case "reply_connection_closed":
 		return "The connection to OpenAbstractions closed before it answered, as when OpenAbstractions restarts or updates. Nothing was sent by this operation. Try again once."
 	}

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -19,6 +18,7 @@ import (
 	"slices"
 	"strings"
 
+	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -53,23 +53,25 @@ const (
 // Artifact is a release-owned pin. A web request may select an AppID, never
 // provide any of these fields or an executable command.
 type Artifact struct {
-	Version            string                  `json:"version"`
-	SourceCommit       string                  `json:"source_commit"`
-	SourceURL          string                  `json:"source_url"`
-	Platform           string                  `json:"platform"`
-	URL                string                  `json:"url"`
-	SHA256             string                  `json:"sha256"`
-	Bytes              int64                   `json:"bytes"`
-	PeakBytes          int64                   `json:"peak_bytes"`
-	License            string                  `json:"license"`
-	Publisher          string                  `json:"publisher"`
-	Signature          string                  `json:"signature"`
-	InstallIdentity    string                  `json:"install_identity"`
-	ApplicationProgram string                  `json:"application_program,omitempty"`
-	ServiceProgram     string                  `json:"service_program,omitempty"`
-	ArchiveToolProgram string                  `json:"archive_tool_program,omitempty"`
-	NativeResources    *nativeArchiveResources `json:"native_resources,omitempty"`
-	Action             string                  `json:"action"` // closed handler name, never a command line
+	Version            string `json:"version"`
+	SourceCommit       string `json:"source_commit"`
+	SourceURL          string `json:"source_url"`
+	Platform           string `json:"platform"`
+	URL                string `json:"url"`
+	SHA256             string `json:"sha256"`
+	Bytes              int64  `json:"bytes"`
+	PeakBytes          int64  `json:"peak_bytes"`
+	License            string `json:"license"`
+	Publisher          string `json:"publisher"`
+	Signature          string `json:"signature"`
+	InstallIdentity    string `json:"install_identity"`
+	ApplicationProgram string `json:"application_program,omitempty"`
+	ServiceProgram     string `json:"service_program,omitempty"`
+	ArchiveToolProgram string `json:"archive_tool_program,omitempty"`
+	// NativeResources marked an earlier release's OA build of an app. A
+	// journal may still carry one; Setup installs none (validate).
+	NativeResources *retiredNativeResources `json:"native_resources,omitempty"`
+	Action          string                  `json:"action"` // closed handler name, never a command line
 	// SourceArchive* pin the corresponding-source ZIP an OA-built adopter
 	// package is published with. The package's health check compares its own
 	// provenance record with this pin.
@@ -107,14 +109,11 @@ type Choice struct {
 	ID          AppID    `json:"id"`
 	Title       string   `json:"title"`
 	Components  []string `json:"components"`
-	// Use is what the setup step gives an integrated app registered under
-	// ID (UseCode or UseImage); Engines are the picture engine choices a
-	// UseImage app's pictures run in, strongest first: the step takes the
-	// first that fits this computer and the last everywhere else
-	// (Runner.StepPictureEngine). The step reads both (StepChoices) and names
-	// no app itself. Neither changes a package plan, so neither is part of
-	// the catalog digest a plan binds.
-	Use     string  `json:"-"`
+	// Engines are the picture engine choices a picture app's install plan
+	// includes, strongest first: the plan takes the first that fits this
+	// computer and the last everywhere else (Catalog.PictureEngine). They
+	// change no package plan, so they are no part of the catalog digest a
+	// plan binds.
 	Engines []AppID `json:"-"`
 	// Graphics is the graphics family a choice's packages are built for
 	// (graphicsFamilies): the step passes such an engine over on a computer
@@ -123,10 +122,9 @@ type Choice struct {
 	// app's rules name. Neither is part of the catalog digest a plan binds.
 	Graphics string `json:"-"`
 	Host     string `json:"-"`
-	// Official is the official program an integrated app runs from outside
-	// its integration's folder, when it has one: the one program its
-	// manifest may name outside {app} (OfficialProgramOf). Not part of the
-	// catalog digest a plan binds.
+	// Official is the official program the app declares in its kept Panel
+	// manifest's agent_host (WithDeclaredHosts), nil when it declares none.
+	// Not part of the catalog digest a plan binds.
 	Official *OfficialProgram `json:"-"`
 	// Display is the name a person reads, when it is not Title. Title is
 	// part of the catalog digest every plan ID hashes, so a choice's title
@@ -156,17 +154,44 @@ func (c Choice) PictureEngine(engine AppID) AppID {
 	return c.Engines[len(c.Engines)-1]
 }
 
-// OfficialProgram is an integrated app's official program as this compiled
-// catalog knows it: its path below the account's local application data
-// folder, and the Authenticode signer its file must carry (the subject
-// identity.VerifyFile reports). The Panel verifies both itself; nothing an
-// installer or another process writes can add or change one.
+// OfficialProgram is an app's official program as its kept Panel manifest
+// declares it (agent_host, ruling 2026-11-28 adopters-declared-only 2.3 as
+// amended by 2026-11-30 proofs-and-sources 4): its path below the account's
+// local application data folder, the P-06 publisher key its file must carry,
+// and the vendor's per-user uninstall entry. The Panel verifies the file
+// itself; the declaration grants nothing.
 type OfficialProgram = product.OfficialProgram
 
-// OfficialProgramOf is the official program the compiled catalog names for
-// the integrated app registered under app, if any.
-func OfficialProgramOf(app AppID) (OfficialProgram, bool) {
-	return product.OfficialAgentProgram(string(app))
+// WithDeclaredHosts is the catalog with each app's official program as the
+// app declares it in hosts. An app that declares none has none, and Setup
+// then offers it no desktop integration.
+func (c Catalog) WithDeclaredHosts(hosts map[AppID]OfficialProgram) Catalog {
+	c.Choices = slices.Clone(c.Choices)
+	for i := range c.Choices {
+		c.Choices[i].Official = nil
+		if host, ok := hosts[c.Choices[i].ID]; ok && c.Choices[i].Application {
+			c.Choices[i].Official = &host
+		}
+	}
+	if c.DesktopIntegration != nil {
+		pin := *c.DesktopIntegration
+		pin.Host = nil
+		if host, ok := c.OfficialProgram(pin.App); ok {
+			pin.Host = &host
+		}
+		c.DesktopIntegration = &pin
+	}
+	return c
+}
+
+// OfficialProgram is the official program app declares, if any.
+func (c Catalog) OfficialProgram(app AppID) (OfficialProgram, bool) {
+	for _, choice := range c.Choices {
+		if choice.ID == app && choice.Application && choice.Official != nil {
+			return *choice.Official, true
+		}
+	}
+	return OfficialProgram{}, false
 }
 
 // ModelRequirement is the plan configuration an engine choice's picture
@@ -175,34 +200,24 @@ func ModelRequirement(engine AppID) string {
 	return string(engine) + "-model"
 }
 
-// StepChoices are the integrated apps the setup step serves, each with its
-// use and, for pictures, its engine.
-func (c Catalog) StepChoices() []Choice {
-	var out []Choice
-	for _, choice := range c.Choices {
-		if choice.Application && choice.Use != "" {
-			out = append(out, choice)
-		}
-	}
-	return out
-}
-
 type Catalog struct {
-	archiveCacheRoot  string
-	discovery         map[AppID]json.RawMessage
-	connectorPackages map[string]admittedPackage
-	Choices           []Choice    `json:"choices"`
-	Components        []Component `json:"components"`
+	archiveCacheRoot string
+	localAssets      error       // the refusal of a preview build's linked pin document
+	Choices          []Choice    `json:"choices"`
+	Components       []Component `json:"components"`
 	// PreviousInstallPins are exact artifacts carried forward by a release so
 	// already installed app trees remain recognizable. They are never included
 	// in a new plan or accepted as authority for a download or installation.
 	PreviousInstallPins []KnownInstallPin `json:"-"`
-	// LegacyConnectorPin retains the single historical connector MSI for
-	// Connect. It is outside the install plan and grants no package admission.
-	LegacyConnectorPin *ConnectorPackagePin `json:"-"`
 	// DesktopIntegration pins the per-user package the Catalog can apply to
 	// the existing official desktop app, independently of the core bundle.
 	DesktopIntegration *DesktopIntegration `json:"-"`
+	// PictureEngines are the picture engine choices the setup step ranks
+	// for this computer, strongest first: it takes the first that fits the
+	// graphics card and the last everywhere else (Runner.StepPictureEngine).
+	// They change no package plan, so they are no part of the catalog
+	// digest a plan binds.
+	PictureEngines []AppID `json:"-"`
 }
 
 type KnownInstallPin struct {
@@ -226,15 +241,6 @@ func ApplicationName(id AppID) string {
 	return string(id)
 }
 
-var embeddedDiscoveryCatalog = func() map[AppID]json.RawMessage {
-	var catalog map[AppID]json.RawMessage
-	if err := json.Unmarshal([]byte(product.DiscoveryCatalog()), &catalog); err != nil {
-		log.Printf("setup: discovery catalogue is unavailable: %v", err)
-		return nil
-	}
-	return catalog
-}()
-
 var (
 	firstPortableEngine = product.SetupEngine(lemonadeProviderID)
 	legacyCPUEngine     = product.SetupEngine(theNoiseProviderID)
@@ -248,28 +254,27 @@ func setupEngineChoice(app AppID, provider, graphics string) Choice {
 }
 
 func compiledCatalog() Catalog {
-	editor, _ := product.OfficialAgentProgram(product.InstalledAgentConnectionParty())
 	return Catalog{
-		discovery: embeddedDiscoveryCatalog,
+		// Pictures run in the optimized engine where it fits (VISION
+		// 2026-10-30, fast engines ship) and in the last one elsewhere.
+		PictureEngines: []AppID{PyTorch, Lemonade},
 		Choices: []Choice{
-			// Pictures run in the optimized engine where it fits (VISION
-			// 2026-10-30, fast engines ship) and in the last one elsewhere.
-			// The person installs ComfyUI from its maker and Setup connects
-			// it (comfy_official.go, owner 2026-11-11); its one component is
-			// the OA build earlier releases installed, which Setup only
-			// removes.
-			{ID: ComfyUI, Title: "ComfyUI", Application: true, Components: []string{retainedArchiveComponent}, Use: UseImage, Engines: []AppID{PyTorch, Lemonade}},
-			{ID: OpenCode, Title: product.AgentConnectionTitle(string(OpenCode)), Application: true, Components: []string{OpenCodeOfficialComponent}, Use: UseCode, Official: &editor},
+			// The person installs ComfyUI from its maker; its one component
+			// is the OA build earlier releases installed, which no release
+			// pins and Setup leaves to the app's own installer.
+			{ID: ComfyUI, Title: "ComfyUI", Application: true, Components: []string{retiredBuildComponent}, Engines: []AppID{PyTorch, Lemonade}},
+			{ID: OpenCode, Title: product.AgentConnectionTitle(string(OpenCode)), Application: true, Components: []string{OpenCodeOfficialComponent}},
 			// Titles are identity (the catalog digest); Display is shown.
 			setupEngineChoice(Lemonade, lemonadeProviderID, ""),
 			setupEngineChoice(TheNoise, theNoiseProviderID, ""),
-			setupEngineChoice(PyTorch, pyTorchProviderID, "gfx1151"),
+			// The PyTorch stack's declared target family (torch.TargetFamily).
+			setupEngineChoice(PyTorch, pyTorchProviderID, torch.TargetFamily()),
 		},
 		Components: []Component{
-			// The OA build of ComfyUI: no release pins it, so no plan
-			// installs it; Setup removes an earlier release's copy
-			// through the declared retained archive binding.
-			{ID: retainedArchiveComponent, Title: "ComfyUI with OpenAbstractions image tools", Pending: "OpenAbstractions no longer builds ComfyUI"},
+			// The OA build earlier releases installed: no release pins it,
+			// so no plan installs it, and the app's own installer removes
+			// an earlier copy.
+			{ID: retiredBuildComponent, Title: "ComfyUI with OpenAbstractions image tools", Pending: "OpenAbstractions no longer builds ComfyUI"},
 			{ID: firstPortableEngine.Component, Title: firstPortableEngine.ComponentTitle, Pending: "Not available in this release yet"},
 			// The CPU-only choice stays so a saved plan keeps its blocker.
 			{ID: legacyCPUEngine.Component, Title: legacyCPUEngine.ComponentTitle, Pending: "Not shipped in this release"},
@@ -294,9 +299,19 @@ func catalogForTarget(goos, goarch string) Catalog {
 	if err := projectAdopterAssets(&c, goos, goarch, adopterAssetsJSON); err != nil {
 		panic("invalid embedded adopter asset pins: " + err.Error())
 	}
-	if local := localPackageAssets(); local != nil {
-		// A refused document leaves the embedded pins in place.
-		_ = projectAdopterAssets(&c, goos, goarch, local)
+	// A preview build's linked pin document decides which packages install.
+	// A refused document keeps the embedded pins for display, and Validate
+	// refuses every plan with its cause.
+	if local, err := localPackageAssets(); err != nil {
+		c.localAssets = err
+	} else if local != nil {
+		projected := c
+		projected.Components = slices.Clone(c.Components)
+		if err := projectAdopterAssets(&projected, goos, goarch, local); err != nil {
+			c.localAssets = fmt.Errorf("projecting the linked %s: %w", localPackageAssetsName, err)
+		} else {
+			c = projected
+		}
 	}
 	previous, err := previousInstallPins(c, goos, goarch, installPinsJSON)
 	if err != nil {
@@ -440,14 +455,10 @@ func (c Catalog) Plan(selected []AppID) (Plan, error) {
 // takes while it is installed: its archive, and for a native application
 // also its backend archive and expanded peak.
 func (c Catalog) componentSizes(a Artifact) (download, peak int64, err error) {
-	download, peak = a.Bytes, a.PeakBytes
-	if a.NativeResources != nil {
-		download += a.NativeResources.Backend.Archive.Bytes
-		if peak, err = nativeArchivePeak(a, c.archiveCacheRoot); err != nil {
-			return 0, 0, err
-		}
+	if err := a.validate(); err != nil {
+		return 0, 0, err
 	}
-	return download, peak, nil
+	return a.Bytes, a.PeakBytes, nil
 }
 
 // AddedComponent is one package a plan still installs on this computer: its
@@ -553,6 +564,15 @@ func (c Catalog) pictureEngineFor(choice Choice, families []string) AppID {
 	return choice.Engines[len(choice.Engines)-1]
 }
 
+// RankedPictureEngine is the engine pictures run in on this computer, from
+// Setup's ranked picture engines (PictureEngines); "" when it names none.
+func (c Catalog) RankedPictureEngine() AppID {
+	if len(c.PictureEngines) == 0 {
+		return ""
+	}
+	return c.pictureEngineFor(Choice{Engines: c.PictureEngines}, machineFamilies())
+}
+
 // PictureEngine is the engine a plan for app includes when the person
 // chooses none, on this computer; "" for an app without pictures.
 func (c Catalog) PictureEngine(app AppID) AppID {
@@ -565,6 +585,9 @@ func (c Catalog) PictureEngine(app AppID) AppID {
 }
 
 func (c Catalog) Validate() error {
+	if c.localAssets != nil {
+		return fmt.Errorf("this preview build's package folder is refused: %w", c.localAssets)
+	}
 	fixed := []AppID{ComfyUI, OpenCode, Lemonade, TheNoise, PyTorch}
 	if len(c.Choices) < len(fixed) {
 		return errors.New("setup catalog must contain the fixed app and engine choices")
@@ -679,9 +702,17 @@ func (c Catalog) knownInstallArtifact(componentID string, artifact Artifact) boo
 	return false
 }
 
+// retiredNativeResources is the decoded mark of an earlier release's OA
+// build of an app; its members are not read.
+type retiredNativeResources struct{}
+
+// retiredBuildComponent is the catalog row of the OA build earlier releases
+// installed. It has no artifact.
+const retiredBuildComponent = "comfyui-app"
+
 func (a Artifact) validate() error {
-	if err := a.validateNativeResources(); err != nil {
-		return err
+	if a.NativeResources != nil || a.ApplicationProgram != "" || a.ServiceProgram != "" || a.ArchiveToolProgram != "" {
+		return errors.New("Setup no longer installs an OA build of an app; the app's own installer does")
 	}
 	if a.Version == "" || len(a.SourceCommit) != 40 || a.SourceURL == "" || a.Platform == "" || a.Bytes <= 0 || a.PeakBytes < a.Bytes ||
 		a.License == "" || a.Publisher == "" || a.Signature == "" || a.InstallIdentity == "" {
@@ -748,26 +779,19 @@ var (
 )
 
 // packageRequirements holds each package kind to the pins its update
-// transition checks: an OA-built app is paired with its source archive,
-// ComfyUI carries its RECORD-set pin, and the image engine names the backend
-// and model it was tested with, which must be the release's model plan.
+// transition checks: an engine built from source is paired with its source
+// archive, and the image engine names the backend and model it was tested
+// with, which must be the release's model plan.
 func packageRequirements(componentID string, a Artifact) error {
-	if a.NativeResources != nil {
-		return a.validateNativeResources()
-	}
 	paired := a.SourceArchiveSHA256 != ""
 	switch componentID {
-	case retainedArchiveComponent:
-		if !paired || a.RecordsSHA256 == "" || a.TestedBackendSHA256 != "" {
-			return errors.New("ComfyUI package needs its source archive and RECORD-set pins")
-		}
 	case firstPortableEngine.Component:
 		if paired || a.RecordsSHA256 != "" {
 			return errors.New("the upstream Lemonade archive carries no OA source or RECORD pin")
 		}
 		return lemonadePairing(a)
 	case legacyCPUEngine.Component:
-		if a != theNoiseArtifact() {
+		if a != checkedEngineArtifact() {
 			return errors.New("TheNoise requires the release's exact reviewed upstream archive")
 		}
 	case optimizedEngine.Component:
@@ -780,7 +804,7 @@ func packageRequirements(componentID string, a Artifact) error {
 
 var legacyCPUArchive = reviewedEngineArchive(legacyCPUEngine.Package)
 
-func theNoiseArtifact() Artifact { return legacyCPUArchive }
+func checkedEngineArtifact() Artifact { return legacyCPUArchive }
 
 func reviewedEngineArchive(declaration string) Artifact {
 	var pin Artifact

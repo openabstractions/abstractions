@@ -84,7 +84,7 @@ func appPagePanel(t *testing.T, activation bool) (*appPageDirectory, *servicePan
 	}
 	apps := &appPageDirectory{entries: []fwire.ApplicationEntry{{Descriptor: d, Instances: []fwire.ApplicationInstance{{Instance: "one"}}, Scope: fwire.ScopeLocal}}, activate: fwire.ApplicationActivationOutcomeReady}
 	p := newTestPanel(t)
-	p.comfyApps = apps
+	p.setupApps = apps
 	return apps, p
 }
 
@@ -92,6 +92,17 @@ func appPageGet(t *testing.T, p *servicePanel, path string) *httptest.ResponseRe
 	t.Helper()
 	req := httptest.NewRequest("GET", path, nil)
 	req.Host = "127.0.0.1"
+	rec := httptest.NewRecorder()
+	p.handler(appPageKey).ServeHTTP(rec, req)
+	return rec
+}
+
+// appPageRead is the app page script's own read, with the key in its header.
+func appPageRead(t *testing.T, p *servicePanel, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("GET", path, nil)
+	req.Host = "127.0.0.1"
+	req.Header.Set("X-Panel-Key", appPageKey)
 	rec := httptest.NewRecorder()
 	p.handler(appPageKey).ServeHTTP(rec, req)
 	return rec
@@ -176,17 +187,13 @@ func TestAppPageGeneralApplicationHasRegisteredStateWithoutAnnouncements(t *test
 	}
 }
 
-func TestAppPageOffersPicturePermissionReviewForTheDeclaredRegistration(t *testing.T) {
+// The app page names no app's own workflow review (ruling 2026-11-28).
+func TestAppPageHasNoAppSpecificPermissionReview(t *testing.T) {
 	apps, panel := appPagePanel(t, true)
-	const linkText = "Review picture workflow permissions"
-	ordinary := appPageGet(t, panel, "/app/example?k="+appPageKey)
-	if ordinary.Code != http.StatusOK || strings.Contains(ordinary.Body.String(), linkText) {
-		t.Fatalf("ordinary app permission review: status %d", ordinary.Code)
-	}
 	apps.entries[0].Descriptor.Name = "comfyui"
-	picture := appPageGet(t, panel, "/app/comfyui?k="+appPageKey)
-	if picture.Code != http.StatusOK || !strings.Contains(picture.Body.String(), linkText) {
-		t.Fatalf("declared picture app permission review: status %d", picture.Code)
+	page := appPageGet(t, panel, "/app/comfyui?k="+appPageKey)
+	if page.Code != http.StatusOK || strings.Contains(page.Body.String(), "/permission-review") {
+		t.Fatalf("app page permission review: status %d", page.Code)
 	}
 }
 
@@ -401,7 +408,7 @@ func TestAppPageStartAndRemove(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || reply.Outcome != "ready" || reply.Message != "Example <b> is open." || len(apps.activated) != 1 || apps.activated[0] != "example" {
 		t.Errorf("start: %d %s %v", rec.Code, rec.Body, apps.activated)
 	}
-	if rec := appPageGet(t, p, "/app/example/start?k="+appPageKey); rec.Code != 405 {
+	if rec := appPageRead(t, p, "/app/example/start"); rec.Code != 405 {
 		t.Errorf("a GET starts nothing: %d", rec.Code)
 	}
 	rec = appPagePost(t, p, "/app/example/remove", body(true, shown))
@@ -497,7 +504,7 @@ func TestAppPageOpenThatOutwaitsItsBudgetSaysWhatIsPending(t *testing.T) {
 		t.Fatalf("Open waits %v, less than the 40 s answer and the 30 s start", appOpenBudget)
 	}
 	apps, p := appPagePanel(t, true)
-	p.comfyApps = appPageSlowOpen{apps}
+	p.setupApps = appPageSlowOpen{apps}
 	saved := appOpenBudget
 	appOpenBudget = 50 * time.Millisecond
 	t.Cleanup(func() { appOpenBudget = saved })
@@ -532,11 +539,12 @@ func TestAppOpenSentences(t *testing.T) {
 	}
 }
 
-// The Panel's applications@3 calls carry a budget that outlasts an Open;
-// the transport's 5 s default cut the Open while the person read the Allow.
+// The Panel's applications@3 calls add no fixed budget; the Open's own
+// context deadline bounds them (IPC-D1, 610502b13c). A fixed 5 s default once
+// cut the Open while the person read the Allow.
 func TestPanelApplicationsTransportOutlastsAnOpen(t *testing.T) {
-	if got := panelApplicationsTransport(listen.FrameClient{Endpoint: "x"}).Timeout; got < appOpenBudget {
-		t.Fatalf("applications@3 call budget %v is shorter than an Open's %v", got, appOpenBudget)
+	if got := panelApplicationsTransport(listen.FrameClient{Endpoint: "x"}).Timeout; got != 0 {
+		t.Fatalf("applications@3 calls carry a fixed budget %v; the caller's context must decide", got)
 	}
 	if got := panelApplicationsTransport(listen.FrameClient{Endpoint: "x", Timeout: time.Second}).Timeout; got != time.Second {
 		t.Fatalf("an explicit budget was replaced: %v", got)
@@ -590,13 +598,29 @@ func TestAppOpenRefusedStartSaysReasonAndNextStep(t *testing.T) {
 	if reply := open(); reply.Message != "Example <b>'s program did not start. Reinstall Example <b>, then select Open again." {
 		t.Fatalf("present program: %+v", reply)
 	}
-	picture, _ := picturePackageIdentity()
-	message, next := appStartFailure("ComfyUI", picture, filepath.Join(t.TempDir(), "comfyui-connector.exe"))
-	if message != "ComfyUI's OpenAbstractions connector is no longer on this computer. Select Connect for ComfyUI in the Catalog to restore it." || next != "/setup#setup-row-"+string(officialPictureCatalogID()) {
-		t.Fatalf("ComfyUI: %q %q", message, next)
-	}
 	doc := appPageGet(t, p, "/app/example?k="+appPageKey).Body.String()
-	if !strings.Contains(doc, `<a id="app-open-next" href="#">Open Catalog</a>`) || !strings.Contains(doc, `id="app-open-next-line" hidden`) {
-		t.Fatal("the page has no hidden Catalog link for the next step")
+	if !strings.Contains(doc, `<a id="app-open-next" href="#">Show its setup</a>`) || !strings.Contains(doc, `id="app-open-next-line" hidden`) {
+		t.Fatal("the page has no hidden setup link for the next step")
+	}
+}
+
+// A failed Open links to the app's page when its kept Panel manifest
+// declares a setup section, and has no link otherwise (ruling 2026-11-28 1.4).
+func TestAppStartFailureLinksToDeclaredSetup(t *testing.T) {
+	rig := useSections(t)
+	program := filepath.Join(t.TempDir(), "example.exe")
+	message, next := appStartFailure("Example", sectionsApp, program, appDeclaresSetup(context.Background(), sectionsApp))
+	if message != "Example's program is no longer on this computer. Reinstall Example, then select Open again." || next != "/app/"+sectionsApp {
+		t.Fatalf("with setup: %q %q", message, next)
+	}
+	for i := range rig.operator.manifest.Panel.Sections {
+		rig.operator.manifest.Panel.Sections[i].Setup = false
+	}
+	if _, next := appStartFailure("Example", sectionsApp, program, appDeclaresSetup(context.Background(), sectionsApp)); next != "" {
+		t.Fatalf("without setup: %q", next)
+	}
+	rig.operator.old = true
+	if _, next := appStartFailure("Example", sectionsApp, program, appDeclaresSetup(context.Background(), sectionsApp)); next != "" || !strings.Contains(rig.log.String(), "ReadPanel answered unknown_method") {
+		t.Fatalf("unreadable: %q %s", next, rig.log.String())
 	}
 }

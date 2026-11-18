@@ -37,15 +37,44 @@ func claimQuestionPopup(ctx context.Context) (func(), error) {
 }
 
 func questionPopupPath() (string, error) {
-	var session uint32
-	if err := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session); err != nil {
+	session, err := presenterSessionID()
+	if err != nil {
 		return "", err
 	}
+	folder, err := presenterFolder()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(folder, fmt.Sprintf("question-%d", session)), nil
+}
+
+// presenterFolder is the presenter folder of this account, under the known
+// local application data folder.
+func presenterFolder() (string, error) {
 	data, err := layout.LocalAppData()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(data, "OpenAbstractions", "presenter", fmt.Sprintf("question-%d", session)), nil
+	return filepath.Join(data, "OpenAbstractions", "presenter"), nil
+}
+
+// presenterStateFolder is the state folder of the presenter that claims
+// endpoint's presenter object: the presenter folder for the installed
+// runtime, and one child of it per explicit runtime endpoint, as each of
+// those runs a presenter of its own. It is made private to this account.
+func presenterStateFolder(endpoint string) (string, error) {
+	folder, err := presenterFolder()
+	if err != nil {
+		return "", err
+	}
+	if endpoint != "" {
+		sum := sha256.Sum256([]byte(endpoint))
+		folder = filepath.Join(folder, fmt.Sprintf("runtime-%x", sum[:8]))
+	}
+	if err := privatedir.Ensure(folder); err != nil {
+		return "", err
+	}
+	return folder, nil
 }
 
 func claimPresenterObject(object string) (release func(), acquired bool, err error) {

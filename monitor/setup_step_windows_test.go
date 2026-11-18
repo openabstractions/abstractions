@@ -43,20 +43,6 @@ func TestSetupStepClaimIsOnePerSession(t *testing.T) {
 	}
 }
 
-func TestComfyMaintenanceSharesOneNativeClaim(t *testing.T) {
-	saved := officialPicture.claimName
-	officialPicture.claimName = fmt.Sprintf(`Local\OpenAbstractions.ComfyMaintenance.test-%d`, os.Getpid())
-	t.Cleanup(func() { officialPicture.claimName = saved })
-	release, acquired, err := claimNamed(officialPicture.claimName)
-	if err != nil || !acquired {
-		t.Fatalf("native claim = %v, %v", acquired, err)
-	}
-	defer release()
-	if _, again, err := officialPicture.claim(); err != nil || again {
-		t.Fatalf("maintenance passed the held claim = %v, %v", again, err)
-	}
-}
-
 // A Finish while another process holds this session's step (the background
 // presenter resuming work, or an open question) opens the Panel window
 // instead of ending with nothing on screen (preview-1031l); --setup keeps

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,14 +29,15 @@ func panelRightsRuntimeWithDefinitions(t *testing.T, allow, outage *atomic.Bool,
 	return panelRightsRuntimeWithActions(t, allow, outage, definitions, []string{panelRightsAction})
 }
 
-func panelRightsRuntimeWithActions(t *testing.T, allow, outage *atomic.Bool, definitions *rights.DefinitionCatalog, actions []string) *rights.DecisionPolicy {
+func panelRightsRuntimeWithActions(t *testing.T, allow, outage *atomic.Bool, definitions *rights.DefinitionCatalog, actions []string, configure ...func(*rights.DecisionPolicy)) *rights.DecisionPolicy {
 	t.Helper()
-	if runtime.GOOS == "darwin" {
-		t.Skip("Program proof unavailable")
-	}
+	skipWithoutProgramProof(t, "Program proof on macOS needs XPC (ruling 11)")
 	policy, err := rights.LoadDecisionPolicyWithDefinitions(filepath.Join(t.TempDir(), "policy.json"), actions, definitions)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, apply := range configure {
+		apply(policy)
 	}
 	prefix := fixtureName("panel-rights")
 	o := host.Options{Endpoint: listen.Endpoint(prefix), LogEndpoint: listen.Endpoint(prefix + "l"), ConfigEndpoint: listen.Endpoint(prefix + "c"),
@@ -61,6 +61,7 @@ func panelRightsRuntimeWithActions(t *testing.T, allow, outage *atomic.Bool, def
 			}
 		}
 	}
+	onFixtureNamespace(t, &o)
 	h, err := host.Listen(o)
 	if err != nil {
 		t.Fatal(err)
@@ -233,9 +234,19 @@ func TestServicePanelRightsOperator(t *testing.T) {
 		t.Fatalf("list after revoke %+v", page)
 	}
 
-	// The Panel's lifetime/reason fields use the existing conditional public
-	// SetRuleFor API. List projection reports what the service actually retained.
-	timed := grant(list().Revision, true)
+	// The Panel's reason field uses the existing conditional public SetRuleFor
+	// API. A Block may keep a lifetime (the App page's switch carries a timed
+	// rule's remaining time onto it); an Allow lasts until removed (architect
+	// ruling 31(b)). List projection reports what the service actually retained.
+	timedAllow := grant(list().Revision, true)
+	timedAllow.TTLMS, timedAllow.Why = 300000, "permission playground"
+	if r := panelRequest(t, h, "/rights", timedAllow); r.Code != 400 {
+		t.Fatalf("a timed Allow reached the service: %d %s", r.Code, r.Body.Bytes())
+	}
+	if got := decision(); got != "not_granted" {
+		t.Fatalf("refused timed Allow changed policy: %s", got)
+	}
+	timed := grant(list().Revision, false)
 	timed.TTLMS, timed.Why = 300000, "permission playground"
 	if e := edit(timed); e.Outcome != wire.PolicyEditOutcomeApplied {
 		t.Fatalf("timed permission %+v", e)
@@ -258,6 +269,7 @@ func TestServicePanelRightsOperator(t *testing.T) {
 		{Edit: "revoke", Revision: "r", Account: "a", Program: target.Program, Action: panelRightsAction, Resource: "x", Permit: true},
 		{Edit: "set", Revision: "r", Account: "a", Program: target.Program, Action: panelRightsAction, Resource: "x", TTLMS: -1},
 		{Edit: "set", Revision: "r", Account: "a", Program: target.Program, Action: panelRightsAction, Resource: "x", TTLMS: 31536000001},
+		{Edit: "set", Revision: "r", Account: "a", Program: target.Program, Action: panelRightsAction, Resource: "x", Permit: true, TTLMS: 1},
 		{Edit: "set", Revision: "r", Account: "a", Program: target.Program, Action: panelRightsAction, Resource: "x", Why: "bad\nreason"},
 		{Edit: "revoke", Revision: "r", Account: "a", Program: target.Program, Action: panelRightsAction, Resource: "x", TTLMS: 1},
 	} {

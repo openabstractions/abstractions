@@ -69,7 +69,7 @@ function exploreRuleSetter(r){const date=r.setAt?new Date(r.setAt).toLocaleDateS
 // disclosure at all (task 2026-09-23, twelfth first-time visitor, finding
 // 2). A call a
 // rule decided now names that rule in the one visible line, the same words
-// the rule's own row would use ("Allowed: Model resolve on ollama, set at
+// the rule's own row would use ("Allowed: Model resolve on hf, set at
 // installation."); the rule's full record, with everything the id, path,
 // account and time carry, moves into this result's own Technical details
 // (renderResult), alongside the raw JSON that was already there.

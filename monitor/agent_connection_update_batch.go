@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -16,7 +17,6 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	logging "github.com/openabstractions/abstraction-logging/go"
 	"github.com/openabstractions/abstractions/mcp-gateway/cacheproducer"
 	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
@@ -48,7 +48,7 @@ func ownedAgentConnectionUpdatesWith(ctx context.Context, p *servicePanel, curre
 		}
 		state, _ := currency(ctx, party.party)
 		if state == "unknown" {
-			failures = append(failures, fmt.Errorf("%s connection image unavailable", party.name))
+			failures = append(failures, setup.AgentStop(setup.ErrAgentStopSave, fmt.Errorf("%s connection image unavailable", party.name)))
 			continue
 		}
 		if state != "update" && !(party.party == setup.AgentClaude && state == "current") {
@@ -68,13 +68,13 @@ func ownedAgentConnectionUpdatesWith(ctx context.Context, p *servicePanel, curre
 			// This update changes only the native-owned image. Its current
 			// enrollment receipt supplies custody; vendor configuration is not read.
 			members = append(members, agentConnectionBatchMember{party: party.party, program: program, verify: func(ctx context.Context, path, fileKey string) error {
-				current, err := setup.HoldEnrolledAgentImage(ctx, panelMachine(), setup.AgentOpenCode)
+				current, err := setup.HoldEnrolledAgentImage(ctx, panelMachine(), party.party)
 				if err != nil {
 					return err
 				}
 				defer current.Close()
 				if current.Program() != program || current.FileKey() != key || path != program || fileKey != key {
-					return errors.New("OpenCode native integration custody changed")
+					return setup.AgentStop(setup.ErrAgentStopChanged, fmt.Errorf("%s native integration custody changed", party.name))
 				}
 				return current.Check(ctx)
 			}})
@@ -97,7 +97,7 @@ func ownedAgentConnectionUpdatesWith(ctx context.Context, p *servicePanel, curre
 					return err
 				}
 				if !current.Owned || current.Registration != "saved" || current.Program != program || path != program {
-					return errors.New("Codex connection changed; preserved")
+					return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("Codex connection changed; preserved"))
 				}
 				return ctx.Err()
 			}})
@@ -129,7 +129,7 @@ func ownedAgentConnectionUpdatesWith(ctx context.Context, p *servicePanel, curre
 						return ctx.Err()
 					}
 				}
-				return errors.New("Claude connection changed; preserved")
+				return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("Claude connection changed; preserved"))
 			}}
 			if state == "current" {
 				member.claudeCompanionDrift = func(ctx context.Context, path, key string) error {
@@ -176,7 +176,7 @@ func runAgentConnectionUpdateBatch(ctx context.Context) error {
 		// The Panel shows only the fixed reason; the raw error stays in the log.
 		p := &servicePanel{}
 		//unchecked: logging is diagnostic; the retry and its record proceed without it
-		_ = p.log.record(ctx, logging.LevelWarn, "connection update stopped", map[string]string{"panel.action": "connection.update_stopped", "reason": reason, "error": err.Error()})
+		_ = p.log.record(ctx, slog.LevelWarn, "connection update stopped", map[string]string{"panel.action": "connection.update_stopped", "reason": reason, "error": err.Error()})
 		p.log.close(ctx)
 	}
 	return err
@@ -234,14 +234,11 @@ func agentConnectionRetryReason(ctx context.Context, err error) string {
 		return agentStopInUse
 	case errors.Is(err, setup.ErrAgentUpdateDirectoriesDiffer), errors.As(err, &pathErr), errors.As(err, &linkErr), errors.As(err, &syscallErr):
 		return agentStopSave
-	}
-	text := err.Error()
-	switch {
-	case strings.Contains(text, "differs"), strings.Contains(text, "image changed"), strings.Contains(text, "bytes"):
+	case errors.Is(err, setup.ErrAgentStopCheck):
 		return agentStopCheck
-	case strings.Contains(text, "changed"):
+	case errors.Is(err, setup.ErrAgentStopChanged):
 		return agentStopChanged
-	case strings.Contains(text, "refused"), strings.Contains(text, "stopped"), strings.Contains(text, "unavailable"):
+	case errors.Is(err, setup.ErrAgentStopSave):
 		return agentStopSave
 	}
 	return agentStopOther
@@ -320,7 +317,7 @@ func runAgentConnectionUpdateBatchWithResult(ctx context.Context, only setup.Age
 				p.logAction(ctx, "connection.update_refused", fields)
 			}
 			return result, err
-		}, commit: api.CommitAgentUpdate, ready: ready, complete: complete,
+		}, commit: api.CommitAgentUpdate, ready: ready, complete: complete, answer: awaitPanelQuestionAnswer,
 		inventory: func(ctx context.Context, parties ...setup.AgentParty) ([]agentConnectionBatchMember, error) {
 			return ownedAgentConnectionUpdates(ctx, p, parties...)
 		},
@@ -420,6 +417,7 @@ type agentConnectionBatchOperations struct {
 	stage           func(context.Context, agentConnectionBatchMember) (*agentConnectionBatchStage, error)
 	publish         func(context.Context, []*agentConnectionBatchStage) error
 	ready, complete func(applications.AgentUpdateResult) error
+	answer          agentUpdateAnswer
 }
 
 func runAgentConnectionUpdateBatchOwned(ctx context.Context, only setup.AgentParty, report func(agentHelperUpdateResult), request applications.AgentUpdateRequest, ops agentConnectionBatchOperations) error {
@@ -485,7 +483,7 @@ func runAgentConnectionUpdateMembers(ctx context.Context, only setup.AgentParty,
 	}
 	if len(members) == 0 {
 		if retainedReady != nil {
-			return errors.New("retained connection members are unavailable; preserved")
+			return setup.AgentStop(setup.ErrAgentStopSave, errors.New("retained connection members are unavailable; preserved"))
 		}
 		return nil
 	}
@@ -538,7 +536,7 @@ func runAgentConnectionUpdateMembers(ctx context.Context, only setup.AgentParty,
 		if found.Intent == "" && found.Outcome != applications.OutcomeUnknown {
 			// Only a definite "no such update" frees the copy; a transient
 			// lookup failure keeps it for the next run.
-			return fmt.Errorf("retained connection update lookup stopped: %s; preserved", found.Reason)
+			return setup.AgentStop(setup.ErrAgentStopSave, fmt.Errorf("retained connection update lookup stopped: %s; preserved", found.Reason))
 		}
 		if found.Intent == "" {
 			// An earlier run copied the installed component and stopped before
@@ -566,7 +564,7 @@ func runAgentConnectionUpdateMembers(ctx context.Context, only setup.AgentParty,
 				}
 			}
 			if !matched {
-				return errors.New("staged connection differs from retained native update; preserved")
+				return setup.AgentStop(setup.ErrAgentStopCheck, errors.New("staged connection differs from retained native update; preserved"))
 			}
 		}
 	}
@@ -577,7 +575,7 @@ func runAgentConnectionUpdateMembers(ctx context.Context, only setup.AgentParty,
 	if err := confirmAgentConnectionStageRoster(prepared, stages); err != nil {
 		return err
 	}
-	return finishAgentConnectionUpdateBatchWithResult(ctx, prepared.Intent, ops.commit, func() error { return ops.publish(ctx, stages) }, report, ready, complete)
+	return finishAgentConnectionUpdateBatchWithResult(ctx, prepared.Intent, ops.commit, func() error { return ops.publish(ctx, stages) }, ops.answer, report, ready, complete)
 }
 
 // restageOrphanedAgentConnections discards each resumed staged copy that no
@@ -611,7 +609,7 @@ func restageOrphanedAgentConnections(ctx context.Context, ops agentConnectionBat
 
 func confirmAgentConnectionStageRoster(prepared applications.AgentUpdateResult, stages []*agentConnectionBatchStage) error {
 	if len(prepared.StagedImages) != len(stages) || len(stages) == 0 {
-		return errors.New("connection update member roster changed; preserved")
+		return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("connection update member roster changed; preserved"))
 	}
 	wanted := map[string]bool{}
 	for _, image := range prepared.StagedImages {
@@ -624,7 +622,7 @@ func confirmAgentConnectionStageRoster(prepared applications.AgentUpdateResult, 
 	for _, stage := range stages {
 		name := stage.previous.Application
 		if !wanted[name] || seen[name] {
-			return errors.New("connection update member roster changed; preserved")
+			return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("connection update member roster changed; preserved"))
 		}
 		seen[name] = true
 		if err := confirmAgentConnectionReviewStage(prepared, name, stage.confirm); err != nil {
@@ -658,11 +656,11 @@ func agentConnectionRetainedParties(prepared applications.AgentUpdateResult) ([]
 			}
 		}
 		if !matched {
-			return nil, errors.New("retained connection member is unavailable; preserved")
+			return nil, setup.AgentStop(setup.ErrAgentStopSave, errors.New("retained connection member is unavailable; preserved"))
 		}
 	}
 	if len(parties) == 0 {
-		return nil, errors.New("retained connection members unavailable; preserved")
+		return nil, setup.AgentStop(setup.ErrAgentStopSave, errors.New("retained connection members unavailable; preserved"))
 	}
 	return parties, nil
 }
@@ -673,7 +671,7 @@ func confirmAgentConnectionReviewStage(prepared applications.AgentUpdateResult, 
 			return nil
 		}
 	}
-	return errors.New("review staging differs from the native question capture; preserved")
+	return setup.AgentStop(setup.ErrAgentStopCheck, errors.New("review staging differs from the native question capture; preserved"))
 }
 
 func prepareAgentConnectionUpdate(request applications.AgentUpdateRequest, prepare func(applications.AgentUpdateRequest) (applications.AgentUpdateResult, error), report func(agentHelperUpdateResult)) (applications.AgentUpdateResult, bool, error) {
@@ -688,7 +686,7 @@ func prepareAgentConnectionUpdate(request applications.AgentUpdateRequest, prepa
 		return prepared, true, nil
 	}
 	if prepared.Outcome != applications.OutcomeApplied || prepared.Intent == "" {
-		return prepared, true, fmt.Errorf("native connection update refused: %s", prepared.Reason)
+		return prepared, true, setup.AgentStop(setup.ErrAgentStopSave, fmt.Errorf("native connection update refused: %s", prepared.Reason))
 	}
 	return prepared, false, nil
 }
@@ -710,7 +708,7 @@ func retainedAgentConnectionUpdateResult(only setup.AgentParty, find func(applic
 		return agentConnectionBatchObservation{}, false, nil
 	}
 	if found.Outcome != applications.OutcomeApplied || found.Intent == "" {
-		return agentConnectionBatchObservation{}, false, fmt.Errorf("retained connection update lookup stopped: %s", found.Reason)
+		return agentConnectionBatchObservation{}, false, setup.AgentStop(setup.ErrAgentStopSave, fmt.Errorf("retained connection update lookup stopped: %s", found.Reason))
 	}
 	result, err := commit(found.Intent)
 	if err != nil {
@@ -720,7 +718,7 @@ func retainedAgentConnectionUpdateResult(only setup.AgentParty, find func(applic
 		return agentConnectionBatchObservation{}, false, nil
 	}
 	if result.Outcome != applications.OutcomeApplied {
-		return agentConnectionBatchObservation{}, false, fmt.Errorf("retained connection update stopped: %s", result.Reason)
+		return agentConnectionBatchObservation{}, false, setup.AgentStop(setup.ErrAgentStopSave, fmt.Errorf("retained connection update stopped: %s", result.Reason))
 	}
 	switch result.Reason {
 	case "permission_pending":
@@ -735,7 +733,7 @@ func retainedAgentConnectionUpdateResult(only setup.AgentParty, find func(applic
 	case "update_ready":
 		return agentConnectionBatchObservation{ready: &result}, false, nil
 	default:
-		return agentConnectionBatchObservation{}, false, fmt.Errorf("retained connection update stopped: %s", result.Reason)
+		return agentConnectionBatchObservation{}, false, setup.AgentStop(setup.ErrAgentStopSave, fmt.Errorf("retained connection update stopped: %s", result.Reason))
 	}
 }
 
@@ -774,7 +772,7 @@ func (p *servicePanel) repairCurrentClaudeCompanion(ctx context.Context, program
 		}
 		_, marker, err := cacheproducer.ReadClaudeMarker(ctx, copy.Receipt)
 		if err != nil || marker == nil {
-			return errors.New("current companion ownership unavailable")
+			return setup.AgentStop(setup.ErrAgentStopSave, errors.New("current companion ownership unavailable"))
 		}
 		self, err := fileid.ParseStoredFileID(marker.Self)
 		if err != nil || !identity.SamePathName(self.Path(), current.Old.Program()) {
@@ -792,7 +790,7 @@ func (p *servicePanel) repairCurrentClaudeCompanion(ctx context.Context, program
 			continue
 		}
 		if reading.State != cacheproducer.CopyStale && reading.State != cacheproducer.CopyAbsent {
-			return errors.New("current companion changed; preserved")
+			return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("current companion changed; preserved"))
 		}
 		if err := copy.ReconcileAuthorized(ctx, current.Check); err != nil {
 			return err
@@ -833,7 +831,7 @@ func resumeAgentConnectionUpdates(find func(applications.AgentUpdateRequest) (ap
 			continue
 		}
 		if found.Outcome != applications.OutcomeApplied || found.Intent == "" {
-			return fmt.Errorf("retained connection update lookup stopped: %s", found.Reason)
+			return setup.AgentStop(setup.ErrAgentStopSave, fmt.Errorf("retained connection update lookup stopped: %s", found.Reason))
 		}
 		if seen[found.Intent] {
 			continue
@@ -849,7 +847,7 @@ func resumeAgentConnectionUpdates(find func(applications.AgentUpdateRequest) (ap
 			continue
 		}
 		if result.Outcome != applications.OutcomeApplied {
-			return fmt.Errorf("retained connection update stopped: %s", result.Reason)
+			return setup.AgentStop(setup.ErrAgentStopSave, fmt.Errorf("retained connection update stopped: %s", result.Reason))
 		}
 		switch result.Reason {
 		case "updated":
@@ -858,17 +856,25 @@ func resumeAgentConnectionUpdates(find func(applications.AgentUpdateRequest) (ap
 			}
 		case "update_ready", "permission_pending", "not_now":
 		default:
-			return fmt.Errorf("retained connection update stopped: %s", result.Reason)
+			return setup.AgentStop(setup.ErrAgentStopSave, fmt.Errorf("retained connection update stopped: %s", result.Reason))
 		}
 	}
 	return nil
 }
 
-func finishAgentConnectionUpdateBatch(ctx context.Context, intent string, commit func(string) (applications.AgentUpdateResult, error), publish func() error, ready ...func(applications.AgentUpdateResult) error) error {
-	return finishAgentConnectionUpdateBatchWithResult(ctx, intent, commit, publish, nil, ready...)
+// agentUpdateAnswer waits until the person answers the update's question,
+// named by its id, or ctx ends.
+type agentUpdateAnswer func(ctx context.Context, question string) error
+
+func finishAgentConnectionUpdateBatch(ctx context.Context, intent string, commit func(string) (applications.AgentUpdateResult, error), publish func() error, answer agentUpdateAnswer, ready ...func(applications.AgentUpdateResult) error) error {
+	return finishAgentConnectionUpdateBatchWithResult(ctx, intent, commit, publish, answer, nil, ready...)
 }
 
-func finishAgentConnectionUpdateBatchWithResult(ctx context.Context, intent string, commit func(string) (applications.AgentUpdateResult, error), publish func() error, report func(agentHelperUpdateResult), ready ...func(applications.AgentUpdateResult) error) error {
+// finishAgentConnectionUpdateBatchWithResult commits the intent until it ends.
+// Without report, a pending question is followed through the asks operator's
+// Observe until the person answers it (ruling 49.7), and Commit then reads
+// that answer.
+func finishAgentConnectionUpdateBatchWithResult(ctx context.Context, intent string, commit func(string) (applications.AgentUpdateResult, error), publish func() error, await agentUpdateAnswer, report func(agentHelperUpdateResult), ready ...func(applications.AgentUpdateResult) error) error {
 	project := func(result applications.AgentUpdateResult, outcome string, restart bool) {
 		if report != nil {
 			report(agentConnectionBatchProjection(result, outcome, restart))
@@ -880,7 +886,7 @@ func finishAgentConnectionUpdateBatchWithResult(ctx context.Context, intent stri
 			return err
 		}
 		if answer.Outcome != applications.OutcomeApplied {
-			return fmt.Errorf("connection update refused: %s", answer.Reason)
+			return setup.AgentStop(setup.ErrAgentStopSave, fmt.Errorf("connection update refused: %s", answer.Reason))
 		}
 		switch answer.Reason {
 		case "not_now":
@@ -920,15 +926,14 @@ func finishAgentConnectionUpdateBatchWithResult(ctx context.Context, intent stri
 				project(answer, "permission_pending", false)
 				return nil
 			}
-			timer := time.NewTimer(time.Second)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
+			if await == nil {
+				return errors.New("connection update question cannot be followed")
+			}
+			if err := await(ctx, answer.Question); err != nil {
+				return err
 			}
 		default:
-			return fmt.Errorf("connection update stopped: %s", answer.Reason)
+			return setup.AgentStop(setup.ErrAgentStopSave, fmt.Errorf("connection update stopped: %s", answer.Reason))
 		}
 	}
 }
@@ -960,7 +965,7 @@ func finishAgentConnectionReady(intent string, result applications.AgentUpdateRe
 	// final native readback. Its retained request uses this exact intent.
 	if len(ready) > 1 && ready[1] != nil {
 		if final.Intent != intent {
-			return errors.New("connection update completion intent changed")
+			return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("connection update completion intent changed"))
 		}
 		return ready[1](final)
 	}
@@ -984,7 +989,7 @@ func (p *servicePanel) readyClaudeConnectionUpdate(ctx context.Context, result a
 			return currentErr
 		}
 		if current.Outcome != applications.OutcomePage || current.Enrollment == nil || current.Enrollment.Revision != entry.Revision || current.Enrollment.Program != entry.Program || current.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
-			return errors.New("Claude update enrollment revision changed")
+			return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("Claude update enrollment revision changed"))
 		}
 		image, holdErr := setup.HoldEnrolledAgentImageFrom(ctx, panelMachine(), setup.AgentClaude, entry.Program)
 		if holdErr != nil {
@@ -999,7 +1004,7 @@ func (p *servicePanel) readyClaudeConnectionUpdate(ctx context.Context, result a
 			}
 		}
 		if !bound {
-			return errors.New("Claude companion image differs from approved update")
+			return setup.AgentStop(setup.ErrAgentStopCheck, errors.New("Claude companion image differs from approved update"))
 		}
 		c := p.claudeConnectionsForPanel()
 		view, readErr := c.read(ctx)
@@ -1043,7 +1048,7 @@ func readyClaudeConnectionRows(ctx context.Context, c *claudePanelConnections, i
 		}
 	}
 	if !matched {
-		return errors.New("owned Claude connection changed; companion preserved")
+		return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("owned Claude connection changed; companion preserved"))
 	}
 	return image.Check(ctx)
 }

@@ -4,10 +4,9 @@ import (
 	"context"
 	"io"
 	"log"
+	"log/slog"
 	"strings"
 	"time"
-
-	logging "github.com/openabstractions/abstraction-logging/go"
 )
 
 // backgroundLogMessage names the records that carry the background
@@ -23,7 +22,7 @@ const backgroundLogMessage = "background presenter"
 func routeBackgroundLog(sink *panelLog) (stop func()) {
 	return routeLogLines(func(ctx context.Context, line string) {
 		//unchecked: a failure to log is shown in the Panel's sink state; standard error keeps the line
-		_ = sink.record(ctx, logging.LevelWarn, backgroundLogMessage, map[string]string{"panel.log": line})
+		_ = sink.record(ctx, slog.LevelWarn, backgroundLogMessage, map[string]string{"panel.log": line})
 	}, sink.close)
 }
 

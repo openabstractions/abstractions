@@ -15,7 +15,6 @@ const routes = (world, repair) => (path, body) => {
   if (path === '/setup/catalog') return h.catalog;
   if (path === '/setup/state') return world.state();
   if (path === '/setup/overview') return world.overview();
-  if (path === '/setup/other-copies') return {copies: []};
   if (path.startsWith('/setup/feature')) return {installed: true, available: true};
   if (path === '/setup/modelhost/coding') return {status: {plan: world.overview().coding_model, assets: []}};
   if (path === '/setup/modelhost/chat') return {available: true, feature: {installed: true}, engine: {staged: true}, pin: {}};
@@ -40,7 +39,6 @@ const repairButton = p => p.parts('opencode').details.children[0].children.find(
     assert.strictEqual(button.textContent, 'Repair');
     assert(h.facts(row.body).includes('OpenAbstractions fix: '), h.facts(row.body).join(' | '));
     assert(h.allText(row.body).includes("An update to OpenCode removed it. It stops a crash that takes OpenCode's server down."), h.allText(row.body));
-    assert.strictEqual(p.parts('comfyui').details.children[0].children.some(c => c.tagName === 'BUTTON' && c.id === 'setup-repair-comfyui'), false, 'an app without a fix-up has no Repair');
   }
   // The fix is in place: no Repair, the row reads Installed as before.
   {

@@ -13,8 +13,8 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/resolution"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
 	logservice "github.com/openabstractions/abstraction-logging/go/service"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"github.com/openabstractions/abstraction-rights/go/authorization/gate"
 	router "github.com/openabstractions/abstraction-router/go"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
@@ -36,7 +36,7 @@ func main() {
 		if len(os.Args) != 4 {
 			panic("logging requires an output file")
 		}
-		sink, openErr := logging.OpenFileSink(os.Args[3])
+		sink, openErr := logstore.OpenFileSink(os.Args[3])
 		if openErr != nil {
 			panic(openErr)
 		}

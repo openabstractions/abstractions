@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
+	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
 )
 
 func labelled(operation, label string, derived bool) api.OperationSnapshot {
@@ -69,7 +70,7 @@ func TestJobsListAndShowPrintTheLabel(t *testing.T) {
 // An invalid --label is a usage refusal before anything is sent, and the help
 // says the label is the caller's own text.
 func TestDownloadLabelUsage(t *testing.T) {
-	for _, label := range []string{"two\nlines", "tab\tinside", strings.Repeat("x", api.MaxLabelBytes+1)} {
+	for _, label := range []string{"two\nlines", "tab\tinside", strings.Repeat("x", acceptanceprovider.MaxLabelBytes+1)} {
 		var out bytes.Buffer
 		assertExit(t, downloadCommand([]string{"--label", label, "http://example.invalid/a"}, &out, io.Discard), exitUsage, "--label "+label)
 		if out.Len() != 0 {

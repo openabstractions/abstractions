@@ -1,7 +1,7 @@
 # The five-abstraction journey
 
 The normal Windows `panel_review.ps1 -Examples` producer now embeds each
-example's applications@3 manifest and ships its application-local ABI2 DLL.
+example's applications@3 manifest and ships its application-local ABI3 DLL.
 Its exact private `--owned-host` recipe uses native applications@3 announcement,
 the service-issued instance, renewal and withdrawal, then serves the shared
 native AppModel core over owned stdio. Both manifests declare empty commands

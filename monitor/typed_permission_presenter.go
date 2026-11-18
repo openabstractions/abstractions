@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"slices"
 	"sync"
-	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
@@ -46,7 +45,7 @@ type panelPermissionRules struct{ operator grants.PermissionRuleOperator }
 
 func (r *panelPermissionRules) resolve(ctx context.Context) (grants.PermissionRuleOperator, error) {
 	if r.operator == nil {
-		operator, err := panelMachine().ResolveRightsSelectorOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+		operator, err := panelMachine().ResolveRightsOperatorV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 		if err != nil {
 			return nil, err
 		}
@@ -106,7 +105,7 @@ func (p *questionPresenter) readShownPermission(ctx context.Context, shown askcl
 		return askclient.TypedPermissionDetails{}, presentResult{Outcome: presentUnavailable}
 	}
 	if read.Record.Option != "" || !sameQuestionContent(shown, *read.Record) {
-		return askclient.TypedPermissionDetails{}, presentResult{Outcome: presentStale, Stale: askclient.OperatorDecisionOutcomeConflict, ClosedElsewhere: true}
+		return askclient.TypedPermissionDetails{}, presentResult{Outcome: presentStale, Stale: askclient.OperatorDecisionOutcomeConflict, ClosedElsewhere: true, Recorded: read.Record.Option}
 	}
 	return details, presentResult{Outcome: presentAnswered}
 }
@@ -117,6 +116,7 @@ func (p *questionPresenter) presentPermission(ctx context.Context, record askcli
 		return presentResult{Outcome: presentDeferred}
 	}
 	revision := p.session.Revision()
+	feed, watched := p.questionFeed(ctx)
 	shown, checked := p.readShownPermission(ctx, record)
 	if checked.Outcome != presentAnswered {
 		return checked
@@ -137,11 +137,11 @@ func (p *questionPresenter) presentPermission(ctx context.Context, record askcli
 	var watching sync.WaitGroup
 	var mu sync.Mutex
 	stale := false
-	if p.watchEvery > 0 {
+	if watched {
 		watching.Add(1)
 		go func() {
 			defer watching.Done()
-			if p.watchPermission(watchCtx, record, shown) {
+			if p.watchPermission(watchCtx, feed, record, shown) {
 				mu.Lock()
 				stale = true
 				mu.Unlock()
@@ -149,9 +149,23 @@ func (p *questionPresenter) presentPermission(ctx context.Context, record askcli
 			}
 		}()
 	}
+	// The window keeps the question open with its buttons disabled while
+	// the answer is recorded, then shows the result (ASK-INWINDOW-RESULT).
+	commit := newAnswerCommit(p.resultWait(), p.resultHoldFor(), func(option string) (presentResult, string) {
+		// This click's own answer must not read as one given elsewhere. The
+		// answer re-reads the question and refuses any change while shown.
+		stopWatch()
+		watching.Wait()
+		result := p.commitPermission(ctx, record, shown, option, revision, names)
+		return result, answerResultSentence(result.Requester, option, result, messagePermissionAnsweredSentence(names, shown, option))
+	})
+	occurrence = occurrence.withCommit(commit)
 	option, err := p.askPopup(ctx, occurrence)
 	stopWatch()
 	watching.Wait()
+	if result, ok := commit.finish(); ok {
+		return result
+	}
 	if p.session.Revision() != revision || !p.session.Unlocked() || errors.Is(err, errPromptNotShown) {
 		return presentResult{Outcome: presentDeferred}
 	}
@@ -167,11 +181,23 @@ func (p *questionPresenter) presentPermission(ctx context.Context, record askcli
 	if option == "" {
 		return presentResult{Outcome: presentClosed}
 	}
+	return p.commitPermission(ctx, record, shown, option, revision, names)
+}
+
+// commitPermission sends the person's option for the typed permission shown.
+func (p *questionPresenter) commitPermission(ctx context.Context, record askclient.RecordMetadata, shown askclient.TypedPermissionDetails, option string, revision uint64, names *programTitler) presentResult {
+	requester := permissionRequesterTitle(names, shown)
 	if !slices.Contains(record.Options, option) {
-		return presentResult{Outcome: presentStale, Stale: askclient.OperatorDecisionOutcomeInvalid}
+		return presentResult{Outcome: presentStale, Stale: askclient.OperatorDecisionOutcomeInvalid, Requester: requester}
 	}
 	result := p.answerPermission(ctx, record, shown, option, revision)
-	result.Requester = permissionRequesterTitle(names, shown)
+	result.Requester = requester
+	// An answer that landed elsewhere after the re-read conflicts; the
+	// question's own record names the option it recorded.
+	if typed := result.TypedAnswered; typed != nil && typed.Decision.Outcome == askclient.OperatorDecisionOutcomeConflict && typed.Decision.Record == nil {
+		_, current := p.readShownPermission(ctx, record)
+		result.Recorded = current.Recorded
+	}
 	return result
 }
 
@@ -231,15 +257,10 @@ func (p *questionPresenter) answerPermission(ctx context.Context, record askclie
 	return presentResult{Outcome: presentAnswered, TypedAnswered: &answered, Err: err}
 }
 
-func (p *questionPresenter) watchPermission(ctx context.Context, record askclient.RecordMetadata, shown askclient.TypedPermissionDetails) bool {
-	ticker := time.NewTicker(p.watchEvery)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-ticker.C:
-		}
+// watchPermission re-reads the typed permission on each change to it until
+// ctx ends, and reports true once it changed in any way from the one shown.
+func (p *questionPresenter) watchPermission(ctx context.Context, feed occurrenceFeed, record askclient.RecordMetadata, shown askclient.TypedPermissionDetails) bool {
+	for feed.next(ctx, record.ID, p.session) {
 		current, checked := p.readShownPermission(ctx, record)
 		if ctx.Err() != nil || checked.Outcome == presentUnavailable {
 			continue
@@ -248,4 +269,5 @@ func (p *questionPresenter) watchPermission(ctx context.Context, record askclien
 			return true
 		}
 	}
+	return false
 }

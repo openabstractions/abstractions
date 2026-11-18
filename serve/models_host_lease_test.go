@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,10 @@ import (
 	"github.com/openabstractions/abstraction-facade/go-core/redact/redacttest"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
+	identity "github.com/openabstractions/abstraction-identity"
+
+	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 )
 
@@ -107,7 +112,7 @@ func TestModelsHostCommandDeclaresNoLeaseEndpoint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		list, err := registry.Declarations(call)
+		list, err := registry.WithContext(call).Declarations()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,51 +137,57 @@ func TestModelsHostCommandDeclaresNoLeaseEndpoint(t *testing.T) {
 	}
 }
 
-// An on-demand provider that exits before it answers leaves its output in a
-// bounded log under the runtime's state, and its exit reason carries the last
-// line and names that log (D8: the walkthrough's provider stderr went
-// nowhere).
+// An on-demand provider that exits before it answers leaves its output as
+// records of its own program in the logging service, stderr at WARN so it
+// persists, and its exit reason carries the last line (D8: the
+// walkthrough's provider stderr went nowhere). No output file is written
+// (ruling C1 of 2026-11-23, L3).
 func TestAnOnDemandProviderExitKeepsItsOutput(t *testing.T) {
-	why, reports, logPath, data := runExitingProvider(t, "loud", "stderr-exit")
-	for _, want := range []string{"exit status 43", "the lease endpoint does not answer", "log " + logPath} {
-		if !strings.Contains(why, want) {
-			t.Fatalf("exit reason %q does not carry %q", why, want)
+	run := runExitingProvider(t, "loud", "stderr-exit")
+	if !strings.Contains(run.why, "exit status 43") || !strings.Contains(run.why, "the lease endpoint does not answer") || strings.Contains(run.why, "log ") {
+		t.Fatalf("exit reason %q", run.why)
+	}
+	lines := run.lines()
+	if len(lines) != 2 || lines[0].Msg != "fixture provider: progress line" || lines[1].Msg != "fixture provider: the lease endpoint does not answer" {
+		t.Fatalf("the provider's records %+v", lines)
+	}
+	for _, line := range lines {
+		if line.Level != int64(logstore.LevelWarn) || line.Attrs[attrOutputStream] != "stderr" || line.Attrs[attrOutputLaunch] == "" ||
+			!identity.SameSubjectProgram(line.Attrs[attrOutputProgram], run.program) || line.Attrs[attrOutputPID] == "" {
+			t.Fatalf("a captured line %+v", line)
+		}
+		if at, err := time.Parse(time.RFC3339Nano, line.Time); err != nil || time.Since(at) > time.Hour || time.Since(at) < -time.Minute {
+			t.Fatalf("captured line time %q", line.Time)
 		}
 	}
-	if !strings.Contains(data, "fixture provider: progress line\n") || !strings.Contains(data, "the lease endpoint does not answer") {
-		t.Fatalf("the provider log holds %q", data)
+	// The runtime's log records the exit status and the launch, never the line.
+	if len(run.reports) != 1 || run.reports[0] != "provider loud exited:exit status 43; output launch "+lines[0].Attrs[attrOutputLaunch] {
+		t.Fatalf("the runtime reported %q", run.reports)
 	}
-	// Each line starts with the UTC time the runtime read it, so a line
-	// reads against the registration and rights changes around it.
-	for _, line := range strings.Split(strings.TrimSuffix(data, "\n"), "\n") {
-		stamp, _, ok := strings.Cut(line, " ")
-		if at, err := time.Parse(providerLineStamp, stamp); !ok || err != nil || time.Since(at) > time.Hour || time.Since(at) < -time.Minute {
-			t.Fatalf("provider log line %q starts with no current UTC time", line)
-		}
-	}
-	// The runtime's log records the exit status and the log, never the line.
-	if len(reports) != 1 || reports[0] != "provider loud exited:exit status 43; log "+logPath {
-		t.Fatalf("the runtime reported %q", reports)
+	if _, err := os.Stat(filepath.Join(run.state, "provider-logs")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an output folder was written: %v", err)
 	}
 }
 
 // A provider's last line can carry a credential and terminal escapes. The
 // exit reason carries it with escapes and control characters removed and
 // the credential redacted; the runtime's log carries no line at all; the
-// provider's own log keeps the line as written (review of 2026-10-02, D8).
+// provider's record passes the logging service's redaction (LOG-S19) before
+// its ring (review of 2026-10-02, D8; L3 security focus).
 func TestAProvidersExitReasonCarriesNoSecretOrEscape(t *testing.T) {
-	why, reports, logPath, data := runExitingProvider(t, "secretive", "stderr-secret")
-	if strings.Contains(why, "fixtureSECRET") || strings.ContainsRune(why, 0x1b) || strings.Contains(why, "[31m") {
-		t.Fatalf("exit reason %q carries the credential or an escape", why)
+	run := runExitingProvider(t, "secretive", "stderr-secret")
+	if strings.Contains(run.why, "fixtureSECRET") || strings.ContainsRune(run.why, 0x1b) || strings.Contains(run.why, "[31m") {
+		t.Fatalf("exit reason %q carries the credential or an escape", run.why)
 	}
-	if !strings.Contains(why, "exit status 44") || !strings.Contains(why, "upstream refused Authorization: [redacted]") {
-		t.Fatalf("exit reason %q", why)
+	if !strings.Contains(run.why, "exit status 44") || !strings.Contains(run.why, "upstream refused Authorization: [redacted]") {
+		t.Fatalf("exit reason %q", run.why)
 	}
-	if len(reports) != 1 || reports[0] != "provider secretive exited:exit status 44; log "+logPath {
-		t.Fatalf("the runtime reported %q", reports)
+	lines := run.lines()
+	if len(run.reports) != 1 || len(lines) != 1 || run.reports[0] != "provider secretive exited:exit status 44; output launch "+lines[0].Attrs[attrOutputLaunch] {
+		t.Fatalf("the runtime reported %q, records %+v", run.reports, lines)
 	}
-	if !strings.Contains(data, "Bearer fixtureSECRET.123-abc \x1b[31mfailed") {
-		t.Fatalf("the provider log does not keep the line as written: %q", data)
+	if strings.Contains(lines[0].Msg, "fixtureSECRET") || !strings.Contains(lines[0].Msg, "upstream refused Authorization") {
+		t.Fatalf("the provider's record kept the credential: %q", lines[0].Msg)
 	}
 }
 
@@ -198,11 +209,31 @@ func TestSafeTail(t *testing.T) {
 	}
 }
 
+// exitedProvider is one run of runExitingProvider: the exit reason, what
+// the runtime reported, the provider's program and state folder, and the
+// store its output reached.
+type exitedProvider struct {
+	why, program, state string
+	reports             []string
+	sink                *logstore.FileSink
+}
+
+// lines are the provider program's captured output records, oldest first.
+func (r exitedProvider) lines() []logwire.Record {
+	var out []logwire.Record
+	page := r.sink.ReadMemory(logstore.MemoryQuery{Limit: 256, Select: func(e logstore.Emitter) bool { return identity.SameSubjectProgram(e.Program, r.program) }})
+	for _, row := range page.Records {
+		if row.Record.Attrs[attrOutputStream] != "" {
+			out = append(out, row.Record)
+		}
+	}
+	return out
+}
+
 // runExitingProvider starts the fixture provider kind on demand under a
-// supervisor with no probe and no relaunch, waits for its exit, and returns
-// the exit reason, what the runtime reported, the provider log's path and
-// its contents.
-func runExitingProvider(t *testing.T, name, kind string) (string, []string, string, string) {
+// supervisor with no probe and no relaunch, its output admitted to a tiered
+// store as production admits it, and waits for its exit.
+func runExitingProvider(t *testing.T, name, kind string) exitedProvider {
 	t.Helper()
 	program := copyTestBinary(t, "oa-fixture-provider")
 	state := t.TempDir()
@@ -217,6 +248,8 @@ func runExitingProvider(t *testing.T, name, kind string) (string, []string, stri
 		supervisors: map[string]*providerSupervisor{}, changes: make(chan struct{}), mediated: map[string]mediatedProvider{},
 		timing: providerTiming{probeWaiting: time.Hour, probeReady: time.Hour, backoffFirst: time.Hour, backoffMax: time.Hour,
 			stable: time.Minute, probeBudget: time.Second, inventoryBudget: time.Second}}
+	sink := crashTestStore(t)
+	p.useOutputRecords(providerOutputRecorder(sink, func(err error) { t.Error(err) }))
 	f := providerFile{Declaration: providerDeclaration{Name: name, Program: program, Endpoint: name, Transport: transportNative,
 		Arguments:  []string{providerFixtureArg, kind, providerEndpointToken, t.TempDir()},
 		Activation: wire.ActivationOnDemand.String()}}
@@ -227,35 +260,7 @@ func runExitingProvider(t *testing.T, name, kind string) (string, []string, stri
 	eventually(t, 30*time.Second, "the provider exiting", func() bool {
 		return strings.HasPrefix(s.state().Why, "exited:")
 	})
-	logPath := providerLogPath(p.dir, name)
-	data, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
 	mu.Lock()
 	defer mu.Unlock()
-	return s.state().Why, slices.Clone(reports), logPath, string(data)
-}
-
-// The provider log is bounded: past its limit the file rotates once and a
-// new one starts.
-func TestProviderLogRotatesAtItsLimit(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "logs", "p.log")
-	log := &boundedLog{path: path}
-	line := strings.Repeat("x", 1000)
-	for i := 0; i < 2*providerLogLimit/len(line)+10; i++ {
-		if err := log.writeLine(line); err != nil {
-			t.Fatal(err)
-		}
-	}
-	log.close()
-	for _, p := range []string{path, path + ".1"} {
-		info, err := os.Stat(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Size() > providerLogLimit {
-			t.Fatalf("%s holds %d bytes, above %d", p, info.Size(), providerLogLimit)
-		}
-	}
+	return exitedProvider{why: s.state().Why, program: program, state: state, reports: slices.Clone(reports), sink: sink}
 }

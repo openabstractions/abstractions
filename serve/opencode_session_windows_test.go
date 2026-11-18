@@ -3,9 +3,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +16,6 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	projectwire "github.com/openabstractions/abstractions/serve/go/opencode/session"
 )
 
 func TestOpenCodeGuestUsesInstalledAdapterAndIndependentRuntimeProof(t *testing.T) {
@@ -27,6 +29,7 @@ func TestOpenCodeGuestUsesInstalledAdapterAndIndependentRuntimeProof(t *testing.
 			t.Fatal(err)
 		}
 	}
+	writeGuestJSON(t, filepath.Join(plugin, "installer", "guest-dependencies.json"), map[string]string{"@opencode-ai/plugin": "1.18.34"})
 	config := filepath.Join(root, "original-config.json")
 	original := []byte(`{"model":"my-oa/qwen","provider":{"my-oa":{"npm":"@openabstractions/opencode@1.0.0","options":{"credential":"chosen-model","runtimeEndpoint":"old endpoint","server":{"program":"old program"}}},"other":{"npm":"@other/provider"}},"plugin":[["@openabstractions/opencode@1.0.0",{"providerId":"my-oa"}]]}`)
 	if err := os.WriteFile(config, original, 0o600); err != nil {
@@ -39,9 +42,12 @@ func TestOpenCodeGuestUsesInstalledAdapterAndIndependentRuntimeProof(t *testing.
 	runtimeProgram := filepath.Join(root, "selected-runtime.exe")
 	selection := bootstrap.Selection{Endpoint: `\\.\pipe\selected-runtime`, Server: listen.ServerExpectation{Principal: identity.User{Kind: "windows", SID: "S-1-5-21-123"}, Program: runtimeProgram}}
 	t.Setenv("OA_UNRELATED_SECRET", "never enter guest")
-	env, err := openCodeGuestEnvironment(&installedOpenCode{Config: config, Plugin: plugin}, data, `\\.\pipe\session`, filepath.Join(root, "owner.exe"), "S-1-5-21-123", "native-launch", selection)
+	env, err := openCodeGuestEnvironment(t.Context(), &installedOpenCode{Config: config, Plugin: plugin}, data, os.Environ(), `\\.\pipe\session`, filepath.Join(root, "owner.exe"), "S-1-5-21-123", "native-launch", selection)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !installerSkips(t, filepath.Join(data, "config", "opencode"), "@opencode-ai/plugin") {
+		t.Fatal("the selected adapter's dependency roster did not reach the box")
 	}
 	values := map[string]string{}
 	for _, item := range env {
@@ -54,7 +60,9 @@ func TestOpenCodeGuestUsesInstalledAdapterAndIndependentRuntimeProof(t *testing.
 	if _, found := values["OA_UNRELATED_SECRET"]; found {
 		t.Fatal("unrelated secret entered guest")
 	}
-	for key, want := range map[string]string{"OA_OPENCODE_RUNTIME_PROGRAM": runtimeProgram, "OA_OPENCODE_RUNTIME_ACCOUNT": "S-1-5-21-123", "OA_OPENCODE_SESSION_ID": "native-launch", "LOCALAPPDATA": filepath.Join(data, "local"), "XDG_STATE_HOME": filepath.Join(data, "state")} {
+	for key, want := range map[string]string{"OA_OPENCODE_RUNTIME_PROGRAM": runtimeProgram, "OA_OPENCODE_RUNTIME_ACCOUNT": "S-1-5-21-123",
+		"OA_OPENCODE_SESSION_ID": "native-launch", "OA_OPENCODE_MESSAGES_ENDPOINT": openCodeMessagesEndpoint(selection.Endpoint),
+		"LOCALAPPDATA": filepath.Join(data, "local"), "XDG_STATE_HOME": filepath.Join(data, "state")} {
 		if values[key] != want {
 			t.Fatalf("%s = %q want %q", key, values[key], want)
 		}
@@ -99,32 +107,42 @@ func TestOpenCodeGuestUsesInstalledAdapterAndIndependentRuntimeProof(t *testing.
 	}
 }
 
-func TestOpenCodeFreshResumeRequiresClosedJobExactNativeBindingsAndUnusedReceipt(t *testing.T) {
-	now := time.Now().UTC()
-	request := projectwire.ProjectRequest{RequestKey: "request", Folder: "selected", SessionID: "actual-session", MessageID: "actual-message"}
-	completion := projectwire.ProjectCompletion{RequestKey: request.RequestKey, SessionID: request.SessionID, MessageID: request.MessageID, Receipt: "receipt", PartID: "actual-part", ToolCallID: "actual-call", CompletedAt: now.UnixMilli()}
-	approval := openCodeFolderApproval{Request: request, Receipt: "receipt", Approved: true, ManualAnswer: true, Created: now.Add(-time.Minute), Expires: now.Add(time.Minute), Completion: &completion}
-	record := openCodeLaunchRecord{Format: 1, Phase: "closed", ClosedJob: true, ChildPID: 123, ChildStart: now.Add(-time.Hour), Account: "account", OwnerProgramID: "owner-id", StateID: "state-id", RuntimeEndpoint: "endpoint", RuntimeProgramID: "runtime-id", GuestProgramID: "guest-id", PackageRootID: "root-id", Initial: &openCodeFolderApproval{}, Requests: map[string]*openCodeFolderApproval{"request": &approval}}
-	check := func(r openCodeLaunchRecord) error {
-		_, err := openCodeResumeApproval(r, "receipt", "account", "owner-id", "state-id", "endpoint", "runtime-id", "guest-id", "root-id", now)
-		return err
+// A 0.8.x session record that cannot be served fails open: the launch goes
+// on with no record, and one log line says why (ruling 2026-12-05 batch 2
+// addendum A3).
+func TestOpenCodeSessionRecordFailsOpen(t *testing.T) {
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := check(record); err != nil {
-		t.Fatalf("known closed completed receipt refused: %v", err)
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, alter := range []func(*openCodeLaunchRecord){
-		func(r *openCodeLaunchRecord) { r.ClosedJob = false }, func(r *openCodeLaunchRecord) { r.Phase = "running" }, func(r *openCodeLaunchRecord) { r.Phase = "exit-unknown" },
-		func(r *openCodeLaunchRecord) { r.Account = "other" }, func(r *openCodeLaunchRecord) { r.OwnerProgramID = "other" }, func(r *openCodeLaunchRecord) { r.StateID = "other" },
-		func(r *openCodeLaunchRecord) { r.RuntimeEndpoint = "other" }, func(r *openCodeLaunchRecord) { r.RuntimeProgramID = "other" }, func(r *openCodeLaunchRecord) { r.GuestProgramID = "other" }, func(r *openCodeLaunchRecord) { r.PackageRootID = "other" },
-		func(r *openCodeLaunchRecord) { r.Requests["request"].Consumed = true }, func(r *openCodeLaunchRecord) { r.Requests["request"].Completion = nil },
-		func(r *openCodeLaunchRecord) { r.Requests["request"].Expires = now }, func(r *openCodeLaunchRecord) { r.Requests["request"].ManualAnswer = false },
-	} {
-		changed := record
-		copyApproval := approval
-		changed.Requests = map[string]*openCodeFolderApproval{"request": &copyApproval}
-		alter(&changed)
-		if check(changed) == nil {
-			t.Fatalf("unsafe fresh action accepted: %+v", changed)
-		}
+	saved := os.Stderr
+	os.Stderr = write
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	opened := boxOpened{program: program, values: boxValues{Launch: "record-fails-open"},
+		selection: bootstrap.Selection{Endpoint: `\.\pipe\oa-test-no-runtime-` + strconv.Itoa(os.Getpid()),
+			Server: listen.ServerExpectation{Principal: identity.User{Kind: "windows", SID: "S-1-5-21-123"}, Program: program}}}
+	started, closeRecord, attachErr := attachOpenCodeSession(ctx, opened)
+	os.Stderr = saved
+	if err := write.Close(); err != nil {
+		t.Fatal(err)
+	}
+	logged, err := io.ReadAll(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attachErr != nil || started == nil || closeRecord == nil {
+		t.Fatalf("an unserved session record refused the launch: %v", attachErr)
+	}
+	started(nil)
+	if err := closeRecord(); err != nil {
+		t.Fatalf("closing the absent record: %v", err)
+	}
+	if lines := strings.Count(string(logged), "the 0.8.x session record is not served"); lines != 1 {
+		t.Fatalf("want one log line, got %d in %q", lines, logged)
 	}
 }

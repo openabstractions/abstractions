@@ -20,6 +20,10 @@ func queryEngineFeature(engine AppID) (FeatureStatus, string, error) {
 }
 
 func queryModelHostFeature() (FeatureStatus, string, error) {
+	return modelHostFeatureAt("", nil)
+}
+
+func modelHostFeatureAt(string, CoreProduct) (FeatureStatus, string, error) {
 	return FeatureStatus{Reason: modelHostFeatureReason(runtime.GOOS), Unsupported: true}, "", nil
 }
 

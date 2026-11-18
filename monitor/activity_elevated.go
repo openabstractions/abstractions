@@ -1,11 +1,16 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"log"
 	"net/http"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // The Activity timeline's administrator lines (rights RIGHTS-R27, owner
@@ -38,8 +43,10 @@ func (p *servicePanel) activityElevated(w http.ResponseWriter, r *http.Request) 
 	names := p.programTitler(ctx)
 	cursor := ""
 	edits := map[[2]string]bool{}
+	noticeFailures := map[string]bool{}
+	changes := &appChangeLister{ctx: ctx, names: names, listings: map[[2]string]map[string]appmodel.CommandSpec{}}
 	for range elevatedActivityPages {
-		page, err := reader.ReadContext(ctx, target, cursor, 64, 65536)
+		page, err := reader.Read(target, cursor, 64, 65536)
 		if err != nil {
 			panelError(w, err)
 			return
@@ -52,11 +59,25 @@ func (p *servicePanel) activityElevated(w http.ResponseWriter, r *http.Request) 
 		for _, record := range page.Records {
 			if event, ok := elevatedActivityLine(record, names); ok {
 				out.Events = append(out.Events, event)
+			} else if event, ok := setAsideActivityLine(record); ok {
+				out.Events = append(out.Events, event)
 			} else if event, ok := openLaterActivityLine(record, names); ok {
 				out.Events = append(out.Events, event)
 			} else if event, ok := rightsChangeActivityLine(record, names); ok {
 				out.Events = append(out.Events, event)
-			} else if event, key, ok := pictureGraphEditActivityLine(record); ok && !edits[key] {
+			} else if event, ok := hostRetirementActivityLine(record, names); ok {
+				out.Events = append(out.Events, event)
+			} else if event, ok := hostBindingMismatchActivityLine(record, names); ok {
+				out.Events = append(out.Events, event)
+			} else if event, ok := rightsStateActivityLine(record); ok {
+				out.Events = append(out.Events, event)
+			} else if event, ok := waitingNoticeFailureActivityLine(record); ok {
+				id := record.Attrs["event_id"]
+				if id == "" || !noticeFailures[id] {
+					noticeFailures[id] = true
+					out.Events = append(out.Events, event)
+				}
+			} else if event, key, ok := changes.line(record); ok && !edits[key] {
 				edits[key] = true
 				out.Events = append(out.Events, event)
 			}
@@ -81,6 +102,33 @@ func elevatedActivityLine(record logwire.Record, names *programTitler) (activity
 		return activityEvent{}, false
 	}
 	return activityEvent{At: at.UnixMilli(), App: names.name(program), Program: program, What: "Ran as administrator", Result: "OpenAbstractions didn't ask"}, true
+}
+
+// The runtime's records of a stored record it could not read and set aside,
+// and of one it took back once it could (serve records_set_aside.go).
+const (
+	setAsideActivityEvent = "records.set_aside"
+	restoredActivityEvent = "records.restored"
+)
+
+// setAsideActivityLine is one set-aside or restored record, attributed to
+// OpenAbstractions: "Set aside <record>" with the store and the reason.
+func setAsideActivityLine(record logwire.Record) (activityEvent, bool) {
+	event, name, store := record.Attrs["oa_event"], record.Attrs["record"], record.Attrs["store"]
+	if event != setAsideActivityEvent && event != restoredActivityEvent || name == "" || len(name) > 4096 {
+		return activityEvent{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, record.Time)
+	if err != nil {
+		return activityEvent{}, false
+	}
+	if store == "" {
+		store = "its records"
+	}
+	if event == restoredActivityEvent {
+		return activityEvent{At: at.UnixMilli(), App: "OpenAbstractions", What: "Took back " + name + " in " + store, Result: "Readable again"}, true
+	}
+	return activityEvent{At: at.UnixMilli(), App: "OpenAbstractions", What: "Set aside " + name + " in " + store, Result: "Couldn't read it; everything else keeps working"}, true
 }
 
 // openLaterActivityEvent is the runtime's record of an agent's open that the
@@ -114,24 +162,86 @@ func openLaterActivityLine(record logwire.Record, names *programTitler) (activit
 	return activityEvent{At: at.UnixMilli(), App: names.name(program), Program: program, What: "Open " + title + " after your Allow", Result: result}, true
 }
 
-// The runtime's attributed command audit records the accepted projection
-// revision. A replay can have a different request receipt but cannot advance
-// that revision. Keep one line for the instance and committed revision.
-func pictureGraphEditActivityLine(record logwire.Record) (activityEvent, [2]string, bool) {
+// appChangeLister turns the runtime's attributed appmodel@1 command audit
+// into Activity lines (ruling 2026-11-28 1.5). It reads each app instance's
+// live command listing once per page build.
+type appChangeLister struct {
+	ctx      context.Context
+	names    *programTitler
+	listings map[[2]string]map[string]appmodel.CommandSpec
+}
+
+// line is one applied edit, commit or destroy call that changed the app's
+// revision, made by a program other than the app itself. Its key is the
+// instance and the committed revision: a replay cannot advance the revision
+// and writes no second line.
+func (c *appChangeLister) line(record logwire.Record) (activityEvent, [2]string, bool) {
 	if record.Msg != "abstraction.facade/appmodel@1" || record.Attrs["operation"] != "application.command" {
 		return activityEvent{}, [2]string{}, false
 	}
 	call, err := appmodel.DecodeCallRecord([]byte(record.Attrs["call_record"]))
-	registration, title := picturePackageIdentity()
-	if err != nil || call.Application != registration || call.Command != "graph.edit" ||
-		call.Class == nil || *call.Class != appmodel.CommandClassEdit || call.Outcome != appmodel.CommandOutcomeApplied.String() ||
-		call.Reason != "" || call.Instance == "" || call.RevisionBefore == "" || call.RevisionAfter == "" || call.RevisionBefore == call.RevisionAfter {
+	if err != nil || call.Application == "" || call.Command == "" || call.Class == nil ||
+		(*call.Class != appmodel.CommandClassEdit && *call.Class != appmodel.CommandClassCommit && *call.Class != appmodel.CommandClassDestroy) ||
+		call.Outcome != appmodel.CommandOutcomeApplied.String() || call.Reason != "" || call.Instance == "" ||
+		call.RevisionBefore == "" || call.RevisionAfter == "" || call.RevisionBefore == call.RevisionAfter {
 		return activityEvent{}, [2]string{}, false
 	}
+	caller := record.Attrs["regarding"]
 	at, err := time.Parse(time.RFC3339Nano, record.Time)
-	if err != nil || record.Attrs["regarding"] == "" {
+	if err != nil || caller == "" {
 		return activityEvent{}, [2]string{}, false
 	}
-	return activityEvent{At: at.UnixMilli(), App: title, Program: record.Attrs["regarding"],
-		What: "Edited the " + title + " canvas", Result: "Use Ctrl+Z in " + title + " to undo"}, [2]string{call.Instance, call.RevisionAfter}, true
+	title := call.Application
+	if c.names != nil {
+		for _, entry := range c.names.registered {
+			if entry.Descriptor.Name != call.Application {
+				continue
+			}
+			if product.SameProgram(entry.Descriptor.Program, caller) {
+				return activityEvent{}, [2]string{}, false
+			}
+			title = appEntryTitle(entry)
+			break
+		}
+	}
+	command, result := call.Command, "Applied"
+	if spec, ok := c.command(call.Application, call.Instance, call.Command); ok {
+		if spec.Title != "" {
+			command = spec.Title
+		}
+		if spec.Undoable {
+			result = "Undo it in " + title
+		}
+	}
+	return activityEvent{At: at.UnixMilli(), App: c.names.name(caller), Program: caller,
+		What: "Changed " + title + ": " + command, Result: result}, [2]string{call.Instance, call.RevisionAfter}, true
+}
+
+// command is name in the instance's live listing. An unreadable listing
+// writes one log line, and the line keeps the command name.
+func (c *appChangeLister) command(app, instance, name string) (appmodel.CommandSpec, bool) {
+	key := [2]string{app, instance}
+	listing, read := c.listings[key]
+	if !read {
+		listing = map[string]appmodel.CommandSpec{}
+		c.listings[key] = listing
+		transport, err := appStopTransport(c.ctx)
+		if err == nil {
+			var listed applications.CommandsResult
+			listed, err = applications.NewApplicationsClient(transport).Commands(appmodel.CommandsQuery{Application: app, Instance: instance})
+			if err == nil && (listed.Outcome != applications.OutcomePage || listed.Answer == nil || listed.Answer.Outcome != appmodel.ReadingOutcomePage) {
+				err = errors.New("the gateway answered " + listed.Outcome.String() + " " + listed.Reason)
+			}
+			if err == nil {
+				for _, spec := range listed.Answer.Commands {
+					listing[spec.Name] = spec
+				}
+			}
+		}
+		if err != nil {
+			log.Printf("activity: the commands of %s are unreadable; its changes show command names: %v", app, err)
+		}
+	}
+	spec, ok := listing[name]
+	return spec, ok
 }

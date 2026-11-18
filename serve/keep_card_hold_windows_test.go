@@ -29,13 +29,15 @@ func keepHoldRun(t *testing.T) (*connectRun, *resourceservice.Book) {
 	t.Helper()
 	run := newConnectRun(t)
 	r := run.f.a.rights
-	if err := r.policy.RegisterAction(resourceservice.ActionHold); err != nil {
+	if err := r.install([]string{resourceservice.ActionHold}, nil); err != nil {
 		t.Fatal(err)
 	}
 	run.d.programHoldKeep = r.permitKeptHolds
+	run.d.programHoldReceipt = r.adoptKeptHoldReceipts
+	run.d.programHoldGrant = r.grantKeptHolds
 	run.d.programConfigReport = func(err error) { t.Errorf("Keep report: %v", err) }
 
-	composed := composeResources("", router.New(), nil, func(error) {})
+	composed := composeResources("", router.New(), nil, nil, func(error) {})
 	t.Cleanup(composed.close)
 	composed.path = t.TempDir()
 	options := leaseBookOptions(composed, router.New(), r, &standInWake{})
@@ -363,4 +365,97 @@ func TestRemovedKeepHoldStaysRemoved(t *testing.T) {
 		t.Fatalf("the removed card hold came back: %+v", read)
 	}
 	run.requireKeptHolds(t, instrument.Memory)
+}
+
+func TestRemovedKeepHoldSurvivesInstallerUpdate(t *testing.T) {
+	run, _ := keepHoldRun(t)
+	run.connect(t)
+	run.requireKeptHolds(t, instrument.Card0, instrument.Memory)
+	before, _, _ := run.entry()
+	r := run.f.a.rights
+	subject := rwire.Subject{Account: r.owner, Program: run.program}
+	for _, resource := range keptHoldResources {
+		current := r.policy.ReadRule(subject, resourceservice.ActionHold, resource)
+		remove, err := r.policy.ChangeRule(current.Revision, subject, resourceservice.ActionHold, resource, rights.RuleEdit{By: run.f.panel, Exact: true}, func() error { return nil })
+		if err != nil || remove.Outcome != rwire.PolicyEditOutcomeApplied {
+			t.Fatal(remove, err)
+		}
+	}
+	program := repinUpdate(t, run.unsignedRun, "kept-hold-receipt")
+	installerKeepExpect(t, run.unsignedRun, program)
+	if out := run.d.registerApplicationV3(run.ctx, run.f.panel, fileid.Self, program, before.Revision); out.Outcome != wire.ApplicationOutcomeApplied {
+		t.Fatalf("installer update: %+v", out)
+	}
+	record := connectKeptRecord(t, run)["comfyui"]
+	if record.Decision != installerUpdateSource || !record.HoldsWritten {
+		t.Fatalf("installer update lost its prior hold receipt: %+v", record)
+	}
+	run.d.writeKeptHolds(run.ctx)
+	run.requireNoHolds(t)
+	for _, resource := range keptHoldResources {
+		target := rwire.Subject{Account: r.owner, Program: program}
+		if read := r.policy.ReadRule(target, resourceservice.ActionHold, resource); read.Outcome != rwire.RuleReadOutcomeUnknown {
+			t.Fatalf("installer update restored a removed hold at its new path: %+v", read)
+		}
+		if marker := readMarker(t, r); !containsPermissionReceipt(marker.Applied, appliedRule{program, resourceservice.ActionHold, resource}) {
+			t.Fatal("installer update did not adopt the moved hold receipt")
+		}
+	}
+}
+
+func TestNewConnectKeepRegrantsOnlyWithCurrentReceipt(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		name := "current Keep"
+		if stale {
+			name = "changed Keep"
+		}
+		t.Run(name, func(t *testing.T) {
+			run, _ := keepHoldRun(t)
+			r := run.f.a.rights
+			subject := rwire.Subject{Account: r.owner, Program: run.program}
+			for _, resource := range keptHoldResources {
+				if err := r.policy.Set(subject, resourceservice.ActionHold, resource, true); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.policy.Revoke(subject, resourceservice.ActionHold, resource); err != nil {
+					t.Fatal(err)
+				}
+			}
+			called := 0
+			grant := run.d.programHoldGrant
+			run.d.programHoldGrant = func(ctx context.Context, program string, authorize func() error) error {
+				called++
+				if writable, err := os.OpenFile(program, os.O_WRONLY, 0); err == nil {
+					writable.Close()
+					t.Fatal("the Keep did not retain its image through the Rights effect")
+				}
+				if stale {
+					if err := os.WriteFile(filepath.Join(run.d.dir, connectKeptFile), []byte("{}"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				err := grant(ctx, program, authorize)
+				if (err != nil) != stale {
+					t.Fatalf("current Keep authorization error = %v, stale = %t", err, stale)
+				}
+				return err
+			}
+			if stale {
+				run.d.programConfigReport = func(err error) {
+					if err.Error() != "integration holds: the Keep changed before its grants" {
+						t.Error(err)
+					}
+				}
+			}
+			run.connect(t)
+			if called != 1 {
+				t.Fatalf("the new Keep reached its rule writer %d times", called)
+			}
+			if stale {
+				run.requireNoHolds(t)
+			} else {
+				run.requireKeptHolds(t, instrument.Card0, instrument.Memory)
+			}
+		})
+	}
 }

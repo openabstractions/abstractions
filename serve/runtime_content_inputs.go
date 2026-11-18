@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +14,7 @@ import (
 	cas "github.com/openabstractions/abstraction-cas/go"
 	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	service "github.com/openabstractions/abstraction-storage/go/service"
 )
@@ -32,9 +33,8 @@ import (
 
 const requestInputLimit int64 = 64 << 10
 
-// inputSweepInterval is how often the runtime looks for request input whose
-// lifetime rule has ended.
-const inputSweepInterval = time.Minute
+// inputRetentionRetry lets a known unreadable or failed input be checked again.
+const inputRetentionRetry = time.Minute
 
 var errContentDenied = errors.New("content access denied")
 
@@ -262,7 +262,7 @@ func (c *runtimeContent) changeInput(ctx context.Context, digest string, create 
 			return nil
 		}
 	}
-	return cas.ChangeLimitContext(ctx, c.inputPath(digest), requestInputLimit, func(raw []byte) ([]byte, error) {
+	err := cas.ChangeLimitContext(ctx, c.inputPath(digest), requestInputLimit, func(raw []byte) ([]byte, error) {
 		index, err := decodeRequestInputs(raw)
 		if err != nil {
 			return nil, err
@@ -270,6 +270,10 @@ func (c *runtimeContent) changeInput(ctx context.Context, digest string, create 
 		edit(&index)
 		return json.Marshal(index)
 	})
+	if err == nil {
+		c.retentionChanged(contentInputChanged)
+	}
+	return err
 }
 
 // authorizeInputRead permits the original subject to read its own request
@@ -312,6 +316,7 @@ func (c *runtimeContent) addInputHolder(holder inputHolder) {
 	c.inputsMu.Lock()
 	defer c.inputsMu.Unlock()
 	c.holders = append(c.holders, holder)
+	c.retentionChanged(contentHolderChanged)
 }
 
 // namedInputs reads every holder once for a sweep. ok is false when one
@@ -334,23 +339,22 @@ func (c *runtimeContent) namedInputs() (map[string]bool, bool) {
 	return named, true
 }
 
-// inputExpired reports whether every record of index, and its last touch,
-// are past the writers' identity retention at now.
-func inputExpired(index requestInputIndex, now time.Time) bool {
-	stamps := []string{index.Touched}
-	for _, input := range index.Inputs {
-		stamps = append(stamps, input.Written)
-	}
-	for _, stamp := range stamps {
-		if stamp == "" {
-			continue
-		}
-		at, err := time.Parse(time.RFC3339Nano, stamp)
-		if err != nil || now.Before(at.Add(service.RequestRetention)) {
-			return false
+// inputDue is the latest deadline of any writer and the most recent touch.
+// Times were validated when reading the record. An empty record is due.
+func inputDue(index requestInputIndex) time.Time {
+	latest := time.Time{}
+	for _, entry := range index.Inputs {
+		if at, _ := time.Parse(time.RFC3339Nano, entry.Written); at.After(latest) {
+			latest = at
 		}
 	}
-	return true
+	if at, _ := time.Parse(time.RFC3339Nano, index.Touched); at.After(latest) {
+		latest = at
+	}
+	if latest.IsZero() {
+		return latest
+	}
+	return latest.Add(service.RequestRetention)
 }
 
 // ownsBytes reports whether request input alone holds the object: some write
@@ -374,21 +378,25 @@ func ownsBytes(index requestInputIndex) bool {
 // names them. It returns how many objects it removed. A
 // holder that cannot answer keeps everything for this sweep.
 func (c *runtimeContent) sweepInputs(ctx context.Context) int {
+	removed, _ := c.planInputRetention(ctx)
+	return removed
+}
+
+func (c *runtimeContent) planInputRetention(ctx context.Context) (removed int, plan contentRetentionPlan) {
 	if c == nil || c.inputs == "" {
-		return 0
+		return
 	}
+	retry := func() { plan.include(c.clock().Add(inputRetentionRetry)) }
 	shards, err := os.ReadDir(c.inputs)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			c.reportErr(err)
+			retry()
 		}
-		return 0
+		return
 	}
-	named, ok := c.namedInputs()
-	if !ok {
-		return 0
-	}
-	removed := 0
+	var named map[string]bool
+	var readHolders, holdersKnown bool
 	for _, shard := range shards {
 		if !shard.IsDir() {
 			continue
@@ -396,85 +404,105 @@ func (c *runtimeContent) sweepInputs(ctx context.Context) int {
 		files, err := os.ReadDir(filepath.Join(c.inputs, shard.Name()))
 		if err != nil {
 			c.reportErr(err)
+			retry()
 			continue
 		}
 		for _, file := range files {
-			name, ok := strings.CutSuffix(file.Name(), ".json")
-			if !ok || file.IsDir() || ctx.Err() != nil {
-				continue
+			if ctx.Err() != nil {
+				return
 			}
+			name, found := strings.CutSuffix(file.Name(), ".json")
 			digest := "sha256:" + name
-			if !validGeneratedDigest(digest) || name[:2] != shard.Name() || named[digest] || c.onlyKept(ctx, digest) {
+			if !found || file.IsDir() || !validGeneratedDigest(digest) || name[:2] != shard.Name() {
 				continue
 			}
-			if c.removeInput(ctx, digest) {
+			index, err := c.readInput(ctx, digest)
+			if err != nil {
+				c.reportErr(fmt.Errorf("request input %s: %w", digest, err))
+				retry()
+				continue
+			}
+			if index.Kept && len(index.Inputs) == 0 && index.Touched == "" {
+				continue
+			}
+			if due := inputDue(index); c.clock().Before(due) {
+				plan.include(due)
+				continue
+			}
+			if !readHolders {
+				named, holdersKnown = c.namedInputs()
+				readHolders = true
+			}
+			if !holdersKnown {
+				plan.holder = true
+				retry()
+				continue
+			}
+			if named[digest] {
+				plan.holder = true
+				continue
+			}
+			switch dropped, due, err := c.removeInput(ctx, digest); {
+			case err != nil:
+				c.reportErr(fmt.Errorf("request input %s: %w", digest, err))
+				retry()
+			case dropped:
 				removed++
+			default:
+				plan.include(due)
 			}
 		}
 	}
-	return removed
+	return
 }
 
-// onlyKept reports whether the record of digest is only an exact-digest mark,
-// which the sweep leaves alone. An unreadable record is left to removeInput,
-// which reports it.
-func (c *runtimeContent) onlyKept(ctx context.Context, digest string) bool {
+func (c *runtimeContent) readInput(ctx context.Context, digest string) (requestInputIndex, error) {
 	raw, err := cas.ReadLimitContext(ctx, c.inputPath(digest), requestInputLimit)
 	if err != nil {
-		return false
+		return requestInputIndex{}, err
 	}
-	index, err := decodeRequestInputs(raw)
-	return err == nil && len(raw) > 0 && index.Kept && len(index.Inputs) == 0 && index.Touched == ""
+	return decodeRequestInputs(raw)
 }
 
-// removeInput ends one record whose lifetime rule has ended. It holds the
-// store lock the gateway's write takes from its presence check to its
-// publication, then the record lock, and decides on a fresh reading.
-func (c *runtimeContent) removeInput(ctx context.Context, digest string) bool {
+// removeInput rereads under the same store and record locks as publication.
+func (c *runtimeContent) removeInput(ctx context.Context, digest string) (bool, time.Time, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.inputsMu.Lock()
 	defer c.inputsMu.Unlock()
 	path := c.inputPath(digest)
-	raw, err := cas.ReadLimitContext(ctx, path, requestInputLimit)
+	index, err := c.readInput(ctx, digest)
 	if err != nil {
-		c.reportErr(err)
-		return false
+		return false, time.Time{}, err
 	}
-	index, err := decodeRequestInputs(raw)
-	if err != nil {
-		c.reportErr(fmt.Errorf("request input %s: %w", digest, err))
-		return false
+	if due := inputDue(index); c.clock().Before(due) {
+		return false, due, nil
 	}
-	if !inputExpired(index, c.clock()) {
-		return false
-	}
-	// An exact-digest write marked the digest: the application's own upload
-	// outlives request input. Its records go and the mark stays, which holds
-	// the bytes for the generated-output pass too (INF-V5).
+	// An exact-digest mark outlives the records and holds the bytes for the
+	// generated-output pass too (INF-V5).
 	if index.Kept {
-		if err := cas.ChangeLimitContext(ctx, path, requestInputLimit, func([]byte) ([]byte, error) {
+		err := cas.ChangeLimitContext(ctx, path, requestInputLimit, func([]byte) ([]byte, error) {
 			return json.Marshal(requestInputIndex{Version: 1, Kept: true})
-		}); err != nil {
-			c.reportErr(fmt.Errorf("request input %s: %w", digest, err))
-		}
-		return false
+		})
+		return false, time.Time{}, err
 	}
 	removedBytes := false
 	if ownsBytes(index) && !c.isGeneratedOutput(ctx, digest) {
 		if err := c.store.Remove(digest); err != nil {
-			c.reportErr(fmt.Errorf("request input %s: %w", digest, err))
-			return false
+			return false, time.Time{}, err
 		}
 		removedBytes = true
 		c.logRemoval(digest)
 	}
+	var removeErr error
 	for _, leftover := range []string{path, path + ".lock"} {
 		if err := os.Remove(leftover); err != nil && !errors.Is(err, os.ErrNotExist) {
-			c.reportErr(err)
+			removeErr = errors.Join(removeErr, err)
+		} else if leftover == path {
+			c.retentionChanged(contentInputReleased)
 		}
 	}
-	return removedBytes
+	return removedBytes, time.Time{}, removeErr
 }
 
 // isGeneratedOutput reports whether generated-output provenance names digest.
@@ -494,7 +522,7 @@ func (c *runtimeContent) logRemoval(digest string) {
 		return
 	}
 	attrs := map[string]string{"class": "tmp", "key": digest, "kind": "request-input"}
-	if err := c.sink.Write(logging.Record{Time: logging.At(c.clock()), Level: logging.LevelInfo, Msg: "abstraction.storage/retention.removed", Attrs: attrs}); err != nil {
+	if err := c.sink.Write(logstore.Record{Time: logstore.At(c.clock()), Level: logstore.LevelInfo, Msg: "abstraction.storage/retention.removed", Attrs: attrs}); err != nil {
 		c.reportErr(err)
 	}
 }
@@ -503,30 +531,4 @@ func (c *runtimeContent) reportErr(err error) {
 	if err != nil && c.report != nil {
 		c.report(err)
 	}
-}
-
-// serveInputRetention sweeps request input every inputSweepInterval until ctx
-// ends, and generated output at most once an hour (runtime_content_outputs.go).
-// The returned function waits for the loop to stop.
-func (c *runtimeContent) serveInputRetention(ctx context.Context) func() {
-	done := make(chan struct{})
-	if c == nil {
-		close(done)
-		return func() {}
-	}
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(inputSweepInterval)
-		defer ticker.Stop()
-		for {
-			c.sweepInputs(ctx)
-			c.serveOutputRetention(ctx)
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
-	}()
-	return func() { <-done }
 }

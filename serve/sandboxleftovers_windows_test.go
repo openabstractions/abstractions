@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -48,7 +49,7 @@ func TestRemoveLeftoverSandboxesReadsEveryAppManifest(t *testing.T) {
 		return &sandbox.Removal{Profile: "oa.app.a", Revoked: []string{"x", "y"}, ProfileDeleted: true}, nil
 	}
 	var out bytes.Buffer
-	err := removeLeftoverSandboxes(state, &out, unelevated, remove)
+	err := removeLeftoverSandboxes(state, t.TempDir(), &out, unelevated, remove, noNarrow)
 	if err == nil || !strings.Contains(err.Error(), "access list changed identity") {
 		t.Fatalf("error %v", err)
 	}
@@ -59,12 +60,17 @@ func TestRemoveLeftoverSandboxesReadsEveryAppManifest(t *testing.T) {
 		t.Fatalf("output %q", out.String())
 	}
 	out.Reset()
-	if err := removeLeftoverSandboxes(t.TempDir(), &out, unelevated, remove); err != nil || !strings.Contains(out.String(), "no sandbox left") {
+	if err := removeLeftoverSandboxes(t.TempDir(), t.TempDir(), &out, unelevated, remove, noNarrow); err != nil || !strings.Contains(out.String(), "no sandbox left") {
 		t.Fatalf("empty state: %v %q", err, out.String())
 	}
 }
 
 func unelevated() bool { return false }
+
+// noNarrow is a narrowing that fails as the removal did.
+func noNarrow(string) (*sandbox.Removal, []string, error) {
+	return nil, nil, errors.New("narrowing refused")
+}
 
 // TestRemoveLeftoverSandboxesRefusesAnElevatedToken: under an elevated token
 // the command prints one line and reads no manifest, so a forged tree entry
@@ -77,7 +83,7 @@ func TestRemoveLeftoverSandboxesRefusesAnElevatedToken(t *testing.T) {
 		return nil, nil
 	}
 	var out bytes.Buffer
-	if err := removeLeftoverSandboxes(state, &out, func() bool { return true }, remove); err != nil {
+	if err := removeLeftoverSandboxes(state, t.TempDir(), &out, func() bool { return true }, remove, noNarrow); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "refused with an elevated token") {
@@ -115,7 +121,7 @@ func TestRemoveLeftoverSandboxesRestoresACrashedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := removeLeftoverSandboxes(state, &out, unelevated, sandbox.Remove); err != nil {
+	if err := removeLeftoverSandboxes(state, t.TempDir(), &out, unelevated, sandbox.Remove, sandbox.SweepManifest); err != nil {
 		t.Fatalf("%v: %s", err, out.String())
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "sandbox.json")); !errors.Is(err, os.ErrNotExist) {
@@ -126,5 +132,149 @@ func TestRemoveLeftoverSandboxesRestoresACrashedSession(t *testing.T) {
 	}
 	if sandbox.ProfileExists(sid) {
 		t.Fatal("the profile is left")
+	}
+}
+
+// TestRemoveLeftoverSandboxesReadsBoxManifests: a box's manifest under
+// boxes/<app>/<workspace id> goes to the kit's Remove beside the apps'.
+func TestRemoveLeftoverSandboxesReadsBoxManifests(t *testing.T) {
+	state := t.TempDir()
+	app := writeLeftover(t, state, "a")
+	dir := filepath.Join(state, "boxes", "opencode", "0123456789abcdef")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	boxed := filepath.Join(dir, "sandbox.json")
+	if err := os.WriteFile(boxed, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var called []string
+	remove := func(manifest string, keepProfile bool) (*sandbox.Removal, error) {
+		called = append(called, manifest)
+		return &sandbox.Removal{Profile: "oa.app.x"}, nil
+	}
+	var out bytes.Buffer
+	if err := removeLeftoverSandboxes(state, t.TempDir(), &out, unelevated, remove, noNarrow); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(called, "|") != app+"|"+boxed {
+		t.Fatalf("removed %v", called)
+	}
+}
+
+// TestRemoveAccountSandboxesNeedsAnAdministratorAndReportsFailures: the
+// all-account sweep refuses an unelevated token before it reads anything,
+// prints each sandbox it narrowed and returns the sweep's failure, which
+// names its path.
+func TestRemoveAccountSandboxesNeedsAnAdministratorAndReportsFailures(t *testing.T) {
+	swept := false
+	sweep := func() ([]sandbox.Removal, []string, error) {
+		swept = true
+		return []sandbox.Removal{{Profile: "oa.app.opencode.0123456789abcdef", Revoked: []string{"a", "b"}}}, []string{`C:\forged.json: not a sandbox manifest`},
+			errors.New(`D:\work: access is denied`)
+	}
+	var out bytes.Buffer
+	if err := removeAccountSandboxes(&out, unelevated, sweep); err == nil || swept {
+		t.Fatalf("an unelevated sweep: %v swept=%v", err, swept)
+	}
+	err := removeAccountSandboxes(&out, func() bool { return true }, sweep)
+	if err == nil || !strings.Contains(err.Error(), `D:\work`) || !strings.Contains(out.String(), "oa.app.opencode.0123456789abcdef: 2 access lists narrowed") ||
+		!strings.Contains(out.String(), "skipped: C:\\forged.json") {
+		t.Fatalf("the sweep: %v %q", err, out.String())
+	}
+}
+
+// TestRemoveLeftoverSandboxesNarrowsAStuckManifest: a manifest whose
+// snapshots cannot be restored is narrowed instead, and the removal goes on;
+// an unreadable one is printed and skipped; only a manifest whose narrowing
+// fails too is a failure.
+func TestRemoveLeftoverSandboxesNarrowsAStuckManifest(t *testing.T) {
+	state := t.TempDir()
+	stuck := writeLeftover(t, state, "stuck")
+	failing := writeLeftover(t, state, "zfailing")
+	remove := func(string, bool) (*sandbox.Removal, error) { return nil, errors.New("snapshot changed identity") }
+	unreadable := writeLeftover(t, state, "unreadable")
+	narrow := func(manifest string) (*sandbox.Removal, []string, error) {
+		switch manifest {
+		case failing:
+			return nil, nil, errors.New("access is denied")
+		case unreadable:
+			return nil, []string{"not a sandbox manifest"}, nil
+		}
+		return &sandbox.Removal{Revoked: []string{"a"}}, nil, nil
+	}
+	var out bytes.Buffer
+	err := removeLeftoverSandboxes(state, t.TempDir(), &out, unelevated, remove, narrow)
+	if err == nil || !strings.Contains(err.Error(), failing) || strings.Contains(err.Error(), stuck) || strings.Contains(err.Error(), unreadable) {
+		t.Fatalf("error %v", err)
+	}
+	if !strings.Contains(out.String(), unreadable+": skipped: not a sandbox manifest") {
+		t.Fatalf("output %q", out.String())
+	}
+	if !strings.Contains(out.String(), stuck+": its recorded access lists could not be restored") {
+		t.Fatalf("output %q", out.String())
+	}
+}
+
+// TestRemoveSandboxRecordsNamesWhatStays: the committed removal's deletion
+// of the machine sandbox records refuses an unelevated token before it
+// deletes anything, passes each object the kit could not delete to the
+// installer actions log, one line each, and fails nothing for it; the
+// kit's refusal is returned (ruling 2026-11-26 item 3).
+func TestRemoveSandboxRecordsNamesWhatStays(t *testing.T) {
+	removed := false
+	var noted []string
+	note := func(line string) { noted = append(noted, line) }
+	left := []string{`C:\ProgramData\abstraction\sandbox\accounts\S-1-5-21-1\manifests.json: in use`, `C:\ProgramData\abstraction\sandbox: it still holds what could not be deleted`}
+	remove := func() ([]string, error) { removed = true; return left, nil }
+	var out bytes.Buffer
+	if err := removeSandboxRecords(&out, unelevated, remove, note); err == nil || removed {
+		t.Fatalf("an unelevated removal: %v removed=%v", err, removed)
+	}
+	if err := removeSandboxRecords(&out, func() bool { return true }, remove, note); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(noted, "\n") != strings.Join(left, "\n") || strings.Count(out.String(), "not deleted: ") != 2 {
+		t.Fatalf("noted %q, printed %q", noted, out.String())
+	}
+	refused := errors.New(`sandbox: C:\ProgramData\abstraction is owned by S-1-5-21-1, not SYSTEM or Administrators`)
+	if err := removeSandboxRecords(&out, func() bool { return true }, func() ([]string, error) { return nil, refused }, note); !errors.Is(err, refused) {
+		t.Fatalf("the kit's refusal: %v", err)
+	}
+	out.Reset()
+	if err := removeSandboxRecords(&out, func() bool { return true }, func() ([]string, error) { return nil, nil }, note); err != nil || !strings.Contains(out.String(), "deleted") {
+		t.Fatalf("a clean removal: %v %q", err, out.String())
+	}
+}
+
+// TestRemoveLeftoverSandboxesTakesProviderEngineSandboxes: the engine
+// sandboxes a provider made in its state folder, one per launch set
+// (KIT-P7), go to the kit's Remove with the applications' sandboxes.
+func TestRemoveLeftoverSandboxesTakesProviderEngineSandboxes(t *testing.T) {
+	base := t.TempDir()
+	state := filepath.Join(base, "runtime-v1")
+	app := writeLeftover(t, state, "a")
+	folder := filepath.Join(base, "providers", "modelhost", "engine-sandbox")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	engine := filepath.Join(folder, "0123456789ab.json")
+	if err := os.WriteFile(engine, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var called []string
+	remove := func(manifest string, keepProfile bool) (*sandbox.Removal, error) {
+		if keepProfile {
+			t.Fatal("the profile is kept")
+		}
+		called = append(called, manifest)
+		return &sandbox.Removal{Profile: "oa.engine.modelhost.llamacpp.0123456789ab", ProfileDeleted: true}, nil
+	}
+	var out bytes.Buffer
+	if err := removeLeftoverSandboxes(state, filepath.Join(base, "providers"), &out, unelevated, remove, noNarrow); err != nil {
+		t.Fatal(err)
+	}
+	if len(called) != 2 || !slices.Contains(called, app) || !slices.Contains(called, engine) {
+		t.Fatalf("removed %v", called)
 	}
 }

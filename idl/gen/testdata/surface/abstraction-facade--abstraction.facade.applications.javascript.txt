@@ -30,21 +30,37 @@ class ApplicationsClient
   remove(request)
   announce(key, presence)
   withdraw(application, instance)
+  hold(application, instance, waitMs)
   observe(query)
+  observeOwn(cursor, waitMs)
   activate(key, request)
   describe(query)
   open(key, request)
   describeOpen(query)
   commands(query)
   call(key, call)
+  callWithDetail(key, call)
   readSignInStart()
   requestSetup(use)
   receiveSetupRequest(after)
   reportSetupStep(receipt)
+  declareLocalHost(host)
 class ApplicationsOperatorClient
+  listModelOffers(cursor)
+  readModelOffer(provider, model, engine)
+  reserveOfferDownload(plan, key)
   expectConnect(expectation)
+  readBox(application)
+  setBox(application, boxed)
+  readPanel(application)
+  readBoxGrants(application)
+  grantBoxFolder(application, workspace, folder, read)
 object ApplicationsOperatorService {wireName, Client}
 object ApplicationsService {wireName, Client}
+enum BoxSource
+  None
+  Declaration
+  Person
 class DispatchError
 enum HostActivationOutcome
   Applied
@@ -59,6 +75,10 @@ enum Outcome
   Invalid
   Forbidden
   Unavailable
+enum OwnRegistrationState
+  Pending
+  Kept
+  Disabled
 class Refusal
 class ServiceError
 enum ServiceErrorCode
@@ -68,6 +88,7 @@ enum ServiceErrorCode
   UnknownService
   UnknownMethod
   WrongMode
+  Internal
 enum SetupOutcome
   Asked
   AlreadySetUp
@@ -78,6 +99,8 @@ enum SetupOutcome
 enum SetupReceiptOutcome
   Started
   Completed
+string applicationsOperatorContract
+string applicationsV3Contract
 function decode(data)
 function decodeActivateRequest(data)
 function decodeActivationConfiguration(data)
@@ -90,18 +113,32 @@ function decodeAgentUpdateImage(data)
 function decodeAgentUpdateMember(data)
 function decodeAgentUpdateRequest(data)
 function decodeAgentUpdateResult(data)
+function decodeApplicationBox(data)
+function decodeBoxGrant(data)
+function decodeBoxGrants(data)
+function decodeBoxWorkspace(data)
 function decodeCallResult(data)
+function decodeCallWithDetailResult(data)
 function decodeCapturedAgentApplication(data)
 function decodeChange(data)
 function decodeChangeRequest(data)
 function decodeCommandsResult(data)
 function decodeConnectExpectation(data)
+function decodeDeclareLocalHostResult(data)
 function decodeDescribeResult(data)
 function decodeHostActivationResult(data)
+function decodeLocalHostDeclaration(data)
+function decodeModelOfferDownloadPlan(data)
+function decodeModelOfferPage(data)
+function decodeModelOfferRow(data)
 function decodeNamedApplicationTarget(data)
 function decodeOpenRequest(data)
 function decodeOpenResult(data)
+function decodeOwnRegistration(data)
+function decodeOwnRegistrationKeep(data)
+function decodeOwnRegistrationPage(data)
 function decodePage(data)
+function decodePanelReading(data)
 function decodeQuery(data)
 function decodeRegisterRequest(data)
 function decodeSetupPresenterReceipt(data)
@@ -123,18 +160,32 @@ function encodeAgentUpdateImage(v)
 function encodeAgentUpdateMember(v)
 function encodeAgentUpdateRequest(v)
 function encodeAgentUpdateResult(v)
+function encodeApplicationBox(v)
+function encodeBoxGrant(v)
+function encodeBoxGrants(v)
+function encodeBoxWorkspace(v)
 function encodeCallResult(v)
+function encodeCallWithDetailResult(v)
 function encodeCapturedAgentApplication(v)
 function encodeChange(v)
 function encodeChangeRequest(v)
 function encodeCommandsResult(v)
 function encodeConnectExpectation(v)
+function encodeDeclareLocalHostResult(v)
 function encodeDescribeResult(v)
 function encodeHostActivationResult(v)
+function encodeLocalHostDeclaration(v)
+function encodeModelOfferDownloadPlan(v)
+function encodeModelOfferPage(v)
+function encodeModelOfferRow(v)
 function encodeNamedApplicationTarget(v)
 function encodeOpenRequest(v)
 function encodeOpenResult(v)
+function encodeOwnRegistration(v)
+function encodeOwnRegistrationKeep(v)
+function encodeOwnRegistrationPage(v)
 function encodePage(v)
+function encodePanelReading(v)
 function encodeQuery(v)
 function encodeRegisterRequest(v)
 function encodeSetupPresenterReceipt(v)
@@ -199,10 +250,34 @@ function newAgentUpdateResult()
   stagedImages
   phase
   readyUnixMs
+function newApplicationBox()
+  outcome
+  application
+  boxed
+  source
+  reason
+function newBoxGrant()
+  folder
+  read
+  picked
+function newBoxGrants()
+  outcome
+  application
+  workspaces
+  omitted
+  reason
+function newBoxWorkspace()
+  workspace
+  grants
 function newCallResult()
   outcome
   answer
   reason
+function newCallWithDetailResult()
+  outcome
+  answer
+  reason
+  detail
 function newCapturedAgentApplication()
   name
   program
@@ -223,6 +298,9 @@ function newConnectExpectation()
   application
   program
   sha256
+function newDeclareLocalHostResult()
+  outcome
+  reason
 function newDescribeResult()
   outcome
   answer
@@ -230,6 +308,28 @@ function newDescribeResult()
 function newHostActivationResult()
   outcome
   reason
+function newIdempotencyKey()
+function newLocalHostDeclaration()
+  base
+  profiles
+  job
+function newModelOfferDownloadPlan()
+  outcome
+  reason
+  offer
+  totalSize
+  token
+function newModelOfferPage()
+  outcome
+  reason
+  cursor
+  rows
+function newModelOfferRow()
+  provider
+  model
+  engine
+  title
+  totalSize
 function newNamedApplicationTarget()
   name
 function newOpenRequest()
@@ -239,10 +339,30 @@ function newOpenResult()
   result
   question
   handle
+function newOwnRegistration()
+  name
+  revision
+  state
+  keep
+function newOwnRegistrationKeep()
+  question
+  requestedRevision
+  committedRevision
+function newOwnRegistrationPage()
+  outcome
+  cursor
+  registrations
+  reason
 function newPage()
   outcome
   cursor
   registrations
+  reason
+function newPanelReading()
+  outcome
+  application
+  manifest
+  digest
   reason
 function newQuery()
   application
@@ -281,4 +401,6 @@ function newSignInStartResult()
   outcome
   state
   reason
+function resolveApplicationsOperator(machine, options)
+function resolveApplicationsV3(machine, options)
 function toJson(kind, value)

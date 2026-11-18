@@ -25,14 +25,32 @@ func appProgram(name string) string {
 	return "/opt/apps/" + name
 }
 
+// fixtureHostBinding is the registration every inputAsks host name serves.
+// A fixture route carries it as its router BindingID.
+const fixtureHostBinding = "fixture-host-binding"
+
+// serveFixtureHostBinding gives policy the host view the runtime keeps: the
+// policy has adopted host bindings and every host name serves
+// fixtureHostBinding. An answered host question then saves its permit.
+func serveFixtureHostBinding(t *testing.T, policy *rights.DecisionPolicy) {
+	t.Helper()
+	policy.CurrentHostBinding = func(string) (string, bool) { return fixtureHostBinding, true }
+	if err := policy.AdoptHostBindings(t.Context(), map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // inputAsks composes a rights policy with the content actions and the first-use
-// book the runtime admits paired input questions into.
+// book the runtime admits paired input questions into. The policy has adopted
+// host bindings, and every host name serves fixtureHostBinding, so an answered
+// host question saves its permit the way the runtime does.
 func inputAsks(t *testing.T) (*runtimeRights, *runtimeAsks, *asks.Book) {
 	t.Helper()
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), append(append([]string{}, firstUseActions...), contentReadAction, contentWriteAction))
 	if err != nil {
 		t.Fatal(err)
 	}
+	serveFixtureHostBinding(t, policy)
 	a, book := firstUseBook(t)
 	r := &runtimeRights{policy: policy, owner: a.rights.owner, firstUse: a.admitFirstUse, pairedInput: a.admitPairedInput}
 	a.rights = r

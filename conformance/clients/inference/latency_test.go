@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	iclient "github.com/openabstractions/abstraction-inference/go/client"
@@ -193,7 +194,7 @@ func measure(t *testing.T, pass string, runs, tokens int, interval time.Duration
 	done := make(chan error, 1)
 	go func() { done <- svc.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
-	chat := iclient.New(endpoint)
+	chat := iclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
 	request := iwire.Request{Model: model, Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeLocalOnly},
 		Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "Count to fifty."}}}}}
 	if a, err := chat.Start(ctx, request); err != nil || a.Outcome != iwire.StartOutcomeAccepted {

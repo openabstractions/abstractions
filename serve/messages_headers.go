@@ -7,6 +7,7 @@ import (
 	"time"
 
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	identity "github.com/openabstractions/abstraction-identity"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	watch "github.com/openabstractions/abstraction-watch/go"
 )
@@ -19,7 +20,10 @@ type messageObserver struct {
 	}
 	actor     messageActor
 	subject   rights.Subject
+	process   identity.Process
 	admission applicationAgentAdmission
+	// nextHeaderChange is the earliest timed change in the current snapshot.
+	nextHeaderChange time.Time
 	// discovery is this observation's one read of each agent's discovered
 	// conversations: a listing's two snapshots see the same ones, so a
 	// refresh that lands between them never turns the listing into a gap.
@@ -96,7 +100,7 @@ func (r *messagesReceiver) messageObserver(contextName string) (*messageObserver
 		}
 		return nil, msg.OutcomeForbidden
 	}
-	peer, subject, _, _, err := nativeInboxPeer(pin, r.host.directory.now())
+	peer, subject, _, process, err := nativeInboxPeer(pin, r.host.directory.now())
 	if err != nil || subject.Account != r.host.directory.owner {
 		pin.Close()
 		if messageNativeInspectionUncertain(err) {
@@ -113,7 +117,7 @@ func (r *messagesReceiver) messageObserver(contextName string) (*messageObserver
 		pin.Close()
 		return nil, msg.OutcomeForbidden
 	}
-	return &messageObserver{r: r, pin: pin, subject: subject, admission: admission, actor: messageActor{Account: subject.Account, Program: admission.Image.Program, ObservedProgram: subject.Program, Application: admission.Enrollment.Application, Context: contextName}}, msg.OutcomePage
+	return &messageObserver{r: r, pin: pin, subject: subject, process: process, admission: admission, actor: messageActor{Account: subject.Account, Program: admission.Image.Program, ObservedProgram: subject.Program, Application: admission.Enrollment.Application, Context: contextName}}, msg.OutcomePage
 }
 
 func (o *messageObserver) check() error {
@@ -124,11 +128,17 @@ func (o *messageObserver) check() error {
 		return unavailable(o.r.ctx.Err())
 	}
 	closed := d.nativeInboxesClosed
+	var capture nativeInboxPeerCapture = o.pin
+	if d.heldProcessLocked(o.actor.Account, o.process) {
+		// A Hold keeps this observer's own process: its capture's evidence
+		// age does not end the observation while held.
+		capture = heldNativeInboxCapture{o.pin}
+	}
 	d.mu.RUnlock()
 	if closed {
 		return unavailable(errors.New("messages: native receiver closed"))
 	}
-	peer, subject, _, _, err := inspectNativeInboxPeer(o.pin, o.r.host.directory.now())
+	peer, subject, _, _, err := inspectNativeInboxPeer(capture, o.r.host.directory.now())
 	if err != nil || subject.Account != o.actor.Account {
 		if messageNativeInspectionUncertain(err) {
 			return unavailable(err)
@@ -187,6 +197,11 @@ func (r *messagesReceiver) headersWait(contextName, revision string, waitMs int6
 	if observer == nil {
 		return messageEmptyPage(outcome)
 	}
+	return r.waitOnHeaders(observer, revision, time.Duration(waitMs)*time.Millisecond)
+}
+
+// waitOnHeaders consumes the observer and its retained native binding.
+func (r *messagesReceiver) waitOnHeaders(observer *messageObserver, revision string, wait time.Duration) msg.Page {
 	defer observer.pin.Close()
 	store := r.host.messages
 	page := messageEmptyPage(msg.OutcomeUnavailable)
@@ -198,7 +213,13 @@ func (r *messagesReceiver) headersWait(contextName, revision string, waitMs int6
 		}
 	}()
 	var watchErr error
-	waitOutcome, err := store.gate.Wait(r.ctx, time.Duration(waitMs)*time.Millisecond, watch.Probe{
+	waiting, endWait := r.host.directory.nativeWaitContext(r.ctx)
+	defer endWait()
+	var evidenceUntil time.Time
+	if _, parked := watch.ParkedWaitBudget(waiting, wait); parked {
+		evidenceUntil = observer.pin.EvidenceValidUntil()
+	}
+	waitOutcome, err := store.gate.Wait(waiting, wait, watch.Probe{
 		Read: func() (bool, error) {
 			next, e := observer.headerSnapshot()
 			if e != nil {
@@ -231,8 +252,18 @@ func (r *messagesReceiver) headersWait(contextName, revision string, waitMs int6
 			// Immediate snapshots, zero waits and rejected slots publish no watch.
 			if stopWatching == nil && watchErr == nil {
 				stopWatching, watchErr = r.watchMessages(observer.actor)
+				if watchErr != nil {
+					// Failed admission has no watch event to wake this call.
+					endWait()
+				}
 			}
-			return time.Time{} // Gate's bounded wait ends with a fresh read.
+			next := observer.nextHeaderChange
+			if !evidenceUntil.IsZero() && (next.IsZero() || evidenceUntil.Before(next)) && !observer.held() {
+				// Wake the existing proof check when idle evidence expires.
+				// It returns Unavailable without disclosing the old page.
+				return evidenceUntil
+			}
+			return next
 		},
 	})
 	if err != nil || watchErr != nil || r.ctx.Err() != nil || waitOutcome == watch.Busy || waitOutcome == watch.Failed {
@@ -245,6 +276,17 @@ func (r *messagesReceiver) headersWait(contextName, revision string, waitMs int6
 		return messageEmptyPage(messageObservationFailure(err))
 	}
 	return page
+}
+
+// held reports whether a Hold keeps this observer's own process. Every
+// answer still passes check, which reads it again.
+func (o *messageObserver) held() bool {
+	d := o.r.host.directory
+	if !d.lockRead(o.r.ctx) {
+		return false
+	}
+	defer d.mu.RUnlock()
+	return d.heldProcessLocked(o.actor.Account, o.process)
 }
 
 func (o *messageObserver) headerSnapshot() (msg.Page, error) {
@@ -262,6 +304,18 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 	var unread, pendingQuestions, oldestUnreadAt, newestUnreadAt int64
 	var wake, oldestWake string
 	observed := store.now().UnixMilli()
+	var nextHeaderChange int64
+	timedChange := func(at int64) {
+		if at > observed && (nextHeaderChange == 0 || at < nextHeaderChange) {
+			nextHeaderChange = at
+		}
+	}
+	timedHeaderChange := func(h msg.Header, expiry int64) {
+		timedChange(expiry)
+		if h.Kind == msg.KindQuestion && h.TaskState != nil && !messageTerminal(*h.TaskState) {
+			timedChange(h.AnswerByUnixMs)
+		}
+	}
 	// One snapshot reads each sender's and receiver's enrollment once, as a
 	// body snapshot does. Each listed message and event names the same few
 	// agents; reading them per message made one snapshot dozens of enrollment
@@ -309,6 +363,7 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 		newestUnreadAt = max(newestUnreadAt, record.AcceptedAt)
 		headers[view.Header.MessageID] = view.Header
 		incoming[view.Header.MessageID] = true
+		timedHeaderChange(view.Header, record.ExpiresUnixMs)
 		// Only authorized, unacknowledged incoming queue records contribute.
 		// Compute before the bounded header projection; state events stay quiet.
 		h := view.Header
@@ -345,9 +400,6 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 			replyUntil = reply
 		}
 	}
-	if err := r.host.progressMessages(r.ctx); err != nil {
-		return msg.Page{}, err
-	}
 	events, err := store.messageEventCandidatesLimit(r.ctx, o.actor, store.stateEventCheckFor(o.actor), messageActorEventLimit)
 	if err != nil {
 		return msg.Page{}, err
@@ -359,7 +411,22 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 				return msg.Page{}, err
 			}
 			headers["delivery-"+ref.Token] = *header
+			timedChange(ref.ExpiresUnixMs)
 			unread++
+			// An undelivered report wakes its sender until its live body page
+			// holds it (architect ruling 2026-11-28, 2).
+			if header.Delivery != nil && *header.Delivery == msg.DeliveryUndelivered && !store.noticeOnLivePage(r.ctx, o.actor, ref) {
+				key, err := store.wakeForNotice(r.ctx, o.actor, ref)
+				if err != nil {
+					return msg.Page{}, err
+				}
+				if key > wake {
+					wake = key
+				}
+				if key != "" && (oldestWake == "" || key < oldestWake) {
+					oldestWake = key
+				}
+			}
 			if oldestUnreadAt == 0 || ref.AcceptedAt > 0 && ref.AcceptedAt < oldestUnreadAt {
 				oldestUnreadAt = ref.AcceptedAt
 			}
@@ -391,6 +458,7 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 			return msg.Page{}, err
 		}
 		headers[view.Header.MessageID] = view.Header
+		timedHeaderChange(view.Header, min(ref.ExpiresUnixMs, record.ExpiresUnixMs))
 		if record.Receiver == o.actor.Program {
 			incoming[view.Header.MessageID] = true
 		}
@@ -461,6 +529,10 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 	}
 	if newestUnreadAt > 0 {
 		page.NewestUnreadUnixMs = new(newestUnreadAt)
+	}
+	o.nextHeaderChange = time.Time{}
+	if nextHeaderChange != 0 {
+		o.nextHeaderChange = time.UnixMilli(nextHeaderChange)
 	}
 	return page, nil
 }

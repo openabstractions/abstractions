@@ -104,6 +104,89 @@ func (b *asksOnlyFixture) AsksResponder(context.Context) (AsksResponder, error) 
 	return b.responder, nil
 }
 
+// These fixtures stand for a connection whose answerer is bound.
+func (*asksOnlyFixture) AsksAnswering() bool      { return true }
+func (*asksFixture) AsksAnswering() bool          { return true }
+func (*suspendedAsksBackend) AsksAnswering() bool { return true }
+
+// unboundAsksFixture is a connection whose answerer is not bound.
+type unboundAsksFixture struct {
+	Backend
+	responder *asksFixture
+}
+
+func (b *unboundAsksFixture) AsksResponder(context.Context) (AsksResponder, error) {
+	return b.responder, nil
+}
+
+// MCPG-A7, RULING-2026-11-28-asks-answering-over-mcp item 4: an unbound connection
+// lists no answering tool, on tools/list or through oa_tools_more, and each
+// call refuses with the ruling's sentence before reaching OA. The read tools
+// stay.
+func TestAsksAnsweringUnlistedAndRefusedUntilBound(t *testing.T) {
+	responder := &asksFixture{messageFixture: messageFixture{Backend: &fixtureBackend{}}}
+	_, session := connected(t, &unboundAsksFixture{Backend: &fixtureBackend{}, responder: responder}, "fixture", "2026-07-28")
+	listed, err := listAllTools(t.Context(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disclosed, err := DiscloseAll(t.Context(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, tool := range append(listed.Tools, disclosed...) {
+		names[tool.Name] = true
+	}
+	for _, name := range AsksAnsweringToolNames() {
+		if names[name] {
+			t.Fatal("unbound connection lists", name)
+		}
+	}
+	for _, name := range AsksToolNames() {
+		if !names[name] {
+			t.Fatal("unbound connection lost", name)
+		}
+	}
+	for _, name := range AsksAnsweringToolNames() {
+		out, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: map[string]any{"id": "q", "option": "allow"}})
+		if err != nil || !out.IsError || len(out.Content) != 1 || out.Content[0].(*mcp.TextContent).Text != "Answering is being moved to a safer check." {
+			t.Fatal(name, out, err)
+		}
+	}
+	out, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "oa_asks_list_answerable", Arguments: map[string]any{"limit": 1}})
+	if err != nil || out.IsError || strings.Contains(out.Content[0].(*mcp.TextContent).Text, "oa_asks_request_answering") {
+		t.Fatal("read tool or its guidance", out, err)
+	}
+	if responder.calls != 1 {
+		t.Fatal("a refused answer reached OA", responder.calls)
+	}
+}
+
+// Ruling item 5: an answer adds a rule or refuses one, removes nothing, and
+// changes nothing when repeated.
+func TestAsksAnswerToolHints(t *testing.T) {
+	_, session := connected(t, &asksFixture{messageFixture: messageFixture{Backend: &fixtureBackend{}}}, "fixture", "2026-07-28")
+	tools, err := DiscloseAll(t.Context(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, tool := range tools {
+		if tool.Name != "oa_asks_answer" && tool.Name != "oa_asks_answer_choice" {
+			continue
+		}
+		found++
+		a := tool.Annotations
+		if a == nil || a.ReadOnlyHint || a.DestructiveHint == nil || *a.DestructiveHint || !a.IdempotentHint || a.OpenWorldHint == nil || *a.OpenWorldHint {
+			t.Fatalf("%s hints %+v", tool.Name, a)
+		}
+	}
+	if found != 2 {
+		t.Fatal("answer tools not listed on a bound connection", found)
+	}
+}
+
 func (b *asksFixture) AsksResponder(context.Context) (AsksResponder, error) {
 	if b.resolutionError != nil {
 		return nil, b.resolutionError
@@ -190,16 +273,16 @@ func TestAsksNativeProjectionStrictInputsAndRefusals(t *testing.T) {
 	// The native subject boundary is stated once, in the instructions every
 	// Asks tool is listed with, rather than in each tool's description.
 	if instructions := s.InitializeResult().Instructions; !strings.Contains(instructions, asksPrincipalInstructions) ||
-		!strings.Contains(instructions, "for MCP, this OA launcher; in an in-process plugin, the host program") ||
-		!strings.Contains(instructions, "it does not authenticate an upstream vendor application, model or parent") {
+		!strings.Contains(instructions, "for this MCP connector the app that started it, which OA reads from its own process records") ||
+		!strings.Contains(instructions, "A connector started by a script or a program OA cannot identify answers nothing") {
 		t.Fatal("native launcher principal was not disclosed")
 	}
-	tools, err := s.ListTools(t.Context(), nil)
+	tools, err := listAllTools(t.Context(), s)
 	if err != nil {
 		t.Fatal("dedicated inventory", tools, err)
 	}
 	_, messagesOnly := connected(t, &b.messageFixture, "fixture", "2026-07-28")
-	baseline, err := messagesOnly.ListTools(t.Context(), nil)
+	baseline, err := listAllTools(t.Context(), messagesOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,5 +369,47 @@ func TestAsksNativeProjectionStrictInputsAndRefusals(t *testing.T) {
 	r, e = standalone.CallTool(t.Context(), &mcp.CallToolParams{Name: "oa_asks_request_answering", Arguments: map[string]any{}})
 	if e != nil || r.IsError || b.calls != 7 {
 		t.Fatal("program-scoped Asks incorrectly depends on a Messages inbox", r, e, b.calls)
+	}
+}
+
+type asksAdmissionMarkFixture struct {
+	asksFixture
+	marked bool
+}
+
+func (b *asksAdmissionMarkFixture) AsksResponder(context.Context) (AsksResponder, error) {
+	b.marked = true
+	return &b.asksFixture, nil
+}
+
+func (b *asksAdmissionMarkFixture) ReplyOnlyRefusal(_ context.Context, name string, _ json.RawMessage) string {
+	if b.marked {
+		for _, answer := range AsksAnsweringToolNames() {
+			if answer == name {
+				return "fixture: live reply-only mark"
+			}
+		}
+	}
+	return ""
+}
+
+func TestAsksDispatchRechecksReplyOnlyMarkAfterAdmission(t *testing.T) {
+	for _, name := range AsksAnsweringToolNames() {
+		t.Run(name, func(t *testing.T) {
+			b := &asksAdmissionMarkFixture{asksFixture: asksFixture{
+				messageFixture: messageFixture{Backend: &fixtureBackend{}},
+			}}
+			_, session := connected(t, b, "fixture", "2026-07-28")
+			args := map[string]any{}
+			if name != "oa_asks_request_answering" {
+				args["id"] = "routine-question"
+				args["option"] = "skip"
+			}
+			out, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+			if err != nil || !b.marked || !out.IsError || b.calls != 0 ||
+				len(out.Content) != 1 || out.Content[0].(*mcp.TextContent).Text != "fixture: live reply-only mark" {
+				t.Fatal(out, err, b.marked, b.calls)
+			}
+		})
 	}
 }

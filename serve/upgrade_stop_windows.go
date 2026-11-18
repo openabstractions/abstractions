@@ -25,6 +25,7 @@ var upgradeProcessNames = append(oaProgramFiles(oaProgramStems), upgradeHelperNa
 var upgradeHelperNames = []string{
 	"inventoryd.exe", "modelhostd.exe", "lemonaded.exe", "openabstractions-mcp.exe", "modelpack.exe",
 	"openabstractions-system.exe", "thenoise-provider.exe", "pytorchd.exe", "jobd.exe", "jobdw.exe",
+	"residencyd.exe",
 }
 
 type upgradeStopProcess interface {
@@ -84,6 +85,16 @@ func stopUpgradeProcesses(ctx context.Context, folders []string, census func([]s
 				err = process.terminate()
 				if err == nil {
 					exited, err = process.wait(upgradeWait(ctx, 5*time.Second))
+				} else if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+					// Windows can refuse termination after the process has exited.
+					// Require an immediate exit signal on this same retained handle.
+					var waitErr error
+					exited, waitErr = process.wait(0)
+					if exited && waitErr == nil {
+						err = nil
+					} else {
+						err = errors.Join(err, waitErr)
+					}
 				}
 			}
 			if err == nil && !exited {
@@ -191,8 +202,9 @@ func (p *nativeUpgradeProcess) requestClose() error {
 }
 
 type upgradeCandidate struct {
-	PID  uint32 `json:"pid"`
-	Name string `json:"snapshot_name"`
+	PID    uint32 `json:"pid"`
+	Name   string `json:"snapshot_name"`
+	parent uint32
 }
 
 type upgradeCensusObservation struct {
@@ -319,16 +331,12 @@ func upgradeProcessSnapshot() (result []upgradeCandidate, failure error) {
 	}()
 	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
 	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
-		result = append(result, upgradeCandidate{PID: entry.ProcessID, Name: windows.UTF16ToString(entry.ExeFile[:])})
+		result = append(result, upgradeCandidate{PID: entry.ProcessID, Name: windows.UTF16ToString(entry.ExeFile[:]), parent: entry.ParentProcessID})
 	}
 	if !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
 		return nil, fmt.Errorf("upgrade census stage=enumerate: %w", err)
 	}
 	return result, nil
-}
-
-func nativeUpgradeCensus(folders []string) ([]upgradeStopProcess, error) {
-	return censusUpgradeProcesses(folders, systemUpgradeCensusOps(), nil)
 }
 
 func censusUpgradeProcesses(folders []string, ops upgradeCensusOps, observe func(upgradeCensusObservation)) (result []upgradeStopProcess, failure error) {

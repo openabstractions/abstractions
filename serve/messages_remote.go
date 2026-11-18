@@ -224,9 +224,6 @@ func (r *messagesReceiver) receiveRemoteMessage(instance, contextName string, re
 	if messageAttachContext(request.Context) {
 		return msg.SendResult{Outcome: msg.OutcomeUnavailable, Reason: "session_unknown"}
 	}
-	if err := r.host.resumeMessageBudget(r.ctx, actor, image.Program, request); err != nil {
-		r.reportMessageError("remote message resume", err)
-	}
 	out := msg.SendResult{Outcome: msg.OutcomeUnknown}
 	publicationStarted := false
 	err := withMessageGeneration(r.ctx, r.host.messagePairing, r.remote.key, r.remote.generation, func() error {
@@ -241,11 +238,6 @@ func (r *messagesReceiver) receiveRemoteMessage(instance, contextName string, re
 			return msg.SendResult{Outcome: msg.OutcomeUnknown}
 		}
 		return forbidden
-	}
-	if out.Outcome == msg.OutcomeExhausted {
-		if _, e := r.host.progressPairNotification(r.ctx, actor, image.Program, request); e != nil {
-			r.reportMessageError("remote pair notification pending", e)
-		}
 	}
 	out = r.projectSendReceipt(out)
 	if r.remoteCurrent() != nil {
@@ -266,6 +258,12 @@ func (h *applicationsHost) reconcileRemoteMessage(ctx context.Context, key strin
 	}
 	if record.Control {
 		return state, false, errors.New("messages: remote withdrawal unsupported")
+	}
+	if archived, err := s.finishRetiringMessage(ctx, key, record, request); err != nil {
+		return state, false, err
+	} else if archived != nil {
+		state.Refused, state.Held = archived.Refused, false
+		return state, false, nil
 	}
 	var image applicationAgentImage
 	target := h.directory.currentAgentEnrollmentImage(ctx, strings.TrimPrefix(request.To, "app:"), &image)
@@ -378,7 +376,7 @@ func (r *messagesReceiver) pairedTransport(key string) (*msg.MessagesClient, str
 	// authenticated dial separately so native metadata pages can complete.
 	dial := transport.Dialer
 	transport.Dialer = func(ctx context.Context, endpoint string) (net.Conn, error) {
-		connecting, cancel := context.WithTimeout(ctx, 2*time.Second)
+		connecting, cancel := context.WithTimeout(ctx, messageDialBudget(r.ctx))
 		defer cancel()
 		conn, e := dial(connecting, endpoint)
 		if e != nil {
@@ -391,6 +389,38 @@ func (r *messagesReceiver) pairedTransport(key string) (*msg.MessagesClient, str
 }
 
 var errMessageBeforeDispatch = errors.New("messages: authenticated connection not established")
+
+// messageDialDefault is the authenticated dial's share of the default native
+// call budget (identity.thrift ipc_default_call_budget_ms, 5 s).
+const messageDialDefault = 2 * time.Second
+
+// messageDialBudget derives the authenticated dial's limit from the native
+// caller: two fifths of its remaining deadline, as 2 s is of the default 5 s
+// budget, and never less than 2 s. A caller with a longer deadline, such as
+// one on a loaded host, gives the handshake more time and still leaves the
+// rest of its budget for the call itself.
+func messageDialBudget(caller context.Context) time.Duration {
+	return callerShare(caller, messageDialDefault, 2, 5)
+}
+
+// messageForwardObserveDefault bounds one background forward observation.
+const messageForwardObserveDefault = time.Second
+
+// messageForwardObserveBudget derives one forward delivery observation's
+// limit from the progress pass that runs it: half of its remaining deadline,
+// never less than 1 s. The background pass keeps 1 s.
+func messageForwardObserveBudget(caller context.Context) time.Duration {
+	return callerShare(caller, messageForwardObserveDefault, 1, 2)
+}
+
+// callerShare is numerator/denominator of the caller's remaining deadline,
+// never less than floor; floor when the caller has no deadline.
+func callerShare(caller context.Context, floor time.Duration, numerator, denominator int64) time.Duration {
+	if deadline, ok := caller.Deadline(); ok {
+		return max(floor, time.Until(deadline)*time.Duration(numerator)/time.Duration(denominator))
+	}
+	return floor
+}
 
 func messageForwardFailure(err error) msg.SendResult {
 	if errors.Is(err, errMessageBeforeDispatch) {
@@ -516,6 +546,11 @@ func (r *messagesReceiver) sendPairedMessageWithChat(instance, contextName strin
 	if receiptOnly {
 		return msg.SendResult{Outcome: msg.OutcomeUnknown}
 	}
+	// From here the send runs to its end even when the caller leaves now: a
+	// reply's reservation is a durable change, and a forward the peer accepts
+	// is recorded here.
+	r, finished := r.finishing()
+	defer finished()
 	if question != nil {
 		err = withMessageGeneration(r.ctx, r.host.messagePairing, request.PeerKey, generation, func() error {
 			allowed, e := r.host.directory.withNativeMessageOwner(r.ctx, r.call, instance, contextName, nil, func(_ *nativeInbox) error { return r.host.messages.reserveRemoteReply(r.ctx, qkey, question, request) })
@@ -638,7 +673,7 @@ func (r *messagesReceiver) remoteInboxSnapshot(query msg.InboxQuery, captured *[
 	defer closeNativeInboxSnapshots(snapshots)
 	starts := map[string]messageInboxStart{}
 	for _, row := range snapshots {
-		peer, _, _, _, err := nativeInboxPeer(row.pin, d.now())
+		peer, _, _, _, err := nativeInboxRowPeer(row.pin, row.held, d.now())
 		if err != nil {
 			continue
 		}
@@ -648,7 +683,7 @@ func (r *messagesReceiver) remoteInboxSnapshot(query msg.InboxQuery, captured *[
 			continue
 		}
 		watching := r.host.messageIsWatching(r.ctx, row.subject.Account, row.subject.Program, row.context)
-		starts[messageInboxStartKey("app:"+row.application, row.context)] = messageInboxStart{at: row.opened, word: messageStartedWord}
+		starts[messageInboxStartKey("app:"+row.application, row.context)] = messageNativeInboxStart(r.host.messages, row)
 		rows = append(rows, msg.Inbox{Program: "app:" + row.application, Context: row.context, ChatTitle: row.title, Status: nativeMessageHeader(row.status), Revision: row.revision, LastSeenUnixMs: row.seen.UnixMilli(), Watching: watching, Reach: new(r.host.messageInboxReach(row.application, row.subject.Program, row.context, row.status, watching))})
 	}
 

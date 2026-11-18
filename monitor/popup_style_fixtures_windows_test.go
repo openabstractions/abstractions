@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -181,7 +182,7 @@ func TestPopupStyleFixtures(t *testing.T) {
 
 	// Setup: coding model with pictures, and the new video setup (LTX).
 	for _, fixture := range setupRouteWordingFixtures(t) {
-		if fixture.Name == "bf16/1/pictures-true" {
+		if fixture.Name == "bf16/pictures-true" {
 			add("setup-code-pictures", "Setup, coding model and pictures", "the person starts Setup, or an app's request for use code/image",
 				setupRouteWordingView(t, fixture), nil)
 		}
@@ -229,7 +230,6 @@ func TestPopupStyleFixtures(t *testing.T) {
 	}{
 		{"download-reach", "download.reach", map[string]string{"host": "huggingface.co"}},
 		{"content-replace", "content.replace", map[string]string{"target": "“notes.md”", "replacement": "“notes (edited).md”", "code": "c0de", "until": until}},
-		{"project-edit", "opencode.project.edit", map[string]string{"folder": `C:\Users\person\src\shop`, "code": "c0de", "until": until}},
 	} {
 		add(c.name, "App question: "+c.key, "an app's ordinary question (application@2 Ask)",
 			trayQuestionViewForContent(qRecord("q-"+c.name, c.key, c.slots), trayPublisher{}.forPrompt(nil), nil, opencode, &askclient.CatalogueContent{Slots: c.slots}), nil)
@@ -251,7 +251,7 @@ func TestPopupStyleFixtures(t *testing.T) {
 				t.Fatalf("%s: %v", k.name, err)
 			}
 			prompt.CredentialForm = nil
-			raw, err := json.MarshalIndent(prompt, "", "  ")
+			raw, err := json.MarshalIndent(promptFixtureFields(prompt), "", "  ")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -319,4 +319,18 @@ func summarizePopup(b *strings.Builder, name, row, trigger string, view trayQues
 		fmt.Fprintf(b, "  - `%s`\n", line)
 	}
 	b.WriteString("\n")
+}
+
+// promptFixtureFields is the prompt's exported data fields; a func field
+// such as OnShown has no JSON form.
+func promptFixtureFields(prompt win.QuestionPrompt) map[string]any {
+	out := map[string]any{}
+	v := reflect.ValueOf(prompt)
+	for i := 0; i < v.NumField(); i++ {
+		field := v.Type().Field(i)
+		if field.IsExported() && field.Type.Kind() != reflect.Func {
+			out[field.Name] = v.Field(i).Interface()
+		}
+	}
+	return out
 }

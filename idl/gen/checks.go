@@ -34,6 +34,31 @@ var patternClasses = map[string]string{
 	"no_control":        "no control character (U+0000 to U+001F, U+007F to U+009F)",
 	"ascii_name":        "only ASCII letters, digits, '_', '.' and '-'",
 	"ascii_lower_token": "only lowercase ASCII letters, digits, '_', '.', ':' and '-'",
+	"request_key":       "only ASCII letters, digits, '_' and '-'",
+}
+
+var requestKeyRanges = [][2]byte{{'A', 'Z'}, {'a', 'z'}, {'0', '9'}, {'_', '_'}, {'-', '-'}}
+
+func requestKeyInvalidByte(value string) string {
+	var allowed []string
+	for _, bounds := range requestKeyRanges {
+		if bounds[0] == bounds[1] {
+			allowed = append(allowed, fmt.Sprintf("%s == %q", value, bounds[0]))
+		} else {
+			allowed = append(allowed, fmt.Sprintf("(%[1]s >= %[2]q && %[1]s <= %[3]q)", value, bounds[0], bounds[1]))
+		}
+	}
+	return "!(" + strings.Join(allowed, " || ") + ")"
+}
+
+func requestKeyCharacters() string {
+	var alphabet strings.Builder
+	for _, bounds := range requestKeyRanges {
+		for letter := bounds[0]; letter <= bounds[1]; letter++ {
+			alphabet.WriteByte(letter)
+		}
+	}
+	return alphabet.String()
 }
 
 // check is one declared constraint on one field of one record.
@@ -769,6 +794,23 @@ func emitPattern(b *strings.Builder, c check, lang string, site checkSite) {
 			fmt.Fprintf(b, "    if !%s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b':' || c == b'_' || c == b'.' || c == b'-') { %s; }\n", e, act)
 		case "javascript":
 			fmt.Fprintf(b, "  if (/[^a-z0-9_.:-]/.test(%s)) %s;\n", e, act)
+		}
+	case "request_key":
+		switch lang {
+		case "go":
+			fmt.Fprintf(b, "\tfor i := 0; i < len(%s); i++ { if c := %s[i]; %s { %s } }\n", e, e, requestKeyInvalidByte("c"), act)
+		case "python":
+			guard := ""
+			if site == siteEncode {
+				guard = "isinstance(" + e + ", str) and "
+			}
+			fmt.Fprintf(b, "    if %snot all(c in %q for c in %s): %s\n", guard, requestKeyCharacters(), e, act)
+		case "cpp":
+			fmt.Fprintf(b, "    for (const unsigned char c : %s) { if (%s) %s; }\n", e, requestKeyInvalidByte("c"), act)
+		case "rust":
+			fmt.Fprintf(b, "    if !%s.bytes().all(|c| b%q.contains(&c)) { %s; }\n", e, requestKeyCharacters(), act)
+		case "javascript":
+			fmt.Fprintf(b, "  if (/[\u005e%s]/.test(%s)) %s;\n", requestKeyCharacters(), e, act)
 		}
 	}
 }

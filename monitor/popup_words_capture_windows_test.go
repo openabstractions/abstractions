@@ -45,7 +45,7 @@ func TestPopupWordsCapture(t *testing.T) {
 		// Row 13: Setup with a coding model and pictures.
 		"row-13": func(t *testing.T) trayQuestionPresentation {
 			for _, fixture := range setupRouteWordingFixtures(t) {
-				if fixture.Name == "bf16/1/pictures-true" {
+				if fixture.Name == "bf16/pictures-true" {
 					return setupRouteWordingView(t, fixture)
 				}
 			}

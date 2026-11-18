@@ -51,12 +51,12 @@ func TestBackendsTableFollowsBackends(t *testing.T) {
 	t.Cleanup(func() { backends = saved })
 	backends = append([]backend(nil), saved...)
 	for i := range backends {
-		if backends[i].lang == "python" {
+		if backends[i].lang == "rust" {
 			backends[i].dispatchers = true
 		}
 	}
 	after := backendsTable()
-	if after == before || !strings.Contains(after, "| python | yes | yes | yes | yes |") {
+	if after == before || !strings.Contains(after, "| rust | yes | yes | yes | yes |") {
 		t.Fatalf("dispatcher flag did not reach the table:\n%s", after)
 	}
 }

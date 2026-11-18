@@ -67,6 +67,12 @@ func (f *desktopDownloadFixture) Observe(_ context.Context, work WorkIdentity) (
 	return TransferObservation{State: state}, nil
 }
 
+// Follow answers the next scripted state as one change.
+func (f *desktopDownloadFixture) Follow(ctx context.Context, work WorkIdentity, _ string, _ int64) (TransferObservation, string, error) {
+	observation, err := f.Observe(ctx, work)
+	return observation, "next", err
+}
+
 func (f *desktopDownloadFixture) Copy(ctx context.Context, work WorkIdentity, dst io.Writer) (int64, error) {
 	f.copied = append(f.copied, work)
 	return f.fakeTransfer.Copy(ctx, work, dst)

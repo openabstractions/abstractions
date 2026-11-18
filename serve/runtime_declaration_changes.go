@@ -13,6 +13,7 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
+	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
 )
@@ -59,7 +60,8 @@ func (o *inferenceOperator) hostRuleList(caller inference.Subject, entry iwire.H
 // store from this program (inventory.provide on store:<name>, content.thrift
 // InventorySource); the resource table's card is held by the program that
 // declared it, with hold on awake, since a card holder runs GPU work and holds
-// the wake lease while it does (resource RES-G5, RES-A1); and a host or a
+// the wake lease while it does (resource RES-G5, RES-A1); a loan@1 lender
+// holds memory, which counts its lent sections (KIT-MR15); and a host or a
 // remote runtime's hosts serve the operator programs (hostRuleList).
 func (o *inferenceOperator) providerRuleList(caller inference.Subject, d providerDeclaration) []declaredRule {
 	by := rwire.Subject{Account: caller.Account, Program: caller.Program}
@@ -74,6 +76,19 @@ func (o *inferenceOperator) providerRuleList(caller inference.Subject, d provide
 	if len(cards) > 0 {
 		rules = append(rules, declaredRule{by, d.Program, resourceservice.ActionHold, resourceservice.ResourceAwake, providerAddWhy})
 	}
+	for _, held := range d.lenderHolds() {
+		rules = append(rules, declaredRule{by, d.Program, resourceservice.ActionHold, held, providerAddWhy})
+	}
+	if o.providers != nil {
+		for _, held := range o.providers.enginePackageHolds(d) {
+			rules = append(rules, declaredRule{by, d.Program, resourceservice.ActionHold, held, providerAddWhy})
+		}
+	}
+	// Model residency groups its borrowers' leases under its holdings
+	// (KIT-MR14): lend on each resource it holds.
+	for _, resource := range d.lenderResources() {
+		rules = append(rules, declaredRule{by, d.Program, resourceservice.LendAction, resource, providerAddWhy})
+	}
 	if d.host() {
 		rules = append(rules, o.hostRuleList(caller, (providerFile{Declaration: d}).hostEntry())...)
 	} else if d.remote() {
@@ -82,11 +97,38 @@ func (o *inferenceOperator) providerRuleList(caller inference.Subject, d provide
 	return rules
 }
 
-// writeDeclaredRules writes each rule a target does not hold yet.
-func (o *inferenceOperator) writeDeclaredRules(rules []declaredRule) error {
+// writeDeclaredRules applies only the authority carried into this declaration's
+// rule set. Each batch shares the setter and provenance from the declaration.
+func (o *inferenceOperator) writeDeclaredRules(ctx context.Context, rules []declaredRule, deliberate bool, binding string) error {
+	r := o.credentials.runtimeRights
 	var errs []error
-	for _, rule := range rules {
-		errs = append(errs, o.permitRuleWhy(rule.by, rule.program, rule.action, rule.resource, rule.why))
+	hostRule := func(rule declaredRule) bool {
+		return strings.HasPrefix(rule.resource, inference.ResourceHost(""))
+	}
+	// A generic declaration preserves the receipt of a host permission that
+	// was retired. Giving the host its permission again needs its own consent.
+	for len(rules) != 0 {
+		first := rules[0]
+		host := hostRule(first)
+		end := 1
+		for end < len(rules) && rules[end].by == first.by && rules[end].why == first.why &&
+			hostRule(rules[end]) == host && (!host || rules[end].resource == first.resource) {
+			end++
+		}
+		batch := o.policyRules(rules[:end])
+		edit := rights.RuleEdit{By: first.by, Why: first.why}
+		switch {
+		case host && binding == "":
+			errs = append(errs, errors.New("rights: committed host binding unavailable"))
+		case host:
+			edit.HostBinding = binding
+			errs = append(errs, r.ensureAutomaticPermissions(ctx, batch, edit))
+		case !deliberate:
+			errs = append(errs, r.ensureAutomaticPermissions(ctx, batch, edit))
+		default:
+			errs = append(errs, r.ensureDeliberatePermissions(ctx, batch, edit))
+		}
+		rules = rules[end:]
 	}
 	return errors.Join(errs...)
 }
@@ -100,16 +142,22 @@ func (o *inferenceOperator) policyRules(rules []declaredRule) []rwire.PolicyRule
 	return out
 }
 
-// declarationRoute decides how a declaration or host add by the bound peer
-// applies: pending when the person must confirm it.
-func (c *rightsChanges) declarationRoute(ctx context.Context, peer *identity.Peer, by rwire.Subject, standing bool) (route changeRoute, pending bool) {
-	if c == nil || standing || c.direct(ctx, peer) {
-		return routeDirect, false
+// declarationRoute records whether a direct route has separate authorization
+// to grant a permission again. Product standing alone admits the declaration.
+func (c *rightsChanges) declarationRoute(ctx context.Context, peer *identity.Peer, by rwire.Subject, standing bool) (route changeRoute, pending, deliberate bool) {
+	if c == nil {
+		return routeDirect, false, false
+	}
+	if c.direct(ctx, peer) {
+		return routeDirect, false, true
+	}
+	if standing {
+		return routeDirect, false, c.exempt(ctx, peer, by)
 	}
 	if c.exempt(ctx, peer, by) {
-		return routeExempt, false
+		return routeExempt, false, true
 	}
-	return routeAllowed, true
+	return routeAllowed, true, false
 }
 
 // declarationUndo is the Undo of a declaration's rules: revoke each rule it
@@ -136,19 +184,20 @@ func (c *rightsChanges) applyDeclaration(by rwire.Subject, change rwire.PolicyCh
 	if !apply() {
 		return false
 	}
-	c.recordActivity(by, change, undo, route == routeExempt)
+	c.recordActivity(by, change, undo, route == routeExempt, false)
 	return true
 }
 
 // requestDeclaration holds a declaration the person must confirm and asks
-// them; apply runs on Allow. It returns the request's state.
-func (c *rightsChanges) requestDeclaration(by rwire.Subject, change rwire.PolicyChange, apply func(context.Context) bool) rwire.ChangeRequestState {
-	req, outcome := c.admitWith(by, change, func(ctx context.Context) (rwire.ChangeRequestOutcome, string) {
+// them, with asked in place of rights.change when it is set; apply runs on
+// the person's yes. It returns the request's state.
+func (c *rightsChanges) requestDeclaration(by rwire.Subject, change rwire.PolicyChange, asked *changeQuestion, apply func(context.Context) bool) rwire.ChangeRequestState {
+	req, outcome := c.admitAsking(by, change, func(ctx context.Context) (rwire.ChangeRequestOutcome, string) {
 		if c.applyDeclaration(by, change, routeAllowed, func() bool { return apply(ctx) }) {
 			return rwire.ChangeRequestOutcomeApplied, ""
 		}
 		return rwire.ChangeRequestOutcomeUnavailable, ""
-	})
+	}, asked)
 	if req == nil {
 		return rwire.ChangeRequestState{Outcome: outcome}
 	}

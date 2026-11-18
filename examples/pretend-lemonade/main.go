@@ -45,7 +45,7 @@ func main() {
 const usage = `Usage: pretend-lemonade [--out DIR] [--ask-before-replace] [--wait-output-choice] [--notify-when-done | --notification] [--runtime-program PATH] URL SIZE sha256:DIGEST
        pretend-lemonade [--runtime-program PATH] --register
        pretend-lemonade [--runtime-program PATH] --read-secret NAME
-       pretend-lemonade --source
+       pretend-lemonade --source [ADDRESS]
        pretend-lemonade --program
 
 Downloads verified bytes through the selected runtime. The same URL, size and
@@ -67,6 +67,9 @@ asks whether to keep it.
 yes for; it prints only the value's length.
 --source serves a deterministic local test file and a slower copy, printing
 their addresses, size and digest. It runs until this process is stopped.
+ADDRESS is the IPv4 address it listens on (default 127.0.0.1). An installed
+runtime refuses loopback (download DL-G4), so an installed check passes a
+local-network address and names it on the allowed local hosts (DL-G5).
 `
 
 func run(args []string, out io.Writer) error {
@@ -85,8 +88,12 @@ func runInput(args []string, out io.Writer, stdin *os.File) error {
 		}
 		return err
 	}
-	if len(args) == 1 && args[0] == "--source" {
-		return serveSource(out)
+	if len(args) >= 1 && len(args) <= 2 && args[0] == "--source" {
+		host := "127.0.0.1"
+		if len(args) == 2 {
+			host = args[1]
+		}
+		return serveSource(out, host)
 	}
 	flags := flag.NewFlagSet("pretend-lemonade", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -133,7 +140,7 @@ func runInput(args []string, out io.Writer, stdin *os.File) error {
 	if err != nil {
 		return err
 	}
-	jobs, err := selected.ResolveJobs(ctx, facade.Requirements{})
+	jobs, err := selected.ResolveJobAcceptance(ctx, facade.Requirements{})
 	if err != nil {
 		return fmt.Errorf("no download service on this machine: %w", err)
 	}
@@ -149,15 +156,21 @@ func runInput(args []string, out io.Writer, stdin *os.File) error {
 	// The same URL, size and digest are the same request: a rerun reconciles
 	// with the work already accepted instead of starting it twice.
 	requestID := api.RequestIdentity{Key: fmt.Sprintf("pretend-lemonade-%x", sha256.Sum256([]byte(args[0]+"\n"+args[1]+"\n"+args[2]))), HistoryEpoch: window.HistoryEpoch}
-	sink, err := selected.ResolveLog(ctx, facade.Requirements{Scope: facade.ScopeLocal})
-	if err != nil {
-		return fmt.Errorf("logging service: %w", err)
-	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	logger := logging.NewClientHandler(sink, &logging.Options{Program: exe})
+	// The adopted handler resolves the logging service through the same
+	// Machine; Check binds it now, and Close delivers every queued event.
+	logger := logging.NewDefaultHandler(&logging.Options{Program: exe, Machine: selected})
+	if err := logger.Check(ctx); err != nil {
+		return fmt.Errorf("logging service: %w", err)
+	}
+	defer func() {
+		if _, err := logger.Close(context.Background()); err != nil {
+			fmt.Fprintf(out, "logging: %v\n", err)
+		}
+	}()
 	event := func(message, operation string) error {
 		record := slog.NewRecord(time.Now(), slog.LevelInfo, message, 0)
 		record.AddAttrs(slog.String("component", "pretend-lemonade"), slog.String("request.key", requestID.Key),

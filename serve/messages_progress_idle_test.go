@@ -12,43 +12,17 @@ import (
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
-// Retained messages live up to seven days. Once a pass has reconciled them
-// and nothing changed, an idle progress tick must not re-reconcile every live
-// record: the installed 0.8.0 candidate spent 2.3 cores on 145 retained
-// messages between two enrolled agents and starved presence renewals.
+// A native worker must not read retained rows after its acceptance batch
+// settles, even when there are many more rows on the same live roster.
 func TestMessageProgressIdleWorkDoesNotScaleWithRetainedMessages(t *testing.T) {
-	idle := func(n int) (int, time.Duration) {
+	for _, notes := range []int{4, 40} {
 		h, _, _, _, _ := messagesStartProgressFixture(t)
-		messagesProgressSends(t, h, msg.KindNote, n)
-		visits := 0
-		h.messages.inspect = func(name string, _ int) {
-			if name == "progress_record" {
-				visits++
-			}
+		messagesProgressSends(t, h, msg.KindNote, notes)
+		passes := startMessagesSubscriberFixture(t, h, false)
+		if got := waitMessagesSubscriberPass(t, passes); got != notes+1 {
+			t.Fatal("initial accepted receipts", notes, got)
 		}
-		var reports []error
-		h.ctx, h.report = t.Context(), func(err error) { reports = append(reports, err) }
-		// Settle: the first passes reconcile every record once.
-		for range 3 {
-			if failing := h.messageProgressTick(""); failing != "" {
-				t.Fatal("settling pass failed", n, failing, reports)
-			}
-		}
-		visits = 0
-		began := time.Now()
-		const ticks = 5
-		for range ticks {
-			if failing := h.messageProgressTick(""); failing != "" {
-				t.Fatal("idle pass failed", n, failing, reports)
-			}
-		}
-		return visits / ticks, time.Since(began) / ticks
-	}
-	fewVisits, fewTime := idle(4)
-	manyVisits, manyTime := idle(40)
-	t.Logf("idle tick: 4 messages %d records %v; 40 messages %d records %v", fewVisits, fewTime, manyVisits, manyTime)
-	if manyVisits > fewVisits+1 {
-		t.Fatalf("idle progress reconciles every retained message: %d records per tick for 40 messages, %d for 4", manyVisits, fewVisits)
+		expectMessagesSubscriberIdle(t, passes)
 	}
 }
 

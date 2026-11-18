@@ -44,11 +44,11 @@ func TestProviderConfigNativeKeepProofLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := "logging.retention_days"
-	connect := func(d *applicationDirectory) {
+	connect := func(d *applicationDirectory) func() {
 		d.programConfigKeyKnown = func(v string) bool { return v == key }
 		d.programConfigKeep = r.keepProviderConfig
 		d.programConfigRemove = r.removeProviderConfig
-		d.programConfigReconcile = r.retireProviderConfig
+		d.programConfigReconcile = r.retireProviderConfigChecked
 		d.askKeep = func(handle string) error {
 			record, _, _, ok := d.programSelfEntry(program)
 			if !ok {
@@ -59,8 +59,10 @@ func TestProviderConfigNativeKeepProofLifecycle(t *testing.T) {
 			}
 			return nil
 		}
+		return d.followProviderConfig(t.Context())
 	}
-	connect(d)
+	stop := connect(d)
+	defer stop()
 	candidate := registry3Candidate(t, "config-native")
 	candidate.Key = program
 	candidate.Spec.Program = program
@@ -129,9 +131,10 @@ func TestProviderConfigNativeKeepProofLifecycle(t *testing.T) {
 	if d.providerConfigReadProof(t.Context(), &identity.Peer{}, key) == nil {
 		t.Fatal("unproved peer authorized")
 	}
+	stop()
 	reopened := registration1459Directory(t, state)
 	reopened.owner = subject.Account
-	connect(reopened)
+	defer connect(reopened)()
 	if err := reopened.providerConfigReadProof(t.Context(), peer, key); err != nil {
 		t.Fatal("restart lost held identity declaration", err)
 	}

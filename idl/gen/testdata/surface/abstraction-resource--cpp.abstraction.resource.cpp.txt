@@ -26,6 +26,14 @@ inline constexpr bool operator!=(AcquireOutcome value, std::string_view name)
 inline constexpr bool operator==(std::string_view name, AcquireOutcome value)
 inline constexpr bool operator!=(std::string_view name, AcquireOutcome value)
 inline const std::vector<std::string> kAcquireOutcomeNames
+enum class PendingOutcome {Waiting, None, Invalid, Forbidden, Unavailable}
+inline constexpr std::string_view wire_name(PendingOutcome value)
+inline std::optional<PendingOutcome> parse_pending_outcome(std::string_view name)
+inline constexpr bool operator==(PendingOutcome value, std::string_view name)
+inline constexpr bool operator!=(PendingOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, PendingOutcome value)
+inline constexpr bool operator!=(std::string_view name, PendingOutcome value)
+inline const std::vector<std::string> kPendingOutcomeNames
 enum class AcquireFreeOutcome {Acquired, Insufficient, NotPermitted, Unavailable, Invalid, Forbidden, Held}
 inline constexpr std::string_view wire_name(AcquireFreeOutcome value)
 inline std::optional<AcquireFreeOutcome> parse_acquire_free_outcome(std::string_view name)
@@ -50,6 +58,14 @@ inline constexpr bool operator!=(ProcessBindOutcome value, std::string_view name
 inline constexpr bool operator==(std::string_view name, ProcessBindOutcome value)
 inline constexpr bool operator!=(std::string_view name, ProcessBindOutcome value)
 inline const std::vector<std::string> kProcessBindOutcomeNames
+enum class GroupChangeOutcome {Applied, UnknownLease, NotPermitted, OtherPool, Full, Invalid, Unavailable, Forbidden}
+inline constexpr std::string_view wire_name(GroupChangeOutcome value)
+inline std::optional<GroupChangeOutcome> parse_group_change_outcome(std::string_view name)
+inline constexpr bool operator==(GroupChangeOutcome value, std::string_view name)
+inline constexpr bool operator!=(GroupChangeOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, GroupChangeOutcome value)
+inline constexpr bool operator!=(std::string_view name, GroupChangeOutcome value)
+inline const std::vector<std::string> kGroupChangeOutcomeNames
 inline const std::vector<std::string> kServiceErrorCodeNames
 inline constexpr std::string_view kServiceErrorCodeHandlerError
 inline constexpr std::string_view kServiceErrorCodeInvalidResult
@@ -152,6 +168,10 @@ struct AcquireResult
   AcquireOutcome outcome
   std::optional<Lease> lease
   std::vector<YieldRecord> asked
+struct PendingAcquire
+  PendingOutcome outcome
+  std::string word
+  std::int64_t revision
 struct AcquireFreeResult
   AcquireFreeOutcome outcome
   std::optional<Lease> lease
@@ -182,6 +202,9 @@ struct LeaseChangeResult
   std::optional<LeaseChange> change
 struct ProcessBindResult
   ProcessBindOutcome outcome
+struct GroupChangeResult
+  GroupChangeOutcome outcome
+  std::int64_t borrowers
 struct EndpointRefusalDetail
   std::string source
   EndpointRefusalDecision decision
@@ -231,6 +254,8 @@ inline std::string to_json(const YieldRecord& v)
 inline YieldRecord from_json<YieldRecord>(std::string_view data)
 inline std::string to_json(const AcquireResult& v)
 inline AcquireResult from_json<AcquireResult>(std::string_view data)
+inline std::string to_json(const PendingAcquire& v)
+inline PendingAcquire from_json<PendingAcquire>(std::string_view data)
 inline std::string to_json(const AcquireFreeResult& v)
 inline AcquireFreeResult from_json<AcquireFreeResult>(std::string_view data)
 inline std::string to_json(const YieldRequest& v)
@@ -249,6 +274,8 @@ inline std::string to_json(const LeaseChangeResult& v)
 inline LeaseChangeResult from_json<LeaseChangeResult>(std::string_view data)
 inline std::string to_json(const ProcessBindResult& v)
 inline ProcessBindResult from_json<ProcessBindResult>(std::string_view data)
+inline std::string to_json(const GroupChangeResult& v)
+inline GroupChangeResult from_json<GroupChangeResult>(std::string_view data)
 inline std::string to_json(const EndpointRefusalDetail& v)
 inline EndpointRefusalDetail from_json<EndpointRefusalDetail>(std::string_view data)
 inline std::string to_json(const EndpointProducerCheck& v)
@@ -267,6 +294,12 @@ struct FrameExchanger
   virtual std::string exchange_frame(std::string_view frame)
 struct ServiceError : std::runtime_error
   std::string code, message
+struct CallContext
+  std::optional<std::chrono::steady_clock::time_point> deadline
+  const std::atomic<bool>* closed
+  std::optional<std::chrono::milliseconds> remaining() const
+  bool done() const
+inline CallContext call_context()
 inline constexpr std::string_view kEndpointContract
 inline constexpr std::string_view kEndpointV2Contract
 struct DescribedService
@@ -292,9 +325,12 @@ struct TableDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct Leases
   virtual AcquireResult acquire_for(const::abstraction::rights::api::Subject& subject, const std::string& resource, const std::int64_t& amount, const std::int64_t& wait_ms)
   virtual AcquireResult acquire(const std::string& resource, const std::int64_t& amount, const std::int64_t& wait_ms)
+  virtual AcquireResult acquire_request(const std::string& request, const std::string& resource, const std::int64_t& amount, const std::int64_t& wait_ms)
+  virtual PendingAcquire observe_pending(const std::string& request, const std::int64_t& revision, const std::int64_t& wait_ms)
   virtual AcquireFreeResult acquire_free(const std::string& resource, const std::int64_t& amount)
   virtual LeaseChangeResult renew(const std::string& lease)
   virtual LeaseChangeResult release(const std::string& lease)
@@ -302,10 +338,15 @@ struct Leases
   virtual AnswerCallResult answer(const std::string& request, const YieldAnswer& answer, const std::string& reason)
   virtual ProcessBindResult bind_process(const std::string& lease, const std::int64_t& pid)
   virtual LeaseChangeResult label(const std::string& lease, const std::string& text)
+  virtual GroupChangeResult add_borrower(const std::string& holding, const std::string& borrower_lease, const std::string& borrower_program)
+  virtual GroupChangeResult remove_borrower(const std::string& holding, const std::string& borrower_lease)
+  virtual GroupChangeResult yield_borrowers(const std::string& holding, const std::string& reason)
 template<class Transport>struct LeasesClient : Leases
   Transport& transport_
   AcquireResult acquire_for(const::abstraction::rights::api::Subject& subject, const std::string& resource, const std::int64_t& amount, const std::int64_t& wait_ms) override
   AcquireResult acquire(const std::string& resource, const std::int64_t& amount, const std::int64_t& wait_ms) override
+  AcquireResult acquire_request(const std::string& request, const std::string& resource, const std::int64_t& amount, const std::int64_t& wait_ms) override
+  PendingAcquire observe_pending(const std::string& request, const std::int64_t& revision, const std::int64_t& wait_ms) override
   AcquireFreeResult acquire_free(const std::string& resource, const std::int64_t& amount) override
   LeaseChangeResult renew(const std::string& lease) override
   LeaseChangeResult release(const std::string& lease) override
@@ -313,6 +354,9 @@ template<class Transport>struct LeasesClient : Leases
   AnswerCallResult answer(const std::string& request, const YieldAnswer& answer, const std::string& reason) override
   ProcessBindResult bind_process(const std::string& lease, const std::int64_t& pid) override
   LeaseChangeResult label(const std::string& lease, const std::string& text) override
+  GroupChangeResult add_borrower(const std::string& holding, const std::string& borrower_lease, const std::string& borrower_program) override
+  GroupChangeResult remove_borrower(const std::string& holding, const std::string& borrower_lease) override
+  GroupChangeResult yield_borrowers(const std::string& holding, const std::string& reason) override
 struct LeasesService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -323,6 +367,7 @@ struct LeasesDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 inline std::string encode_holder(const Holder& v)
 inline Holder decode_holder(std::string_view in)
 inline std::string encode_resource_state(const ResourceState& v)
@@ -339,6 +384,8 @@ inline std::string encode_yield_record(const YieldRecord& v)
 inline YieldRecord decode_yield_record(std::string_view in)
 inline std::string encode_acquire_result(const AcquireResult& v)
 inline AcquireResult decode_acquire_result(std::string_view in)
+inline std::string encode_pending_acquire(const PendingAcquire& v)
+inline PendingAcquire decode_pending_acquire(std::string_view in)
 inline std::string encode_acquire_free_result(const AcquireFreeResult& v)
 inline AcquireFreeResult decode_acquire_free_result(std::string_view in)
 inline std::string encode_yield_request(const YieldRequest& v)
@@ -357,4 +404,6 @@ inline std::string encode_lease_change_result(const LeaseChangeResult& v)
 inline LeaseChangeResult decode_lease_change_result(std::string_view in)
 inline std::string encode_process_bind_result(const ProcessBindResult& v)
 inline ProcessBindResult decode_process_bind_result(std::string_view in)
+inline std::string encode_group_change_result(const GroupChangeResult& v)
+inline GroupChangeResult decode_group_change_result(std::string_view in)
 inline std::string encode(const ResourceState& v)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,11 +181,19 @@ func TestRegistryV3RetainedDraftRestorePreservesOriginalPayloadAndEpoch(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := fresh.attachApplicationV3(ctx, registration1459Decoder); err == nil {
-		t.Fatal("changed payload bypassed original hash/custody")
+	// A payload that no longer matches its hash is set aside: the registry
+	// serves without it and keeps its bytes (registry_v3_set_aside.go).
+	if err := fresh.attachApplicationV3(ctx, registration1459Decoder); err != nil {
+		t.Fatal(err)
 	}
-	if actual, err := os.ReadFile(path); err != nil || !bytes.Equal(actual, changed) {
-		t.Fatal("corrupt payload was removed or reset", err)
+	if rows, _, _, _, _, err := fresh.programRegistrationsFor(ctx, true); err != nil || len(rows) != 0 {
+		t.Fatal("changed payload bypassed original hash/custody", rows, err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("corrupt payload stayed in the registry", err)
+	}
+	if actual, _ := setAsideFile(t, setAsideFolder(fresh.v3.dir), filepath.Base(path)); !bytes.Equal(actual, changed) {
+		t.Fatal("corrupt payload was reset when it was set aside")
 	}
 }
 

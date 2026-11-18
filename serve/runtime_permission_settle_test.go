@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -110,7 +111,7 @@ func TestStopEndsTheSettlingPassBeforeTheBookCloses(t *testing.T) {
 	stop := a.followRights(context.Background())
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
+	case <-testWait(t):
 		t.Fatal("the start pass did not reach its decision")
 	}
 	// Grant the access while the pass blocks: had the pass gone on, it would
@@ -120,7 +121,7 @@ func TestStopEndsTheSettlingPassBeforeTheBookCloses(t *testing.T) {
 	go func() { stop(); close(stopped) }()
 	select {
 	case <-stopped:
-	case <-time.After(5 * time.Second):
+	case <-testWait(t):
 		t.Fatal("stop did not return while a pass was blocked")
 	}
 	select {
@@ -140,11 +141,39 @@ func TestStopEndsTheSettlingPassBeforeTheBookCloses(t *testing.T) {
 	}
 }
 
+func TestSlowRightsDecisionStillSettlesItsOriginalRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, subject := typedRuntime(t)
+		record := pendingTyped(t, a, subject, false)
+		setSelector(t, a, subject, typedTestSelection(false), true)
+		entered, release := make(chan struct{}), make(chan struct{})
+		a.settler.decide = func(ctx context.Context, effect rwire.PermissionEffect) rwire.BatchDecision {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return a.rights.policy.CheckPermissionEffectContext(ctx, effect, "")
+		}
+		stop := a.followRights(t.Context())
+		defer stop()
+		<-entered
+		// Advance the isolated clock past the removed 30-second pass limit.
+		const beyondOldPassLimit = 31 * time.Second
+		time.Sleep(beyondOldPassLimit)
+		close(release)
+		synctest.Wait()
+		if _, found, err := a.book.ApplicationRecord(record.ID); err != nil || found {
+			t.Fatalf("slow decision left the original request pending: %v %v", found, err)
+		}
+	})
+}
+
 func waitPass(t *testing.T, passes <-chan struct{}) {
 	t.Helper()
 	select {
 	case <-passes:
-	case <-time.After(5 * time.Second):
+	case <-testWait(t):
 		t.Fatal("no settling pass after a rights change")
 	}
 }

@@ -102,8 +102,9 @@ func TestPanelOwnedNativeLifetime(t *testing.T) {
 				resources, _ := run.resources(panelResourceOriginWindows)
 				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				defer cancel()
+				headers := http.Header{"X-Panel-Key": {run.key}}
 				get := func(path string) panelResourceResponse {
-					return resources.serve(ctx, panelResourceRequest{URL: panelResourceOriginWindows + path + "?k=" + run.key})
+					return resources.serve(ctx, panelResourceRequest{URL: panelResourceOriginWindows + path, Header: headers})
 				}
 				bootstrap := get("/native-host/bootstrap")
 				var decoded struct {
@@ -116,7 +117,7 @@ func TestPanelOwnedNativeLifetime(t *testing.T) {
 				if asset.Status != 200 || asset.Header.Get("Content-Type") != "text/javascript; charset=utf-8" || asset.Header.Get("Cache-Control") != "no-store" {
 					t.Fatalf("native module response %#v", asset.Header)
 				}
-				shell := get("/native-host/shell")
+				shell := resources.serve(ctx, panelResourceRequest{URL: panelResourceOriginWindows + "/native-host/shell?k=" + run.key})
 				policy := shell.Header.Get("Content-Security-Policy")
 				if shell.Status != 200 || strings.Contains(policy, "unsafe-inline") || !strings.Contains(policy, "frame-src 'self'") || !strings.Contains(policy, "frame-ancestors 'none'") {
 					t.Fatalf("native shell policy %s", policy)
@@ -131,7 +132,9 @@ func TestPanelOwnedNativeLifetime(t *testing.T) {
 				if answer.Status != 200 || json.Unmarshal(answer.Body, &callback) != nil || callback.ID != "1" || callback.Request != string(body) {
 					t.Fatalf("native read %#v", answer)
 				}
-				answer = resources.serve(ctx, panelResourceRequest{Method: "POST", URL: panelResourceOriginWindows + "/native-host/write?call=1&k=" + run.key, Header: http.Header{"Content-Type": []string{"application/octet-stream"}}, Body: []byte("opaque reply")})
+				writeHeaders := headers.Clone()
+				writeHeaders.Set("Content-Type", "application/octet-stream")
+				answer = resources.serve(ctx, panelResourceRequest{Method: "POST", URL: panelResourceOriginWindows + "/native-host/write?call=1", Header: writeHeaders, Body: []byte("opaque reply")})
 				if answer.Status != 204 {
 					t.Fatalf("native write %d", answer.Status)
 				}

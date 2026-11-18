@@ -53,5 +53,5 @@ func TestClaudeModLifecycleUsesActualListedGatewayTools(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	h.recovered(3 * time.Second)
+	h.recovered()
 }

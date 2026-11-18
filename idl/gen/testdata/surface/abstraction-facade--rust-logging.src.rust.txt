@@ -1,0 +1,78 @@
+pub fn logger() -> Option<&'static Started>
+pub struct Started
+  pub fn log(&self, level: i64, message: &str, attrs: &[(&str, &str)]) -> bool
+  pub fn debug(&self, message: &str, attrs: &[(&str, &str)]) -> bool
+  pub fn info(&self, message: &str, attrs: &[(&str, &str)]) -> bool
+  pub fn warn(&self, message: &str, attrs: &[(&str, &str)]) -> bool
+  pub fn error(&self, message: &str, attrs: &[(&str, &str)]) -> bool
+  pub fn writer(&self) -> &AsyncWriter
+  pub fn close(mut self, timeout: Duration) -> Counts
+pub fn start(program: &str) -> Result<Started, Box<Error<abstraction_facade_native::TransportError>>>
+pub fn start_with<C>(machine: Machine<C>, program: &str) -> Result<Started, Box<Error<TransportError<C>>>>
+pub const GAP_MESSAGE: &str
+pub struct DeliveryError
+  class: String
+  message: String
+  pub fn write_failed(message: impl Into<String>) -> Self
+  pub fn timeout(message: impl Into<String>) -> Self
+  pub fn undeliverable(message: impl Into<String>) -> Self
+  pub fn resolution(status: impl Into<String>, message: impl Into<String>) -> Self
+pub trait Deliver: Send + 'static
+  fn deliver(&mut self, record: &Record) -> Result<(), DeliveryError>
+  fn rebind(&mut self) -> Result<(), DeliveryError>
+pub struct Counts
+  accepted: u64
+  dropped: u64
+  written: u64
+  failed: u64
+  abandoned: u64
+  queued: usize
+  failing: bool
+  last_error: String
+pub type FailureCallback
+pub type CountsCallback
+pub struct AsyncOptions
+  capacity: usize
+  write_timeout: Option<Duration>
+  initial_backoff: Duration
+  max_backoff: Duration
+  program: String
+  on_failure: Option<FailureCallback>
+  on_recovery: Option<CountsCallback>
+  on_overflow: Option<CountsCallback>
+pub struct AsyncWriter
+  pub fn new<D: Deliver>(sink: D, options: AsyncOptions) -> Self
+  pub fn write(&self, mut record: Record) -> bool
+  pub fn log(&self, level: i64, message: &str, attrs: BTreeMap<String, String>) -> bool
+  pub fn counts(&self) -> Counts
+  pub fn close(&mut self, timeout: Duration) -> Counts
+pub fn instant(at: SystemTime) -> String
+pub use abstraction_logging_api as logging
+pub use adopt::start
+pub use adopt::{logger, start_with, Started}
+pub use async_writer::
+pub struct ResolvedSink<C: Connector>
+  pub fn resolve(machine: Machine<C>, guarantees: Vec<String>, scope: abstraction_facade_service::wire::Scope) -> Result<Self, Error<TransportError<C>>>
+pub const LOGGING_SINK_CONTRACT: &str
+pub const LOGGING_CRASH_CONTRACT: &str
+pub const LOGGING_READER_CONTRACT: &str
+pub const LOGGING_OBSERVER_CONTRACT: &str
+pub const LOGGING_READER_V2_CONTRACT: &str
+pub const LOGGING_OBSERVER_V2_CONTRACT: &str
+pub const LOGGING_SOURCE_READER_CONTRACT: &str
+pub const LOGGING_PACKAGE_CONTRACT: &str
+pub const LOGGING_VIEW_CONTRACT: &str
+pub trait LoggingMachine<C: abstraction_facade_service::Connector>
+  fn resolve_logging_sink(
+  fn resolve_logging_crash(
+  fn resolve_logging_reader(
+  fn resolve_logging_observer(
+  fn resolve_logging_reader_v2(
+  fn resolve_logging_observer_v2(
+  fn resolve_logging_source_reader(
+  fn resolve_logging_package(
+  fn resolve_logging_view(
+pub struct History<T: logging::FrameTransport>(logging::HistoryReaderClient<T>)
+  pub fn read(
+pub struct Observer<T: logging::FrameTransport>(logging::HistoryObserverClient<T>)
+  pub fn observe(

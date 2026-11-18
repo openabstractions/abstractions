@@ -31,7 +31,7 @@ import (
 )
 
 // ToolImageGenerate makes one local picture from a prompt and saves it in the
-// person's Pictures folder (backlog/PICTURES-STORAGE.md rulings 2 and 4). It
+// person's Pictures folder (done/PICTURES-STORAGE.md rulings 2 and 4). It
 // has the same name and core arguments as the OpenCode plugin's tool, which
 // delegates here.
 const ToolImageGenerate = "oa_image_generate"
@@ -45,8 +45,6 @@ const (
 	pictureNameTries  = 20
 	maxPictureBytes   = 8 << 20
 	maxPicturePrompt  = 32768
-	picturePollFirst  = 250 * time.Millisecond
-	picturePollMost   = 2 * time.Second
 )
 
 // pictureSaveReserve is kept from the call's budget for reading and saving a
@@ -287,7 +285,9 @@ type pictureSteps struct {
 	// bytes, or the answer that ends the call.
 	inputType func(context.Context, string) (string, *ImageOutput, error)
 	submit    func(context.Context, JobSubmitInput) (JobSubmitOutput, error)
-	status    func(context.Context, string) (JobStatusOutput, error)
+	// follow waits at most wait for the job's next change after a cursor,
+	// as OA.FollowStatus does.
+	follow func(ctx context.Context, handle, after string, wait time.Duration) (JobStatusOutput, string, bool, error)
 	// read returns the delivery's bytes; makePicture verifies them.
 	read func(context.Context, jobwire.Delivery) ([]byte, error)
 	// now is the local time a saved picture is named after.
@@ -356,7 +356,11 @@ func makePicture(ctx context.Context, s pictureSteps, in ImageInput) (ImageOutpu
 			return ImageOutput{}, err
 		}
 		request.RequestKey = key
-		submitted, err := s.submit(ctx, request)
+		submitCtx := ctx
+		if in.Model == "" {
+			submitCtx = context.WithValue(ctx, pictureDefaultModelKey{}, true)
+		}
+		submitted, err := s.submit(submitCtx, request)
 		if err != nil {
 			return ImageOutput{}, err
 		}
@@ -420,8 +424,9 @@ func stillMaking(handle, progress string) ImageOutput {
 		Message: fmt.Sprintf("%s. To wait for this picture, call oa_image_generate with {\"handle\":%q}.", progress, handle)}
 }
 
-// followPicture reads the job until it ends or the follow budget runs out,
-// then saves a finished picture.
+// followPicture follows the job until it ends or the follow budget runs out,
+// then saves a finished picture. Each read waits at the runtime for the
+// job's next change, progress included, and reports it.
 func followPicture(ctx context.Context, s pictureSteps, folder, handle, size string, wait time.Duration) (ImageOutput, error) {
 	started := time.Now()
 	until := started.Add(wait)
@@ -436,13 +441,32 @@ func followPicture(ctx context.Context, s pictureSteps, folder, handle, size str
 			since = submitted
 		}
 	}
-	line := "Still making the picture"
-	pause := picturePollFirst
+	// working is the answer while the job runs, counting to now.
+	var last JobStatusOutput
+	working := func() ImageOutput {
+		if last.Outcome == "" {
+			return stillMaking(handle, "Still making the picture")
+		}
+		line, _, _ := progressLine("Making the picture", last.Progress["done"], last.Progress["total"], "", time.Since(since))
+		return stillMaking(handle, line)
+	}
+	after := ""
 	for {
-		status, err := s.status(ctx, handle)
+		left := time.Until(until)
+		if after != "" && left <= 0 {
+			return working(), nil
+		}
+		status, next, changed, err := s.follow(ctx, handle, after, left)
 		if err != nil {
+			if ctx.Err() != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return working(), nil
+			}
 			return ImageOutput{}, err
 		}
+		if !changed {
+			continue
+		}
+		after = next
 		if status.Outcome != "observed" {
 			return ImageOutput{Outcome: status.Outcome, Handle: handle,
 				Message: fmt.Sprintf("OpenAbstractions could not read the picture's job: %s.", status.Outcome)}, nil
@@ -455,24 +479,9 @@ func followPicture(ctx context.Context, s pictureSteps, folder, handle, size str
 		case "cancelled":
 			return ImageOutput{Outcome: "cancelled", Message: "The picture was cancelled before it was made."}, nil
 		}
-		var done, total float64
-		line, done, total = progressLine("Making the picture", status.Progress["done"], status.Progress["total"], "", time.Since(since))
+		last = status
+		line, done, total := progressLine("Making the picture", status.Progress["done"], status.Progress["total"], "", time.Since(since))
 		reportProgress(ctx, line, done, total)
-		left := time.Until(until)
-		if left <= 0 {
-			return stillMaking(handle, line), nil
-		}
-		timer := time.NewTimer(min(pause, left))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return stillMaking(handle, line), nil
-			}
-			return ImageOutput{}, ctx.Err()
-		case <-timer.C:
-		}
-		pause = min(pause*2, picturePollMost)
 	}
 }
 
@@ -629,8 +638,8 @@ func (o *OA) pictureSteps() pictureSteps {
 		model:     o.pictureModel,
 		inputType: o.inputType,
 		submit:    o.Submit,
-		status: func(ctx context.Context, handle string) (JobStatusOutput, error) {
-			return o.Status(ctx, JobHandleInput{Handle: handle})
+		follow: func(ctx context.Context, handle, after string, wait time.Duration) (JobStatusOutput, string, bool, error) {
+			return o.FollowStatus(ctx, JobHandleInput{Handle: handle}, after, wait)
 		},
 		read:     o.readPicture,
 		now:      time.Now,

@@ -139,7 +139,7 @@ service Lookup {
 		t.Fatalf("error codes %v", got)
 	}
 	gen := genGo(s)
-	for _, want := range []string{"type ServiceErrorCode string", "ServiceErrorCodeHandlerError", "ServiceErrorCodeStorageUnavailable", "ServiceErrorCodeForbidden", "Code    ServiceErrorCode"} {
+	for _, want := range []string{"type ServiceErrorCode string", "ServiceErrorCodeHandlerError", "ServiceErrorCodeInternal", "ServiceErrorCodeStorageUnavailable", "ServiceErrorCodeForbidden", "Code    ServiceErrorCode"} {
 		if !strings.Contains(gen, want) {
 			t.Errorf("generated Go lacks %q", want)
 		}

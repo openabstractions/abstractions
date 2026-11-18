@@ -204,7 +204,7 @@ func run(args []string, out io.Writer) error {
 	machine := client.NewVerified(selected.Endpoint, selected.Server)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	jobs, err := machine.ResolveJobs(ctx, facade.Requirements{Scope: facade.ScopeLocal, Guarantees: guarantees()})
+	jobs, err := machine.ResolveJobAcceptance(ctx, facade.Requirements{Scope: facade.ScopeLocal, Guarantees: guarantees()})
 	if err != nil {
 		return errors.New("selected runtime cannot serve scoped credential downloads")
 	}

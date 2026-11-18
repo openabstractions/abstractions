@@ -1,6 +1,6 @@
 package main
 
-// inferencePage is the Panel's one Models page (backlog/P-J1a.md, Models
+// inferencePage is the Panel's one Models page (done/P-J1a.md, Models
 // page, 2026-11-01; layout ruling 2026-11-10): "Models on this computer and
 // the apps that use them." Four sections, in the order a person asks about
 // models:
@@ -12,7 +12,7 @@ package main
 //     (selection_page.go: Use, the default for all apps, per-app choosers,
 //     fallback order).
 //   - Model files: every model file the storage inventory found, by use
-//     (Chat, Pictures, Other uses, Not set up yet), with its size, engine
+//     (Chat, Pictures, Video and Other uses), with its size, engine
 //     and state, and what the person can do with it (models_library.go,
 //     libraryScript below).
 //   - Engines: the model servers, the model folder and the local engine,
@@ -37,8 +37,7 @@ package main
 var inferencePage = `<div data-ready-owner="page" hidden></div>` + oaPageHead("inference", "Models", "Models on this computer and the apps that use them.") +
 	runtimeGroup(oaGroup("models-running", "Loaded now", "", runtimeEcho(oaStatus("models-running-status")), `<div id="models-running-rows"></div>`)) +
 	selectionPolicySection +
-	runtimeGroup(oaGroup("models-local", "Model files", "", libraryReadingStatus("models-local-status", "Reading model folders…"), `<div id="models-local-rows"></div>`,
-		`<div id="models-local-tech" hidden>`+oaTechnicalDetails(`<pre id="models-local-guide"></pre>`)+`</div>`)) +
+	runtimeGroup(oaGroup("models-local", "Model files", "", libraryReadingStatus("models-local-status", "Reading model folders…"), `<div id="models-local-rows"></div>`)) +
 	runtimeGroup(oaGroup("add-model", "Engines", "", oaStatusLine("models-engine-status", false), `<div id="models-engine-rows"></div>`, oaStatus("add-model-status"), `<div id="add-model-rows"></div>`,
 		`<div id="add-model-folder" hidden>`+oaRow("Folder", "", `<input id="add-model-path" type="text" data-oa-other aria-label="Folder" autocomplete="off" spellcheck="false"><button id="add-model-check" type="button">Check folder</button>`, "add-model-folder-status")+`</div>`,
 		`<div id="add-model-tech" hidden>`+oaTechnicalDetails(`<pre id="add-model-reason"></pre>`)+`</div>`,
@@ -70,8 +69,10 @@ function modelsUseLabel(use){return modelUses[use]||use}
 // modelsUseWord names a use inside a sentence ("its own speech model").
 const modelUseWords={chat:'chat',image:'picture',embed:'embedding',transcription:'transcription',speech:'speech',live:'live audio',video:'video'};
 function modelsUseWord(use){return modelUseWords[use]||use}
+// The account-wide model policies shared by the chooser and model rows.
+const modelsDefaultPolicies={chat:'oa-chat-default',image:'oa-image-default',video:'oa-video-default'};
 let usesAvailable=false;
-const readUses=serial(async()=>{const select=el('models-profile'),prior=select.value||new URLSearchParams(location.search).get('use');try{const snapshot=await call('/inference/modalities'),uses=snapshot.modalities;if(!Array.isArray(uses)||!uses.length)throw Error('OpenAbstractions has no model uses available.');select.replaceChildren(...uses.map(use=>{const option=node('option',null,modelsUseLabel(use));option.value=use;return option}));select.value=uses.includes(prior)?prior:uses.includes('chat')?'chat':uses[0];select.disabled=false;usesAvailable=true;el('models-profile-row').hidden=false;return true}catch(e){usesAvailable=false;el('models-profile-row').hidden=true;select.disabled=true;select.replaceChildren();select.value='';oaShowError('selection-status',e);return false}});
+const readUses=serial(async()=>{const select=el('models-profile'),prior=select.value||new URLSearchParams(location.search).get('use');try{const snapshot=await call('/inference/modalities'),uses=snapshot.modalities;if(!Array.isArray(uses)||!uses.length)throw Error('OpenAbstractions has no model uses available.');select.replaceChildren(...uses.map(use=>{const option=node('option',null,modelsUseLabel(use));option.value=use;return option}));select.value=uses.includes(prior)?prior:uses.includes('chat')?'chat':uses[0];select.disabled=false;usesAvailable=true;el('models-profile-row').hidden=false;return true}catch(e){console.warn('Panel could not read model uses for defaults');usesAvailable=false;el('models-profile-row').hidden=true;select.disabled=true;select.replaceChildren();select.value='';return false}});
 var modelsUsesReady=readUses();
 // Each read below happens once per refresh.
 let offerCache={},hostsRead=null,providersRead=null;
@@ -111,25 +112,50 @@ function confirmed(b,row,ask,approval,run){return async()=>{if(localBusy){oaSetS
 async function localStep(row,request,done,working){if(localBusy){oaSetStatus(row.parts.status.id,'ok',anotherStep);return null}localBusy=true;const rowKey=row.dataset.key;oaSetStatus(row.parts.status.id,'loading',working||'Working…');let reply=null;try{reply=await request();await readLocal();const kept=Array.from(el('add-model-rows').children||[]).find(r=>r.dataset&&r.dataset.key===rowKey);oaSetStatus(row.fixed?row.parts.status.id:kept?kept.parts.status.id:'add-model-status','ok',done(reply))}catch(e){modelsShowError(row.parts.status.id,e)}finally{localBusy=false}return reply}
 function openFolderRow(row,sentence){el('add-model-folder').hidden=false;oaSetStatus(row.parts.status.id,'ok',sentence)}
 async function chooseFolder(row){if(localBusy){oaSetStatus(row.parts.status.id,'ok',anotherStep);return}localBusy=true;oaSetStatus(row.parts.status.id,'loading','Choosing a folder…');try{const picked=await call('/inference/folder',{});if(!picked.available){openFolderRow(row,'Name the folder that holds your model files.');return}if(!picked.path){oaSetStatus(row.parts.status.id,'idle','');return}folderPreview=null;disarm(el('add-model-check'));el('add-model-path').value=picked.path;openFolderRow(row,'Check the selected folder before adding it.')}catch(e){modelsShowError(row.parts.status.id,e)}finally{localBusy=false}}
-// The rows Engines shows for the local state: the engine while it is
-// missing, then the model folder.
-function localItems(state){const feature=state.feature||{},engine=state.engine||{};if(!feature.installed)return[{key:'feature'}];if(!engine.staged)return[{key:'engine'}];return[{key:'folder'}]}
+// The local Setup row offers the next available step.
+function localUnavailable(state){return {platform:'Not supported on this computer.',installation:'Available in the installed OpenAbstractions.',isolated:'Not available in this test home.'}[state.unavailable]||''}
+function localItems(state){
+ if(!state.available)return localUnavailable(state)?[{key:'unavailable'}]:[];
+ const feature=state.feature||{},engine=state.engine||{};
+ if(feature.installed===false)return[{key:'feature'}];
+ if(feature.installed===true&&engine.staged===true)return[{key:'folder'}];
+ return[{key:'engine'}];
+}
+function localCanPrepareEngine(state){
+ const engine=state.engine||{},bundled=engine.bundled||{};
+ return !!(state.available&&state.plan_id&&(state.feature||{}).installed&&!engine.staged&&bundled.available&&bundled.approval_digest);
+}
 function createLocalRow(item){const row=localRow();if(item.key==='unavailable');else if(item.key==='feature')row.parts.control.append(button('Add',()=>localStep(row,()=>call('/setup/modelhost/feature/add',{plan_id:(local||{}).plan_id||'',confirm:true}),r=>r.feature&&r.feature.installed?'llama.cpp is added.':'llama.cpp was not added.')));
- else if(item.key==='engine'){const bundled=()=>((local||{}).engine||{}).bundled||{};const prepare=button('Prepare',null);prepare.onclick=()=>localStep(row,()=>call('/setup/modelhost/engine/bundled',{plan_id:(local||{}).plan_id||'',approval_digest:bundled().approval_digest,confirm:true}),r=>r.staged?'llama.cpp is ready.':'llama.cpp was not prepared.','Preparing llama.cpp…');row.parts.prepare=prepare;const recovery=node('a',null,'Open Catalog');recovery.href='/setup?k='+encodeURIComponent(key)+'#setup-modelhost';row.parts.control.append(prepare,recovery)}
+ else if(item.key==='engine'){
+  const prepare=button('Set up',()=>{
+   const state=local||{};
+   if(!localCanPrepareEngine(state))return;
+   return localStep(row,()=>call('/setup/modelhost/engine/bundled',{plan_id:state.plan_id,approval_digest:state.engine.bundled.approval_digest,confirm:true}),
+    r=>r.staged?'llama.cpp package verified.':'Setup could not verify the llama.cpp package.','Setting up llama.cpp…');
+  });
+  row.parts.prepare=prepare;
+  const recovery=node('a',null,'Open Catalog');recovery.href='/setup?k='+encodeURIComponent(key)+'#setup-modelhost';
+  row.parts.control.append(prepare,recovery);
+ }
  else if(item.key==='folder')row.parts.control.append(button('Choose folder…',()=>chooseFolder(row)));
  return row}
-function updateLocalRow(row,item){const state=local||{},root=state.root;if(item.key==='unavailable')setRowText(row,'Local models',state.unavailable==='platform'?'Not supported on this computer.':state.unavailable==='installation'?'Available in the installed OpenAbstractions.':state.unavailable==='isolated'?'Not available in this test home.':'Cannot be read now.');else if(item.key==='feature')setRowText(row,'llama.cpp','Not added yet.');else if(item.key==='engine'){const bundled=(state.engine||{}).bundled||{};row.parts.prepare.hidden=!bundled.available;setRowText(row,'llama.cpp',bundled.available?'Ready to prepare.':'Prepare it in Catalog.')}else if(item.key==='folder'){const models=root&&root.models||[];setRowText(row,'Model folder',!root?'None chosen yet':(folderName(root.path)+' folder · ')+(models.length?models.length+(models.length===1?' model, read in place':' models, read in place'):'No supported models found'));if(root)row.parts.label.title=root.path}}
+function updateLocalRow(row,item){const state=local||{},root=state.root;if(item.key==='unavailable')setRowText(row,'Local models',localUnavailable(state));else if(item.key==='feature')setRowText(row,'llama.cpp','Not added yet.');else if(item.key==='engine'){const canPrepare=localCanPrepareEngine(state);row.parts.prepare.hidden=!canPrepare;setRowText(row,'Local engine setup',canPrepare?'Needs setting up before first use.':'')}else if(item.key==='folder'){const models=root&&root.models||[];setRowText(row,'Model folder',!root?'None chosen yet':(folderName(root.path)+' folder · ')+(models.length?models.length+(models.length===1?' model, read in place':' models, read in place'):'No supported models found'));if(root)row.parts.label.title=root.path}}
 // A computer without local models shows one row saying so, its reason
 // under the group's Technical details.
 // modelsEmptyNote is the Model files group's empty sentence. It names the
 // Model folder row's Choose folder only while Engines shows that row.
-function modelsFolderOffered(){return !!(local&&local.available&&localItems(local)[0].key==='folder')}
+function modelsFolderOffered(){return !!(local&&localItems(local).some(item=>item.key==='folder'))}
 function modelsEmptySentence(){return 'No model files are in the folders OpenAbstractions reads. '+(modelsFolderOffered()?'Choose folder under Engines, or choose Set up under Default models.':'Choose Set up under Default models.')}
 function modelsEmptyNote(){const p=node('p','oa-empty',modelsEmptySentence());p.dataset.emptyFiles='1';return p}
-function renderLocal(){const box=el('add-model-rows'),state=local||{},reason=state.available?'':String(state.reason||'');el('add-model-reason').textContent=reason;el('add-model-tech').hidden=!reason;oaKeyedRows(box,state.available?localItems(state):[{key:'unavailable'}],item=>item.key,createLocalRow,updateLocalRow);oaSetStatus('add-model-status','idle','');const files=el('models-local-rows');for(const p of Array.from((files&&files.children)||[]))if(p.dataset&&p.dataset.emptyFiles)p.textContent=modelsEmptySentence()}
-// readLocal rereads the local state and updates the rows in place; a failed
-// reread keeps the rows the page already shows.
-const readLocal=serial(async()=>{try{local=await call('/setup/modelhost/chat')}catch(e){if(!local){el('add-model-rows').replaceChildren();el('add-model-tech').hidden=true;oaShowError('add-model-status',e)}return}renderLocal()});
+function renderLocal(){const box=el('add-model-rows'),state=local||{},reason=localUnavailable(state)?String(state.reason||''):'';el('add-model-reason').textContent=reason;el('add-model-tech').hidden=!reason;oaKeyedRows(box,localItems(state),item=>item.key,createLocalRow,updateLocalRow);oaSetStatus('add-model-status','idle','');const files=el('models-local-rows');for(const p of Array.from((files&&files.children)||[]))if(p.dataset&&p.dataset.emptyFiles)p.textContent=modelsEmptySentence()}
+// Failed reads clear actionable state until another snapshot is available.
+const readLocal=serial(async()=>{
+ try{local=await call('/setup/modelhost/chat')}catch(e){local=null}
+ const state=local||{},item=localItems(state)[0];
+ if(!item||item.key==='engine'&&!localCanPrepareEngine(state))console.warn('Models could not determine the local engine package status');
+ if(!state.available){folderPreview=null;disarm(el('add-model-check'));el('add-model-folder').hidden=true}
+ renderLocal();
+});
 // Check folder previews the folder read-only; Confirm registers it. Its
 // row is in the markup, so its status line is fixed.
 const folderCheckRow={fixed:true,dataset:{key:'folder-check'},parts:{status:{id:'add-model-folder-status'}}};

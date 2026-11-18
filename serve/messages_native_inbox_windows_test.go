@@ -555,3 +555,72 @@ func TestMessagesNativeInboxSnapshotsRetainPinsAcrossRenewal(t *testing.T) {
 		})
 	}
 }
+
+// A caller whose call is gone before the handler retains its process reads
+// unavailable, never forbidden (ruling 2026-11-26, 3).
+func TestNativeInboxOpenOfAGoneCallIsUnavailable(t *testing.T) {
+	run, _ := messages1608Fixture(t)
+	call, stop := messages1608Call(t)
+	stop()
+	call.Close()
+	if v := run.d.openNativeInbox(run.ctx, call, "instance", "context", ""); v.outcome != "unavailable" {
+		t.Fatal("a gone call answered", v.outcome)
+	}
+}
+
+// A process-bound Hold keeps its own process's receiving row, and the
+// listing snapshot of it, past the row's evidence deadline with no renewal.
+// The row ends with the Hold.
+func TestMessagesNativeInboxHeldRowOutlivesEvidenceAge(t *testing.T) {
+	run, _ := messages1608Fixture(t)
+	call, _ := messages1608Call(t)
+	pin, err := call.RetainProcess()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pin.Close()
+	_, subject, session, process, err := nativeInboxPeer(pin, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	announced := run.d.announceFromProcess(run.ctx, subject, session, &process, wire.ApplicationPresence{Application: "native-agent", LeaseMs: 60000, Interfaces: []wire.ApplicationInterface{}, Contexts: []wire.ApplicationContext{{Name: "ctx"}}})
+	if announced.Outcome != wire.ApplicationOutcomeApplied {
+		t.Fatal(announced)
+	}
+	if opened := run.d.openNativeInbox(run.ctx, call, announced.Instance, "ctx", "ready"); opened.outcome != "opened" {
+		t.Fatal(opened)
+	}
+	row := messages1608Row(t, run.d)
+	evidence := row.pin.EvidenceValidUntil()
+	if evidence.IsZero() {
+		t.Fatal("the native row recorded no evidence deadline")
+	}
+	run.d.mu.Lock()
+	hold, change := run.d.installPresenceHoldLocked(subject, session, "native-agent", announced.Instance, process)
+	if hold == nil || change.Outcome != wire.ApplicationOutcomeApplied {
+		run.d.mu.Unlock()
+		t.Fatal(change)
+	}
+	// Past both the row's evidence and the instance's original lease.
+	past := evidence.Add(evidence.Sub(row.opened))
+	run.d.now = func() time.Time { return past }
+	run.d.expireLocked()
+	kept := run.d.nativeInboxes.rows["native-agent\x00ctx"] == row && run.d.nativeInboxLiveLocked(row, past)
+	rows, err := run.d.nativeInboxes.snapshotLocked("")
+	run.d.mu.Unlock()
+	if err != nil || !kept || len(rows) != 1 || !rows[0].held {
+		t.Fatalf("held row ended at its evidence deadline: kept=%t rows=%d err=%v", kept, len(rows), err)
+	}
+	_, _, _, _, listed := nativeInboxRowPeer(rows[0].pin, rows[0].held, past)
+	closeNativeInboxSnapshots(rows)
+	if listed != nil {
+		t.Fatal("listing refused the held row", listed)
+	}
+	run.d.mu.Lock()
+	run.d.settlePresenceHoldLocked(hold, wire.ApplicationOutcomeStale)
+	remaining := len(run.d.nativeInboxes.rows)
+	run.d.mu.Unlock()
+	if remaining != 0 {
+		t.Fatal("the row outlived its Hold")
+	}
+}

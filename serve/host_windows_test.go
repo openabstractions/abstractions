@@ -31,8 +31,35 @@ const (
 
 // TestMain doubles as the supervised runtime child the host tests launch.
 func TestMain(m *testing.M) {
+	if endpoint := os.Getenv(selfAllowClientEnv); endpoint != "" {
+		// runtime_gateway_scripthost_windows_test.go: a script host allowing itself.
+		os.Exit(selfAllowClientMain(endpoint))
+	}
+	if endpoint := os.Getenv(nativeChatClientEnv); endpoint != "" {
+		// runtime_gateway_scripthost_windows_test.go: a native chat@1 client.
+		os.Exit(nativeChatClientMain(endpoint))
+	}
+	if address := os.Getenv(gatewayClientEnv); address != "" {
+		// runtime_gateway_lowintegrity_windows_test.go: an Ollama client.
+		os.Exit(gatewayClientMain(address))
+	}
+	if argv := os.Getenv(agentLauncherEnv); argv != "" {
+		// messages_asks_native_windows_test.go: an agent app starting its helper.
+		os.Exit(agentLauncherMain(argv))
+	}
+	if name := os.Getenv(publisherAppEnv); name != "" {
+		// publisher_grants_windows_test.go: a connecting app.
+		os.Exit(publisherAppMain(name))
+	}
+	if mode := os.Getenv(crashChildVariable); mode != "" {
+		// runtime_crash_test.go: crash with this process's output captured.
+		crashChild(mode)
+	}
 	if len(os.Args) == 3 && os.Args[1] == runtimeStandInArg {
 		runtimeStandIn(os.Args[2])
+	}
+	if len(os.Args) >= 6 && os.Args[1] == "serve" && os.Args[2] == "runtime" && os.Args[3] == "--supervised" && os.Args[4] == "crash-supervised" {
+		crashSupervisedChild(os.Args[5], os.Args[6:])
 	}
 	if len(os.Args) == 6 && os.Args[1] == "serve" && os.Args[2] == "runtime" && os.Args[3] == "--supervised" {
 		switch os.Args[4] {
@@ -54,25 +81,14 @@ func TestMain(m *testing.M) {
 				os.Exit(4)
 			}
 			os.Exit(0)
-		case "image-watch-child":
-			// runtime_image_windows_test.go moves this image aside and puts
-			// another file at its path; the watch reports it.
-			watch, ok := ownRuntimeImageWatch()
-			if !ok || watch.replaced() {
-				os.Exit(5)
-			}
-			fmt.Print("READY 1\n")
-			for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-				if watch.replaced() {
-					os.Exit(9)
-				}
-			}
-			os.Exit(0)
 		case "owned-launch-child":
 			// application_owned_launch_supervised_windows_test.go
 			ownedLaunchSupervisedChild(os.Args[5])
 		case "owned-app":
 			ownedAppTestChild(os.Args[5])
+		case "owned-launcher-with-child":
+			// application_owned_launch_turn_windows_test.go
+			ownedLauncherWithChild(os.Args[5])
 		case "restart-child":
 			if err := os.WriteFile(filepath.Join(os.Args[5], fmt.Sprintf("child-%d", os.Getpid())), nil, 0o600); err != nil {
 				os.Exit(4)
@@ -80,6 +96,9 @@ func TestMain(m *testing.M) {
 			fmt.Print("READY 1\n")
 			io.Copy(io.Discard, os.Stdin)
 			os.Exit(0)
+		case "console-guest":
+			// opencode_console_windows_test.go runs this inside an AppContainer.
+			consoleTestGuest()
 		case "moved-read-child":
 			// application_agent_moved_read_windows_test.go moves this image
 			// aside, then asks for one enrollment read over os.Args[5].
@@ -100,6 +119,7 @@ func TestInstalledRuntimeDiagnosticsPreserveReadinessAndStartupFailure(t *testin
 				t.Fatal("installed runtime did not retain the host diagnostics file")
 			}
 			o.Executable, o.Args = os.Args[0], []string{mode, "unused"}
+			loadBoundRuntime(t, &o)
 			h, err := runtimehost.Start(context.Background(), o)
 			if mode == "diagnostic-child" {
 				if err != nil {
@@ -149,6 +169,7 @@ func TestInstalledRuntimeWithoutDiagnosticsKeepsReadiness(t *testing.T) {
 			}
 		}
 		o.Executable, o.Args = os.Args[0], []string{"diagnostic-child", "unused"}
+		loadBoundRuntime(t, &o)
 		h, err := runtimehost.Start(context.Background(), o)
 		if err != nil {
 			t.Fatal(err)
@@ -160,6 +181,19 @@ func TestInstalledRuntimeWithoutDiagnosticsKeepsReadiness(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// loadBoundRuntime gives the child's start, its join and its forced stop
+// a third each of the test's remaining time. The installed host's own
+// bounds suit an idle machine; under parallel test load the child starts,
+// exits and is signalled later.
+func loadBoundRuntime(t *testing.T, o *runtimehost.Options) {
+	t.Helper()
+	bound := 10 * time.Minute
+	if end, ok := t.Deadline(); ok {
+		bound = time.Until(end) * 19 / 20
+	}
+	o.StartupTimeout, o.ShutdownTimeout, o.ForceTimeout = bound/3, bound/3, bound/3
 }
 
 func helperChildPlan(t *testing.T, mode, argument string, onReady func(runtimeChild)) hostPlan {

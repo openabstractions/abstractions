@@ -6,7 +6,7 @@ import (
 	"flag"
 	"fmt"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	"io"
 	"os/user"
 	"path/filepath"
@@ -57,10 +57,11 @@ else the installed runtime. To act as a different program, copy this
 executable to another path, or build the serve source under the name
 openabstractions-probe; that copy runs only probe, and rules name its path.
 
-Exit codes: 0 the call answered, 1 no runtime resolved or transport failure,
-2 usage, 3 typed refusal, 4 unavailable. probe all exits 1 when a call
-reached no runtime, after printing every result; otherwise 0 once every call
-answered or was refused with its own result.
+Exit codes: 0 done (the call answered), 1 not now (no runtime resolved,
+transport failure or unavailable), 2 misuse, 3 refused (a typed refusal).
+probe all exits 1 when a call reached no runtime, after printing every
+result; otherwise 0 once every call answered or was refused with its own
+result.
 
 Learn more: https://github.com/openabstractions/abstraction-facade/blob/main/CONTRACT.md
 `
@@ -169,7 +170,7 @@ func probeExit(source endpointSource, result probe.Result) error {
 	switch {
 	case result.Resolution != "", result.Outcome == "error":
 		return probeUnresolved(command, source, result.Detail)
-	case decide && !rightsclient.Evaluated(decisionOutcome):
+	case decide && !enforce.Evaluated(decisionOutcome):
 		return refusal("probe rights decide", result.Outcome, "")
 	case probe.Answered(result.Outcome) || decide:
 		return nil

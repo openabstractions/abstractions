@@ -1,6 +1,11 @@
 enum Availability
   DOWNLOAD = 'download'
   SERVED = 'served'
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
 enum CatalogUse
   CHAT = 'chat'
   CODE = 'code'
@@ -26,6 +31,7 @@ dataclass FitEntry
   license: str
   source: Ref
   digest: str
+  representations: list[Representation]
 enum FitOutcome
   FITTED = 'fitted'
   INVALID = 'invalid'
@@ -36,6 +42,8 @@ dataclass FitResult
   catalog_version: str
   pool_bytes: int
   entries: list[FitEntry]
+  pick: int | None
+  smallest: int | None
 enum LookupOutcome
   RESOLVED = 'resolved'
   INVALID = 'invalid'
@@ -58,21 +66,59 @@ dataclass ManifestResult
   resolved_revision: str
 class ModelCatalog
   fit(use: CatalogUse | None) -> FitResult
+  fit_recipes(use: CatalogUse | None, width: int, height: int, frames: int) -> RecipeFitResult
 class ModelCatalogClient(ModelCatalog)
   __init__(transport)
   fit(use: CatalogUse | None) -> FitResult
+  fit_recipes(use: CatalogUse | None, width: int, height: int, frames: int) -> RecipeFitResult
+class ModelCatalogDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class ModelManifest
   resolve(ref: Ref) -> ManifestResult
 class ModelManifestClient(ModelManifest)
   __init__(transport)
   resolve(ref: Ref) -> ManifestResult
+class ModelManifestDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class ModelResolver
   resolve(ref: Ref) -> LookupResult
 class ModelResolverClient(ModelResolver)
   __init__(transport)
   resolve(ref: Ref) -> LookupResult
+class ModelResolverDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 const REGISTRY_OPERATIONS
 const RESOLVER_OPERATIONS
+dataclass RecipeFit
+  recipe: str
+  title: str
+  fit: Fit | str
+  availability: Availability | None
+  need_bytes: int
+  download_bytes: int
+  complete: bool
+  estimate_seconds: int | None
+dataclass RecipeFitResult
+  outcome: FitOutcome | None
+  catalog_version: str
+  pool_bytes: int
+  recipes: list[RecipeFit]
+  pick: int | None
 dataclass Ref
   registry: str
   repo: str
@@ -82,6 +128,15 @@ dataclass Ref
   credential: str
 class Refusal(ValueError)
   __init__(word, offset)
+dataclass Representation
+  kind: RepresentationKind | str
+  digest: str
+  size: int
+  entry: str
+  encodings: list[str]
+enum RepresentationKind
+  PLAIN = 'plain'
+  OA_ARCHIVE = 'oa-archive'
 class ServiceError(Exception)
   __init__(code, message)
 enum ServiceErrorCode
@@ -91,18 +146,27 @@ enum ServiceErrorCode
   UNKNOWN_SERVICE = 'unknown_service'
   UNKNOWN_METHOD = 'unknown_method'
   WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
+def call_context()
 def decode(data)
 def decode_fit_entry(data)
 def decode_fit_result(data)
 def decode_lookup_result(data)
 def decode_manifest_result(data)
+def decode_recipe_fit(data)
+def decode_recipe_fit_result(data)
 def decode_ref(data)
+def decode_representation(data)
 def encode(v)
 def encode_fit_entry(v)
 def encode_fit_result(v)
 def encode_lookup_result(v)
 def encode_manifest_result(v)
+def encode_recipe_fit(v)
+def encode_recipe_fit_result(v)
 def encode_ref(v)
+def encode_representation(v)
 def from_json(kind, data)
+def serve_endpoint(frame, program, version, *services, closed)
 def service_name(frame)
 def to_json(value)

@@ -6,12 +6,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 func TestAdopterAssetsPassiveReleaseDeclaration(t *testing.T) {
-	legacy := assetFixtureJSON(t, nativeAppPinFixture(t))
+	legacy := nativeJSON(t, nativeCatalogFixture(t))
 	var document map[string]any
 	if err := json.Unmarshal(legacy, &document); err != nil {
 		t.Fatal(err)
@@ -115,22 +113,6 @@ func pinnedAppFixture() adopterAssetPin {
 	}
 }
 
-func nativeAppPin(a Artifact) adopterAssetPin {
-	return adopterAssetPin{ID: "comfyui", Variant: "oa-comfyui-native", BinaryZIP: "ComfyUI-OA.zip",
-		BinarySHA256: a.SHA256, BinaryBytes: a.Bytes, SourceCommit: a.SourceCommit, SourceURL: a.SourceURL,
-		Version: a.Version, Platform: a.Platform, PeakBytes: a.PeakBytes, License: a.License, Publisher: a.Publisher,
-		InstallIdentity: a.InstallIdentity, Action: a.Action, ApplicationProgram: a.ApplicationProgram,
-		ServiceProgram: a.ServiceProgram, ArchiveToolProgram: a.ArchiveToolProgram,
-		RecordBytes: a.NativeResources.RecordBytes, MarkerBytes: a.NativeResources.MarkerBytes,
-		RecordRoots: a.NativeResources.RecordRoots, CorrespondingSource: &a.NativeResources.Source, Backend: &a.NativeResources.Backend}
-}
-
-func nativeAppPinFixture(t *testing.T) adopterAssetPin {
-	t.Helper()
-	_, artifact, _, _ := nativeArchiveFixture(t)
-	return nativeAppPin(artifact)
-}
-
 func assetFixtureJSON(t *testing.T, apps ...adopterAssetPin) []byte {
 	t.Helper()
 	schema := 1
@@ -160,45 +142,23 @@ func assetFixtureJSON(t *testing.T, apps ...adopterAssetPin) []byte {
 	return encoded
 }
 
-// Setup installs no ComfyUI (owner, 2026-11-11): an earlier document's
-// ComfyUI row still reads, and pins nothing on any target.
-func TestAComfyRowPinsNoBuild(t *testing.T) {
-	data := assetFixtureJSON(t, nativeAppPinFixture(t))
-	for _, target := range [][2]string{{"windows", "amd64"}, {"windows", "arm64"}, {"linux", "amd64"}} {
-		c := catalogForTarget(target[0], target[1])
-		if err := projectAdopterAssets(&c, target[0], target[1], data); err != nil {
+// An earlier release's ComfyUI integration row still reads and pins
+// nothing: the app's own installer installs its integration. A malformed
+// row refuses the document.
+func TestTheComfyExtensionRowIsPassive(t *testing.T) {
+	good := `{"schema":2,"release_tag":"v0.8.0","apps":[],"extensions":[{"id":"comfyui","file":"comfyui-0.8.0.msi","sha256":"` + strings.Repeat("a", 64) + `","bytes":10,"version":"0.8.0"}]}`
+	connector := strings.Replace(good, `"version":"0.8.0"}`, `"version":"0.8.0","connector_sha256":"`+strings.Repeat("b", 64)+`","connector_bytes":4}`, 1)
+	for _, document := range []string{good, connector} {
+		c := catalogForTarget("windows", "amd64")
+		before := catalogForTarget("windows", "amd64")
+		if err := projectAdopterAssets(&c, "windows", "amd64", []byte(document)); err != nil {
 			t.Fatal(err)
 		}
-		if component := c.Components[0]; component.Artifact != nil || component.Pending == "" {
-			t.Fatalf("target %v pinned the OA build of ComfyUI: %+v", target, component)
+		if !reflect.DeepEqual(c, before) {
+			t.Fatalf("the integration row changed the install catalog: %s", document)
 		}
 	}
-}
-
-// The ComfyUI integration's extension MSI is pinned by file, size and
-// SHA-256 under the release's tag; a malformed pin refuses the document.
-func TestTheComfyExtensionPinProjects(t *testing.T) {
-	good := `{"schema":2,"release_tag":"v0.8.0","apps":[],"extensions":[{"id":"comfyui","file":"comfyui-0.8.0.msi","sha256":"` + strings.Repeat("a", 64) + `","bytes":10,"version":"0.8.0"}]}`
-	c := catalogForTarget("windows", "amd64")
-	if err := projectAdopterAssets(&c, "windows", "amd64", []byte(good)); err != nil {
-		t.Fatal(err)
-	}
-	if e := c.LegacyConnectorPin; e == nil || e.File != "comfyui-0.8.0.msi" || e.Bytes != 10 || e.Version != "0.8.0" ||
-		e.URL != "https://github.com/openabstractions/redist/releases/download/v0.8.0/comfyui-0.8.0.msi" {
-		t.Fatalf("extension pin %+v", e)
-	}
-	connector := strings.Replace(good, `"version":"0.8.0"}`, `"version":"0.8.0","connector_sha256":"`+strings.Repeat("b", 64)+`","connector_bytes":4}`, 1)
-	if err := projectAdopterAssets(&c, "windows", "amd64", []byte(connector)); err != nil || c.LegacyConnectorPin.ConnectorSHA256 != strings.Repeat("b", 64) || c.LegacyConnectorPin.ConnectorBytes != 4 {
-		t.Fatalf("connector pin %+v %v", c.LegacyConnectorPin, err)
-	}
-	// The MSI compresses its connector: R31's 7.5 MB connector rode in a
-	// 4.5 MB MSI.
-	larger := strings.Replace(good, `"version":"0.8.0"}`, `"version":"0.8.0","connector_sha256":"`+strings.Repeat("b", 64)+`","connector_bytes":40}`, 1)
-	if err := projectAdopterAssets(&c, "windows", "amd64", []byte(larger)); err != nil || c.LegacyConnectorPin.ConnectorBytes != 40 {
-		t.Fatalf("a connector larger than its MSI: %+v %v", c.LegacyConnectorPin, err)
-	}
 	for _, bad := range []string{
-		strings.Replace(good, `"id":"comfyui"`, `"id":"opencode"`, 1),
 		strings.Replace(good, `comfyui-0.8.0.msi`, `comfyui-0.8.0.exe`, 1),
 		strings.Replace(good, `"bytes":10`, `"bytes":0`, 1),
 		strings.Replace(good, `"version":"0.8.0"`, `"version":""`, 1),
@@ -210,116 +170,6 @@ func TestTheComfyExtensionPinProjects(t *testing.T) {
 		if _, err := parseAdopterAssets([]byte(bad)); err == nil {
 			t.Fatalf("accepted a malformed extension pin: %s", bad)
 		}
-	}
-}
-
-func TestConnectorPackageBindsOnlyTheAdmittedReleaseRow(t *testing.T) {
-	spec := product.PackageSpec{
-		ID: "example-app", Title: "Example App", Platform: "windows/amd64",
-		ConnectorDigestRef: "release-extension.connector_sha256",
-		ArtifactID:         "example-app", ArtifactDigestRef: "release-extension.sha256",
-		Rollback:  "keep-previous-digest-until-verified",
-		Connector: "example-connector.exe", Registration: "example-app",
-	}
-	declaration := func(id string) (product.PackageSpec, bool) {
-		if id == spec.ID {
-			return spec, true
-		}
-		return product.PackageDeclaration(id)
-	}
-	pin := adopterExtensionPin{
-		ID: spec.ID, File: "example-0.8.0.msi", SHA256: strings.Repeat("a", 64),
-		Bytes: 123, Version: "0.8.0", ConnectorSHA256: strings.Repeat("b", 64), ConnectorBytes: 456,
-	}
-	parse := func(rows ...adopterExtensionPin) (adopterAssetPins, error) {
-		t.Helper()
-		data, err := json.Marshal(adopterAssetPins{
-			Schema: 2, ReleaseTag: "v0.8.0", Apps: []adopterAssetPin{}, Extensions: rows,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return parseAdopterAssetsWithPackages(data, declaration)
-	}
-	desktop := adopterExtensionPin{
-		ID: "opencode", File: "opencode-0.8.0.msi", SHA256: strings.Repeat("c", 64),
-		Bytes: 660, Version: "0.8.0", ProductCode: "{01234567-89AB-CDEF-0123-456789ABCDEF}",
-	}
-	legacy := adopterExtensionPin{
-		ID: "comfyui", File: "comfyui-0.8.0.msi", SHA256: strings.Repeat("d", 64),
-		Bytes: 550, Version: "0.8.0",
-	}
-	pins, err := parse(pin, desktop, legacy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, ok := pins.releasePackage(spec.ID, "windows", "amd64")
-	if !ok || got != (admittedPackage{spec: spec, pin: pin, releaseTag: "v0.8.0"}) {
-		t.Fatalf("package binding = %+v, %v", got, ok)
-	}
-	catalog := Catalog{LegacyConnectorPin: connectorPackagePin("v0.8.0", legacy)}
-	catalog.projectConnectorPackages(pins, "windows", "amd64")
-	if binding, ok := catalog.integrationPackage(spec.ID); !ok || binding != got {
-		t.Fatalf("Catalog lost the admitted package for %q: %+v, %v", spec.ID, binding, ok)
-	}
-	if asset, err := catalog.connectorPin(spec.ID); err != nil || asset == nil || *asset != *connectorPackagePin("v0.8.0", pin) {
-		t.Fatalf("the declared package did not resolve to its own pin: %+v, %v", asset, err)
-	}
-	if undeclared, err := catalog.connectorPin("other-app"); undeclared != nil || err != nil {
-		t.Fatalf("unrelated app resolved another app's legacy pin: %+v, %v", undeclared, err)
-	}
-	if historical, err := catalog.connectorPin(legacy.ID); historical != catalog.LegacyConnectorPin || err != nil {
-		t.Fatalf("legacy connector resolved to a different record: %+v, %v", historical, err)
-	}
-	for _, id := range []string{desktop.ID, legacy.ID, "other-app"} {
-		if _, ok := catalog.integrationPackage(id); ok {
-			t.Fatalf("Catalog admitted a connector package for %q", id)
-		}
-	}
-	catalog.projectConnectorPackages(pins, "windows", "arm64")
-	if _, ok := catalog.integrationPackage(spec.ID); ok {
-		t.Fatal("Catalog retained a connector package for a different target")
-	}
-	for _, request := range [][3]string{
-		{"other-app", "windows", "amd64"}, {spec.ID, "linux", "amd64"},
-		{spec.ID, "windows", "arm64"}, {desktop.ID, "windows", "amd64"},
-		{legacy.ID, "windows", "amd64"},
-	} {
-		if _, ok := pins.releasePackage(request[0], request[1], request[2]); ok {
-			t.Fatalf("bound package for %q", request)
-		}
-	}
-	without, err := parse()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := without.releasePackage(spec.ID, "windows", "amd64"); ok {
-		t.Fatal("bound package with no release pins")
-	}
-	rejected, err := parse(pin, pin)
-	if err == nil {
-		t.Fatal("accepted a duplicate release row")
-	}
-	if _, ok := rejected.releasePackage(spec.ID, "windows", "amd64"); ok {
-		t.Fatal("bound a package in a rejected release")
-	}
-
-	for name, change := range map[string]func(*adopterExtensionPin){
-		"unowned ID":           func(p *adopterExtensionPin) { p.ID = "other-app" },
-		"artifact digest":      func(p *adopterExtensionPin) { p.SHA256 = "invalid" },
-		"connector digest":     func(p *adopterExtensionPin) { p.ConnectorSHA256 = "" },
-		"connector size":       func(p *adopterExtensionPin) { p.ConnectorBytes = 0 },
-		"absent connector":     func(p *adopterExtensionPin) { p.ConnectorSHA256, p.ConnectorBytes = "", 0 },
-		"desktop product code": func(p *adopterExtensionPin) { p.ProductCode = desktop.ProductCode },
-		"unsafe filename":      func(p *adopterExtensionPin) { p.File = "../example.msi" },
-	} {
-		t.Run(name, func(t *testing.T) {
-			bad := pin
-			change(&bad)
-			if _, err := parse(bad); err == nil {
-				t.Fatal("accepted invalid connector extension pin")
-			}
-		})
 	}
 }
 
@@ -341,7 +191,7 @@ func TestAdopterArchiveRolesKeepLegacyAndRetainedRowsDistinct(t *testing.T) {
 		return raw
 	}
 	var native struct{ Apps []json.RawMessage }
-	if err := json.Unmarshal(assetFixtureJSON(t, nativeAppPinFixture(t)), &native); err != nil {
+	if err := json.Unmarshal(nativeJSON(t, nativeCatalogFixture(t)), &native); err != nil {
 		t.Fatal(err)
 	}
 	for _, schema := range []int{1, 2} {
@@ -376,50 +226,24 @@ func TestAdopterArchiveRolesKeepLegacyAndRetainedRowsDistinct(t *testing.T) {
 }
 
 func TestAdopterPinsRejectMalformedAuthority(t *testing.T) {
-	app := nativeAppPinFixture(t)
-	good := assetFixtureJSON(t, app)
+	doc := nativeCatalogFixture(t)
+	good := nativeJSON(t, doc)
+	row := nativeRow(doc)
+	twice := nativeCatalogFixture(t)
+	twice["apps"] = append(twice["apps"].([]any), nativeRow(nativeCatalogFixture(t)))
 	for _, raw := range [][]byte{
 		[]byte(`{"schema":2,"schema":2,"release_tag":"v0.4.0","apps":[]}`),
 		[]byte(`{"schema":2,"Schema":2,"release_tag":"v0.4.0","apps":[]}`),
 		[]byte(`{"schema":2,"release_tag":"v0.4.0","apps":[],"unexpected":true}`),
 		[]byte(`{"schema":3,"release_tag":"v0.4.0","apps":[]}`),
-		[]byte(strings.Replace(string(good), `"binary_sha256":"`+app.BinarySHA256+`"`, `"binary_sha256":"bad"`, 1)),
-		[]byte(strings.Replace(string(good), `"source_url":"`+app.SourceURL+`"`, `"source_url":"https://example.com/source"`, 1)),
-		[]byte(strings.Replace(string(good), `"record_bytes":`, `"Record_Bytes":`, 1)),
-		[]byte(strings.Replace(string(good), `"id":"comfyui"`, `"id":"opencode"`, 1)),
-		assetFixtureJSON(t, app, app),
+		[]byte(strings.Replace(string(good), `"binary_sha256":"`+row["binary_sha256"].(string)+`"`, `"binary_sha256":"bad"`, 1)),
+		[]byte(strings.Replace(string(good), `"source_url":"`+row["source_url"].(string)+`"`, `"source_url":"https://example.com/source"`, 1)),
+		[]byte(strings.Replace(string(good), `"binary_bytes":`, `"Binary_Bytes":`, 1)),
+		nativeJSON(t, twice),
 	} {
 		if _, err := parseAdopterAssets(raw); err == nil {
 			t.Fatalf("accepted malformed native app pins: %s", raw)
 		}
-	}
-	for _, change := range []func(*adopterAssetPin){
-		func(p *adopterAssetPin) { p.CorrespondingSource = nil },
-		func(p *adopterAssetPin) { p.Backend = nil },
-		func(p *adopterAssetPin) { p.RecordBytes = 0 },
-		func(p *adopterAssetPin) { p.MarkerBytes = 0 },
-	} {
-		bad := nativeAppPinFixture(t)
-		change(&bad)
-		if _, err := parseAdopterAssets(assetFixtureJSON(t, bad)); err == nil {
-			t.Fatal("accepted incomplete native authority")
-		}
-	}
-}
-
-func TestComfyPinCarriesNativeResourcesAndSourceArchiveOntoTheArtifact(t *testing.T) {
-	comfy := nativeAppPinFixture(t)
-	pins, err := parseAdopterAssets(assetFixtureJSON(t, comfy))
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := pins.Apps[0].artifact(pins.ReleaseTag)
-	if a == nil || a.RecordsSHA256 != "" || a.ApplicationProgram != comfy.ApplicationProgram ||
-		!reflect.DeepEqual(a.NativeResources.Source, *comfy.CorrespondingSource) || !reflect.DeepEqual(a.NativeResources.Backend, *comfy.Backend) {
-		t.Fatalf("native resources did not reach the artifact: %+v", a)
-	}
-	if err := a.validate(); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -487,6 +311,18 @@ func TestNativeDesktopCatalogIsPassive(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A backend's variant and Python version are the build's facts in its pin:
+// another backend build's values validate with no code change.
+func TestNativeBackendVersionsComeFromThePin(t *testing.T) {
+	doc := nativeCatalogFixture(t)
+	backend := nativeRow(doc)["backend"].(map[string]any)
+	backend["variant"], backend["python_version"] = "linux-fixture", "3.13.17"
+	if _, err := parseAdopterAssets(nativeJSON(t, doc)); err != nil {
+		t.Fatalf("another backend build's declared versions: %v", err)
+	}
+}
+
 func TestNativeDesktopCatalogRejectsMalformedBoundaries(t *testing.T) {
 	for name, change := range map[string]func(map[string]any){
 		"legacy-schema":    func(d map[string]any) { d["schema"] = 1 },
@@ -503,8 +339,9 @@ func TestNativeDesktopCatalogRejectsMalformedBoundaries(t *testing.T) {
 		"foreign-data": func(d map[string]any) {
 			nativeRow(d)["backend"].(map[string]any)["data_release"].(map[string]any)["repository"] = "foreign/repo"
 		},
-		"wrong-python":    func(d map[string]any) { nativeRow(d)["backend"].(map[string]any)["python_version"] = "3.12.0" },
-		"previous-python": func(d map[string]any) { nativeRow(d)["backend"].(map[string]any)["python_version"] = "3.13.17" },
+		"short-python": func(d map[string]any) { nativeRow(d)["backend"].(map[string]any)["python_version"] = "3.12" },
+		"named-python": func(d map[string]any) { nativeRow(d)["backend"].(map[string]any)["python_version"] = "latest" },
+		"bad-variant":  func(d map[string]any) { nativeRow(d)["backend"].(map[string]any)["variant"] = "Win AMD" },
 		"part-limit": func(d map[string]any) {
 			nativeRow(d)["backend"].(map[string]any)["archive"].(map[string]any)["parts"].([]any)[0].(map[string]any)["bytes"] = int64(maxReleaseAssetBytes)
 		},
@@ -557,5 +394,20 @@ func TestNativeArchiveMultipartBoundaries(t *testing.T) {
 	a.Parts[1].Name = "backend.7z.001"
 	if err := a.validate("7z", map[string]bool{}); err == nil {
 		t.Fatal("accepted duplicate/noncontiguous parts")
+	}
+}
+
+// The embedded catalogue is empty: the core Panel builds without a generated
+// catalogue, and every app and integration package reads as not offered.
+func TestEmbeddedCatalogueOffersNoApp(t *testing.T) {
+	pins, err := parseAdopterAssets(adopterAssetsJSON)
+	if err != nil || len(pins.Apps) != 0 || len(pins.Extensions) != 0 {
+		t.Fatalf("embedded catalogue: %+v %v", pins, err)
+	}
+	for _, target := range [][2]string{{"windows", "amd64"}, {"windows", "arm64"}, {"darwin", "arm64"}, {"linux", "amd64"}} {
+		c := catalogForTarget(target[0], target[1])
+		if c.DesktopIntegration != nil {
+			t.Fatalf("%v: the empty catalogue offered a package: %+v", target, c.DesktopIntegration)
+		}
 	}
 }

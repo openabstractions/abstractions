@@ -38,6 +38,19 @@ class NativeGraphRosterTests(unittest.TestCase):
             # This receives the real selected source payload, without wheels,
             # native ABI execution or a claim of a qualified product ZIP.
 
+    def test_current_wrapper_stages_both_video_workflows(self):
+        root = Path(__file__).resolve().parents[1]
+        source = root / "openabstractions-flat/adopter-comfyui"
+        with tempfile.TemporaryDirectory() as owned:
+            destination = Path(owned) / "wrapper"
+            pins = stage_wrapper(root, source, destination)
+            for name in ("oa_video_generate_save.json", "oa_video_ltx25_text_to_video.json"):
+                with self.subTest(workflow=name):
+                    member = f"example_workflows/{name}"
+                    raw = (source / "workflows" / name).read_bytes()
+                    self.assertEqual((destination / member).read_bytes(), raw)
+                    self.assertEqual(pins[member], {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})
+
     def test_public_repository_layout_stages_no_go_sources(self):
         # The public adopter-comfyui repository holds connector/ (Go) at its root beside the nodes.
         root = Path(__file__).resolve().parents[1]

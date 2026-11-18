@@ -231,7 +231,7 @@ func TestMachinePairingNativePresentationAndPassivePage(t *testing.T) {
 		if choice.Option == "refuse" && choice.Label != "Cancel" {
 			t.Fatal("negative decision lost Cancel label")
 		}
-		if choice.Option == "once" && choice.Label != "Pair with these permissions" {
+		if choice.Option == "once" && choice.Label != "Pair" {
 			t.Fatal("positive decision lost approved label")
 		}
 	}

@@ -67,15 +67,20 @@ var answerAuditOperator = func(ctx context.Context) (answerAuditReader, error) {
 	return panelMachine().ResolveAsksOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 }
 
-// startLogReader is the application directory surface the timeline reads.
+// startLogReader is the application directory surface the timeline reads,
+// bound to the request's context.
 type startLogReader interface {
-	ListStarts(ctx context.Context, cursor string, limit int64) (fwire.ApplicationStartPage, error)
+	ListStarts(cursor string, limit int64) (fwire.ApplicationStartPage, error)
 }
 
 // startLogOperator resolves the application directory per request. Tests
 // replace it.
 var startLogOperator = func(ctx context.Context) (startLogReader, error) {
-	return panelMachine().ResolveApplications(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	apps, err := panelMachine().ResolveApplicationsV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		return nil, err
+	}
+	return apps.WithContext(ctx), nil
 }
 
 // activityCursor reads ?cursor=, an owner's opaque continuation.
@@ -138,7 +143,7 @@ var answerOptionWords = map[string]string{"allow": "Allowed", "once": "Allowed o
 func answerEvent(content askclient.AnswerContent, names *programTitler) activityEvent {
 	a := content.Answer
 	by := ""
-	if a.AnsweredBy == askclient.AnswererResponder {
+	if a.AnsweredBy == askclient.AnswererResponder && a.Answerer != "" {
 		by = names.name(a.Answerer)
 	}
 	program := a.AskerProgram
@@ -159,7 +164,12 @@ func answerEvent(content askclient.AnswerContent, names *programTitler) activity
 			word = a.Option
 		}
 		e.Result = word
-		if by != "" {
+		if a.AnsweredBy == askclient.AnswererResponder && a.Option == "allow" && (a.Key == asks.FirstUseKey || a.Key == asks.TypedPermissionKey) {
+			if by == "" {
+				by = "An assistant"
+			}
+			e.Result = by + " answered Allow"
+		} else if by != "" {
 			e.Result += " by " + by
 		}
 		switch {
@@ -190,6 +200,14 @@ func answerEvent(content askclient.AnswerContent, names *programTitler) activity
 				program = registered
 				e.What = "Added itself to OpenAbstractions"
 			}
+		case a.Key == asks.BoxFolderChangeKey:
+			// Without its pinned display the row reads as the catalogue summary.
+			e.What = catalogueWords(a.Key, a.About)
+			if content.Content != nil {
+				if words, ok := asks.QuestionPresentation(a.Key, a.Asker, content.Content.Slots); ok {
+					e.What = words.Heading
+				}
+			}
 		case a.Key == asks.TypedPermissionKey:
 			// The trusted bundle label names the permission; one that reads
 			// as a path or a qualified name is left out.
@@ -210,6 +228,15 @@ func answerEvent(content askclient.AnswerContent, names *programTitler) activity
 		e.App = names.name(program)
 	} else {
 		e.App = programStem(a.Asker)
+	}
+	// A question about a box shows the box as the runtime pinned it: "OpenCode
+	// in site" (ASK-B1).
+	if content.Content != nil {
+		if box, ok := asks.BoxDisplayOf(content.Content.Slots); ok {
+			e.App = box.Name()
+		} else if extension, ok := asks.ExtensionDisplayOf(content.Content.Slots); ok {
+			e.App = extension.Name()
+		}
 	}
 	return e
 }
@@ -234,7 +261,7 @@ func (p *servicePanel) activityStarts(w http.ResponseWriter, r *http.Request) {
 		panelError(w, err)
 		return
 	}
-	page, err := directory.ListStarts(ctx, cursor, activityPageSize)
+	page, err := directory.ListStarts(cursor, activityPageSize)
 	switch {
 	case unknownMethod(err):
 		panelJSON(w, activityPage{Outcome: "unsupported", Events: []activityEvent{}})
@@ -266,4 +293,5 @@ func (p *servicePanel) activityRoutes(mux *http.ServeMux, key string) {
 	mux.HandleFunc("/activity/elevated", guard(key, p.activityElevated))
 	mux.HandleFunc("/activity/rights-changes", guard(key, p.activityRightsChanges))
 	mux.HandleFunc("/activity/memory", guard(key, p.activityMemory))
+	mux.HandleFunc("/activity/changes", guard(key, p.activityChanges))
 }

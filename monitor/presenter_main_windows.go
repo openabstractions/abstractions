@@ -14,8 +14,6 @@ import (
 	"log"
 	"os"
 
-	"github.com/openabstractions/abstractions/monitor/internal/setup"
-
 	// The presenter's icon, native manifest and version resource.
 	_ "github.com/openabstractions/abstractions/monitor/internal/presenterres"
 )
@@ -54,9 +52,6 @@ func main() {
 		os.Exit(code)
 	}
 	defer release()
-	// Connector images an earlier update moved aside while they ran are
-	// deleted once no helper holds them; a held copy waits for the next start.
-	go setup.RemoveSetAsideAgentImages(context.Background())
 	if err := runPresenter(); err != nil {
 		release()
 		log.Fatal(err)

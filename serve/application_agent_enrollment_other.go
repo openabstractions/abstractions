@@ -1,4 +1,4 @@
-//go:build !windows && !darwin
+//go:build !windows && !darwin && !linux
 
 package main
 
@@ -18,3 +18,5 @@ func applicationAgentGatewayExclusion(context.Context, string, string) (bool, er
 }
 
 func installedSharedGatewayKey(context.Context) (string, bool, error) { return "", false, nil }
+
+const applicationAgentBytesChecked = false

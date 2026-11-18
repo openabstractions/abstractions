@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
@@ -47,6 +48,9 @@ func agentStartFixtureMain() bool {
 		os.Exit(4)
 	}
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		if delay, err := time.ParseDuration(os.Getenv("OA_AGENT_START_VERSION_DELAY")); err == nil {
+			time.Sleep(delay)
+		}
 		_, _ = io.WriteString(os.Stdout, "2.1.309 (Claude Code)")
 		return true
 	}
@@ -156,7 +160,7 @@ func TestAgentStartRegisteredCustodyExactResumeAndFreshAdmission(t *testing.T) {
 	}
 	launch := func() agentStartResult {
 		t.Helper()
-		r, e := resolveRegisteredAgentStart(context.Background(), p, program, read, selectCLI, custody)
+		r, e := resolveRegisteredAgentStart(testCaller(t), p, program, read, selectCLI, custody)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -175,7 +179,7 @@ func TestAgentStartRegisteredCustodyExactResumeAndFreshAdmission(t *testing.T) {
 	}
 	admitted = false
 	calls := selectedCalls
-	if _, e := resolveRegisteredAgentStart(context.Background(), p, program, read, selectCLI, custody); e == nil || selectedCalls != calls {
+	if _, e := resolveRegisteredAgentStart(testCaller(t), p, program, read, selectCLI, custody); e == nil || selectedCalls != calls {
 		t.Fatal("historical custody supplied fresh launch permission")
 	}
 	admitted = true
@@ -280,7 +284,7 @@ func TestAgentStartRegisteredRejectsForgedCustodyBeforeVendor(t *testing.T) {
 				custody.cold = &startprofile.ColdResume{Context: custody.target, Binding: "{}", CwdKey: "forged", Revision: strings.Repeat("a", 64)}
 			}
 			called := false
-			_, err := resolveRegisteredAgentStart(context.Background(), p, program, func(context.Context) (wire.ApplicationDescriptor, error) { return d, nil }, func(context.Context, startprofile.Profile, func(context.Context, string) ([]byte, error)) (agentStartCLI, error) {
+			_, err := resolveRegisteredAgentStart(testCaller(t), p, program, func(context.Context) (wire.ApplicationDescriptor, error) { return d, nil }, func(context.Context, startprofile.Profile, func(context.Context, string) ([]byte, error)) (agentStartCLI, error) {
 				called = true
 				return nil, errors.New("must not run")
 			}, custody)
@@ -464,7 +468,7 @@ func TestAgentStartRegisteredRecipeRevalidation(t *testing.T) {
 		return selected, nil
 	}
 	custody := fixtureAgentCustody(t, p, program)
-	r, err := resolveRegisteredAgentStart(context.Background(), p, program, read, selectCLI, custody)
+	r, err := resolveRegisteredAgentStart(testCaller(t), p, program, read, selectCLI, custody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -479,7 +483,7 @@ func TestAgentStartRegisteredRecipeRevalidation(t *testing.T) {
 	t.Setenv("OA_AGENT_START_FROZEN_ENV", "before")
 	startprofiletest.ClearProviderSelectors(t)
 	selected = &fixtureAgentStartCLI{program: program}
-	rejected, err := resolveRegisteredAgentStart(context.Background(), p, program, read, selectCLI, custody)
+	rejected, err := resolveRegisteredAgentStart(testCaller(t), p, program, read, selectCLI, custody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +494,7 @@ func TestAgentStartRegisteredRecipeRevalidation(t *testing.T) {
 	}
 	startprofiletest.ClearProviderSelectors(t)
 	selected = &fixtureAgentStartCLI{program: program, version: "2.1.258"}
-	_, err = resolveRegisteredAgentStart(context.Background(), p, program, read, func(context.Context, startprofile.Profile, func(context.Context, string) ([]byte, error)) (agentStartCLI, error) {
+	_, err = resolveRegisteredAgentStart(testCaller(t), p, program, read, func(context.Context, startprofile.Profile, func(context.Context, string) ([]byte, error)) (agentStartCLI, error) {
 		return selected, nil
 	}, custody)
 	if err == nil || err.Error() != "restriction_unsupported" || !selected.closed {
@@ -501,14 +505,51 @@ func TestAgentStartRegisteredRecipeRevalidation(t *testing.T) {
 	t.Setenv("OA_AGENT_START_FROZEN_ENV", "before")
 	t.Setenv("OA_AGENT_START_CONFIG_DIR", "")
 	selected = &fixtureAgentStartCLI{program: program}
-	if _, err := resolveRegisteredAgentStart(context.Background(), p, program, read, selectCLI, custody); agentSessionReason(err) != "native_configuration_unavailable" || !selected.closed {
+	if _, err := resolveRegisteredAgentStart(testCaller(t), p, program, read, selectCLI, custody); agentSessionReason(err) != "native_configuration_unavailable" || !selected.closed {
 		t.Fatal("missing native configuration identity reached a model run", err, selected.closed)
 	}
 	t.Setenv("OA_AGENT_START_CONFIG_DIR", folder)
 	// A different registered executable never reaches capability or model work.
 	startprofiletest.ClearProviderSelectors(t)
 	d.Program = filepath.Join(folder, "missing-helper.exe")
-	if _, err := resolveRegisteredAgentStart(context.Background(), p, program, read, selectCLI, custody); err == nil {
+	if _, err := resolveRegisteredAgentStart(testCaller(t), p, program, read, selectCLI, custody); err == nil {
 		t.Fatal("wrong registered image accepted")
+	}
+}
+
+// The --version probe ends with its caller's deadline: a CLI that answers
+// after 6 s is selected when the caller allows longer.
+func TestAgentStartRegisteredVersionProbeKeepsTheCallerDeadline(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("owned process supervision currently Windows-only")
+	}
+	t.Setenv("OA_AGENT_START_REGISTERED_FIXTURE", "1")
+	t.Setenv("OA_AGENT_START_FROZEN_ENV", "before")
+	t.Setenv("OA_AGENT_START_VERSION_DELAY", "6s")
+	startprofiletest.ClearProviderSelectors(t)
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	t.Setenv("OA_AGENT_START_CONFIG_DIR", folder)
+	p := startprofile.Profile{Name: "claude-v1", Context: "recipe-inbox", Folder: folder, StateDir: folder, CLIFileID: "fixture-locator", Model: "fixture-model", TimeoutMS: 10000, OutputBytes: 4096, MemoryBytes: 256 << 20, BudgetCents: 100}
+	d := wire.ApplicationDescriptor{Name: "fixture", Program: program, Activation: &wire.ApplicationActivationRecipe{Arguments: p.Arguments()}}
+	read := func(context.Context) (wire.ApplicationDescriptor, error) { return d, nil }
+	var version string
+	selectCLI := func(ctx context.Context, _ startprofile.Profile, probe func(context.Context, string) ([]byte, error)) (agentStartCLI, error) {
+		out, err := probe(ctx, program)
+		if err != nil {
+			return nil, err
+		}
+		version = string(out)
+		return &fixtureAgentStartCLI{program: program}, nil
+	}
+	r, err := resolveRegisteredAgentStart(testCaller(t), p, program, read, selectCLI, fixtureAgentCustody(t, p, program))
+	if err != nil || !strings.HasPrefix(version, "2.1.309") {
+		t.Fatalf("a CLI that answered --version after 6 s: %q %v", version, err)
+	}
+	if err := r.close(); err != nil {
+		t.Fatal(err)
 	}
 }

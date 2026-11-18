@@ -1,4 +1,4 @@
-#include <abstraction/facade/inventory.hpp>
+#include <abstraction/facade/client.hpp>
 #include <iostream>
 #include <map>
 #include <set>
@@ -12,7 +12,7 @@ int main(int argc,char** argv) {
   auto inventory=facade::resolve_job_inventory(resolver);
   auto generic=facade::resolve_service<facade::job_api::JobInventoryService>(resolver);
   if(std::string(argv[2])=="denied") { require(generic->list_work("",2).outcome=="forbidden"); return 0; }
-  auto jobs=facade::resolve_jobs(resolver);
+  auto jobs=facade::resolve_job_acceptance(resolver);
   auto acceptance=facade::resolve_service<facade::job_api::RecoverableAcceptanceService>(resolver);
   auto operations=facade::resolve_service<facade::job_api::OperationControlService>(resolver);
   auto history=acceptance->get_history_window();

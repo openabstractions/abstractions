@@ -31,7 +31,7 @@ func (image ownedApplicationImage) admit(ctx context.Context) error {
 	}
 	// VerifyFile's Code does not populate script-host facts. Use their existing
 	// owner against this still-held image rather than trusting zero flags.
-	if identity.SharedInterpreterProgram(image.program, image.code) {
+	if identity.ScriptHostProgram(image.program, image.code) {
 		return errors.New("application host: shared interpreter is not an own host")
 	}
 	return ctx.Err()

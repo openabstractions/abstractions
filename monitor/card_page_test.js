@@ -7,13 +7,12 @@ const go = fs.readFileSync(__dirname + '/card_page.go', 'utf8');
 const script = go.split('<script>')[1].split('</script>')[0];
 {
  const markup = go.slice(go.indexOf('var cardPage')).split('<script>')[0];
- assert(markup.includes(`"This device's graphics card, sleep and storage."`), 'the page caption');
+ assert(markup.includes(`"This device's graphics card and sleep."`), 'the page caption');
  assert(!/Refresh|Auto-refresh|id="auto"/.test(markup), 'Device updates live: no Refresh button or auto-refresh switch');
  assert(!markup.includes('id="downloads"'), 'downloads are listed on Activity');
  assert(markup.includes('Apps keep this device awake while they work.'), 'provider-held wake (the 0.4.0 exception) is stated in the section caption');
  assert(!markup.includes('provisional'), 'the section states what happens, with no release-status wording');
  assert(!markup.includes('GiB') && !go.includes("' GiB'"), 'one unit system: the platform\'s GB');
- assert(markup.includes('storageSection'), 'the Storage section is on the page (storage_page.go)');
  assert(markup.includes('id="gpu-faults"'), 'graphics driver resets sit in the graphics card section');
  assert(markup.includes('Checking the log for graphics driver resets…'), 'on arrival the reset line says the log is being read');
 }
@@ -54,8 +53,6 @@ const wakeTable = { outcome: 'page', rules: 'read', apps: [
 const wakeChanged = { outcome: 'page', rules: 'forbidden', apps: [{ ...wakeTable.apps[0], why: 'a seven-hour download' }, { program: 'C:\\backup.exe', account: 'S-1-5-21-7-1001', holding: true, since: '2026-09-22T10:00:00Z', rule: 'none' }] };
 const fault = { at: '2026-09-22T09:30:00Z', line: 'The graphics driver reset; sd-server was stopped and the request that was running is paused.', by: 'modelhostd' };
 const replies = {
- '/card/storage': Array.from({length:4},()=>({classes:[{class:'data',bytes:1000},{class:'tmp',bytes:0},{class:'cache',bytes:0}],unclassified:0,disk:{volume:"C:",free_bytes:45097156608},large:[{name:"Model weights",store:"models",bytes:2000000000}],matches:[{name:"Model weights",bytes:2000000000,locations:2}]})),
- '/card/storage/logs': [{outcome:'available',usage:{retained_bytes:0}},{outcome:'available',usage:{retained_bytes:0,max_use:0,max_retention_ms:0}},{outcome:'unavailable'},{outcome:'unavailable'}],
  '/card/table': [cardResources, cardResources, cardResources, cardResources],
  '/card/wake': [{ outcome: 'page', rules: 'read', apps: [] }, wakeTable, wakeChanged, wakeUnavailable],
  '/card/faults': [{ outcome: 'page', faults: [] }, { outcome: 'reading', faults: [fault] }, { outcome: 'page', faults: [fault] }, { outcome: 'unavailable', faults: [] }],
@@ -88,14 +85,7 @@ const tick = async () => { for (const fn of liveIntervals.values()) fn(); await 
 
 (async () => {
  await context.cardReady;
- assert.deepStrictEqual(calls, ['/card/wake', '/card/table?fresh=1', '/card/faults', '/card/storage', '/card/storage/logs'], 'every section reads on arrival, the card fresh');
- assert.match(text('storage-keep-logs'), /^No size limit; no age limit\./, 'absent budgets mean unlimited');
- assert.strictEqual(text('storage-status'),'','loaded sizes add no status sentence');
- assert.strictEqual(element('storage-items').hidden,false);
- assert.strictEqual(text('storage-free'),'42 GB free on C:');
- assert.strictEqual(element('storage-free').hidden,false);
- assert.match(element('storage-large').children[0].children[0].children[1].textContent,/models/);
- assert.match(element('storage-matches').children[0].children[0].children[0].textContent,/Model weights.*2 copies/);
+ assert.deepStrictEqual(calls, ['/card/wake', '/card/table?fresh=1', '/card/faults'], 'every section reads on arrival, the card fresh');
  assert.strictEqual(element('gpu-faults').children.length, 0, 'no reset, no line');
  assert.strictEqual(text('gpu-faults-status'), '', 'a read log with no reset says nothing');
  assert.strictEqual(text('device-answer'), 'Llama server is using 19.8 GB of the graphics card. Llama server holds it outside OpenAbstractions; it may keep it until it closes.');
@@ -147,15 +137,7 @@ const tick = async () => { for (const fn of liveIntervals.values()) fn(); await 
  // opened Technical details stays open.
  details.open = true; details.dispatch('toggle');
  await tick();
- assert.deepStrictEqual(calls.slice(-5), ['/card/table', '/card/faults', '/card/wake', '/card/storage', '/card/storage/logs']);
- assert.match(text('storage-keep-logs'), /^Up to 0 bytes; kept up to 0 days\./, 'present zero limits stay zero');
- replies['/card/storage'].unshift({classes:[],unclassified:1073741824});
- await context.storage();
- assert.strictEqual(text('storage-status'),"1 GB isn't sorted into a type yet.");
- assert.strictEqual(element('storage-status').attrs['data-state'], 'ok', 'a read storage size ends the loading state, so the page settles');
- replies['/card/storage/logs'].unshift({outcome:'available',usage:{retained_bytes:0,oldest:'2026-09-22T09:00:00Z'}});
- await context.storageLogs();
- assert.match(text('storage-keep-logs'),/Oldest log: /,'the retained time uses the plain log label');
+ assert.deepStrictEqual(calls.slice(-3), ['/card/table', '/card/faults', '/card/wake']);
  assert.strictEqual(element('resources').children[0].children[2].open, true);
  assert.match(text('table-status'), /^Measured by Windows (\d+ seconds?|less than a minute) ago\.$/, text('table-status'));
  // A reset is one row: when, then the fault's own sentence and its writer.
@@ -377,39 +359,5 @@ const tick = async () => { for (const fn of liveIntervals.values()) fn(); await 
   assert.strictEqual(row().status.textContent, 'OpenAbstractions may no longer keep this device awake.');
   assert.strictEqual(row().children[0].children[1].textContent, 'Not allowed to keep this device awake.');
  }
- // The stored-content affordance lives in one row and only its inline
- // confirmation sends the exact observed ticket. Ineligible rows have no Remove button.
- const target=['sha256:'+'a'.repeat(64),'b'.repeat(64),'c'.repeat(32),'2100000000','d'.repeat(64)].join('.');
- const removalRows=element('storage-committed-rows');
- context.storageRemovalRows([{name:'Owned content',bytes:1000,target,ready:true},{name:'Unverified content',bytes:1000,ready:false},
-  {name:'Protected content',bytes:1000,needs_administrator:true}]);
- assert.strictEqual(removalRows.children[1].children.length,1);
- assert.deepStrictEqual(removalRows.children[2].children.map(child=>child.tagName),['SPAN','SPAN']);
- assert.strictEqual(removalRows.children[2].children[1].textContent,'Needs administrator');
- const firstRemove=removalRows.children[0];
- const beforeRemoval=calls.length;
- firstRemove.children[1].dispatch('click');
- assert.strictEqual(calls.length,beforeRemoval,'opening confirmation never calls Remove');
- assert.match(firstRemove.children[0].textContent,/^Remove .*It can't be undone/);
- firstRemove.children[2].dispatch('click');
- assert.strictEqual(calls.length,beforeRemoval,'cancelling never calls Remove');
- const refreshed=removalRows.children[0];
- refreshed.children[1].dispatch('click');
- replies['/card/storage/remove']=[{outcome:'held',holders:['Ollama']}];
- replies['/card/storage']=[{classes:[],large:[],matches:[],committed:[]}];
- refreshed.children[1].dispatch('click');
- await new Promise(r=>setTimeout(r,0));
- assert.deepStrictEqual(calls.slice(beforeRemoval),['/card/storage/remove','/card/storage']);
- assert.strictEqual(text('storage-removal-status'),'Used by Ollama');
- context.storageRemovalPage([{name:'First page',bytes:1}], 'cursor-two');
- replies['/card/storage']=[{committed:[{name:'Later page',bytes:1}]}];
- await element('storage-committed-next').onclick();
- assert.strictEqual(calls.at(-1),'/card/storage?committed=cursor-two');
- assert.match(removalRows.children[0].children[0].textContent,/^Later page/);
- assert(element('storage-committed-next').hidden);
- replies['/card/storage']=[{committed:[{name:'First page',bytes:1}],committed_next:'cursor-two'}];
- await element('storage-committed-prev').onclick();
- assert.strictEqual(calls.at(-1),'/card/storage');
- assert.match(removalRows.children[0].children[0].textContent,/^First page/);
  console.log('PASS card page');
 })().catch(e => { console.error(e); process.exit(1); });

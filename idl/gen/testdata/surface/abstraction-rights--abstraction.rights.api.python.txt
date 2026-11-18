@@ -40,6 +40,13 @@ class AuthorizationClient(Authorization)
   list_action_descriptions(cursor: str, limit: int) -> DescriptionPage
   decide(action: str, resource: str) -> Decision
   decide_for(subject: Subject, action: str, resource: str) -> Decision
+class AuthorizationDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class AuthorizationOperator
   observe_policy(after: str, wait_ms: int) -> PolicyObservation
   register_described_action(expected_revision: str, description: ActionDescription) -> DescriptionEdit
@@ -55,6 +62,7 @@ class AuthorizationOperator
   register_action(expected_revision: str, action: str) -> ActionEdit
   retire_action(expected_revision: str, action: str) -> ActionEdit
   explain_for(subject: Subject, action: str, resource: str) -> DecisionExplanation
+  list_compiled_defaults() -> CompiledDefaultPage
   list_defaults() -> DefaultPage
   request_change(change: PolicyChange, wait_ms: int) -> ChangeRequestState
   observe_change_request(id: str, wait_ms: int) -> ChangeRequestState
@@ -77,11 +85,19 @@ class AuthorizationOperatorClient(AuthorizationOperator)
   register_action(expected_revision: str, action: str) -> ActionEdit
   retire_action(expected_revision: str, action: str) -> ActionEdit
   explain_for(subject: Subject, action: str, resource: str) -> DecisionExplanation
+  list_compiled_defaults() -> CompiledDefaultPage
   list_defaults() -> DefaultPage
   request_change(change: PolicyChange, wait_ms: int) -> ChangeRequestState
   observe_change_request(id: str, wait_ms: int) -> ChangeRequestState
   list_change_requests() -> ChangeRequestPage
   set_default(expected_revision: str, name: str, on: bool) -> DefaultEdit
+class AuthorizationOperatorDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 enum BatchCheckOutcome
   CHECKED = 'checked'
   CONFLICT = 'conflict'
@@ -101,6 +117,11 @@ dataclass BundleExpansion
 dataclass BundleOrigin
   id: str
   expansion: BundleExpansion
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
 dataclass CatalogEntry
   action: str
   registered_by: Subject
@@ -136,6 +157,13 @@ dataclass CheckBatchRequest
   expected_revision: str
   collection_admission: PermissionKey | None
   resources: list[ConcreteResource]
+dataclass CompiledDefault
+  name: str
+  action: str
+  resource: str
+dataclass CompiledDefaultPage
+  outcome: PolicyPageOutcome | None
+  defaults: list[CompiledDefault]
 dataclass ConcreteResource
   permission: PermissionKey
   target: bytes
@@ -194,6 +222,7 @@ dataclass HoldMetadata
   why: str
   since: str
 const KNOWN_RIGHTS
+const LEGACY_EXACT_RESOURCE_PROFILE
 dataclass LegacyOperationRequest
   legacy_action: str
   legacy_resource: str
@@ -384,6 +413,13 @@ class SelectorAuthorizationClient(SelectorAuthorization)
   check_batch(request: CheckBatchRequest) -> BatchDecision
   check_batch_for(subject: Subject, request: CheckBatchRequest) -> BatchDecision
   check_legacy_operation_for(subject: Subject, request: LegacyOperationRequest) -> Decision
+class SelectorAuthorizationDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class SelectorAuthorizationOperator
   list_selector_rules(cursor: str, limit: int) -> SelectorRulePage
   read_selector_rule(subject: Subject, selection: PermissionSelection) -> SelectorRuleRead
@@ -403,6 +439,13 @@ class SelectorAuthorizationOperatorClient(SelectorAuthorizationOperator)
   remove_bundle(expected_revision: str, subject: Subject, origin_id: str) -> SelectorEdit
   apply_permission_allow(expected_revision: str, question_id: str) -> SelectorEdit
   undo_permission_effect(expected_revision: str, question_id: str) -> SelectorEdit
+class SelectorAuthorizationOperatorDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass SelectorEdit
   outcome: PolicyEditOutcome | None
   revision: str
@@ -446,9 +489,11 @@ enum ServiceErrorCode
   UNKNOWN_SERVICE = 'unknown_service'
   UNKNOWN_METHOD = 'unknown_method'
   WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
 dataclass Subject
   account: str
   program: str
+def call_context()
 def decode(data)
 def decode_account_default(data)
 def decode_action_description(data)
@@ -461,6 +506,8 @@ def decode_catalog_entry(data)
 def decode_change_request_page(data)
 def decode_change_request_state(data)
 def decode_check_batch_request(data)
+def decode_compiled_default(data)
+def decode_compiled_default_page(data)
 def decode_concrete_resource(data)
 def decode_decision(data)
 def decode_decision_explanation(data)
@@ -509,6 +556,8 @@ def encode_catalog_entry(v)
 def encode_change_request_page(v)
 def encode_change_request_state(v)
 def encode_check_batch_request(v)
+def encode_compiled_default(v)
+def encode_compiled_default_page(v)
 def encode_concrete_resource(v)
 def encode_decision(v)
 def encode_decision_explanation(v)
@@ -546,5 +595,6 @@ def encode_selector_rule_read(v)
 def encode_selector_rule_record(v)
 def encode_subject(v)
 def from_json(kind, data)
+def serve_endpoint(frame, program, version, *services, closed)
 def service_name(frame)
 def to_json(value)

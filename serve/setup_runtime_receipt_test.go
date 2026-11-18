@@ -177,6 +177,9 @@ func TestSetupRuntimeNativeAndFactsRechecksBeforeQuestionAdmission(t *testing.T)
 				receipt.Facts = setupSlots(t, f)
 			case "unknown-request":
 				receipt.Request = "unknown"
+				f := setupFrozenQuestion()
+				f.Targets, f.Requester, f.RequestUse = nil, "OpenCode", "code"
+				receipt.Facts = setupSlots(t, f)
 			}
 			got := q.report(context.Background(), d, s, receipt, recheck)
 			if got.Outcome == applications.OutcomePage {
@@ -302,9 +305,10 @@ func TestSetupRuntimeStartedLostReplyReplaysBookOccurrence(t *testing.T) {
 	request := *q.pending
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
-	q.read(ctx, d, rights.Subject{Account: setupTestAccount, Program: setupTestPanel}, request.ID)
+	q.read(ctx, d, rights.Subject{Account: setupTestAccount, Program: setupTestPanel}, request.ID, nil)
 	facts := setupFrozenQuestion()
 	facts.Requester, facts.RequestUse = request.Application, request.Use
+	facts.Targets = nil
 	receipt := applications.SetupPresenterReceipt{Outcome: applications.SetupReceiptOutcomeStarted, Key: setupReceiptKey(t), Request: request.ID, Facts: setupSlots(t, facts)}
 	first := setupReport(q, d, receipt) // Model a successful admission whose reply was lost.
 	if first.Outcome != applications.OutcomePage {

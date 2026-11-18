@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"html"
 	"io/fs"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -95,7 +96,7 @@ func TestNavigationKeepsEveryChoiceVisible(t *testing.T) {
 	for _, m := range labels.FindAllStringSubmatchIndex(nav, -1) {
 		choices = append(choices, nav[m[2]:m[3]])
 	}
-	if strings.Join(choices, ",") != "Apps,Activity,Device,Permissions,Catalog,Models,Services,Paired PCs,Credentials,Settings" {
+	if strings.Join(choices, ",") != "Apps,Activity,Downloads,Device,Permissions,Catalog,Models,Storage,Services,Logs,Paired PCs,Credentials,Settings" {
 		t.Fatalf("visible choices %v", choices)
 	}
 	// One separator, after Get started and before Models (P-J1a).
@@ -138,6 +139,30 @@ func TestTaskPathsRedirectToTheirPages(t *testing.T) {
 	}
 }
 
+func TestPanelDocumentAliasesOnlyRedirectGET(t *testing.T) {
+	const key = "fixture-key"
+	handler := (&servicePanel{}).routes(key)
+	request := func(method, path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+		return w
+	}
+	if len(navAliases) == 0 {
+		t.Fatal("the Panel has no navigation aliases to check")
+	}
+	keyed := "?k=" + key
+	for alias, target := range navAliases {
+		if got := request(http.MethodGet, alias+keyed); got.Code != http.StatusFound || got.Header().Get("Location") != target+keyed {
+			t.Errorf("GET alias %s returned %d %q", alias, got.Code, got.Header().Get("Location"))
+		}
+		if got := request(http.MethodPost, alias+keyed); got.Code != http.StatusMethodNotAllowed ||
+			got.Header().Get("Allow") != http.MethodGet || got.Header().Get("Location") != "" {
+			t.Errorf("POST alias %s returned %d with Allow %q and Location %q", alias, got.Code,
+				got.Header().Get("Allow"), got.Header().Get("Location"))
+		}
+	}
+}
+
 // GET /panel/nav.json is the shell contract S10 and S11 build against
 // (research/panel-redesign/SPEC.md §6): exactly these fields, sidebar order,
 // group main or more, a known count only on Permissions, and the same key as
@@ -150,17 +175,18 @@ func TestNavJSONFollowsTheShellContract(t *testing.T) {
 	saved := panelWaitingCount
 	panelWaitingCount = func(context.Context) (int, bool) { return waiting, known }
 	t.Cleanup(func() { panelWaitingCount = saved })
-	get := func(target string) *httptest.ResponseRecorder {
+	get := func(target, header string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", target, nil)
 		req.Host = "127.0.0.1"
+		req.Header.Set("X-Panel-Key", header)
 		got := httptest.NewRecorder()
 		handler.ServeHTTP(got, req)
 		return got
 	}
-	if got := get("/panel/nav.json"); got.Code != 403 {
+	if got := get("/panel/nav.json?k="+key, ""); got.Code != 403 {
 		t.Fatalf("nav.json without the key: %d", got.Code)
 	}
-	got := get("/panel/nav.json?k=" + key)
+	got := get("/panel/nav.json", key)
 	if got.Code != 200 {
 		t.Fatalf("nav.json: %d %s", got.Code, got.Body.String())
 	}
@@ -194,15 +220,15 @@ func TestNavJSONFollowsTheShellContract(t *testing.T) {
 			t.Errorf("item %s badge present = %v", id, has)
 		}
 	}
-	if strings.Join(ids, ",") != "status,work,card,rights,setup,inference,registry,machines,credentials,settings" {
+	if strings.Join(ids, ",") != "status,work,downloads,card,rights,setup,inference,storage,registry,logs,machines,credentials,settings" {
 		t.Fatalf("order %v", ids)
 	}
 	var view navJSON
 	_ = json.Unmarshal(got.Body.Bytes(), &view)
-	if view.Selected != "status" || view.Items[3].Badge == nil || *view.Items[3].Badge != 3 || view.Items[5].Group != "more" || view.Items[4].Group != "main" {
+	if view.Selected != "status" || view.Items[4].Badge == nil || *view.Items[4].Badge != 3 || view.Items[6].Group != "more" || view.Items[5].Group != "main" {
 		t.Fatalf("view %+v", view)
 	}
-	if err := json.Unmarshal(get("/panel/nav.json?k="+key+"&path=/questions").Body.Bytes(), &view); err != nil || view.Selected != "rights" {
+	if err := json.Unmarshal(get("/panel/nav.json?path=/questions", key).Body.Bytes(), &view); err != nil || view.Selected != "rights" {
 		t.Fatalf("selected for /questions: %q %v", view.Selected, err)
 	}
 	for _, none := range []struct {
@@ -211,11 +237,11 @@ func TestNavJSONFollowsTheShellContract(t *testing.T) {
 	}{{0, true}, {-1, true}, {5, false}} {
 		waiting, known = none.n, none.ok
 		view = navJSON{}
-		_ = json.Unmarshal(get("/panel/nav.json?k="+key).Body.Bytes(), &view)
+		_ = json.Unmarshal(get("/panel/nav.json", key).Body.Bytes(), &view)
 		if len(view.Items) != len(panelNavItems) {
 			t.Errorf("waiting %d known %v: items %+v", none.n, none.ok, view.Items)
 		}
-		badge := view.Items[3].Badge
+		badge := view.Items[4].Badge
 		if none.ok && none.n >= 0 {
 			if badge == nil || *badge != none.n {
 				t.Errorf("known count %d lost: %+v", none.n, badge)
@@ -507,8 +533,10 @@ func TestSearchIndexHoldsRowsAndKeywords(t *testing.T) {
 		{"registry", "Spend per day", "hosts-section"},
 		{"registry", "budget", "hosts-section"},
 		{"work", "job", "account-work"},
-		{"card", "storage", "storage-section"},
-		{"card", "cache", "storage-section"},
+		{"storage", "storage", "storage-section"},
+		{"storage", "cache", "storage-section"},
+		{"storage", "budget", "storage-apps"},
+		{"storage", "remove", "storage-models"},
 		{"card", "wake", "awake-section"},
 	} {
 		if got := find(c.page, c.word); got != c.section {

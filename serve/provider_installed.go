@@ -110,27 +110,31 @@ type installedCache struct {
 // abstraction.storage/inventory.provide decision an inventory source's store
 // passes (acceptStores). writeStoreRules writes that permit for each
 // declared store; an operator's deny withdraws the store's models.
-func (p *runtimeProviders) fileBackedStores(ctx context.Context) []string {
+func (p *runtimeProviders) fileBackedStores(ctx context.Context, supervisors []*providerSupervisor) []string {
 	if p == nil || p.decide == nil {
 		return nil
 	}
 	var declarations []providerDeclaration
-	for _, s := range p.sorted() {
+	for _, s := range supervisors {
 		if !s.file.Disabled {
 			declarations = append(declarations, s.file.Declaration)
 		}
 	}
-	return permittedFileStores(ctx, declarations, p.decide)
+	return permittedFileStores(ctx, declarations, p.decide, p.report)
 }
 
 // permittedFileStores is fileBackedStores over declarations.
-func permittedFileStores(ctx context.Context, declarations []providerDeclaration, decide func(ctx context.Context, program, action, resource string) bool) []string {
+func permittedFileStores(ctx context.Context, declarations []providerDeclaration, decide func(ctx context.Context, program, action, resource string) bool, report func(error)) []string {
 	var out []string
 	for _, d := range declarations {
 		if slices.Contains(d.Contracts, storageInventorySource) {
 			continue
 		}
 		for _, store := range d.resources("store") {
+			if reservedStore(store) {
+				refuseReservedStore(report, d.Program, store)
+				continue
+			}
 			if !slices.Contains(out, store) && decide(ctx, d.Program, ActionInventoryProvide, ResourceStore(store)) {
 				out = append(out, store)
 			}
@@ -143,8 +147,13 @@ func permittedFileStores(ctx context.Context, declarations []providerDeclaration
 // when none runs; one whose result differs calls changed, so the router is
 // told without waiting for the clock.
 func (h *installedStores) current(ctx context.Context, stores []string, report func(error), changed func()) []router.HeldObject {
+	if len(stores) == 0 {
+		return nil
+	}
 	h.mu.Lock()
-	last := slices.Clone(h.last)
+	last := slices.DeleteFunc(slices.Clone(h.last), func(object router.HeldObject) bool {
+		return !slices.Contains(stores, object.Store)
+	})
 	start := !h.running
 	h.running = true
 	h.mu.Unlock()

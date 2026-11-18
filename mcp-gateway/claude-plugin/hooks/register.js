@@ -9,12 +9,17 @@ const chatReadTools = [waitTool, watchTool, 'mcp__OpenAbstractions__oa_messages_
 const subagentReadRefusal = "This subagent can't read the chat's OpenAbstractions messages. Only the main chat reads them; report back to the main chat.";
 const sessionStartTool = 'oa_claude_session_start';
 const sessionEndTool = 'oa_claude_session_end';
+const backgroundWatchTool = 'oa_claude_watch_background';
 // CLAUDE-SESSION-TOOLS-HIDDEN: only this Mod starts and ends the chat's
 // receiving, through $.mcp.call. A model or subagent that could call these
 // tools could read the child_instance from a start and end the chat's
 // receiving with it, so no model loop is offered them and a call is refused.
-const hostOnlyTools = [sessionStartTool, sessionEndTool].map(name => 'mcp__' + server + '__' + name);
-const hostOnlyRefusal = "Only the OpenAbstractions plugin starts and ends this chat's receiving.";
+const hostOnlyTools = [sessionStartTool, sessionEndTool, backgroundWatchTool].map(name => 'mcp__' + server + '__' + name);
+// The session tools under any server name: a second registration of the
+// gateway shows them as mcp__<other>__oa_claude_session_* (security review
+// CLAUDE-SESSION-TOOLS-HIDDEN 2026-11-28, finding 1).
+const hostOnlyTool = tool => typeof tool === 'string' && /^mcp__.+__oa_claude_(?:session_(?:start|end)|watch_background)$/.test(tool);
+const hostOnlyRefusal = "Only the OpenAbstractions plugin manages this chat's receiving.";
 const wakePrompt = __OA_MESSAGES_WAKE_PROMPT__;
 // ASK-R14: the fixed pointer for a question this chat's enrolled program may
 // answer. It carries no question text, asker or ID.
@@ -68,30 +73,37 @@ async function adapterKey($, session) {
   const name = 'oa.messages.adapter.v1:' + JSON.stringify([session]);
   try { const kept = await $.store.get(name); if (/^[0-9a-f]{32}$/.test(kept)) return {key: kept, on: false}; } catch {}
   const bytes = new Uint8Array(16);
-  try { crypto.getRandomValues(bytes); } catch { for (let n = 0; n < 16; n++) bytes[n] = Math.floor(Math.random() * 256); }
+  // Claude loads hook modules in its restricted JavaScript environment.
+  // Its loader rejects dynamic imports before any session event can run.
+  try { globalThis.crypto.getRandomValues(bytes); } catch { throw terminal('OA adapter key needs a secure random source'); }
   const key = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
-  try { await $.store.set(name, key); } catch { /* A reload then registers a key this child refuses. */ }
+  try { await $.store.set(name, key); } catch { throw terminal('OA adapter key could not be stored'); }
   return {key, on: false};
 }
 const keyed = adapter => adapter?.on ? {adapter_key: adapter.key} : {};
-async function startNativeBinding($, title, launch, adapter) {
+async function startNativeBinding($, session, title, launchFacts, adapter, current) {
   const plain = {chat_title:title};
   let binding = await $.mcp.call(server, sessionStartTool, {...plain, ...keyed(adapter)});
   let observed;
   try { observed = JSON.parse(binding?.content?.[0]?.text); } catch {}
   const present = adapter && !adapter.on && observed?.adapter === 'supported';
   if (adapter) adapter.on = observed?.adapter === 'accepted';
-  if (!binding?.isError && observed?.session_id === await $.session.id() && (observed?.launch_facts === 'supported' && launch !== undefined || present)) {
-    binding = await $.mcp.call(server, sessionStartTool, {...plain, ...(launch !== undefined ? {launch} : {}), ...(present ? {adapter_key: adapter.key} : keyed(adapter))});
-    try { observed = JSON.parse(binding?.content?.[0]?.text); } catch { observed = null; }
-    if (adapter) adapter.on = observed?.adapter === 'accepted';
+  if (!binding?.isError && observed?.session_id === session && await $.session.id() === session && current()) {
+    const launch = observed?.launch_facts === 'supported' ? launchFacts() : undefined;
+    if (launch !== undefined || present) {
+      binding = await $.mcp.call(server, sessionStartTool, {...plain, ...(launch !== undefined ? {launch} : {}), ...(present ? {adapter_key: adapter.key} : keyed(adapter))});
+      try { observed = JSON.parse(binding?.content?.[0]?.text); } catch { observed = null; }
+      if (adapter) adapter.on = observed?.adapter === 'accepted';
+    }
   }
   return {binding, observed};
 }
-async function endNativeBinding($, binding, retire = false) {
+// The Mod's adapter key binds end to the Mod: the child refuses an end
+// without it once a key registered (security review 2026-11-28).
+async function endNativeBinding($, binding, retire = false, adapter = null) {
   if (!nativeBindingMetadata(binding)) return false;
   try {
-    const out = await $.mcp.call(server, sessionEndTool, {child_instance:binding.child_instance, session_id:binding.session_id, retire});
+    const out = await $.mcp.call(server, sessionEndTool, {child_instance:binding.child_instance, session_id:binding.session_id, retire, ...keyed(adapter)});
     let result; try { result = JSON.parse(out?.content?.[0]?.text); } catch {}
     return !out?.isError && result?.outcome === (retire ? 'retired' : 'ended');
   } catch { return false; }
@@ -102,6 +114,22 @@ function terminal(message, health = 'stopped_protocol') {
   error.health = health;
   return error;
 }
+// The host stops a hook's clock while a $ call runs, so an OA call inside a
+// hook has no host bound (HookBudget). A hook that waits on OA waits at most
+// what its own budget leaves, else the per-dispatch budget the host documents
+// (HookBudget.ms), and then answers its fallback.
+const hostHookBudgetMs = 10000;
+function withinHookBudget($, budget, work, fallback) {
+  const left = budget?.remainingMs;
+  const ms = Number.isFinite(left) && left > 0 ? left : Number.isFinite(budget?.ms) && budget.ms > 0 ? budget.ms : hostHookBudgetMs;
+  return new Promise((resolve, reject) => {
+    let timer = null;
+    const stop = () => { try { timer?.cancel(); } catch { /* The settled answer stands. */ } };
+    try { timer = $.clock.after(Math.max(1, Math.ceil(ms)), () => resolve(fallback())); } catch { /* No clock: the work bounds itself. */ }
+    Promise.resolve(work).then(value => { stop(); resolve(value); }, error => { stop(); reject(error); });
+  });
+}
+const overBudget = what => () => Promise.reject(new Error(`OA ${what} did not answer within the hook's budget`));
 function label(cwd) {
   if (typeof cwd !== 'string' || cwd.length > 32768) return 'Claude Code';
   const leaf = cwd.split(/[\\/]/).filter(Boolean).at(-1)?.replace(/[\u0000-\u001f\u007f]/g, '').trim();
@@ -168,9 +196,9 @@ function result(raw, state) {
   if (raw?.isError) { state.healthSupported = false; return null; }
   if (!Array.isArray(raw?.content) || raw.content.length !== 1
     || raw.content[0]?.type !== 'text' || typeof raw.content[0].text !== 'string'
-    || new TextEncoder().encode(raw.content[0].text).length > 4096) throw terminal('OA observation invalid');
+    || new TextEncoder().encode(raw.content[0].text).length > 4096) throw terminal('OA observation invalid: the reply is not one text item of at most 4096 bytes');
   let value;
-  try { value = JSON.parse(raw.content[0].text); } catch { throw terminal('OA observation invalid'); }
+  try { value = JSON.parse(raw.content[0].text); } catch { throw terminal('OA observation invalid: the reply is not JSON'); }
   // Capability advertisement is diagnostic only. It grants no authority and
   // avoids sending the optional input to an older helper's closed schema.
   if (value && !Array.isArray(value) && typeof value === 'object') state.healthSupported = value.health_supported === true;
@@ -188,23 +216,24 @@ function result(raw, state) {
     || ('waiting_asks_wake' in value && !validWake(value.waiting_asks_wake))
     || ('oldest_asks_wake' in value && !validWake(value.oldest_asks_wake))
     || ('oldest_wake' in value && !validWake(value.oldest_wake))
-    || ('wake_sender' in value && (typeof value.wake_sender !== 'string' || [...value.wake_sender].length > 32 || /[\p{Cc}\p{Cf}]/u.test(value.wake_sender)))) throw terminal('OA observation invalid');
+    || ('wake_sender' in value && (typeof value.wake_sender !== 'string' || [...value.wake_sender].length > 32 || /[\p{Cc}\p{Cf}]/u.test(value.wake_sender)))
+    || ('reply_only_sender' in value && (typeof value.reply_only_sender !== 'string' || [...value.reply_only_sender].length > 64 || /[\p{Cc}\p{Cf}]/u.test(value.reply_only_sender)))) throw terminal('OA observation invalid: a field has the wrong type or range');
   // Watch replies are additive. Older helpers have four core fields; newer
   // eligibility hints and unrelated future fields do not change their meaning.
   const replyUntil = value.reply_until_unix_ms ?? 0;
   if (value.outcome === 'unknown' || value.outcome === 'unavailable') {
     if (value.context !== '' || value.revision !== '' || value.pending_until_unix_ms !== 0 || replyUntil !== 0 || ('wake' in value && value.wake !== '') || (value.wake_ticket || '') !== '' || (value.asks_wake || '') !== ''
-      || value.awaited_replies || value.waiting_asks || value.answerable_asks || value.waiting_asks_wake || value.oldest_wake || value.oldest_asks_wake) throw terminal('OA observation invalid');
+      || value.awaited_replies || value.waiting_asks || value.answerable_asks || value.waiting_asks_wake || value.oldest_wake || value.oldest_asks_wake) throw terminal(`OA observation invalid: an ${value.outcome} reply carries page fields`);
     return null;
   }
   if (value.outcome === 'forbidden') throw terminal('OA native admission refused', 'stopped_forbidden');
-  if (value.outcome !== 'page' || !validWake(value.wake) || !/^(?:native-[0-9a-f]{32}|chat-[0-9a-f]{48})$/.test(value.context)) throw terminal('OA observation invalid');
+  if (value.outcome !== 'page' || !validWake(value.wake) || !/^(?:native-[0-9a-f]{32}|chat-[0-9a-f]{48})$/.test(value.context)) throw terminal('OA observation invalid: the page lacks a valid outcome, wake or context');
   if (value.oldest_wake && (!value.wake || greaterWake(value.oldest_wake,value.wake))) throw terminal('OA wake range invalid');
   if (value.oldest_asks_wake && (!value.asks_wake || greaterWake(value.oldest_asks_wake,value.asks_wake))) throw terminal('OA Asks wake range invalid');
   if (value.wake_pointer != null && (!value.wake_ticket || !validPointer(value.wake_pointer, value.wake_ticket))) throw terminal('OA wake pointer invalid');
-  if ('peer_full_tools' in value && typeof value.peer_full_tools !== 'boolean') throw terminal('OA observation invalid');
+  if ('peer_full_tools' in value && typeof value.peer_full_tools !== 'boolean') throw terminal('OA observation invalid: peer_full_tools is not a boolean');
   const wake = value.unread === 0 ? '' : value.wake;
-  return {wake_sender: value.wake_sender || '', peer_full_tools: value.peer_full_tools === true, outcome: value.outcome, context: value.context, revision: value.revision, pending_until_unix_ms: value.pending_until_unix_ms, reply_until_unix_ms: replyUntil, wake, wake_ticket: value.wake_ticket || '', wake_pointer:value.wake_pointer || '', asks_wake:value.asks_wake || '', unread:value.unread, pending_questions:value.pending_questions, oldest_unread_unix_ms:value.oldest_unread_unix_ms,
+  return {wake_sender: value.wake_sender || '', reply_only_sender: value.reply_only_sender || '', peer_full_tools: value.peer_full_tools === true, outcome: value.outcome, context: value.context, revision: value.revision, pending_until_unix_ms: value.pending_until_unix_ms, reply_until_unix_ms: replyUntil, wake, wake_ticket: value.wake_ticket || '', wake_pointer:value.wake_pointer || '', asks_wake:value.asks_wake || '', unread:value.unread, pending_questions:value.pending_questions, oldest_unread_unix_ms:value.oldest_unread_unix_ms,
     oldest_wake:value.oldest_wake, oldest_asks_wake:value.oldest_asks_wake, awaited_replies:value.awaited_replies, answerable_asks:value.answerable_asks, waiting_asks:value.waiting_asks, waiting_asks_wake:value.waiting_asks_wake};
 }
 async function reportHealth($, state, claim) {
@@ -223,47 +252,117 @@ async function reportHealth($, state, claim) {
   } catch { /* Best effort telemetry never supplies proof of OA status. */ }
 }
 // AB-1s 2026-11-09: end this chat's woken chain in OA; the next wake waits.
-function signalTurn($, state, turn) {
-  if (!state || state.closed || backgroundDisabled.messages) return;
+function signalTurn($, state, turn, admitted = null) {
+  if (!state || state.closed || backgroundDisabled.messages || turn === 'person' && !state.adapter?.on) return;
   return state.turnSignal = (state.turnSignal || Promise.resolve()).then(async () => {
     try {
+      if (admitted && !await admitted) return;
+      if (turn === 'person' && !state.adapter?.on) return;
       const input = {revision: '', wait_ms: 0, turn, ...keyed(state.adapter)};
       if (await $.session.id() === state.session && (await $.tool.check({tool: watchTool, input}))?.decision === 'allow' && !state.closed) await $.mcp.call(server, 'oa_messages_watch', input);
     } catch { /* OA's lease ends it. */ }
   });
 }
-async function observe($, state, wait, reservation = null) {
-  if (backgroundDisabled.messages) { const error = new Error('OA Messages background disabled'); error.permission = true; throw error; }
-  if (state.closed || await $.session.id() !== state.session) throw terminal('OA session changed', 'stopped_context');
-  // A replacement MCP child needs its own existing host correlation. Its
-  // launch session must still match this Mod's conversation before Watch.
-  const {binding, observed} = await startNativeBinding($, state.label, state.launchFacts, state.adapter);
-  const currentSession = await $.session.id();
-  if (observed?.session_id && observed.session_id !== currentSession) await endNativeBinding($, observed, true);
-  if (state.closed || currentSession !== state.session) throw terminal('OA session changed', 'stopped_context');
-  if (binding?.isError || observed?.outcome !== 'observed' || !nativeBindingMetadata(observed)) throw new Error('OA native admission suspended');
-  if (observed?.session_id !== state.session) throw terminal('OA session changed', 'stopped_context');
-  if (state.binding?.child_instance !== observed.child_instance) {
-    state.healthReported = '';
-    state.healthSupported = false;
+// Hold a joined composer submission until its matching completion. The
+// admission result can arrive after the completion event. Several admitted
+// prompts that joined the same turn need one signal.
+function trackJoinedPersonTurn(state, id) {
+  let turn = state.joinedPersonTurn;
+  if (turn?.id !== id || !turn.pending && !turn.accepted) {
+    turn = {id, pending: 0, accepted: false, completed: false};
+    turn.admitted = new Promise(resolve => { turn.resolve = resolve; });
+    state.joinedPersonTurn = turn;
   }
-  state.binding = observed;
-  const input = {revision: wait ? state.revision : '', wait_ms: wait};
-  if (reservation) { Object.assign(input, keyed(state.adapter)); input.reserve_wake = reservation.wake; if (reservation.ticket) input.wake_ticket = reservation.ticket; }
+  turn.pending++;
+  return turn;
+}
+function settleJoinedPersonTurn(turn, admitted) {
+  turn.pending--;
+  if (admitted) { turn.accepted = true; turn.resolve(true); }
+  else if (!turn.pending) turn.resolve(false);
+}
+async function checkWatchPermission($, state, input) {
   // This native query executes nothing and opens no permission dialog.
   let decision;
   try { decision = (await $.tool.check({tool: watchTool, input}))?.decision; } catch { /* Unknown remains blocked. */ }
   if (state.closed || await $.session.id() !== state.session) throw terminal('OA session changed', 'stopped_context');
-  if (decision !== 'allow') {
-    status($, state, 'Messages need your OK. Allow them in OpenAbstractions Panel.');
-    const error = new Error('OA watch permission unavailable');
-    error.permission = true;
-    throw error;
-  }
-  const page = result(await $.mcp.call(server, 'oa_messages_watch', input), state);
+  if (decision === 'allow') return;
+  status($, state, 'Messages need your OK. Allow them in OpenAbstractions Panel.');
+  const error = new Error('OA watch permission unavailable');
+  error.permission = true;
+  throw error;
+}
+// Claude keeps every $.mcp.call as a row of the chat's data-flow ledger and
+// replays the whole ledger when the chat resumes. On 2026-12-05 this Mod's
+// calls were 180,000 of a 190,000-row ledger, and the replay held Claude's
+// resume for 7.5 minutes. The child's binding is made once and reused while
+// observations succeed and the title, launch facts and adapter it carried stay
+// the same. A failed observation binds again first.
+function bindingKey(state) { return JSON.stringify([state.label, state.launchFacts ?? null, state.adapter?.on === true]); }
+async function observe($, state, wait, reservation = null, background = false) {
+  try {
+    const page = await observeOnce($, state, wait, reservation, background);
+    state.boundKey = page.bindingKey;
+    return page;
+  } catch (error) { state.boundKey = ''; throw error; }
+}
+async function observeOnce($, state, wait, reservation = null, background = false) {
+  if (backgroundDisabled.messages) { const error = new Error('OA Messages background disabled'); error.permission = true; throw error; }
   if (state.closed || await $.session.id() !== state.session) throw terminal('OA session changed', 'stopped_context');
+  const key = bindingKey(state);
+  const reused = state.boundKey && state.boundKey === key && nativeBindingMetadata(state.binding) && state.binding.session_id === state.session ? state.binding : null;
+  let observed = reused;
+  if (!reused) {
+    // A replacement MCP child needs its own existing host correlation. Its
+    // launch session must still match this Mod's conversation before Watch.
+    let binding;
+    ({binding, observed} = await startNativeBinding($, state.session, state.label, () => state.launchFacts, state.adapter, () => !state.closed));
+    const currentSession = await $.session.id();
+    if (observed?.session_id && observed.session_id !== currentSession) await endNativeBinding($, observed, true, state.adapter);
+    if (state.closed || currentSession !== state.session) throw terminal('OA session changed', 'stopped_context');
+    if (binding?.isError || observed?.outcome !== 'observed' || !nativeBindingMetadata(observed)) throw new Error('OA native admission suspended');
+    if (observed?.session_id !== state.session) throw terminal('OA session changed', 'stopped_context');
+  }
+  const sameChild = state.binding?.child_instance === observed.child_instance;
+  if (!sameChild) {
+    state.healthReported = '';
+    state.healthSupported = false;
+  }
+  state.binding = observed;
+  const routeChanged = state.context && observed.context !== state.context;
+  if (routeChanged && reservation) throw new Error('OA native inbox changed before wake reservation');
+  const input = {revision: wait && !routeChanged ? state.revision : '', wait_ms: wait};
+  if (reservation) { Object.assign(input, keyed(state.adapter)); input.reserve_wake = reservation.wake; if (reservation.ticket) input.wake_ticket = reservation.ticket; }
+  await checkWatchPermission($, state, input);
+  // The installed Mod must still pass the ordinary Messages Watch permission.
+  // Only this loop receives a private capability for the exact current child.
+  const privateWatch = background && sameChild && !routeChanged && state.adapter.on && observed.background_watch === 'supported';
+  const priorAsks = routeChanged ? '' : state.asks.wake || '', priorWaiting = routeChanged ? '' : state.summary?.waiting_asks_wake || '';
+  const value = privateWatch ? await $.mcp.call(server, backgroundWatchTool, {
+    ...keyed(state.adapter), child_instance: observed.child_instance, session_id: state.session,
+    revision: input.revision, asks_wake: priorAsks, waiting_asks_wake: priorWaiting,
+  }) : await $.mcp.call(server, 'oa_messages_watch', input);
+  if (state.closed || await $.session.id() !== state.session) throw terminal('OA session changed', 'stopped_context');
+  if (privateWatch) {
+    await checkWatchPermission($, state, input);
+    if (state.binding?.child_instance !== observed.child_instance) throw new Error('OA native child changed during observation');
+  }
+  const page = result(value, state);
   if (!page) throw new Error('OA native admission suspended');
-  if (observed.context !== page.context) throw terminal('OA native host binding changed', 'stopped_context');
+  if (observed.context !== page.context) {
+    // A reused binding may name a child or inbox the host has since replaced:
+    // the next observation binds again.
+    if (reused) throw new Error('OA native inbox changed since the binding');
+    const latest = (await startNativeBinding($, state.session, state.label, () => state.launchFacts, state.adapter, () => !state.closed)).observed;
+    if (latest?.outcome === 'observed' && latest.child_instance === observed.child_instance &&
+        latest.session_id === state.session && latest.context === page.context && !state.closed) {
+      throw new Error('OA native inbox changed during observation');
+    }
+    throw terminal('OA native host binding changed', 'stopped_context');
+  }
+  page.bindingKey = key;
+  page.backgroundChanged = privateWatch && (page.revision !== input.revision ||
+    page.asks_wake !== priorAsks || (page.waiting_asks_wake || '') !== priorWaiting);
   if (state.context && page.context !== state.context) {
     // The same host conversation was confirmed above. Observation and wake
     // high-water state belong to the new native owner, never the old context.
@@ -273,6 +372,7 @@ async function observe($, state, wait, reservation = null) {
     state.healthReported = '';
     state.deliveredWake = '';
     state.asks.deliveredWake = '';
+    state.asks.high = '';
     state.asks.hintedThisTurn = false;
     state.asks.waitingDelivered = '';
   }
@@ -302,9 +402,10 @@ async function observe($, state, wait, reservation = null) {
   return page;
 }
 // Only a refused admission and a changed conversation stop the observer. A
-// malformed or unexpected reply is retried with backoff (TODO 0.8.1: one bad
-// reply stopped Background Messages until the person typed), and the debug log
-// names the failed check.
+// malformed or unexpected reply is retried with backoff (918e3fd640: one bad
+// reply stopped Background Messages until the person typed). A reply that
+// fails the protocol's checks is explained: the status line and the debug log
+// name the check it failed.
 function stops(error) { return error?.terminal && (error.health === 'stopped_forbidden' || error.health === 'stopped_context'); }
 function logFailure($, error) {
   try { $.ui.log(`OpenAbstractions background messages: ${String(error?.message || error).slice(0, 200)}`, {to: 'debug'}); } catch { /* Logging supplies no admission. */ }
@@ -325,7 +426,8 @@ async function failedObservation($, state, error) {
   state.retryDelay = Math.min(30000, Math.max(1000, (state.retryDelay || 500) * 2));
   await reportHealth($, state, 'recovering');
   if (state.closed || state.paused) return;
-  status($, state, 'background messages recovering');
+  status($, state, error?.terminal && error.health === 'stopped_protocol'
+    ? `background messages recovering: ${String(error.message).slice(0, 120)}` : 'background messages recovering');
 }
 // ASK-R14: the chat's own Messages watch carries asks_wake, the ordered key
 // of the questions and shared choices this connection's enrolled program may
@@ -428,9 +530,9 @@ async function poll($, state) {
   try {
     if (!backgroundDisabled.messages) {
       const started = await clockNow($);
-      await observe($, state, 25000);
+      const page = await observe($, state, 25000, null, true);
       const ended = started === null ? null : await clockNow($);
-      held = ended !== null && ended - started >= heldWaitMs;
+      held = page.backgroundChanged || ended !== null && ended - started >= heldWaitMs;
       await wake($, state);
       await wakeAsks($, state);
     }
@@ -442,65 +544,103 @@ async function poll($, state) {
   }
 }
 
+const startupDeadlineMs = 5000;
 async function initialize($, event, custody) {
-  const current = ++custody.generation;
+  close(custody.identifying);
+  const attempt = custody.identifying = {session: null, event, closed: false, timer: null};
+  const current = () => !attempt.closed && (custody.identifying === attempt || custody.pending === attempt);
+  const unavailable = error => {
+    logFailure($, error);
+    if (!custody.state || custody.state.closed) status($, {label: sessionTitle(attempt.event) || label(attempt.event.cwd)}, 'background messages unavailable');
+  };
   try {
+    attempt.timer = $.clock.after(startupDeadlineMs, () => {
+      if (!current()) return;
+      close(attempt);
+      unavailable(new Error('OA background startup did not answer before its deadline'));
+    });
     const session = await $.session.id();
-    const title = sessionTitle(event);
-    const chatTitle = title || label(event.cwd);
-    const launchFacts = await hostLaunchFacts($, event);
-    if (current !== custody.generation) return;
-    if (custody.state && !custody.state.closed && custody.state.session === session) {
-      if (launchFacts !== undefined) custody.state.launchFacts = launchFacts;
-      relabel($, custody.state, title);
+    if (!current() || typeof session !== 'string' || !session || session.length > 256) return;
+    if (custody.pending?.session === session) {
+      // Retain the binding slot until the host call settles, even after the
+      // deadline, so a duplicate cannot register a second adapter.
+      custody.pending.event = {...custody.pending.event, ...event};
       return;
     }
-    close(custody.state);
-    custody.state = null;
-    custody.binding = null;
+    custody.identifying = null;
+    close(custody.pending);
+    attempt.session = session;
+    custody.pending = attempt;
+    const state = custody.state;
+    if (state?.session !== session) {
+      close(state);
+      custody.state = null;
+    }
+    let factsEvent, launchFacts;
+    do {
+      factsEvent = attempt.event;
+      launchFacts = await hostLaunchFacts($, factsEvent);
+    } while (current() && factsEvent !== attempt.event);
+    if (!current()) return;
+    if (custody.state && !custody.state.closed) {
+      if (launchFacts !== undefined) custody.state.launchFacts = launchFacts;
+      relabel($, custody.state, sessionTitle(attempt.event));
+      return;
+    }
     const adapter = await adapterKey($, session);
-    if (current !== custody.generation) return;
-    if (!(backgroundDisabled.messages && backgroundDisabled.asks)) {
-      let observed;
-      try {
-        ({observed} = await startNativeBinding($, chatTitle, launchFacts, adapter));
-      } catch { /* The existing observer timer retries MCP readiness. */ }
-      const currentSession = await $.session.id();
-      if (observed?.session_id && observed.session_id !== currentSession) {
-        await endNativeBinding($, observed, true);
-        return;
-      }
-      if (current !== custody.generation) return;
-      if (currentSession !== session) return;
-      custody.binding = observed;
+    if (!current() || await $.session.id() !== session || !current()) return;
+    const title = sessionTitle(attempt.event) || label(attempt.event.cwd);
+    // A newer host mode invalidates facts prepared while the adapter loaded.
+    const currentLaunchFacts = () => factsEvent.permission_mode === attempt.event.permission_mode ? launchFacts : null;
+    let observed, failure;
+    try {
+      ({observed} = await startNativeBinding($, session, title, currentLaunchFacts, adapter, current));
+    } catch (error) { failure = error; }
+    const currentSession = await $.session.id();
+    if (observed?.session_id && observed.session_id !== currentSession) {
+      await endNativeBinding($, observed, true, adapter);
+      return;
     }
-    if (!(backgroundDisabled.messages && backgroundDisabled.asks) && typeof session === 'string' && session.length > 0 && session.length <= 256) {
-      custody.state = {session, binding:custody.binding, launchFacts, adapter, submission: custody.submission, label: chatTitle, status: '', context: '', revision: '', notified: null, lastWake: -Infinity, highWake: '', wake: '', pendingUntil: 0, recoverUntil: 0, pointerText:'',
-        asks: {wake: '', high: '', deliveredWake: '', waitingDelivered: '', waking: false, submitting: false},
-        summary: null, deliveredWake: '', lastUrgent: -Infinity,
-        idle: true, closed: false, paused: false, running: false, waking: false, submitting: false, unknownSubmit: false, timer: null};
-      arm($, custody.state);
-    }
-  } catch {
-    if (current === custody.generation) { close(custody.state); custody.state = null; }
-    // Ordinary session startup stays usable without this companion.
+    if (!current() || currentSession !== session) return;
+    const live = custody.state = {session, binding:observed, launchFacts:currentLaunchFacts(), adapter, submission: custody.submission, label: title, status: '', context: '', revision: '', notified: null, lastWake: -Infinity, highWake: '', wake: '', pendingUntil: 0, recoverUntil: 0, pointerText:'',
+      asks: {wake: '', high: '', deliveredWake: '', waitingDelivered: '', waking: false, submitting: false},
+      summary: null, deliveredWake: '', lastUrgent: -Infinity,
+      idle: custody.idle, closed: false, paused: custody.paused, running: false, waking: false, submitting: false, unknownSubmit: false, timer: null};
+    relabel($, live, sessionTitle(attempt.event));
+    if (failure) { logFailure($, failure); status($, live, 'background messages unavailable'); }
+    arm($, live);
+  } catch (error) {
+    if (current()) unavailable(error);
+  } finally {
+    close(attempt);
+    if (custody.identifying === attempt) custody.identifying = null;
+    if (custody.pending === attempt) custody.pending = null;
   }
 }
 
+function startBackground($, event, custody) {
+  if (backgroundDisabled.messages && backgroundDisabled.asks) return;
+  // New permission facts must be verified before another attempt carries them.
+  if (event.permission_mode !== undefined && custody.state) custody.state.launchFacts = null;
+  // The detached work needs host metadata only. Keep prompt content out of it.
+  const facts = {};
+  for (const name of ['cwd', 'session_title', 'permission_mode']) {
+    if (event[name] !== undefined) facts[name] = event[name];
+  }
+  void initialize($, facts, custody);
+}
+
 async function lifecycle($, event, next, custody) {
-    await initialize($, event, custody);
-    const state = custody.state;
-    const admitted = await next(event);
-    if (!state || state !== custody.state || state.closed || state.running || state.paused) return admitted;
-    state.running = true;
-    try {
-      const page = await observe($, state, 0);
-      if (state !== custody.state || state.closed || !(page.unread > 0) || page.pending_questions === undefined) return admitted;
-      if (!newerThanDelivered(state, page.wake)) return admitted;
-      // Classic Mod results flatten hookSpecificOutput; contexts are an array.
-      return withWakeContext(admitted, inboxSummary(page));
-    } catch (error) { await failedObservation($, state, error); return admitted; }
-    finally { state.running = false; arm($, state); }
+  const state = custody.state;
+  const admitted = next(event);
+  startBackground($, event, custody);
+  const result = await admitted;
+  const page = state?.summary;
+  // Only reuse a same-session snapshot from the background observer.
+  if (!page || state !== custody.state || state.closed || state.paused || event.session_id !== state.session || event.agent_id ||
+      result?.block || result?.preventContinuation || page.context !== state.context || !(page.unread > 0) ||
+      page.pending_questions === undefined || !newerThanDelivered(state, page.wake)) return result;
+  return withWakeContext(result, inboxSummary(page));
 }
 
 function inboxSummary(page) {
@@ -557,25 +697,35 @@ function recoverGatingHook(event, next, pointerGate = false) {
 const ownTool = 'mcp__OpenAbstractions__';
 // The Mod's own oa_claude_session_start and _end go through $.mcp.call and
 // raise no tool.call; the model gets neither in a reply-only turn.
-const replyOnlyOATools = new Set(['oa_messages_wait', 'oa_messages_reply', 'oa_messages_watch', 'oa_messages_inbox_open', 'oa_messages_inboxes_list',
+const replyOnlyOATools = new Set(['oa_messages_wait', 'oa_messages_reply', 'oa_messages_send', 'oa_messages_prepare', 'oa_messages_request_full_tools', 'oa_messages_watch', 'oa_messages_inbox_open', 'oa_messages_inboxes_list',
   'oa_models_list', 'oa_applications_list', 'oa_applications_describe', 'oa_applications_commands_list',
   'oa_applications_enrollment_read', 'oa_applications_command_call', 'oa_api_describe', 'oa_api_read', 'oa_inference_job_status', 'oa_inference_job_diagnose',
   'oa_jobs_follow', 'oa_asks_watch', 'oa_asks_list_answerable', 'oa_asks_list_choices']);
+const asksAnsweringTool = tool => typeof tool === 'string' && /^mcp__.+__oa_asks_(?:request_answering|answer(?:_choice)?)$/.test(tool);
+const asksAnsweringRefusal = "This chat can't answer questions after a message from another agent. The question stays open for you.";
 // The boundary is what this Mod knows for certain (coordinator decision,
 // 2026-11-22): a turn is reply-only exactly when this Mod submitted its
 // prompt as a validated wake pointer, the ticket it reserved and the pointer
 // text it holds for that ticket. Every other prompt that enters, whatever its
 // origin or text, is a normal turn and ends the mark; delivered into a
 // running woken turn, it ends the mark when that turn completes.
-async function endMarkFor($, custody, event, admitted) {
-  if (typeof admitted?.text !== 'string' || admitted.drop) return;
-  const mark = await currentMark($, custody);
-  if (!mark.value) return;
-  if (event.turnId === undefined) { mark.value = null; mark.ends = false; } else mark.ends = true;
-  await keepMark($, mark);
+async function endMarkFor($, custody, event, admitted, markAtPrompt, current, joined = null) {
+  if (typeof admitted?.text !== 'string' || admitted.drop) return false;
+  const {mark, value} = await markAtPrompt;
+  let session;
+  try { session = await $.session.id(); } catch { return false; }
+  if (!current() || session !== mark.session || custody.mark !== mark || mark.value !== value) return false;
+  if (value) {
+    if (event.turnId === undefined || joined?.completed) { mark.value = null; mark.ends = false; mark.endsAfter = undefined; }
+    else { mark.ends = true; mark.endsAfter = event.turnId; }
+    const updated = mark.value;
+    await keepMark($, mark);
+    return current() && custody.mark === mark && (mark.value === updated || joined?.completed && mark.value === null);
+  }
+  return true;
 }
 function replyOnlyReason(sender) {
-  return `This turn was started by a message from ${sender || 'another agent'}. Ask the person to allow more for this conversation.`;
+  return `This turn was started by a message from ${sender || 'another agent'}. Ask the person to allow more for this conversation. Call oa_messages_request_full_tools to ask.`;
 }
 const broadRootReason = ' File reads are off because this chat\'s folder is a whole drive or a home folder.';
 // A drive or file-system root, or a profile folder, is no project: reading
@@ -633,39 +783,54 @@ async function peerFullTools($, state) {
 const markKey = session => 'oa.messages.reply_only.v1:' + JSON.stringify([session ?? null]);
 const markValue = (sender, cwd) => ({sender: typeof sender === 'string' ? sender : '', cwd: typeof cwd === 'string' && cwd ? cwd : null, root: '', full: false});
 async function currentMark($, custody) {
+  const epoch = custody.epoch;
   let session = null;
   try { session = await $.session.id(); } catch { /* One key for an unknown session. */ }
   if (custody.mark && custody.mark.session === session) return custody.mark;
   // One load per conversation: concurrent callers share its mark object.
-  if (custody.markLoad?.session !== session) custody.markLoad = {session, promise: (async () => {
-    let value = null, ends = false;
-    try {
-      const kept = await $.store.get(markKey(session));
-      if (kept) { value = markValue(kept.sender, kept.cwd); ends = kept.ends === true; }
-    } catch { value = markValue('', null); }
-    return custody.mark = {session, value, ends};
-  })()};
+  if (custody.markLoad?.session !== session || custody.markLoad?.epoch !== epoch) {
+    const load = {session, epoch};
+    custody.markLoad = load;
+    load.promise = (async () => {
+      let value = null, ends = false, endsAfter;
+      try {
+        const kept = await $.store.get(markKey(session));
+        if (kept) { value = markValue(kept.sender, kept.cwd); ends = kept.ends === true; endsAfter = kept.endsAfter; }
+      } catch { value = markValue('', null); }
+      const mark = {session, value, ends, endsAfter};
+      if (custody.epoch === epoch && custody.markLoad === load) custody.mark = mark;
+      return mark;
+    })();
+  }
   return custody.markLoad.promise;
 }
 async function keepMark($, mark) {
-  try { await $.store.set(markKey(mark.session), mark.value ? {sender: mark.value.sender, cwd: mark.value.cwd, ends: mark.ends} : null); } catch { /* The live mark still holds. */ }
+  const value = mark.value ? {sender: mark.value.sender, cwd: mark.value.cwd, ends: mark.ends} : null;
+  if (value && mark.endsAfter !== undefined) value.endsAfter = mark.endsAfter;
+  const pending = (mark.saving || Promise.resolve()).then(async () => {
+    try { await $.store.set(markKey(mark.session), value); } catch { /* The live mark still holds. */ }
+  });
+  mark.saving = pending;
+  await pending;
 }
-async function replyOnlyTool($, custody, e, next) {
+async function replyOnlyTool($, custody, e, next, budget) {
   const kept = await currentMark($, custody), mark = kept.value;
+  if (mark && asksAnsweringTool(e.tool)) return {deny: asksAnsweringRefusal};
   // A read may bring another sender's message, and the person may have
   // switched the pair off: full use is asked again after every read.
   if (mark && e.tool === ownTool + 'oa_messages_wait') mark.full = false;
   if (!mark || mark.full || await replyOnlyAllows($, mark, e)) return next(e);
-  if (await peerFullTools($, custody.state) && kept.value === mark) { mark.full = true; return next(e); }
+  if (await withinHookBudget($, budget, peerFullTools($, custody.state), () => false) && kept.value === mark) { mark.full = true; return next(e); }
   return {deny: replyOnlyReason(mark.sender) + (mark.broadRoot && ['Read', 'Glob', 'Grep'].includes(e.tool) ? broadRootReason : '')};
 }
 
 export function register(on) {
   // A queued pointer retains custody until its host call reconciles.
-  const custody = {state: null, generation: 0, submission: {state: null}};
-  on('session.start', async ($, event, next) => {
-    await initialize($, event, custody);
-    return next(event);
+  const custody = {state: null, identifying: null, pending: null, epoch: 0, idle: true, paused: false, submission: {state: null}};
+  on('session.start', ($, event, next) => {
+    const admitted = next(event);
+    startBackground($, event, custody);
+    return admitted;
   });
   // These in-process conversation changes end the old session without
   // reloading the mod or firing session.start again.
@@ -692,26 +857,33 @@ export function register(on) {
   // The session tools are offered to no model loop, main or subagent. An
   // engine without tool.offer still refuses the call at tool.call below.
   try {
-    on('tool.offer', {tool: hostOnlyTools}, () => ({isOffered: false}))
-      .catch(($, event, next) => hostOnlyTools.includes(event.tool) ? {isOffered: false} : next(event));
+    on('tool.offer', ($, event, next) => hostOnlyTool(event?.tool) ? {isOffered: false} : next(event))
+      .catch(($, event, next) => hostOnlyTool(event?.tool) ? {isOffered: false} : next(event));
   } catch { /* An engine that has no tool.offer event. */ }
   // S5: every tool call of a reply-only turn, subagents' included, is checked
   // before those. A guard that fails refuses the call while a mark stands.
   on('tool.call', ($, event, next) => replyOnlyTool($, custody, event, e => {
-    if (hostOnlyTools.includes(e.tool)) return {deny: hostOnlyRefusal};
+    if (hostOnlyTool(e.tool)) return {deny: hostOnlyRefusal};
     if (chatReadTools.includes(e.tool) && e.agentId !== undefined) return {deny: subagentReadRefusal};
     return next(e);
-  })).catch(($, event, next) => hostOnlyTools.includes(event.tool) ? {deny: hostOnlyRefusal}
+  }, next.budget)).catch(($, event, next) => hostOnlyTool(event.tool) ? {deny: hostOnlyRefusal}
     : next.called || custody.mark && !custody.mark.value ? next(event) : {deny: replyOnlyReason(custody.mark?.value?.sender)});
   on('session.end', async ($, event, next) => {
-    custody.generation++;
-    const binding = custody.state?.binding;
+    custody.epoch++;
+    close(custody.identifying);
+    custody.identifying = null;
+    close(custody.pending);
+    custody.pending = null;
+    custody.idle = true;
+    custody.paused = false;
+    const binding = custody.state?.binding, adapter = custody.state?.adapter;
     close(custody.state);
-    if (binding) await endNativeBinding($, binding);
+    if (binding) await withinHookBudget($, next.budget, endNativeBinding($, binding, false, adapter), () => false);
     try { $.ui.status(undefined); } catch { /* The session is already closed. */ }
     return next(event);
   });
   on('turn.start', ($, event, next) => {
+    if (event.agentId === undefined) custody.idle = false;
     if (custody.state && event.agentId === undefined) {
       custody.state.idle = false;
       custody.state.asks.hintedThisTurn = false;
@@ -720,21 +892,45 @@ export function register(on) {
   });
   on('turn.complete', ($, event, next) => {
     if (event.agentId === undefined) {
+      custody.idle = !event.isAborted;
+      custody.paused = !!event.isAborted;
       // S5: the person typed during this woken turn; their turn is next.
-      const end = mark => { if (mark.ends) { mark.value = null; mark.ends = false; return keepMark($, mark); } };
+      const end = mark => {
+        if (mark.ends && (mark.endsAfter === undefined || mark.endsAfter === event.turnId)) {
+          mark.value = null; mark.ends = false; mark.endsAfter = undefined;
+          return keepMark($, mark);
+        }
+      };
       if (custody.mark) void end(custody.mark);
       else void currentMark($, custody).then(end);
     }
     if (custody.state && event.agentId === undefined) {
-      custody.state.idle = !event.isAborted;
-      void signalTurn($, custody.state, 'ended');
-      if (event.isAborted) { custody.state.paused = true; status($, custody.state, pausedStatus); cancelTimer(custody.state); }
-      else { const state = custody.state; void wake($, state).then(() => wakeAsks($, state)); arm($, state); }
+      const state = custody.state;
+      state.idle = !event.isAborted;
+      void signalTurn($, state, 'ended');
+      const joined = state.joinedPersonTurn;
+      if (joined && joined.id === event.turnId) {
+        state.joinedPersonTurn = null;
+        joined.completed = true;
+        void signalTurn($, state, 'person', joined.admitted);
+      }
+      if (event.isAborted) { state.paused = true; status($, state, pausedStatus); cancelTimer(state); }
+      else { void wake($, state).then(() => wakeAsks($, state)); arm($, state); }
     }
     return next(event);
   });
   on('prompt.submit', async ($, event, next) => {
     const invocation = custody.state;
+    const epoch = custody.epoch;
+    const currentPrompt = () => epoch === custody.epoch && invocation === custody.state;
+    const captureMark = () => {
+      const mark = custody.mark;
+      return mark ? Promise.resolve({mark, value: mark.value}) : currentMark($, custody).then(mark => ({mark, value: mark.value}));
+    };
+    const composer = event.origin?.kind === 'composer';
+    const joined = composer && event.turnId !== undefined && invocation?.adapter?.on
+      ? trackJoinedPersonTurn(invocation, event.turnId) : null;
+    let admittedPerson = false;
     try {
       if (event.origin?.kind === 'plugin' && event.origin.name === 'openabstractions') {
         const current = invocation;
@@ -748,20 +944,21 @@ export function register(on) {
         if (event.text === asksPointer) {
           if (current.closed || current.paused || !current.idle || !current.asks.submitting || event.attachments?.length || event.context?.length) return {drop: 'OA Asks wake is no longer eligible'};
           let page;
-          try { page = await observe($, current, 0); } catch (error) { await failedObservation($, current, error); return {drop: 'OA native session observation unavailable'}; }
+          try { page = await withinHookBudget($, next.budget, observe($, current, 0), overBudget('Asks observation')); } catch (error) { await failedObservation($, current, error); return {drop: 'OA native session observation unavailable'}; }
           if (current !== custody.state || custody.submission.state !== current || current.closed || current.paused || !current.idle || !page.asks_wake || greaterWake(current.asks.high, page.asks_wake)) return {drop: 'OA Asks are no longer eligible'};
           // An Asks pointer is no peer wake: its turn is a normal one.
+          const markAtPrompt = captureMark();
           const admitted = await deliver();
-          await endMarkFor($, custody, event, admitted);
+          await endMarkFor($, custody, event, admitted, markAtPrompt, currentPrompt);
           return admitted;
         }
         if (current.closed || current.paused || !current.submitting || !validTicket(current.ticket) || event.text !== current.pointerText
           || event.attachments?.length || event.context?.length) return {drop: 'OA wake is no longer eligible'};
         try {
-          let page = await observe($, current, 0);
+          let page = await withinHookBudget($, next.budget, observe($, current, 0), overBudget('wake observation'));
           const now = await $.clock.now();
           if (current !== custody.state || custody.submission.state !== current || current.closed || current.paused || !current.idle || !page.wake || current.highWake !== current.reservedWake || !greaterWake(page.wake, current.reservedPrior || '') || greaterWake(current.reservedWake, page.wake)) return {drop: 'OA incoming message is no longer eligible'};
-          page = await observe($, current, 0, {wake:page.wake,ticket:current.ticket});
+          page = await withinHookBudget($, next.budget, observe($, current, 0, {wake:page.wake,ticket:current.ticket}), overBudget('wake reservation'));
           if (page.wake_ticket !== current.ticket || !page.wake || greaterWake(current.reservedWake,page.wake)) return {drop:'OA wake reservation is no longer current'};
           if (greaterWake(page.wake, current.reservedWake)) {
             if (!await claimWake($, current, page.wake)) return {drop: 'OA wake was already submitted'};
@@ -770,12 +967,14 @@ export function register(on) {
           if (current !== custody.state || current.closed || current.paused || !current.idle) return {drop: 'OA wake belongs to an ended conversation'};
           // S5: the turn this pointer starts is reply-only. The mark is set
           // before the turn can run and put back if nothing entered.
-          const mark = await currentMark($, custody), prior = {value: mark.value, ends: mark.ends};
+          const mark = await currentMark($, custody), prior = {value: mark.value, ends: mark.ends, endsAfter: mark.endsAfter};
           let cwd = null;
           try { cwd = await $.session.cwd(); } catch { /* No folder: file tools stay refused. */ }
-          mark.value = markValue(page.wake_sender, cwd);
+          // The refusal names the sender as OA's own refusal does (S5).
+          mark.value = markValue(page.reply_only_sender || page.wake_sender, cwd);
           mark.value.full = page.peer_full_tools;
           mark.ends = false;
+          mark.endsAfter = undefined;
           await keepMark($, mark);
           const admitted = await deliver();
           // A proven drop entered nothing; an unknown delivery keeps the mark.
@@ -786,14 +985,19 @@ export function register(on) {
           return {drop: 'OA native session observation unavailable'};
         }
       }
+      const markAtPrompt = captureMark();
       const admitted = await next(event);
       // S5: a prompt this Mod did not submit as a wake pointer is a normal
       // turn, whatever its origin and text.
-      await endMarkFor($, custody, event, admitted);
-      if (invocation === custody.state && invocation && !invocation.closed && typeof admitted?.text === 'string' && !admitted.drop && event.origin?.kind === 'composer') {
-        await signalTurn($, invocation, 'person');
-        invocation.paused = false;
-        arm($, invocation);
+      const currentMarkAtAdmission = await endMarkFor($, custody, event, admitted, markAtPrompt, currentPrompt, joined);
+      if (currentMarkAtAdmission && admitted.text.length > 0 && composer) {
+        custody.paused = false;
+        if (invocation && !invocation.closed) {
+          admittedPerson = true;
+          if (event.turnId === undefined) void signalTurn($, invocation, 'person');
+          invocation.paused = false;
+          arm($, invocation);
+        }
       }
       return admitted;
     } catch (error) {
@@ -803,6 +1007,8 @@ export function register(on) {
         return {drop: 'OA wake validation unavailable'};
       }
       throw error;
+    } finally {
+      if (joined) settleJoinedPersonTurn(joined, admittedPerson);
     }
   }).catch(($, event, next) => recoverGatingHook(event, next, true));
 }

@@ -11,14 +11,15 @@ import (
 	"time"
 
 	config "github.com/openabstractions/abstraction-config/go/abstraction/config"
+	downloadoperators "github.com/openabstractions/abstraction-download/go/abstraction/download/operators"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-identity/listen"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
-	logprovider "github.com/openabstractions/abstraction-logging/go"
 	logging "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rights "github.com/openabstractions/abstraction-rights/go/client"
 )
@@ -80,9 +81,9 @@ func TestEveryRuntimeEndpointDescribesTheServicesItHosts(t *testing.T) {
 	}
 	for endpoint, hosted := range map[string][]wire.ServedService{
 		options.endpoint:       {&wire.ResolverDispatcher{}, &wire.CallerDispatcher{}},
-		options.logEndpoint:    {&logging.SinkDispatcher{}, &logging.HistoryReaderDispatcher{}, &logging.HistoryObserverDispatcher{}, &logging.ApplicationHistoryReaderDispatcher{}, &logging.ApplicationHistoryObserverDispatcher{}, &logging.SourceReaderDispatcher{}},
+		options.logEndpoint:    {&logging.SinkDispatcher{}, &logging.HistoryReaderDispatcher{}, &logging.HistoryObserverDispatcher{}, &logging.ApplicationHistoryReaderDispatcher{}, &logging.ApplicationHistoryObserverDispatcher{}, &logging.SourceReaderDispatcher{}, &logging.CrashReporterDispatcher{}, &logging.PackagerDispatcher{}, &logging.ViewReaderDispatcher{}},
 		options.configEndpoint: {&config.ConfigReaderDispatcher{}, &config.ConfigEditorDispatcher{}, &config.ConfigObserverDispatcher{}, &config.ConfigReaderV2Dispatcher{}, &config.ConfigEditorV2Dispatcher{}, &config.ConfigObserverV2Dispatcher{}},
-		options.jobEndpoint:    {&api.RecoverableAcceptanceDispatcher{}, &api.JobInventoryDispatcher{}, &api.OperationControlDispatcher{}, &api.JobOperatorDispatcher{}},
+		options.jobEndpoint:    {&api.RecoverableAcceptanceDispatcher{}, &api.JobInventoryDispatcher{}, &api.OperationControlDispatcher{}, &api.JobOperatorDispatcher{}, &downloadoperators.DownloadOperatorDispatcher{}},
 	} {
 		call, finish := context.WithTimeout(ctx, 5*time.Second)
 		description, err := client.New("").DescribeEndpoint(call, endpoint)
@@ -114,17 +115,29 @@ func TestEveryRuntimeEndpointDescribesTheServicesItHosts(t *testing.T) {
 	if after, err := os.ReadFile(indexPath); err != nil || !bytes.Equal(after, indexBefore) {
 		t.Fatalf("startup rewrote original retained index: %v", err)
 	}
-	decisions, err := machine.ResolveRightsSelector(ctx, client.Requirements{})
+	decisions, err := machine.ResolveRightsAuthorizationV2(ctx, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	definitions, err := decisions.ListPermissionDefinitionsContext(ctx, "", 64)
-	if err != nil || !definitions.Complete {
-		t.Fatalf("receiving definitions: %+v %v", definitions, err)
+	// The catalogue spans more than one page; read it to its end.
+	var all []rightswire.SelectorPermissionDefinition
+	for next := ""; ; {
+		page, err := decisions.WithContext(ctx).ListPermissionDefinitions(next, 64)
+		if err != nil || page.Outcome != rightswire.PolicyPageOutcomePage {
+			t.Fatalf("receiving definitions: %+v %v", page, err)
+		}
+		all = append(all, page.Definitions...)
+		if page.Complete {
+			break
+		}
+		if page.Next == "" || page.Next == next {
+			t.Fatalf("receiving definitions did not advance: %+v", page)
+		}
+		next = page.Next
 	}
 	found := false
-	for _, definition := range definitions.Definitions {
-		if definition.Definition.ResourceProfile == logprovider.ApplicationLogResourceProfile {
+	for _, definition := range all {
+		if definition.Definition.ResourceProfile == logstore.ApplicationLogResourceProfile {
 			found = true
 			if !definition.Definition.Served || !slices.Contains(definition.SupportedSelectors, rights.ResourceSelectorKindOne) || !slices.Contains(definition.SupportedSelectors, rights.ResourceSelectorKindAll) {
 				t.Fatalf("ready application receiver lacks served target grammar: %+v", definition)
@@ -134,12 +147,12 @@ func TestEveryRuntimeEndpointDescribesTheServicesItHosts(t *testing.T) {
 	if !found {
 		t.Fatal("ready application receiver lacks owning definition")
 	}
-	reader, err := machine.ResolveLogApplicationReader(ctx, client.Requirements{})
+	reader, err := machine.ResolveLoggingReaderV2(ctx, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	const cursor = ""
-	page, err := reader.ReadContext(ctx, logging.ApplicationLogTarget{Selection: logging.ApplicationLogSelectionAllApps}, cursor, 1, 512)
+	page, err := reader.WithContext(ctx).Read(logging.ApplicationLogTarget{Selection: logging.ApplicationLogSelectionAllApps}, cursor, 1, 512)
 	if err != nil || page.Outcome != logging.HistoryPageOutcomeNotPermitted || len(page.Records) != 0 || page.Next != cursor || page.AtEnd {
 		t.Fatalf("legacy installation permit application refusal: %+v, %v", page, err)
 	}
@@ -151,6 +164,11 @@ func seedPriorRuntimeApplication(t *testing.T, options runtimeFlags) (string, []
 	t.Helper()
 	policy, err := composeRights(options)
 	if err != nil {
+		t.Fatal(err)
+	}
+	defer policy.close()
+	// This prior account kept its readable policy along with its registry.
+	if err := policy.policy.RegisterActions([]string{ActionApplicationRead}); err != nil {
 		t.Fatal(err)
 	}
 	d, err := openApplications(options.stateDir, policy.owner, func(context.Context, rightswire.Subject, string, string) (bool, error) { return false, nil })

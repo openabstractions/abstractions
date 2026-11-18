@@ -1,7 +1,7 @@
 // An installed C++ application resolves abstraction.inference/chat@1 through
 // the facade and calls complete() and stream() over the shared transport. In
 // audit mode it resolves operator@1 and prints every retained audit entry.
-#include <abstraction/facade/inference.hpp>
+#include <abstraction/facade/client.hpp>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -35,10 +35,10 @@ int main(int argc,char**argv){try{
  const std::string mode=argv[3];
  abstraction::facade::ResolutionClient absent(argv[2],10000);
  bool refused=false;
- try{abstraction::facade::resolve_inference(absent,{},abstraction::facade::Scope::Local);}catch(const std::exception& e){refused=std::string(e.what()).find("unavailable")!=std::string::npos;if(!refused)std::cerr<<"absence: "<<e.what()<<'\n';}
+ try{abstraction::facade::resolve_inference_chat(absent,{},abstraction::facade::Scope::Local);}catch(const std::exception& e){refused=std::string(e.what()).find("unavailable")!=std::string::npos;if(!refused)std::cerr<<"absence: "<<e.what()<<'\n';}
  check(refused,"a runtime without inference must refuse resolution as unavailable");
  abstraction::facade::ResolutionClient resolver(argv[1],10000);
- auto chat=abstraction::facade::resolve_inference(resolver,{},abstraction::facade::Scope::Local);
+ auto chat=abstraction::facade::resolve_inference_chat(resolver,{},abstraction::facade::Scope::Local);
  if(mode=="refused"){
   auto reply=chat.complete(request("fixture-chat:1b","hi"));
   check(reply.outcome==api::ReplyOutcome::NotPermitted&&reply.reason=="rights:not_granted",std::string("complete before a rule = ")+std::string(api::wire_name(reply.outcome))+" "+reply.reason);

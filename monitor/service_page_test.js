@@ -90,7 +90,7 @@ function withoutRegistrationSources(context) {
  // --- Apps: the registered apps, each opening its app page, and a health banner only on failure. ---
  {
   fields.clear();
-  const entry=(name,title,instances)=>({program:'C:\\Apps\\'+name+'.exe',name,role:'application',state:instances+' current announcements',application:{Descriptor:{Name:name,Program:'C:\\Apps\\'+name+'.exe',Title:title},Instances:Array.from({length:instances},(_,i)=>({Instance:'i'+i})),Scope:1}});
+  const entry=(name,title,instances)=>({program:'C:\\Apps\\'+name+'.exe',name,role:'application',state:instances+' current announcements',process_status:instances?undefined:'stopped',application:{Descriptor:{Name:name,Program:'C:\\Apps\\'+name+'.exe',Title:title},Instances:Array.from({length:instances},(_,i)=>({Instance:'i'+i})),Scope:1}});
   let registry={outcome:'page',cursor:'c1',entries:[entry('zed','Zed editor',0),entry('chat','Chat & Code',1),{program:'C:\\P\\provider.exe',name:'provider',role:'provider'}]};
   let runtime={capabilities:[{name:'Logging',contract:'abstraction.logging/sink@1',status:'resolved'}]};
   const reads=[],waits=[];let held=null,reconnectAttempts=0;
@@ -314,9 +314,11 @@ function withoutRegistrationSources(context) {
   assert(descendants(history.children[0]).some(node=>node.textContent.includes('Permission saved.')));
   questionPage={...questionPage,ruleStates:{q4:'delegated'}};
   await context.questions();
-  assert(descendants(history.children[0]).some(node=>node.textContent.includes('Answered through Answering access. The permission was time-limited.')));
+  assert(descendants(history.children[0]).some(node=>node.textContent.includes("Answered through Answering access. Check Permissions to see what's allowed.")));
+  assert(!descendants(history.children[0]).some(node=>node.textContent.includes('time-limited')),'Ruling 36: the delegated answer shows no lifetime');
   assert(!itemButtons(history.children[0]).some(button=>button.textContent==='Retry saving permission'));
-  assert(context.questionRule({ruleOutcome:'delegated'}).includes('To allow this permanently, add a permission under Saved permissions.'));
+  assert.strictEqual(context.questionRule({ruleOutcome:'delegated'}),
+    "\nAnswered through Answering access. Check Permissions to see what's allowed.");
 
   // task 2026-09-23, fourteenth first-time visitor, finding 3: answering a
   // question used to say "... List again to refresh." while the list
@@ -399,7 +401,8 @@ function withoutRegistrationSources(context) {
   assert(rowCaption(rows[0]).textContent.startsWith('Stored content \u00b7 Until '),'a content digest reads as stored content');assert.equal(rowState(rows[0]).textContent,'Allowed');
   assert.equal(ruleTechnical(rows[0]).rule.Expires,rule.Expires,'the exact expiry stays in the app\'s Technical details');
   assert(!rowLabel(rows[0]).textContent.includes('abstraction.storage/content.read'),'capabilities retain plain labels');
-  assert(rowCaption(rows[1]).textContent.startsWith('Hugging Face \u00b7'));assert(rowCaption(rows[2]).textContent.startsWith('Civitai \u00b7'),'repeated actions retain distinct exact targets');
+  // A rule without an expiry shows no duration (ruling 2026-12-06 permission rows, section 3).
+  assert.equal(rowCaption(rows[1]).textContent,'Hugging Face');assert.equal(rowCaption(rows[2]).textContent,'Civitai','repeated actions retain distinct exact targets');
   // An exact rule has no Details row (panel audit 2026-11-01); its raw
   // values stay in the app group's Technical details.
   assert.notEqual((permissionDetails(rows[0])||{}).tag,'details','an exact rule has no Details row');
@@ -445,7 +448,7 @@ function withoutRegistrationSources(context) {
   assert.deepEqual(ruleTechnical(operatorRow).rule.SetBy,operatorRule.SetBy,'the ordinary setter stays exact in Technical details');
   for(const row of installedEntries.flatMap(permissionRows)) {
    assert(!/abstraction\./.test(rowLabel(row).textContent),'the capability label stays plain');
-   assert(rowCaption(row).textContent.startsWith('An app · '),'an unavailable registered title reads as an app, without inventing a name from its id: '+rowCaption(row).textContent);
+   assert(/^An app( · |$)/.test(rowCaption(row).textContent),'an unavailable registered title reads as an app, without inventing a name from its id: '+rowCaption(row).textContent);
    assert.equal(ruleTechnical(row).rule.Resource,'app:comfyui','the exact resource stays in the app\'s Technical details');
    assert.notEqual((permissionDetails(row)||{}).tag,'details','a set-up rule has no Details row');
    assert(row.children[1].children.includes(removePermission(row)),'Remove remains a visible row action');
@@ -534,11 +537,11 @@ function withoutRegistrationSources(context) {
   await editPermission(customRow).onclick();element('rights-permit').value='deny';element('rights-grant').dispatch('input');
   assert.equal(rightsCalls.length,writesBeforeRowEdit,'choosing Block stages a review and makes no policy write');
   assert.equal(element('rights-program').value,'/usr/bin/actual-caller');assert.equal(element('rights-resource').value,'exact-source');
-  element('rights-ttl').value='300000';element('rights-why').value='Try blocking this app';element('rights-grant').dispatch('input');
+  element('rights-why').value='Try blocking this app';element('rights-grant').dispatch('input');
   const preview=detailBody(element('rights-preview').children[1]).textContent;
-  assert(preview.includes('Choice: Block')&&preview.includes('Lifetime: Five minutes')&&preview.includes('Reason: Try blocking this app')&&preview.includes('Revision: custom-revision'),'the complete proposed exact effect is visible before Save');
+  assert(preview.includes('Choice: Block')&&!preview.includes('Lifetime')&&preview.includes('Reason: Try blocking this app')&&preview.includes('Revision: custom-revision'),'the complete proposed exact effect is visible before Save');
   await element('rights-grant').onsubmit({preventDefault(){}});
-  assert.deepEqual(rightsCalls.at(-1),{edit:'set',revision:'custom-revision',account:'alice',program:'/usr/bin/actual-caller',action:customAction,resource:'exact-source',permit:false,ttl_ms:300000,why:'Try blocking this app'});
+  assert.deepEqual(rightsCalls.at(-1),{edit:'set',revision:'custom-revision',account:'alice',program:'/usr/bin/actual-caller',action:customAction,resource:'exact-source',permit:false,why:'Try blocking this app'});
   const refreshedRow=permissionRows()[0],writesBeforeRemove=rightsCalls.length;
   await removePermission(refreshedRow).onclick();
   assert.equal(rightsCalls.length,writesBeforeRemove,'the first Remove click only asks again');
@@ -550,6 +553,24 @@ function withoutRegistrationSources(context) {
   await removePermission(refreshedRow).onclick();
   assert.deepEqual(rightsCalls.at(-1),{edit:'revoke',revision:'rev-next',account:'alice',program:'/usr/bin/actual-caller',action:customAction,resource:'exact-source'},'the descriptor feature app never replaces the rule target or exact resource; removal uses the reread revision');
   assert(element('rights-status').textContent.startsWith('Permission removed'),'removal confirms after absence readback: '+descendants(element('rights-status')).map(n=>n.textContent).join(' | '));
+  const review={ID:'q-review',Key:'registry.program.review',Text:'Use them only if you updated them yourself.',Options:['keep','not_now','repair'],Option:''};
+  const reviewLine='first.exe changed after an update. Keep allowing it to provide services to OpenAbstractions?\nsecond.exe changed after an update.';
+  const reviewDetails="second.exe — couldn't be checked\nProgram: C:\\Tools\\second.exe";
+  questionPage={...questionPage,Records:[review],sentences:{[review.ID]:reviewLine},details:{[review.ID]:reviewDetails},
+   choices:{[review.ID]:[{label:'Use it',option:'keep'},{label:'Repair',option:'repair'},{label:'Not now',option:'not_now'}]}};
+  await context.questions();
+  const reviewRow=element('questions-list').children[0];
+  assert.equal(itemLabel(reviewRow).textContent,reviewLine.split('\n')[0]);
+  assert(descendants(reviewRow.children[0]).some(n=>n.textContent.includes('second.exe changed after an update.')));
+  assert(!descendants(reviewRow.children[0]).some(n=>n.textContent.includes("couldn't be checked")));
+  assert.equal(detailBody(reviewRow.children[1]).textContent,reviewDetails);
+  const repair=itemButtons(reviewRow).find(button=>button.textContent==='Repair');
+  questionReplies.answer.unshift({Outcome:'conflict',Record:{...review,Option:'not_now'}},{Outcome:'answered',Record:{...review,Option:'repair'}});
+  await repair.onclick();
+  assert.equal(context.location.href,undefined,'a stale repair answer leaves the page open');
+  await repair.onclick();
+  assert.deepEqual(questionWrites.at(-1),{action:'answer',id:review.ID,option:'repair'});
+  assert.equal(context.location.href,'/setup?k=test','the exact repair answer opens the existing Catalog');
   console.log('PASS: Rights page questions answer with typed refusals; custom descriptions render operator provenance as text, future risk is unknown, and edits retain the original rule target and resource');
  }
 
@@ -703,7 +724,7 @@ function withoutRegistrationSources(context) {
   element('rights-program').value='/usr/bin/verylateapp';
   element('rights-action').value='abstraction.model/lookup';
   element('rights-resource').value='newregistry';
-  element('rights-permit').value='permit';element('rights-ttl').value='0';
+  element('rights-permit').value='permit';
   await element('rights-grant').onsubmit({preventDefault(){}});
   assert.equal(rightsGetCount,rightsGetCountBeforeSave+2,'the save walked forward across both pages to find the rule it just set, not only the first');
   assert.deepEqual(rightsGetCursors.slice(-2),['','cursor-2'],'the walk restarted from the first page and followed Next into the second');

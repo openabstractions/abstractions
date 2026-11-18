@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func postedRecord(t *testing.T, id, token string, posted time.Time) askclient.No
 // quietly, a locked session shows nothing new, and an ended record is removed.
 func TestNotificationPresenterSync(t *testing.T) {
 	surface := &fakeToastSurface{}
-	p := newNotificationPresenter(surface)
+	p := newNotificationPresenter(context.Background(), surface)
 	now := time.Now()
 	p.now = func() time.Time { return now }
 	record := postedRecord(t, "a1", "t1", now)
@@ -54,6 +55,7 @@ func TestNotificationPresenterSync(t *testing.T) {
 		t.Fatalf("a new token replaces the item quietly: %+v", surface.shown)
 	}
 	old := postedRecord(t, "a2", "t1", now.Add(-time.Hour))
+	old.Request.ExpiresMs = now.Add(time.Minute).UnixMilli()
 	record.State = askclient.NotificationStateActed
 	p.sync([]askclient.NotificationRecord{record, old}, true, nil)
 	if len(surface.removed) != 1 || surface.removed[0] != "a1" {
@@ -61,6 +63,49 @@ func TestNotificationPresenterSync(t *testing.T) {
 	}
 	if last := surface.shown[len(surface.shown)-1]; last.ID != "a2" || !last.Silently {
 		t.Fatal("an old notification first seen goes to the center quietly", last)
+	}
+}
+
+// ASK-O18: observed changes keep sync's semantics. The present replaces what
+// the presenter knew, a changed record replaces its item, an ended or removed
+// record's item goes, and a locked session's new items show after a session
+// change.
+func TestNotificationPresenterAppliesObservedChanges(t *testing.T) {
+	surface := &fakeToastSurface{}
+	p := newNotificationPresenter(context.Background(), surface)
+	now := time.Now()
+	p.now = func() time.Time { return now }
+	first := postedRecord(t, "a1", "t1", now)
+	second := postedRecord(t, "a2", "t1", now)
+	page := func(records []askclient.NotificationRecord, removed ...string) askclient.NotificationChangePage {
+		return askclient.NotificationChangePage{Outcome: askclient.OperatorPageOutcomePage, Records: records, Removed: removed, Next: "n"}
+	}
+	p.apply(page([]askclient.NotificationRecord{first}), true, false, nil)
+	if len(surface.shown) != 0 {
+		t.Fatal("a locked session shows nothing new")
+	}
+	p.resync(true, nil)
+	if len(surface.shown) != 1 || surface.shown[0].ID != "a1" || surface.shown[0].Silently {
+		t.Fatalf("the unlock shows what the lock held back: %+v", surface.shown)
+	}
+	p.apply(page([]askclient.NotificationRecord{second}), false, true, nil)
+	if len(surface.shown) != 2 || surface.shown[1].ID != "a2" || len(surface.removed) != 0 {
+		t.Fatalf("a change adds its record and keeps the others: %+v removed %v", surface.shown, surface.removed)
+	}
+	first.Presentation = "t2"
+	p.apply(page([]askclient.NotificationRecord{first}), false, true, nil)
+	if len(surface.shown) != 3 || surface.shown[2].Token != "t2" || !surface.shown[2].Silently {
+		t.Fatalf("a new token replaces the item quietly: %+v", surface.shown)
+	}
+	first.State = askclient.NotificationStateActed
+	p.apply(page([]askclient.NotificationRecord{first}, "a2"), false, true, nil)
+	if len(surface.removed) != 2 || !slices.Contains(surface.removed, "a1") || !slices.Contains(surface.removed, "a2") {
+		t.Fatalf("an ended and a removed record are removed: %v", surface.removed)
+	}
+	p.apply(page([]askclient.NotificationRecord{second}), false, true, nil)
+	p.apply(page(nil), true, true, nil)
+	if len(surface.removed) != 3 || surface.removed[2] != "a2" {
+		t.Fatalf("an empty present removes every item: %v", surface.removed)
 	}
 }
 
@@ -115,7 +160,7 @@ func (f *fakeNotificationOperator) DismissContext(context.Context, string) (askc
 }
 func (f *fakeNotificationOperator) WithdrawProgramContext(_ context.Context, program string) (askclient.NotificationDecision, error) {
 	f.withdrawn = append(f.withdrawn, program)
-	return askclient.NotificationDecision{Outcome: askclient.NotificationDecisionWithdrawn, Count: 1}, nil
+	return askclient.NotificationDecision{Outcome: askclient.NotificationDecisionOutcomeWithdrawn, Count: 1}, nil
 }
 
 type fakeTurnOffRules struct{ set []rightsclient.PolicyRule }
@@ -135,7 +180,7 @@ func TestNotificationClicks(t *testing.T) {
 	record := postedRecord(t, "a1", "t1", time.Now())
 	record.Request.OperationID = "op-1"
 	record.Request.Actions = append(record.Request.Actions, askclient.NotificationAction{ID: "open", Title: "Open", Activation: askclient.NotificationActivationOpenActivity})
-	operator := &fakeNotificationOperator{record: record, outcome: askclient.NotificationDecisionActed}
+	operator := &fakeNotificationOperator{record: record, outcome: askclient.NotificationDecisionOutcomeActed}
 	rules := &fakeTurnOffRules{}
 	surface := &fakeToastSurface{}
 	var opened []string
@@ -167,7 +212,7 @@ func TestNotificationClicks(t *testing.T) {
 	if err := clicks.handle(ctx, notificationClickArgs("a1", "", "t1", true)); err != nil || len(rules.set) != 1 || rules.set[0].Permit || rules.set[0].Action != notificationPostAction || rules.set[0].Subject.Program != record.Program || len(operator.withdrawn) != 1 {
 		t.Fatal("Turn off blocks the program and withdraws its notifications", err, rules.set, operator.withdrawn)
 	}
-	operator.outcome = askclient.NotificationDecisionExpired
+	operator.outcome = askclient.NotificationDecisionOutcomeExpired
 	surface.removed = nil
 	if err := clicks.handle(ctx, notificationClickArgs("a1", "load", "t1", false)); err != nil || len(surface.removed) != 1 {
 		t.Fatal("an expired notification's item is removed", err, surface.removed)

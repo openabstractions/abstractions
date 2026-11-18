@@ -49,8 +49,22 @@ func appModelCallSentence(application, outcome, reason string) string {
 		return "OpenAbstractions has no confirmed result for this command." + appModelUnconfirmedCall
 	case reason == "context":
 		return application + " has no open context for this command yet; it may still be starting. Call the command again in a few seconds."
+	case reason == "expected_revision" && outcome == "invalid":
+		// The architect's wording (rulings 2026-11-22 review item 2 and
+		// 2026-11-24 item 37).
+		return "Read the app first; pass the revision you read."
 	}
 	return ""
+}
+
+// appModelWithDetail adds the application's sentence beside its app:
+// reason after the answer, framed as untrusted application text for the
+// assistant, as the answer itself is (FAC-M11, FAC-M25).
+func appModelWithDetail(result *mcp.CallToolResult, detail string) *mcp.CallToolResult {
+	if result != nil && detail != "" {
+		result.Content = append(result.Content, &mcp.TextContent{Text: detail, Meta: mcp.Meta{"org.openabstractions/untrusted": true}, Annotations: &mcp.Annotations{Audience: []mcp.Role{"assistant"}}})
+	}
+	return result
 }
 
 // appModelWithSentence adds sentence for the agent to relay.

@@ -1,0 +1,4 @@
+pub use abstraction_router_api as wire
+pub const ROUTER_CONTRACT: &str
+pub trait RouterMachine<C: abstraction_facade_service::Connector>
+  fn resolve_router(

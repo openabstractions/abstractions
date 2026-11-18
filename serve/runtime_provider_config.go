@@ -1,16 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	legacy "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
+	hostdeclaration "github.com/openabstractions/abstraction-provider-modelhost/go/declaration"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
@@ -25,8 +28,8 @@ type configRemovedRule struct {
 
 func (r *runtimeRights) markConfigRemoved(key appliedRule, revision string, clear string, previous string) error {
 	return cas.ChangeLimit(r.marker, maxDefaultsMarker, func(data []byte) ([]byte, error) {
-		var marker defaultsMarker
-		if json.Unmarshal(data, &marker) != nil || marker.Profile != defaultsMarkerProfile {
+		marker, err := r.decodeMarker(data)
+		if err != nil || marker.Applied == nil {
 			return nil, errors.New("rights: invalid installation marker")
 		}
 		index := slices.IndexFunc(marker.ConfigRemoved, func(v configRemovedRule) bool { return v.Rule == key })
@@ -54,23 +57,20 @@ func (r *runtimeRights) keepProviderConfig(ctx context.Context, program string, 
 	if r == nil || r.policy == nil {
 		return errors.New("config: rights unavailable")
 	}
-	marker, err := r.startMarker()
-	if err != nil {
+	if _, err := r.startMarker(); err != nil {
 		return err
 	}
 	// Record factory custody before writing a rule. A crash can leave a
 	// receipt without a row; receipt presence alone never authorizes a read.
+	custody := defaultsMarker{ProviderConfig: make([]appliedRule, 0, len(keys))}
 	for _, key := range keys {
-		target := appliedRule{program, host.ConfigKeyReadAction, key}
-		if !slices.Contains(marker.ProviderConfig, target) {
-			marker.ProviderConfig = append(marker.ProviderConfig, target)
-		}
+		custody.ProviderConfig = append(custody.ProviderConfig, appliedRule{program, host.ConfigKeyReadAction, key})
 	}
-	if err := r.writeMarker(marker); err != nil {
+	if err := r.writeMarkerContext(ctx, custody); err != nil {
 		return err
 	}
 	for _, key := range keys {
-		marker, err := r.readMarker()
+		marker, err := r.readMarkerContext(ctx)
 		if err != nil {
 			return err
 		}
@@ -79,20 +79,8 @@ func (r *runtimeRights) keepProviderConfig(ctx context.Context, program string, 
 			if removed.Rule != target {
 				continue
 			}
-			subject := rwire.Subject{Account: r.owner, Program: program}
-			current := r.policy.ReadRule(subject, target.Action, target.Resource)
-			if current.Outcome != rwire.RuleReadOutcomeUnknown || current.Revision != removed.Revision {
-				continue
-			}
-			permit := true
-			edit, err := r.policy.ChangeRuleContext(ctx, current.Revision, subject, target.Action, target.Resource, rights.RuleEdit{Permit: &permit, By: r.self(), Why: installationWhy}, ctx.Err)
-			if err != nil {
+			if err := r.restoreProviderConfig(ctx, removed); err != nil && !errors.Is(err, errProviderConfigCustodyChanged) {
 				return err
-			}
-			if edit.Outcome == rwire.PolicyEditOutcomeApplied {
-				if err := r.markConfigRemoved(target, edit.Revision, removed.Revision, removed.Revision); err != nil {
-					return err
-				}
 			}
 		}
 	}
@@ -103,10 +91,41 @@ func (r *runtimeRights) keepProviderConfig(ctx context.Context, program string, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return r.installFor([]string{program}, rules)
+	return r.installFor(ctx, []string{program}, rules)
+}
+
+func (r *runtimeRights) restoreProviderConfig(ctx context.Context, removed configRemovedRule) error {
+	target := removed.Rule
+	subject := rwire.Subject{Account: r.owner, Program: target.Program}
+	current := r.policy.ReadRule(subject, target.Action, target.Resource)
+	if current.Outcome != rwire.RuleReadOutcomeUnknown || current.Revision != removed.Revision {
+		return nil
+	}
+	// The marker and the exact system removal are rechecked inside the
+	// Rights edit. This reader never takes a registry or provider lock.
+	authorize := func() error {
+		readCtx, cancel := context.WithTimeout(ctx, rights.DecisionReadBudget)
+		defer cancel()
+		marker, available := r.automaticMarker(readCtx, nil, r.automaticReceipts.pending.Load())
+		if !available || !slices.Contains(marker.ProviderConfig, target) || !slices.Contains(marker.ConfigRemoved, removed) {
+			return errProviderConfigCustodyChanged
+		}
+		return ctx.Err()
+	}
+	permit := true
+	edit, err := r.policy.ChangeRuleContext(ctx, removed.Revision, subject, target.Action, target.Resource,
+		rights.RuleEdit{Permit: &permit, By: r.self(), Why: installationWhy}, authorize)
+	if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
+		return err
+	}
+	return r.markConfigRemoved(target, edit.Revision, removed.Revision, removed.Revision)
 }
 
 func (r *runtimeRights) retireProviderConfig(ctx context.Context, keep map[appliedRule]bool) error {
+	return r.retireProviderConfigChecked(ctx, keep, ctx.Err)
+}
+
+func (r *runtimeRights) retireProviderConfigChecked(ctx context.Context, keep map[appliedRule]bool, currentCustody func() error) error {
 	if r == nil || r.policy == nil {
 		return errors.New("config: rights unavailable")
 	}
@@ -131,7 +150,7 @@ func (r *runtimeRights) retireProviderConfig(ctx context.Context, keep map[appli
 			if current.Record.Rule.Subject != normalized || current.Record.Rule.Action != target.Action || current.Record.Rule.Resource != target.Resource {
 				break
 			}
-			edit, err := r.policy.ChangeRuleContext(ctx, current.Revision, subject, target.Action, target.Resource, rights.RuleEdit{By: r.self(), Exact: true}, ctx.Err)
+			edit, err := r.policy.ChangeRuleContext(ctx, current.Revision, subject, target.Action, target.Resource, rights.RuleEdit{By: r.self(), Exact: true}, currentCustody)
 			if err != nil {
 				return err
 			}
@@ -167,21 +186,73 @@ func (r *runtimeRights) removeProviderConfig(ctx context.Context, program string
 	return r.retireProviderConfig(ctx, keep)
 }
 
-// Registry custody spans the Rights reconciliation. Pending current programs
-// preserve factory rows from an unfinished Keep; the read proof still refuses
-// them. Removed/replaced facets lose proof before this cleanup runs.
+var errProviderConfigCustodyChanged = errors.New("config: provider custody changed during grant retirement")
+
+type providerConfigCustody struct {
+	keep    map[appliedRule]bool
+	dir     string
+	index   []byte
+	records []registrationProgramFile
+}
+
+// current rechecks the same publication and its hashed payloads while Rights
+// owns its edit. These bounded reads acquire no directory or registry lock.
+func (c providerConfigCustody) current(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, rights.DecisionReadBudget)
+	defer cancel()
+	indexPath := filepath.Join(c.dir, "index.json")
+	index, err := cas.ReadLimitContext(ctx, indexPath, applicationV3IndexLimit)
+	if err != nil || (index == nil) != (c.index == nil) || !bytes.Equal(index, c.index) {
+		return errProviderConfigCustodyChanged
+	}
+	store := applicationV3Registrations{dir: c.dir}
+	for _, record := range c.records {
+		if _, err := store.readProgramFileBound(ctx, record, registrationRecordFileLimit); err != nil {
+			return errProviderConfigCustodyChanged
+		}
+	}
+	index, err = cas.ReadLimitContext(ctx, indexPath, applicationV3IndexLimit)
+	if err != nil || (index == nil) != (c.index == nil) || !bytes.Equal(index, c.index) {
+		return errProviderConfigCustodyChanged
+	}
+	return ctx.Err()
+}
+
+// Reconciliation uses one complete registry observation. Pending programs
+// preserve the factory rows an unfinished Keep may need.
 func (d *applicationDirectory) reconcileProviderConfigGrants(ctx context.Context) error {
 	if d == nil || d.programConfigReconcile == nil {
 		return nil
 	}
+	for attempt := 0; ; attempt++ {
+		custody, err := d.readProviderConfigCustody(ctx)
+		if err != nil {
+			return err
+		}
+		err = d.programConfigReconcile(ctx, custody.keep, func() error { return custody.current(ctx) })
+		if !errors.Is(err, errProviderConfigCustodyChanged) || attempt != 0 {
+			return err
+		}
+	}
+}
+
+func (d *applicationDirectory) readProviderConfigCustody(ctx context.Context) (providerConfigCustody, error) {
+	custody := providerConfigCustody{
+		keep: map[appliedRule]bool{},
+		dir:  filepath.Join(filepath.Dir(d.dir), "applications-v3", "registrations"),
+	}
 	if !d.lock(ctx) {
-		return ctx.Err()
+		return custody, ctx.Err()
 	}
 	defer d.unlock()
-	return d.withRegistrationReadLocked(ctx, func(map[string]legacy.ApplicationDescriptor) error {
-		keep := map[appliedRule]bool{}
+	err := d.withRegistrationReadLocked(ctx, func(map[string]legacy.ApplicationDescriptor) error {
 		if d.v3 != nil {
+			custody.dir, custody.index = d.v3.dir, slices.Clone(d.v3.indexRaw)
 			for _, name := range d.v3.programKeys() {
+				if ref, ok := d.v3.programFiles[name]; ok {
+					custody.records = append(custody.records, ref)
+				}
+				custody.records = append(custody.records, d.v3.legacyProgramFiles[name]...)
 				record, ok := d.v3.programRecord(name)
 				source, has := d.v3.programSources[name]
 				approval := d.v3.programApprovals[name]
@@ -193,12 +264,22 @@ func (d *applicationDirectory) reconcileProviderConfigGrants(ctx context.Context
 					if condition.Disabled && !approval.Pending {
 						continue
 					}
+					if source.MachineCore {
+						if record.State == registration.StateEnabled && record.Verification != registration.VerificationChanged &&
+							record.Verification != registration.VerificationMissing && machineCoreModelContext(source, facet) {
+							for _, key := range hostdeclaration.ChatConfigKeys() {
+								custody.keep[appliedRule{source.Program, host.ConfigKeyReadAction, key}] = true
+							}
+						}
+						continue
+					}
 					for _, key := range facet.ConfigKeys {
-						keep[appliedRule{source.Program, host.ConfigKeyReadAction, key}] = true
+						custody.keep[appliedRule{source.Program, host.ConfigKeyReadAction, key}] = true
 					}
 				}
 			}
 		}
-		return d.programConfigReconcile(ctx, keep)
+		return nil
 	})
+	return custody, err
 }

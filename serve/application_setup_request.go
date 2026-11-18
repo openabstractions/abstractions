@@ -14,15 +14,19 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/listen"
 	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
 // The setup request (applications@3 RequestSetup and ReceiveSetupRequest; HP5
 // slice 2, architect review 23 option (a)). An app asks for OpenAbstractions'
-// setup step; the runtime keeps one pending request; the presenter reads it,
-// starts the step and clears it. The step asks the person its one question.
-// Nothing here downloads, selects or grants.
+// setup step; the runtime keeps one pending request with the requester's
+// verified subject; the presenter reads it, starts the step and clears it.
+// The step asks the person its one question. Nothing here downloads, selects
+// or grants; the completed receipt of a code request writes the requester's
+// chat permission (setup_request_chat.go).
 
 const (
 	// setupRequestLifetime bounds a pending request no presenter read, so
@@ -47,15 +51,18 @@ var setupUses = map[string]string{"code": "chat", "image": "image", "video": "vi
 
 // setupCheck answers a use from the runtime's own reads before any request
 // is kept: already_set_up or cannot_run with a sentence, or ok false when
-// the person must be asked. account is the caller's account.
-type setupCheck func(ctx context.Context, account, use string) (applications.SetupOutcome, string, bool)
+// the person must be asked. caller is the subject already bound by the runtime.
+type setupCheck func(ctx context.Context, caller rights.Subject, use string) (applications.SetupOutcome, string, bool)
 
 // setupRequests is the runtime's one pending setup request.
 type setupRequests struct {
-	mu         sync.Mutex
-	pending    *applications.SetupRequest
+	mu      sync.Mutex
+	pending *applications.SetupRequest
+	// subject is the verified caller of pending, and lastSubject of
+	// lastRequest. The presenter never reads either.
+	subject    rights.Subject
 	at         time.Time
-	changed    chan struct{}
+	gate       *watch.Gate
 	check      atomic.Pointer[setupCheck]
 	factsCheck atomic.Pointer[setupFactsCheck]
 	now        func() time.Time
@@ -65,6 +72,7 @@ type setupRequests struct {
 	lastRead     time.Time
 	lastReceived string
 	lastRequest  *applications.SetupRequest
+	lastSubject  rights.Subject
 	receiptPath  string
 	// keepMu guards the followers of answered Setup occurrences
 	// (setup_keep.go): the ids followed, and the runtime's context and
@@ -97,11 +105,19 @@ func (q *setupRequests) currentLocked() *applications.SetupRequest {
 	return q.pending
 }
 
-func (q *setupRequests) signalLocked() {
-	if q.changed != nil {
-		close(q.changed)
+func (q *setupRequests) changeGate() *watch.Gate {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.gate == nil {
+		q.gate = watch.NewGate(listen.DefaultMaxSessions)
 	}
-	q.changed = make(chan struct{})
+	return q.gate
+}
+
+func (q *setupRequests) signalLocked() {
+	if q.gate != nil {
+		q.gate.Advance()
+	}
 }
 
 func setupResult(outcome applications.SetupOutcome, reason string) applications.SetupResult {
@@ -129,7 +145,7 @@ func (q *setupRequests) request(ctx context.Context, d *applicationDirectory, s 
 		return setupResult(applications.SetupOutcomeUnavailable, "rights")
 	}
 	if check := q.check.Load(); check != nil {
-		if outcome, reason, ok := (*check)(ctx, s.Account, use); ok {
+		if outcome, reason, ok := (*check)(ctx, s, use); ok {
 			return setupResult(outcome, reason)
 		}
 	}
@@ -153,57 +169,82 @@ func (q *setupRequests) request(ctx context.Context, d *applicationDirectory, s 
 		return setupResult(applications.SetupOutcomeUnavailable, "id")
 	}
 	q.pending = &applications.SetupRequest{ID: hex.EncodeToString(id[:]), Use: use, Application: title}
+	q.subject = s
 	q.at = q.clock()
 	q.signalLocked()
 	return setupResult(applications.SetupOutcomeAsked, "")
 }
 
 // read answers ReceiveSetupRequest for the presenter s. A read whose after
-// names the pending request clears it: the presenter started the step.
-func (q *setupRequests) read(ctx context.Context, d *applicationDirectory, s rights.Subject, after string) applications.SetupRequestRead {
-	if out := d.agentOperator(ctx, s); out != wire.ApplicationOutcomeApplied {
-		parsed, _ := applications.ParseOutcome(out.String())
-		return applications.SetupRequestRead{Outcome: parsed}
+// names the pending request clears it after checking the current operator and
+// native caller proof. The same id on a later read clears nothing further.
+func (q *setupRequests) read(ctx context.Context, d *applicationDirectory, s rights.Subject, after string, recheck func() error) applications.SetupRequestRead {
+	check := func() applications.Outcome {
+		if ctx.Err() != nil {
+			return applications.OutcomeUnavailable
+		}
+		if recheck != nil && recheck() != nil {
+			return applications.OutcomeForbidden
+		}
+		out, _ := applications.ParseOutcome(d.agentOperator(ctx, s).String())
+		return out
 	}
+	if out := check(); out != applications.OutcomeApplied {
+		return applications.SetupRequestRead{Outcome: out}
+	}
+	gate := q.changeGate()
+	_, parked := watch.ParkedWaitBudget(ctx, watch.MaxWait)
 	q.mu.Lock()
 	q.reading++
 	q.mu.Unlock()
 	defer func() {
 		q.mu.Lock()
 		q.reading--
-		q.lastRead = q.clock()
+		if !parked {
+			q.lastRead = q.clock()
+		}
 		q.mu.Unlock()
 	}()
-	timer := time.NewTimer(setupReadWait)
-	defer timer.Stop()
-	for {
-		q.mu.Lock()
-		pending := q.currentLocked()
-		if pending != nil && after != "" && pending.ID == after {
-			q.lastReceived = after
-			copy := *pending
-			q.lastRequest = &copy
-			q.pending = nil
-			pending = nil
-		}
-		if pending != nil {
-			request := *pending
-			q.mu.Unlock()
-			return applications.SetupRequestRead{Outcome: applications.OutcomePage, Request: &request}
-		}
-		if q.changed == nil {
-			q.changed = make(chan struct{})
-		}
-		changed := q.changed
-		q.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return applications.SetupRequestRead{Outcome: applications.OutcomeUnavailable, Reason: "cancelled"}
-		case <-timer.C:
-			return applications.SetupRequestRead{Outcome: applications.OutcomePage}
-		case <-changed:
-		}
+	wait := setupReadWait
+	if parked {
+		wait = watch.MaxWait
 	}
+	result := applications.SetupRequestRead{Outcome: applications.OutcomePage}
+	outcome, err := gate.Wait(ctx, wait, watch.Probe{
+		Read: func() (bool, error) {
+			q.mu.Lock()
+			defer q.mu.Unlock()
+			if out := check(); out != applications.OutcomeApplied {
+				result = applications.SetupRequestRead{Outcome: out}
+				return true, nil
+			}
+			pending := q.currentLocked()
+			if pending == nil {
+				return false, nil
+			}
+			if after != "" && pending.ID == after {
+				q.lastReceived = after
+				copy := *pending
+				q.lastRequest, q.lastSubject = &copy, q.subject
+				q.pending = nil
+				return false, nil
+			}
+			request := *pending
+			result.Request = &request
+			return true, nil
+		},
+		Recheck: ctx.Err,
+	})
+	if err != nil {
+		return applications.SetupRequestRead{Outcome: applications.OutcomeUnavailable, Reason: "cancelled"}
+	}
+	if outcome == watch.Busy || outcome == watch.Failed {
+		return applications.SetupRequestRead{Outcome: applications.OutcomeUnavailable}
+	}
+	if out := check(); out != applications.OutcomeApplied {
+		return applications.SetupRequestRead{Outcome: out}
+	}
+	return result
 }
 
 type setupAgentCapture struct {

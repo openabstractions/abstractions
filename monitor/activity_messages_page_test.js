@@ -50,7 +50,10 @@ assert.equal(context.messageDeliveryText({deliveryState:'undelivered',undelivere
  const stops=[];context.call=async(path,body)=>{stops.push([path,body]);return{outcome:'page',reason:'stopped'}};
  vm.runInContext("messageEvents.clear();messageEvents.set('run:start',{id:'run:start',at:1000,expiresAt:400000,from:'Sender',to:'Receiver',kind:'question',outcome:'receiver_start_ready',origin:'q-person'});renderMessageActivity()",context);
  const running=el('message-events').children[0];assert.match(running.children[1].textContent,/asked by a turn another assistant woke/);assert.equal(running.children[2].textContent,'Stop this turn');
- await running.children[2].onclick();assert.equal(stops.length,1);assert.equal(stops[0][0],'/activity/message/stop?id=run%3Astart');assert.match(el('messages-status').textContent,/stops within two seconds/);
+ await running.children[2].onclick();assert.equal(stops.length,1);assert.equal(stops[0][0],'/activity/message/stop?id=run%3Astart');assert.match(el('messages-status').textContent,/This turn stopped.*can still wake/);
+ for(const [response,expected] of [[{outcome:'unavailable'},/couldn’t confirm/],[{outcome:'conflict',reason:'runs_in_codex'},/Stop it in Codex/],[{outcome:'conflict',reason:'not_running'},/no new stop to perform/],[{outcome:'forbidden'},/Permission.*refused/]]){
+  context.call=async()=>response;await running.children[2].onclick();assert.match(el('messages-status').textContent,expected);
+ }
  vm.runInContext("messageEvents.get('run:start').outcome='receiver_start_stopped';renderMessageActivity()",context);assert.match(el('message-events').children[0].children[1].textContent,/Stopped by you/);assert.equal(el('message-events').children[0].children.length,2,'a stopped turn offers no second stop');
  // Review 31: a Codex turn queued into the running Codex app is the app's own, so Activity says so and offers no stop; a headless one says it ran read-only.
  vm.runInContext("messageEvents.get('run:start').outcome='receiver_start_ready';messageEvents.get('run:start').delivery='desktop_queue';renderMessageActivity()",context);assert.match(el('message-events').children[0].children[1].textContent,/running Codex app, which runs this turn itself; OA cannot stop it/);assert.equal(el('message-events').children[0].children.length,2,'a turn the Codex app runs offers no stop');

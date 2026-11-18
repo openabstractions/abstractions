@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -26,14 +26,18 @@ import (
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
 )
 
 func qualificationFixture(t *testing.T) (Catalog, PinnedDownload, QualificationMirror) {
 	t.Helper()
-	_, artifact, _, _ := nativeArchiveFixture(t)
+	var artifact Artifact
+	for _, component := range fixtureCatalog().Components {
+		if component.ID == fixtureComponent {
+			artifact = *component.Artifact
+		}
+	}
 	pin := artifact.DownloadPin()
-	return Catalog{Components: []Component{{ID: "native-fixture", Artifact: &artifact}}}, pin,
+	return Catalog{Components: []Component{{ID: "archive-fixture", Artifact: &artifact}}}, pin,
 		QualificationMirror{CanonicalURL: pin.URL, SHA256: pin.SHA256, Bytes: pin.Bytes,
 			MirrorURL: "http://192.168.56.10:32123/native-qualification/" + strings.Repeat("a", 32) + "/" + strings.Repeat("b", 64)}
 }
@@ -78,7 +82,7 @@ func TestQualificationDesktopIntegrationPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := installedQualificationTransfer(machine, catalog, []QualificationMirror{native}, expires); err == nil {
-		t.Fatal("installed qualification admitted a native archive mirror")
+		t.Fatal("installed qualification admitted an archive mirror")
 	}
 }
 
@@ -108,7 +112,7 @@ func TestQualificationInputStrictJSON(t *testing.T) {
 }
 
 func TestQualificationTransferAdmission(t *testing.T) {
-	catalog, pin, mirror := qualificationFixture(t)
+	catalog, pin, mirror := desktopQualificationFixture(t, []byte("qualification fixture"))
 	machine := client.New("unused-fixture-endpoint")
 	expires := time.Now().Add(time.Minute)
 	transfer, err := qualificationTransfer(machine, catalog, []QualificationMirror{mirror}, expires)
@@ -159,24 +163,6 @@ func TestQualificationTransferAdmission(t *testing.T) {
 	if _, err := qualificationTransfer(nil, catalog, []QualificationMirror{mirror}, expires); err == nil {
 		t.Fatal("missing explicit machine accepted")
 	}
-	part, err := nativeResourceDownload(*catalog.Components[0].Artifact, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resource := QualificationMirror{CanonicalURL: part.URL, SHA256: part.SHA256, Bytes: part.Bytes, MirrorURL: strings.Replace(mirror.MirrorURL, strings.Repeat("b", 64), strings.Repeat("c", 64), 1)}
-	if _, err := qualificationTransfer(machine, catalog, []QualificationMirror{mirror, resource}, expires); err != nil {
-		t.Fatal(err)
-	}
-	for _, wrong := range []string{
-		strings.Replace(resource.MirrorURL, ":32123", ":32124", 1),
-		strings.Replace(resource.MirrorURL, strings.Repeat("a", 32), strings.Repeat("d", 32), 1),
-	} {
-		bad := resource
-		bad.MirrorURL = wrong
-		if _, err := qualificationTransfer(machine, catalog, []QualificationMirror{mirror, bad}, expires); err == nil {
-			t.Fatal("mixed mirror owner/attempt accepted")
-		}
-	}
 	for _, invalidExpiry := range []time.Time{time.Now().Add(-time.Second), time.Now().Add(time.Hour)} {
 		if _, err := qualificationTransfer(machine, catalog, []QualificationMirror{mirror}, invalidExpiry); err == nil {
 			t.Fatal("unbounded/expired qualification accepted")
@@ -199,12 +185,10 @@ func TestQualificationTransferAdmission(t *testing.T) {
 
 type qualificationSink struct{}
 
-func (qualificationSink) Write(logging.Record) error { return nil }
+func (qualificationSink) Write(logstore.Record) error { return nil }
 
 func TestQualificationTransferRealPublicJob(t *testing.T) {
-	if runtime.GOOS == "darwin" {
-		t.Skip("ordinary local Program-bound transport remains unsupported")
-	}
+	skipWithoutProgramProof(t, "Program proof on macOS needs XPC (ruling 11)")
 	body := []byte("tiny desktop integration qualification transport fixture")
 	var corrupt atomic.Bool
 	var fetches atomic.Int64
@@ -261,11 +245,12 @@ func TestQualificationTransferRealPublicJob(t *testing.T) {
 		return listen.Endpoint(fmt.Sprintf("oa-mirror-%d-%d-%s", os.Getpid(), endpointNumber.Add(1), name))
 	}
 	options := host.Options{Endpoint: endpoint("resolver"), LogEndpoint: endpoint("log"), ConfigEndpoint: endpoint("config"), JobEndpoint: endpoint("job"), JobRoot: filepath.Join(root, "jobs"), JobOwner: "qualification-fixture", JobExecutor: downloadserve.HTTPExecution{}, Sink: qualificationSink{}}
+	onFixtureNamespace(t, &options)
 	h, err := host.Listen(options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait(t))
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- h.Serve(ctx) }()
@@ -359,4 +344,42 @@ func TestQualificationTransferRealPublicJob(t *testing.T) {
 	if fetches.Load() != before {
 		t.Fatal("proven reuse fetched the mirror again")
 	}
+	// The desktop integration download follows its job over the runtime's
+	// FollowWork: one read before submission, then one follow call per
+	// change, each passing the cursor the previous one returned.
+	followed := &followCounter{PublicTransfer: transfer}
+	work, err = downloadPinnedIntegration(ctx, pin, followed, "qualification-desktop-follow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if followed.observes != 1 || len(followed.states) == 0 || followed.states[len(followed.states)-1] != "complete" {
+		t.Fatalf("observes %d, follows %q", followed.observes, followed.states)
+	}
+	for i, state := range followed.states {
+		if state == "unchanged" || state == "gap" || (i > 0 && followed.afters[i] != followed.nexts[i-1]) || (i == 0 && followed.afters[0] != "") {
+			t.Fatalf("follow %d answered %s after %q; states %q, afters %q, nexts %q", i, state, followed.afters[i], followed.states, followed.afters, followed.nexts)
+		}
+	}
+	got.Reset()
+	if _, err := transfer.Copy(ctx, work, &got); err != nil || !bytes.Equal(got.Bytes(), body) {
+		t.Fatalf("followed result: %q %v", got.Bytes(), err)
+	}
+}
+
+// followCounter records the public transfer's reads.
+type followCounter struct {
+	PublicTransfer
+	observes              int
+	states, afters, nexts []string
+}
+
+func (f *followCounter) Observe(ctx context.Context, work WorkIdentity) (TransferObservation, error) {
+	f.observes++
+	return f.PublicTransfer.Observe(ctx, work)
+}
+
+func (f *followCounter) Follow(ctx context.Context, work WorkIdentity, after string, waitMS int64) (TransferObservation, string, error) {
+	observation, next, err := f.PublicTransfer.Follow(ctx, work, after, waitMS)
+	f.states, f.afters, f.nexts = append(f.states, observation.State), append(f.afters, after), append(f.nexts, next)
+	return observation, next, err
 }

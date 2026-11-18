@@ -256,32 +256,35 @@ func TestTwoAskersAtTheSameMomentOnlyOneWins(t *testing.T) {
 	// 70 GiB is freed the pool is 100, so 60+60 does not both fit: at most one
 	// of x and y can be acquired.
 
+	// The holder answers once both askers' questions are waiting, so the two
+	// asks meet at the same moment however late the host schedules either
+	// asker. Its observation is bounded by the test's own deadline and ends
+	// when both Acquire calls have returned.
+	observeMs := runtimeTestBudgetMillis(t, resourceservice.MaxObserveWait)
+	holding, stopHolding := context.WithCancel(t.Context())
+	defer stopHolding()
 	var ready sync.WaitGroup
 	ready.Add(1)
 	start := make(chan struct{})
 	go func() {
 		defer ready.Done()
 		<-start
-		page, err := book.Observe(context.Background(), holder, "", 10000)
-		if err != nil {
-			return
-		}
-		for _, request := range page.Requests {
-			book.Answer(holder, request.ID, rwire.YieldAnswerYielded, "")
-		}
-		in.occupy(holder.Program, 0)
-		// A second asker's question may still be waiting once the first is
-		// answered; the holder answers whatever it is shown next, mirroring a
-		// real leases@1 client that observes again after one answer.
-		for i := 0; i < 4; i++ {
-			page, err := book.Observe(context.Background(), holder, page.Next, 500)
-			if err != nil || len(page.Requests) == 0 {
-				continue
+		waiting := map[string]bool{}
+		next := ""
+		for len(waiting) < 2 {
+			page, err := book.Observe(holding, holder, next, observeMs)
+			if err != nil || holding.Err() != nil {
+				return
 			}
 			for _, request := range page.Requests {
-				book.Answer(holder, request.ID, rwire.YieldAnswerYielded, "")
+				waiting[request.ID] = true
 			}
+			next = page.Next
 		}
+		for id := range waiting {
+			book.Answer(holder, id, rwire.YieldAnswerYielded, "")
+		}
+		in.occupy(holder.Program, 0)
 	}()
 
 	var results [2]rwire.AcquireResult
@@ -299,6 +302,7 @@ func TestTwoAskersAtTheSameMomentOnlyOneWins(t *testing.T) {
 	}()
 	close(start)
 	run.Wait()
+	stopHolding()
 	ready.Wait()
 
 	acquired, refused := 0, 0

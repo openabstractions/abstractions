@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,42 @@ func readMessageQueue(raw []byte) (messageQueue, error) {
 		}
 	}
 	return q, nil
+}
+
+// acceptanceQueueVisible proves the occurrence the existing readers can see.
+// A pending queue pointer is readable once its exact canonical record exists.
+// Queue recovery still owns promotion. This check only publishes an edge.
+func (s *messageStore) acceptanceQueueVisible(ctx context.Context, key string, record *messageRecord) (bool, error) {
+	if record.Profile != "messages-record@1" || record.Control || record.Acked || record.Refused || record.Lost ||
+		record.ExpiresUnixMs <= s.now().UnixMilli() {
+		return false, nil
+	}
+	request, err := decodeRetainedMessageRequest(record.Spec)
+	if err != nil {
+		return false, err
+	}
+	raw, err := cas.ReadLimitContext(ctx, s.queuePath(record.Actor.Account, record.Receiver, request.Context), 64<<10)
+	if err != nil {
+		return false, err
+	}
+	q, err := readMessageQueue(raw)
+	if err != nil {
+		return false, err
+	}
+	for _, ref := range q.Pointers {
+		if !ref.Queued || ref.Expired || ref.Key != key || ref.Token != record.Token || ref.ID != record.ID ||
+			ref.Context != request.Context || ref.AcceptedAt != record.AcceptedAt || ref.ExpiresUnixMs != record.ExpiresUnixMs {
+			continue
+		}
+		current, currentKey, err := s.readByID(ctx, ref.ID)
+		if err != nil || current == nil {
+			return false, err
+		}
+		return currentKey == key && current.Token == ref.Token && !current.Alias && !current.Acked &&
+			!current.Refused && !current.Lost && current.Actor.Account == record.Actor.Account &&
+			current.Receiver == record.Receiver && bytes.Equal(current.Spec, record.Spec), nil
+	}
+	return false, nil
 }
 
 func (s *messageStore) recoverQueue(ctx context.Context, q *messageQueue) error {
@@ -93,8 +130,13 @@ func (s *messageStore) reserveQueue(ctx context.Context, actor messageActor, rec
 // Lock order: pair -> queue -> expiry head/page -> canonical record. Neither
 // queue reads nor expiry cleanup acquire a pair lock. The short publication
 // callback performs no policy/enrollment lookup or blocking observation.
-func (s *messageStore) publishQueue(ctx context.Context, actor messageActor, receiver string, ref messagePointer, publish func() error) error {
+func (s *messageStore) publishQueue(ctx context.Context, actor messageActor, receiver string, ref messagePointer, launcherTarget bool, publish func() error) error {
 	return cas.ChangeLimitContext(ctx, s.queuePath(actor.Account, receiver, ref.Context), 64<<10, func(raw []byte) ([]byte, error) {
+		if launcherTarget {
+			if _, err := s.launcherDeliveryTarget(ctx, actor.Account, receiver, ref.Context); err != nil {
+				return nil, err
+			}
+		}
 		q, err := readMessageQueue(raw)
 		if err != nil {
 			return nil, err

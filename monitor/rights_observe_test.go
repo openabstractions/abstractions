@@ -36,7 +36,7 @@ func TestRightsWatchHealthAndCancellation(t *testing.T) {
 				}
 				return rightsclient.PolicyObservation{Outcome: wire.PolicyObservationOutcomeForbidden}, nil
 			})
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), testWait(t))
 			defer cancel()
 			got, err := followRightsRevision(ctx, reader, "cursor", 100*time.Millisecond)
 			if outcome == "unavailable" {
@@ -72,7 +72,7 @@ func TestRightsWatchHealthAndCancellation(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("cancelled watch remained live")
 	}
 	if calls.Load() != 1 {
@@ -85,7 +85,7 @@ func TestPanelRightsWatchSecondOperatorExpiryAndAdmission(t *testing.T) {
 	var allow, outage atomic.Bool
 	allow.Store(true)
 	panelRightsRuntime(t, &allow, &outage)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait(t))
 	defer cancel()
 	second, err := panelMachine().ResolveRightsOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
@@ -120,7 +120,7 @@ func TestPanelRightsWatchSecondOperatorExpiryAndAdmission(t *testing.T) {
 		if got.Outcome != "changed" || got.Revision != edit.Revision {
 			t.Fatal(got)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("second operator change did not invalidate Panel")
 	}
 	expiring, err := second.SetRuleForContext(ctx, edit.Revision, rule, 250*time.Millisecond, "expiry watch fixture")

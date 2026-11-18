@@ -6,6 +6,8 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"net"
 	"time"
 
@@ -15,9 +17,9 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	inferenceservice "github.com/openabstractions/abstraction-inference/go/service"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 )
 
@@ -90,7 +92,7 @@ type runtimeRemote struct {
 
 // The composed host keeps local IPC available when remote exposure admission
 // refuses. Policy/services/configuration failures outside that class stay fatal.
-func prepareRuntimeRemoteHost(ctx context.Context, options runtimeFlags, rights *runtimeRights, services *runtimeInference, sink logging.Sink, report func(error)) (*runtimeRemote, error) {
+func prepareRuntimeRemoteHost(ctx context.Context, options runtimeFlags, rights *runtimeRights, services *runtimeInference, sink logstore.Sink, report func(error)) (*runtimeRemote, error) {
 	r, err := prepareRuntimeRemote(ctx, options, rights, services, sink, report)
 	if errors.Is(err, errRemoteExposure) {
 		if report != nil {
@@ -103,7 +105,7 @@ func prepareRuntimeRemoteHost(ctx context.Context, options runtimeFlags, rights 
 
 // prepareRuntimeRemote is read-only pre-bind admission. The default runtime has no
 // receiving supplier until pairing is integrated; it opens no remote socket.
-func prepareRuntimeRemote(ctx context.Context, options runtimeFlags, rights *runtimeRights, services *runtimeInference, sink logging.Sink, report func(error)) (*runtimeRemote, error) {
+func prepareRuntimeRemote(ctx context.Context, options runtimeFlags, rights *runtimeRights, services *runtimeInference, sink logstore.Sink, report func(error)) (*runtimeRemote, error) {
 	if options.remoteConfiguration == nil {
 		return nil, nil
 	}
@@ -164,7 +166,7 @@ func prepareRuntimeRemote(ctx context.Context, options runtimeFlags, rights *run
 				if resultErr != nil {
 					attrs["outcome"] = "return-error"
 				}
-				if err := audit.write(ctx, logging.Record{Time: logging.At(time.Now()), Level: logging.LevelInfo, Msg: "remote.call.return", Attrs: attrs}); err != nil && report != nil {
+				if err := audit.write(ctx, logstore.Record{Time: logstore.At(time.Now()), Level: logstore.LevelInfo, Msg: "remote.call.return", Attrs: attrs}); err != nil && report != nil {
 					report(errors.New("remote: post-call audit unavailable"))
 				}
 			}
@@ -269,22 +271,34 @@ func prepareRuntimeRemote(ctx context.Context, options runtimeFlags, rights *run
 }
 
 // Sink has no cancellation API. One runtime-wide remote slot bounds incomplete
-// writes. A timed-out attempt never invokes a handler later; the sole writer
-// retains the slot until its real completion. The local runtime owns Sink.Close.
+// writes. A write waits for its sink as long as its caller's context allows.
+// A remote peer's write finding the slot taken is refused at once; a writer
+// with queue set waits for the slot within its context. An attempt whose
+// context ended never invokes a handler later; the sole writer retains the
+// slot until its real completion. The local runtime owns Sink.Close.
 type remoteAudit struct {
-	sink   logging.Sink
+	sink   logstore.Sink
 	slot   chan struct{}
 	report func(error)
+	queue  bool
 }
 
-func (a *remoteAudit) write(ctx context.Context, record logging.Record) error {
+func (a *remoteAudit) write(ctx context.Context, record logstore.Record) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	select {
-	case a.slot <- struct{}{}:
-	default:
-		return errors.New("remote: audit writer busy")
+	if a.queue {
+		select {
+		case a.slot <- struct{}{}:
+		case <-ctx.Done():
+			return fmt.Errorf("remote: audit writer busy: %w", ctx.Err())
+		}
+	} else {
+		select {
+		case a.slot <- struct{}{}:
+		default:
+			return errAuditBusy
+		}
 	}
 	done := make(chan error, 1)
 	go func() {
@@ -301,19 +315,37 @@ func (a *remoteAudit) write(ctx context.Context, record logging.Record) error {
 		}()
 		err = a.sink.Write(record)
 	}()
-	timer := time.NewTimer(time.Second)
-	defer timer.Stop()
 	select {
 	case err := <-done:
 		if err != nil {
-			return errors.New("remote: audit write refused")
+			return errAuditRefused
 		}
-		return ctx.Err()
+		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-timer.C:
-		return errors.New("remote: audit write deadline")
 	}
+}
+
+// errAuditRefused is a sink that refused an audit record, and errAuditBusy a
+// remote write that found the slot taken.
+var (
+	errAuditRefused = errors.New("remote: audit write refused")
+	errAuditBusy    = errors.New("remote: audit writer busy")
+)
+
+// auditFailureCause is the cause word of a failed audit write, for the reason
+// audit:failed:<cause> (ruling 49.2): deadline when the caller's time ended,
+// canceled when the caller left, refused when the sink refused the record.
+func auditFailureCause(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, errAuditBusy):
+		return "busy"
+	}
+	return "refused"
 }
 
 type remoteAuditAttempt struct {
@@ -346,7 +378,7 @@ func (a *remoteAuditAttempt) write(claim string) error {
 		// untrusted application text and uses the shared redactor above.
 		attrs[k] = v
 	}
-	err := a.audit.write(a.ctx, logging.Record{Time: logging.At(time.Now()), Level: logging.LevelInfo, Msg: "remote.call.attempt", Attrs: attrs})
+	err := a.audit.write(a.ctx, logstore.Record{Time: logstore.At(time.Now()), Level: logstore.LevelInfo, Msg: "remote.call.attempt", Attrs: attrs})
 	a.written = err == nil
 	return err
 }
@@ -414,7 +446,7 @@ func remoteDecisionError(decision rwire.Decision) error {
 		return nil
 	}
 	code := "forbidden"
-	if !rightsclient.Evaluated(decision.Outcome) || decision.PolicyRevision == "" {
+	if !enforce.Evaluated(decision.Outcome) || decision.PolicyRevision == "" {
 		code = "unavailable"
 	}
 	return &fwire.ServiceError{Code: fwire.ServiceErrorCode(code), Message: "remote: receiving policy refused"}

@@ -20,7 +20,6 @@ import (
 // (architect ruling 2026-11-08); the review names that companion, the
 // engine line's choices and the sizes the summary states from the pins.
 func TestSetupPlanReviewNamesTheIncludedEngineAndPinSizes(t *testing.T) {
-	withOtherCopies(t, nil)
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
 	call := installHandler(t, &journal)
 	got := call("POST", "/setup/plan", `{"selected":["comfyui"]}`)
@@ -100,15 +99,15 @@ func TestSetupActionOutlivesTheClosedPage(t *testing.T) {
 // Cancel records the stop on the approved install; the package driver then
 // starts no further step until the next Install click approves again.
 func TestInstallCancelStopsTheDriverUntilTheNextInstall(t *testing.T) {
-	withOtherCopies(t, nil)
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
 	call := installHandler(t, &journal)
-	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.TheNoise})
+	// The retired engine files ruling keeps a TheNoise first install off,
+	// so the engine-only Lemonade plan carries the install.
+	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.Lemonade})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// TheNoise alone gets its starter picture model in the same click.
-	raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.TheNoise}, PlanID: plan.ID, ModelPlanID: setup.TheNoiseModelPlan().ID, Confirm: true})
+	raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.Lemonade}, PlanID: plan.ID, Confirm: true})
 	if got := call("POST", "/setup/install", string(raw)); got.Code != 200 {
 		t.Fatalf("install: %d %s", got.Code, got.Body.String())
 	}
@@ -147,10 +146,9 @@ func TestInstallCancelStopsTheDriverUntilTheNextInstall(t *testing.T) {
 // The first read by the new Panel build records the interruption and
 // starts nothing; the person's Install continues the same approval.
 func TestUpdateInterruptsTheInstallUntilInstall(t *testing.T) {
-	withOtherCopies(t, nil)
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
 	call := installHandler(t, &journal)
-	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.TheNoise})
+	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.Lemonade})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +156,7 @@ func TestUpdateInterruptsTheInstallUntilInstall(t *testing.T) {
 	previous := setup.PanelBuild
 	setup.PanelBuild = func() string { return build }
 	t.Cleanup(func() { setup.PanelBuild = previous })
-	raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.TheNoise}, PlanID: plan.ID, ModelPlanID: setup.TheNoiseModelPlan().ID, Confirm: true})
+	raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.Lemonade}, PlanID: plan.ID, Confirm: true})
 	if got := call("POST", "/setup/install", string(raw)); got.Code != 200 {
 		t.Fatalf("install: %d %s", got.Code, got.Body.String())
 	}
@@ -190,7 +188,7 @@ func TestUpdateInterruptsTheInstallUntilInstall(t *testing.T) {
 	}
 	got := call("POST", "/setup/install/continue", `{"setup_plan_id":"`+plan.ID+`"}`)
 	var continued setupInstallReply
-	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &continued) != nil || continued.Install.Interrupted != "" || continued.Install.Build != "r18" || continued.Install.ModelPlanID != setup.TheNoiseModelPlan().ID {
+	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &continued) != nil || continued.Install.Interrupted != "" || continued.Install.Build != "r18" || continued.Install.ModelPlanID != "" {
 		t.Fatalf("continue: %d %s", got.Code, got.Body.String())
 	}
 	if state := read(); state.Install.Interrupted != "" {
@@ -199,10 +197,10 @@ func TestUpdateInterruptsTheInstallUntilInstall(t *testing.T) {
 }
 
 // An interrupted PyTorch component setup stays staged on its root; the
-// Panel's Retry reaches Runner.Retry's same-root retry instead of refusing it.
+// Panel's Retry can ask the Runner for exact Ready readback.
 func TestStagedPyTorchRootIsRetryable(t *testing.T) {
 	effect := setup.Effect{Phase: setup.Staged, ComponentRootKey: "root-key"}
-	if setupEffectAllowsAction(effect, true, false) {
+	if setupPhaseAllowsAction(effect.Phase, true, false) {
 		t.Fatal("the shared phase rule admits staged retries for every package")
 	}
 	if !setupSameRootRetry("pytorch-engine", effect) {
@@ -227,7 +225,6 @@ func TestStagedPyTorchRootIsRetryable(t *testing.T) {
 // timeout, and Try again (retry, recover) is refused while one runs instead
 // of queueing behind it.
 func TestRunningSetupStepIsReportedAndHoldsTryAgain(t *testing.T) {
-	withOtherCopies(t, nil)
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
 	panel := &servicePanel{setupJournal: &journal}
 	handler := panel.handler("setup-test-key")
@@ -290,8 +287,15 @@ func TestDownloadsRefusalAnswersServiceUnavailable(t *testing.T) {
 	if refused.Code != http.StatusServiceUnavailable || !strings.HasPrefix(refused.Body.String(), "downloads are unavailable") {
 		t.Fatalf("refusal: %d %s", refused.Code, refused.Body.String())
 	}
+	// The page words the refusal from its cause word, read from the error's type.
+	if cause := refused.Header().Get(panelCauseHeader); cause != causeDownloadsUnavailable {
+		t.Fatalf("refusal cause %q", cause)
+	}
 	other := httptest.NewRecorder()
 	setupActionFailed(other, errors.New("download source host is not approved"))
+	if cause := other.Header().Get(panelCauseHeader); cause != "" {
+		t.Fatalf("other cause %q", cause)
+	}
 	if other.Code != http.StatusConflict {
 		t.Fatalf("a refused pin: %d", other.Code)
 	}

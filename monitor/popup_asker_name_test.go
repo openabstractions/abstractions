@@ -30,7 +30,7 @@ func TestPopupNamesAnUnregisteredProgramByItsStem(t *testing.T) {
 	permission := &askclient.PermissionRequest{Targets: []askclient.PermissionTarget{{Account: "account", Program: opencode, Action: "abstraction.inference/complete", Resource: "host:llama"}}}
 	firstUse := trayQuestionViewForPermission(record, trayPublisher{}.forPrompt(nil), permission)
 	check("first use", firstUse)
-	if firstUse.Instruction != "Allow opencode to use AI models?" || firstUse.Permission.Requester != "opencode" {
+	if firstUse.Instruction != "Allow opencode to use models?" || firstUse.Permission.Requester != "opencode" {
 		t.Fatalf("first use heading %q requester %q", firstUse.Instruction, firstUse.Permission.Requester)
 	}
 

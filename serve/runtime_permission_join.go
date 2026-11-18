@@ -16,7 +16,7 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	router "github.com/openabstractions/abstraction-router/go"
 	"github.com/openabstractions/abstraction-router/go/hostedcatalogue"
 )
@@ -83,7 +83,16 @@ func (a *runtimeAsks) prepareFirstUseJoin(ctx context.Context, peer *identity.Pe
 	if selection == nil || selection.Selector.Kind != rwire.ResourceSelectorKindOne || intent.Purpose != "" {
 		return refuse(askswire.PermissionOutcomeInvalid)
 	}
-	subject, err := rightsclient.SubjectFromPeer(peer)
+	// Keep the connector binding through the refusal. joinFirstUse receives
+	// only the normalized subject and publisher.
+	if selection.Permission.Action == rights.MetaAnswerAction {
+		who, err := a.answererOf(ctx, peer)
+		if err != nil || refuseConnectorAnswerer(who) != nil {
+			return refuse(askswire.PermissionOutcomeForbidden)
+		}
+		return a.joinFirstUse(ctx, who.subject, func() asks.Publisher { return who.publisher }, selection.Permission.Action, string(selection.Selector.Target))
+	}
+	subject, err := enforce.SubjectFromPeer(peer)
 	if err != nil || subject.Account != a.rights.owner {
 		return refuse(askswire.PermissionOutcomeForbidden)
 	}
@@ -113,13 +122,15 @@ func (a *runtimeAsks) joinFirstUse(ctx context.Context, subject rwire.Subject, p
 	} else if !a.firstUseJoinable(action, resource) {
 		return refuse(askswire.PermissionOutcomeInvalid)
 	}
-	permission, err := asks.NewPermissionRequest(asks.PermissionTarget{Account: subject.Account, Program: subject.Program, Action: action, Resource: resource})
+	// A boxed caller's question targets every box of its app (ASK-B1); its
+	// decisions stay its own box's, which a box rule overrides (RIGHTS-B1).
+	permission, err := asks.NewPermissionRequest(asks.PermissionTarget{Account: subject.Account, Program: firstUseProgram(subject.Program), Action: action, Resource: resource})
 	if err != nil {
 		return refuse(askswire.PermissionOutcomeInvalid)
 	}
 	if action == credentials.ActionApply {
 		if target, ok := credentials.ParseResource(resource); ok {
-			if pair, ok := providerPermission(subject, target.Name); ok {
+			if pair, ok := providerPermission(firstUseSubject(subject), target.Name); ok {
 				permission = pair
 			}
 		}

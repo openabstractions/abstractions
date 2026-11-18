@@ -1,4 +1,4 @@
-#include <abstraction/facade/storage.hpp>
+#include <abstraction/facade/client.hpp>
 #include <thread>
 #include <fstream>
 #include <iostream>
@@ -92,7 +92,7 @@ int main(int argc,char**argv){try{
  auto fresh=abstraction::facade::resolve_storage(resolver);std::this_thread::sleep_for(std::chrono::milliseconds(5300));
  auto late=fresh.open(digest);check(late.outcome=="opened");check(fresh.close(*late.resource).outcome=="closed");
  abstraction::facade::ResolveRequest request;request.capability="abstraction.storage";request.contracts={"abstraction.storage/content-reader@1"};request.scope=abstraction::facade::Scope::Local;auto selected=resolver.resolve(request);selected.reference->contract="forged@1";refuses([&]{abstraction::facade::local_binding(request,selected);});
- abstraction::ipc::CancellationSource cancelled;cancelled.cancel();refuses([&]{client.with_cancellation(cancelled.token()).open(digest);});refuses([&]{client.with_deadline(abstraction::ipc::Clock::now()).open(digest);});
+ abstraction::ipc::CancellationSource cancelled;cancelled.cancel();refuses([&]{client.with_cancellation(cancelled.token()).open(digest);});refuses([&]{abstraction::facade::resolve_storage(resolver,{},abstraction::facade::Scope::Local,abstraction::ipc::Clock::now()).open(digest);});
  abstraction::storage::content::ReadResult bad;bad.outcome=abstraction::storage::content::ReadOutcome::Data;refuses([&]{abstraction::storage::content_detail::read(bad,r,0,4);});bad.chunk=abstraction::storage::content::Chunk{0,r.size,{},true};refuses([&]{abstraction::storage::content_detail::read(bad,r,0,4);});
  std::cout<<"PASS bounded bytes, explicit unverified claim, release/gap, cancellation/deadline\n";return 0;
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

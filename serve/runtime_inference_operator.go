@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,8 +17,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	asks "github.com/openabstractions/abstraction-asks/go"
 	cas "github.com/openabstractions/abstraction-cas/go"
 	credentials "github.com/openabstractions/abstraction-credentials/go"
 	cwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
@@ -32,6 +34,7 @@ import (
 	router "github.com/openabstractions/abstraction-router/go"
 	routerwire "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	"github.com/openabstractions/abstraction-router/go/hostedcatalogue"
+	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
 // Files the inference operator keeps beside hosts.json in <state>/inference.
@@ -43,8 +46,6 @@ const (
 	// hostAddWhy is the provenance of the rules AddHost writes.
 	hostAddWhy         = "inference server add"
 	credentialStoreWhy = "credential stored for declared inference server"
-	// hostsSurveyAge re-reads the hosts for a listing older than this.
-	hostsSurveyAge = 30 * time.Second
 	// declaredByOperator is the declared_by of a host added through operator@1.
 	declaredByOperator = "operator"
 )
@@ -204,13 +205,24 @@ type inferenceOperator struct {
 	router      *router.Router
 	ceilings    *inference.Ceilings
 	journal     *inference.Journal
-	keys        keyIndex
-	report      func(error)
+	// keys is written under mu and keysMu both, and read under either.
+	// verifyKey reads it under keysMu alone: a key revoke holds mu while the
+	// gateway window checks its sessions again, and each check verifies its
+	// key (INF-W8). keysMu is never held across a holder call.
+	keysMu sync.Mutex
+	keys   keyIndex
+	report func(error)
 	// gateway is the window control SetGateway applies; assigned at composition.
 	gateway *gatewayControl
+	// standardPort is the standard-port control SetOllama applies; assigned at
+	// composition.
+	standardPort *standardPortControl
 	// providers holds the provider declarations (provider.go); nil when they
 	// could not be opened.
 	providers *runtimeProviders
+	// observed is the gate ObserveOperator waits on (runtime_inference_observe.go).
+	observeOnce sync.Once
+	observed    *watch.Gate
 }
 
 func newInferenceOperator(dir string, c *runtimeCredentials, r *router.Router, ceilings *inference.Ceilings, journal *inference.Journal, report func(error)) (*inferenceOperator, error) {
@@ -225,6 +237,7 @@ func newInferenceOperator(dir string, c *runtimeCredentials, r *router.Router, c
 			return nil, fmt.Errorf("inference: %s is not a version 1 key index", inferenceKeysFile)
 		}
 	}
+	o.followOperatorChanges()
 	return o, nil
 }
 
@@ -234,11 +247,19 @@ func (o *inferenceOperator) gate(ctx context.Context, caller inference.Subject, 
 	if caller.Account == "" || caller.Program == "" || caller.Account != o.credentials.owner {
 		return "forbidden"
 	}
+	// A box is never an actor (rights RIGHTS-B1, box admission ruling §3
+	// condition 2): it holds selection.manage on its own policies alone
+	// (INF-R1), and every operator action here (hosts, keys, audit, the
+	// gateway, budgets, other programs' and the account's selections,
+	// provider declarations) refuses it whatever its rules name.
+	if identity.ValidOneBoxSubject(caller.Program) && action != inference.ActionSelectionManage {
+		return "forbidden"
+	}
 	decision := o.credentials.runtimeRights.decide(ctx, rwire.Subject{Account: caller.Account, Program: caller.Program}, action, credentials.ResourceAccount)
 	switch {
 	case decision.Outcome == rwire.DecisionOutcomePermitted:
 		return ""
-	case rightsclient.Evaluated(decision.Outcome):
+	case enforce.Evaluated(decision.Outcome):
 		return "forbidden"
 	}
 	return "unavailable"
@@ -273,10 +294,14 @@ func (o *inferenceOperator) readConfig() (inferenceHosts, string, error) {
 
 // hostFiles is every host declaration the registry holds, in name order.
 func (o *inferenceOperator) hostFiles() []providerFile {
+	return o.hostFilesContext(context.Background())
+}
+
+func (o *inferenceOperator) hostFilesContext(ctx context.Context) []providerFile {
 	if o.providers == nil {
 		return nil
 	}
-	return o.providers.hostFiles()
+	return o.providers.hostFilesObserved(ctx, nil)
 }
 
 func loopbackName(host string) bool {
@@ -323,24 +348,168 @@ func validEntry(e iwire.HostEntry) string {
 
 // refreshHosts gives the router the declarations again, after one changed.
 func (o *inferenceOperator) refreshHosts() error {
+	return o.refreshHostsContext(context.Background(), true)
+}
+
+type startupHostSurveyKey struct{}
+
+type startupHostSurveyScope struct {
+	lifetime   context.Context
+	finished   atomic.Bool
+	flightOnce sync.Once
+	flight     struct{ context.Context }
+}
+
+// Only the checked observation's lifetime and private scope cross into the
+// Router flight. The caller's other values stay with that caller.
+type startupSurveyLifetime struct {
+	context.Context
+	scope *startupHostSurveyScope
+}
+
+func (l startupSurveyLifetime) Value(key any) any {
+	if _, ok := key.(startupHostSurveyKey); ok {
+		return l.scope
+	}
+	return nil
+}
+
+func startupHostSurveyFrom(ctx context.Context) *startupHostSurveyScope {
+	scope, _ := ctx.Value(startupHostSurveyKey{}).(*startupHostSurveyScope)
+	return scope
+}
+
+// The router shares surveys. Join the startup lifetime at the actual callback
+// even when the shared survey created its own context.
+func (s *startupHostSurveyScope) bind(ctx context.Context) (context.Context, func()) {
+	if s == nil || s.finished.Load() {
+		return ctx, func() {}
+	}
+	ctx = context.WithValue(ctx, startupHostSurveyKey{}, s)
+	var cancel context.CancelFunc
+	if deadline, ok := s.lifetime.Deadline(); ok {
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+	} else {
+		ctx, cancel = context.WithCancel(ctx)
+	}
+	stop := context.AfterFunc(s.lifetime, cancel)
+	if s.lifetime.Err() != nil {
+		cancel()
+	}
+	return ctx, func() { stop(); cancel() }
+}
+
+func hostSurveyRegistryContext(ctx context.Context) context.Context {
+	if startupHostSurveyFrom(ctx) != nil {
+		return ctx
+	}
+	return context.Background()
+}
+
+func (o *inferenceOperator) refreshHostsContext(ctx context.Context, survey bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if ctx.Done() != nil {
+		scope := &startupHostSurveyScope{lifetime: ctx}
+		ctx = context.WithValue(ctx, startupHostSurveyKey{}, scope)
+		defer func() {
+			if ctx.Err() == nil {
+				scope.finished.Store(true)
+				if o.providers != nil {
+					o.providers.startupEngineSurvey.CompareAndSwap(scope, nil)
+				}
+			}
+		}()
+	}
 	o.mu.Lock()
-	defer o.mu.Unlock()
-	if err := o.ceilings.ReplaceLimits(declarationBudgets(o.hostFiles())); err != nil {
+	if err := ctx.Err(); err != nil {
+		o.mu.Unlock()
+		return err
+	}
+	finish := o.providers.beginHostBindingEdit(ctx)
+	if finish == nil {
+		o.mu.Unlock()
+		return errHostAdoptionActive
+	}
+	var bindings *runtimeHostBindings
+	if o.providers != nil {
+		bindings = o.providers.hostBindings
+	}
+	if bindings != nil {
+		// A canceled or incomplete read must leave the fence in force,
+		// even when finishing the edit re-enters binding reconciliation.
+		bindings.routerFailed.Store(true)
+	}
+	release := func() {
+		o.mu.Unlock()
+		finish()
+	}
+	var budgetEvidence providerReadEvidence
+	var files []providerFile
+	if o.providers != nil {
+		files = o.providers.hostFilesObserved(ctx, &budgetEvidence)
+	}
+	if err := ctx.Err(); err != nil {
+		release()
+		return err
+	}
+	if budgetEvidence.incomplete {
+		release()
+		return errors.New("host permissions: incomplete Registry budget input")
+	}
+	if err := o.ceilings.ReplaceLimits(declarationBudgets(files)); err != nil {
+		o.providers.invalidateHostBindings()
+		release()
 		o.report(err)
 		return err
 	}
-	hosts, err := routerHosts(o.providers)
-	// routerHosts returns only independently validated registrations on paired
-	// discovery failure. It returns no hosts for an ambiguous known name.
+	var evidence providerReadEvidence
+	hosts, err := routerHostsObservedContext(ctx, o.providers, &evidence)
+	if cause := ctx.Err(); cause != nil {
+		release()
+		return cause
+	}
+	// No binding can answer from the previous route after SetHosts. Settle
+	// the new publication with its own registry read after releasing o.mu.
+	complete := err == nil && !evidence.incomplete
+	// An incomplete read can still withdraw a route or change facts on a
+	// retained binding, including its engine description and context.
 	o.router.SetHosts(hosts...)
-	// The survey runs with no hosts too: readers of the last snapshot must stop
-	// seeing a host this change removed, and an empty host list reads nothing.
-	o.router.Survey()
+	if bindings != nil && complete {
+		bindings.routerFailed.Store(false)
+	}
+	release()
+	if cause := ctx.Err(); cause != nil {
+		return cause
+	}
+	// Readers of the last snapshot must stop seeing withdrawn hosts even
+	// after an incomplete refresh. The operator owns that survey.
+	if survey {
+		o.surveyHosts(ctx)
+	}
 	if err != nil {
 		o.report(err)
 		return err
 	}
+	if evidence.incomplete {
+		return errors.New("host permissions: incomplete Registry route input")
+	}
 	return nil
+}
+
+func (o *inferenceOperator) surveyHosts(ctx context.Context) {
+	_ = o.router.SurveyContext(ownedHostSurveyContext(ctx, o.router))
+}
+
+func ownedHostSurveyContext(ctx context.Context, routes *router.Router) context.Context {
+	if scope := startupHostSurveyFrom(ctx); scope != nil {
+		scope.flightOnce.Do(func() {
+			scope.flight.Context = startupSurveyLifetime{Context: scope.lifetime, scope: scope}
+		})
+		return context.WithValue(ctx, routes, &scope.flight)
+	}
+	return context.WithValue(ctx, routes, routes)
 }
 
 // hostRevision is the revision host edits take, the registry's revision.
@@ -361,16 +530,33 @@ func (o *inferenceOperator) Hosts(ctx context.Context, caller inference.Subject)
 	if word := o.gate(ctx, caller, inference.ActionHostManage); word != "" {
 		return refused(inferenceListRefusal(word))
 	}
+	return o.hostList(ctx, true)
+}
+
+// hostList serves an admitted request or projects the committed observation.
+func (o *inferenceOperator) hostList(ctx context.Context, read bool) iwire.HostList {
+	refused := func(outcome iwire.ListOutcome) iwire.HostList {
+		return iwire.HostList{Outcome: outcome, Hosts: []iwire.HostState{}}
+	}
 	o.mu.Lock()
 	_, _, err := o.readConfig()
 	revision, revisionErr := o.hostRevision()
 	o.mu.Unlock()
 	if err != nil || revisionErr != nil {
-		o.report(errors.Join(err, revisionErr))
+		if read {
+			o.report(errors.Join(err, revisionErr))
+		}
 		return refused(iwire.ListOutcomeUnavailable)
 	}
-	_, _, _, _, at := o.router.Residency(false)
-	states, _, _, _, _ := o.router.Residency(time.Since(at) > hostsSurveyAge)
+	var states []router.HostState
+	if read {
+		states, _, _, _, _, err = o.router.ResidencyContext(ctx, false)
+		if err != nil {
+			return refused(iwire.ListOutcomeUnavailable)
+		}
+	} else {
+		states, _, _, _, _ = o.router.CommittedResidency()
+	}
 	byName := map[string]router.HostState{}
 	for _, s := range states {
 		byName[s.Host] = s
@@ -420,17 +606,17 @@ func (o *inferenceOperator) AddHost(ctx context.Context, caller inference.Subjec
 	// The person reads where the server is, not only its name.
 	request := rwire.PolicyChange{Kind: rwire.ChangeKindDeclaration, Name: entry.Name, Address: entry.Base, Rules: o.policyRules(rules)}
 	changes := o.changes()
-	route, pending := changes.declarationRoute(ctx, boundPeer(ctx, by), by, false)
-	apply := func(ctx context.Context, expected string) iwire.HostChange {
+	route, pending, deliberate := changes.declarationRoute(ctx, boundPeer(ctx, by), by, false)
+	apply := func(ctx context.Context, expected string, deliberate bool) iwire.HostChange {
 		// A host is a registry declaration of role host: the registry decides
 		// the revision, the name and the count, and its watchers give the
 		// router the new host. The registry's own lock is taken without o.mu.
-		applied := o.providers.addAdmitted(ctx, expected, newHostFile(entry, declaredByOperator), o.providerEditAdmission(ctx, caller, inference.ActionHostManage))
+		applied, binding := o.providers.declareAdmitted(ctx, expected, newHostFile(entry, declaredByOperator), o.providerEditAdmission(ctx, caller, inference.ActionHostManage), false)
 		if applied.Outcome != wire.DeclarationEditOutcomeApplied {
 			return iwire.HostChange{Outcome: hostEditOf(applied.Outcome), Revision: applied.Revision, Reason: applied.Reason}
 		}
 		change := iwire.HostChange{Outcome: iwire.EditOutcomeApplied, Revision: applied.Revision}
-		if err := o.writeDeclaredRules(rules); err != nil {
+		if err := o.writeDeclaredRules(ctx, rules, deliberate, binding); err != nil {
 			o.report(err)
 			change.Reason = "rules:" + err.Error()
 		}
@@ -444,9 +630,9 @@ func (o *inferenceOperator) AddHost(ctx context.Context, caller inference.Subjec
 		return change
 	}
 	if pending {
-		state := changes.requestDeclaration(by, request, func(ctx context.Context) bool {
+		state := changes.requestDeclaration(by, request, nil, func(ctx context.Context) bool {
 			_, current, err := o.providers.listPinned()
-			return err == nil && apply(ctx, current).Outcome == iwire.EditOutcomeApplied
+			return err == nil && apply(ctx, current, true).Outcome == iwire.EditOutcomeApplied
 		})
 		if state.ID == "" {
 			return iwire.HostChange{Outcome: inferenceEditRefusal(state.Outcome.String())}
@@ -455,7 +641,7 @@ func (o *inferenceOperator) AddHost(ctx context.Context, caller inference.Subjec
 	}
 	var change iwire.HostChange
 	changes.applyDeclaration(by, request, route, func() bool {
-		change = apply(ctx, expected)
+		change = apply(ctx, expected, deliberate)
 		return change.Outcome == iwire.EditOutcomeApplied
 	})
 	return change
@@ -486,30 +672,22 @@ func hostEditOf(outcome wire.DeclarationEditOutcome) iwire.EditOutcome {
 	return iwire.EditOutcomeUnavailable
 }
 
-// writeHostRules writes a host's rule set (hostRuleList). An existing rule on
-// a target, a deny included, is left as it is.
-func (o *inferenceOperator) writeHostRules(caller inference.Subject, entry iwire.HostEntry) error {
-	return o.writeDeclaredRules(o.hostRuleList(caller, entry))
-}
-
-func (o *inferenceOperator) permitRule(by rwire.Subject, program, action, resource string) error {
-	return o.permitRuleWhy(by, program, action, resource, hostAddWhy)
-}
-
 // ensureHostedApplyRule gives the runtime's own operator program the
 // abstraction.credentials/apply rule its own survey of a hosted host needs,
 // unless a rule on that target already exists: composeInference's
 // UseCredentials applies every hosted host's credential as the runtime's own
 // program, never the caller's, so this is the one rule that program needs to
-// survey the host at all. writeHostRules calls this when AddHost declares
+// survey the host at all. AddHost writes the rule when it declares
 // the host after its credential is registered; credentialStored handles the
 // reverse order at the explicit Store edit. A remote runtime applies
 // its own credential; this runtime needs no apply rule for it.
-func (o *inferenceOperator) ensureHostedApplyRule(by rwire.Subject, entry iwire.HostEntry, why string) error {
+func (o *inferenceOperator) ensureHostedApplyRule(ctx context.Context, by rwire.Subject, entry iwire.HostEntry, why string) error {
 	if !entry.Hosted || entry.Credential == "" || entry.Kind == router.WireRemote {
 		return nil
 	}
-	return o.permitRuleWhy(by, o.credentials.operators[0], credentials.ActionApply, credentials.ResourceFor(entry.Credential), why)
+	r := o.credentials.runtimeRights
+	rules := r.permissionRules(o.credentials.operators[0], []installationRule{{credentials.ActionApply, credentials.ResourceFor(entry.Credential)}})
+	return r.ensureAutomaticPermissions(ctx, rules, rights.RuleEdit{By: by, Why: why})
 }
 
 // credentialStored joins a newly stored credential to existing declarations.
@@ -525,7 +703,7 @@ func (o *inferenceOperator) credentialStored(ctx context.Context, caller cwire.S
 			continue
 		}
 		entry := f.hostEntry()
-		err := o.ensureHostedApplyRule(rwire.Subject{Account: caller.Account, Program: caller.Program}, entry, credentialStoreWhy)
+		err := o.ensureHostedApplyRule(ctx, rwire.Subject{Account: caller.Account, Program: caller.Program}, entry, credentialStoreWhy)
 		errs = append(errs, err)
 		if err == nil {
 			reread = append(reread, entry.Name)
@@ -561,39 +739,13 @@ func hostedDownReason(why, credentialName, runtimeProgram string) string {
 	return fmt.Sprintf("credential:%s for %s", outcome, runtimeProgram)
 }
 
-// permitRuleWhy writes one exact permit rule with why as its provenance, unless
-// a rule on that target exists.
-func (o *inferenceOperator) permitRuleWhy(by rwire.Subject, program, action, resource, why string) error {
-	return o.credentials.runtimeRights.permitRuleWhy(by, program, action, resource, why)
-}
-
-// permitRuleWhy writes one exact permit rule for program with why as its
-// provenance, unless a rule on that target exists, a deny included.
-func (r *runtimeRights) permitRuleWhy(by rwire.Subject, program, action, resource, why string) error {
-	subject := rwire.Subject{Account: r.owner, Program: program}
-	permit := true
-	for attempt := 0; attempt < installationAttempts; attempt++ {
-		existing := r.policy.ReadRule(subject, action, resource)
-		switch existing.Outcome {
-		case rwire.RuleReadOutcomeFound, rwire.RuleReadOutcomeExpired:
-			return nil
-		case rwire.RuleReadOutcomeUnknown:
-		default:
-			return fmt.Errorf("%s on %s for %s: read %s", action, resource, program, existing.Outcome)
-		}
-		edit, err := r.policy.ChangeRule(existing.Revision, subject, action, resource, rights.RuleEdit{Permit: &permit, By: by, Why: why}, func() error { return nil })
-		if err != nil {
-			return fmt.Errorf("%s on %s for %s: %w", action, resource, program, err)
-		}
-		switch edit.Outcome {
-		case rwire.PolicyEditOutcomeApplied:
-			return nil
-		case rwire.PolicyEditOutcomeConflict:
-			continue
-		}
-		return fmt.Errorf("%s on %s for %s: %s", action, resource, program, edit.Outcome)
+func (o *inferenceOperator) permitProviderRules(by rwire.Subject, program string, rules []installationRule) []error {
+	r := o.credentials.runtimeRights
+	err := r.ensureAutomaticPermissions(context.Background(), r.permissionRules(program, rules), rights.RuleEdit{By: by, Why: providerAddWhy})
+	if err != nil {
+		return []error{err}
 	}
-	return fmt.Errorf("%s on %s for %s: the policy kept changing", action, resource, program)
+	return nil
 }
 
 // permitCardRules is the one writer of a card holder's rules (facade
@@ -603,14 +755,25 @@ func (r *runtimeRights) permitRuleWhy(by rwire.Subject, program, action, resourc
 // A provider's Declare and the runtime's sweep of declarations both write
 // through it. An existing rule, a deny included, stays as it is.
 func (o *inferenceOperator) permitCardRules(by rwire.Subject, program string, cards []string) []error {
-	var errs []error
+	var rules []installationRule
 	for _, card := range cards {
-		errs = append(errs, o.permitRuleWhy(by, program, resourceservice.ActionHold, ResourceCard(card), providerAddWhy))
+		rules = append(rules, installationRule{resourceservice.ActionHold, ResourceCard(card)})
 	}
 	if len(cards) > 0 {
-		errs = append(errs, o.permitRuleWhy(by, program, resourceservice.ActionHold, resourceservice.ResourceAwake, providerAddWhy))
+		rules = append(rules, installationRule{resourceservice.ActionHold, resourceservice.ResourceAwake})
 	}
-	return errs
+	return o.permitProviderRules(by, program, rules)
+}
+
+// permitMemoryRules is the one writer of a loan@1 lender's hold rules:
+// abstraction.resource/hold on each resource it counts lent sections in
+// (KIT-MR15). An existing rule, a deny included, stays as it is.
+func (o *inferenceOperator) permitMemoryRules(by rwire.Subject, program string, resources []string) []error {
+	var rules []installationRule
+	for _, resource := range resources {
+		rules = append(rules, installationRule{resourceservice.ActionHold, resource})
+	}
+	return o.permitProviderRules(by, program, rules)
 }
 
 // permitStoreRules is the one writer of an inventory source's acceptance
@@ -622,11 +785,11 @@ func (o *inferenceOperator) permitCardRules(by rwire.Subject, program string, ca
 // declares the provider and its rules are written for the bundled program).
 // An existing rule, a deny included, stays as it is.
 func (o *inferenceOperator) permitStoreRules(by rwire.Subject, program string, stores []string) []error {
-	var errs []error
+	var rules []installationRule
 	for _, store := range stores {
-		errs = append(errs, o.permitRuleWhy(by, program, ActionInventoryProvide, ResourceStore(store), providerAddWhy))
+		rules = append(rules, installationRule{ActionInventoryProvide, ResourceStore(store)})
 	}
-	return errs
+	return o.permitProviderRules(by, program, rules)
 }
 
 func (o *inferenceOperator) RemoveHost(ctx context.Context, caller inference.Subject, expected, name string) iwire.HostChange {
@@ -724,6 +887,11 @@ func (o *inferenceOperator) Keys(ctx context.Context, caller inference.Subject) 
 	if word := o.gate(ctx, caller, inference.ActionKeyIssue); word != "" {
 		return iwire.KeyList{Outcome: inferenceListRefusal(word), Keys: []iwire.LocalKey{}}
 	}
+	return o.keyList()
+}
+
+// keyList is Keys' answer for a permitted caller.
+func (o *inferenceOperator) keyList() iwire.KeyList {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	records, err := o.holderRecords()
@@ -750,6 +918,28 @@ func (o *inferenceOperator) IssueKey(ctx context.Context, caller inference.Subje
 		return iwire.KeyIssued{Outcome: iwire.EditOutcomeInvalid, Reason: "credential"}
 	}
 	program = identity.NormalizeSubjectProgram(program)
+	// A key for a program inside an installed package names its family, the
+	// subject the window binds for that package's processes (ruling 40's
+	// second addendum). The image's own signature is the evidence a packaged
+	// script host is named by: Python from the Microsoft Store is one by its
+	// python.exe.
+	publisher := asks.Publisher{}
+	if packaged, ok := identity.PackagedProgram(program); ok {
+		publisher = programPublisher(program)()
+		program = packaged
+	}
+	// A key for a script host waits for the person (ruling 40 addendum),
+	// before the operator's lock is taken.
+	_, warning, scriptHost := asks.ScriptHostWarning(program, publisher)
+	if scriptHost {
+		switch reason := o.scriptHostKeyRefusal(ctx, caller, program, credential, publisher); reason {
+		case "":
+		case "unavailable":
+			return iwire.KeyIssued{Outcome: iwire.EditOutcomeUnavailable}
+		default:
+			return iwire.KeyIssued{Outcome: iwire.EditOutcomeForbidden, Reason: reason}
+		}
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	records, err := o.holderRecords()
@@ -782,17 +972,23 @@ func (o *inferenceOperator) IssueKey(ctx context.Context, caller inference.Subje
 		return iwire.KeyIssued{Outcome: iwire.EditOutcomeUnavailable, Reason: "holder:" + stored.Outcome.String()}
 	}
 	record := keyRecord{Program: program, Name: name, Credential: credential, IssuedUnixMS: time.Now().UnixMilli(), IssuedBy: caller.Program}
+	o.keysMu.Lock()
 	o.keys.Keys = append(slices.DeleteFunc(o.keys.Keys, func(k keyRecord) bool {
 		held, ok := records[k.Name]
 		return samePrograms(k.Program, program) && keyState(held, ok) != iwire.KeyStateActive
 	}), record)
+	o.keysMu.Unlock()
 	if err := writeAtomically(filepath.Join(o.dir, inferenceKeysFile), o.keys); err != nil {
 		o.report(err)
+		o.keysMu.Lock()
 		o.keys.Keys = o.keys.Keys[:len(o.keys.Keys)-1]
+		o.keysMu.Unlock()
 		o.credentials.holder.Revoke(cwire.Subject{Account: caller.Account, Program: caller.Program}, stored.Revision, name)
 		return iwire.KeyIssued{Outcome: iwire.EditOutcomeUnavailable}
 	}
-	return iwire.KeyIssued{Outcome: iwire.EditOutcomeApplied, Key: key, Record: &iwire.LocalKey{Program: program, Name: name, Credential: credential,
+	o.operatorChanged()
+	// The result repeats the script-host warning beside the key.
+	return iwire.KeyIssued{Outcome: iwire.EditOutcomeApplied, Reason: warning, Key: key, Record: &iwire.LocalKey{Program: program, Name: name, Credential: credential,
 		IssuedUnixMs: record.IssuedUnixMS, IssuedBy: record.IssuedBy, State: iwire.KeyStateActive}}
 }
 
@@ -814,6 +1010,8 @@ func (o *inferenceOperator) RevokeKey(ctx context.Context, caller inference.Subj
 	outcome := revokeProgramKeys(o.keys.Keys, records, program, func(revision, name string) cwire.RevokeOutcome {
 		return o.credentials.holder.Revoke(cwire.Subject{Account: caller.Account, Program: caller.Program}, revision, name).Outcome
 	})
+	// A revoke that stopped part way has still revoked the keys before it.
+	o.operatorChanged()
 	return iwire.KeyRevoked{Outcome: outcome}
 }
 

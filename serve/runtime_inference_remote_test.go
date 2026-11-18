@@ -198,7 +198,7 @@ func TestRuntimeRegistersARemoteRuntime(t *testing.T) {
 		stop()
 		t.Fatal(err)
 	}
-	page, err := registry.Registrations(call, "", 64)
+	page, err := registry.WithContext(call).Registrations("", 64)
 	stop()
 	if err != nil || page.Outcome.String() != "page" {
 		t.Fatalf("registered remote: %+v %v", page, err)
@@ -226,21 +226,5 @@ func TestRuntimeRegistersARemoteRuntime(t *testing.T) {
 	}
 	if hosts := routerHosts(); slices.ContainsFunc(hosts, func(h string) bool { return strings.HasPrefix(h, "lab/") }) {
 		t.Fatalf("router@1 still lists the withdrawn remote: %v", hosts)
-	}
-}
-
-// remoteTestPin admits exactly the isolated fixture certificate's leaf key.
-func remoteTestPin(t *testing.T, config *tls.Config) func(remote.Peer) error {
-	t.Helper()
-	cert, err := x509.ParseCertificate(config.Certificates[0].Certificate[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
-	return func(peer remote.Peer) error {
-		if peer.Key != key {
-			return remote.ErrTrust
-		}
-		return nil
 	}
 }

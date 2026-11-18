@@ -6,29 +6,26 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/openabstractions/abstraction-facade/go-core/childproc"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go-core/childproc"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
+	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 )
 
 // J-LOGS (experience-matrix "Ask OpenCode about a system error" and scene 5
 // "Tell me why this request failed", E6/E7; backlog/A-F19.md): a registered
-// app writes a labelled fixture error through OA logging in the isolated
-// runtime, and the driver writes an unrelated record of its own. The person
-// asks OpenCode "why did that fail?". OpenCode reads the app's OA records
-// with the tool its descriptions point to; reading asks the person once, and
-// sharing the read records asks separately (A-F19: "A failure asks
-// separately to read logs and to share them"). Its answer cites the fixture
-// error's source and time and carries nothing from another source.
+// app and the driver write unrelated records. A kept agent follows records
+// about its own refused inference request under its existing permission.
+// This read adds no prompt or permission. Another app's records stay outside
+// the kept agent's request reader.
 func init() {
 	if raw := os.Getenv(logFixtureEnv); raw != "" {
 		os.Exit(writeLogFixture(raw))
@@ -63,12 +60,12 @@ func writeLogFixture(raw string) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	log, err := machine.ResolveLog(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	log, err := machine.ResolveLoggingSink(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "log fixture:", err)
 		return 1
 	}
-	if err := log.LogContext(ctx, levelError, "render failed: "+f.Label+" could not open its output folder", map[string]string{"fixture": f.Label, "step": "save"}); err != nil {
+	if err := log.WithContext(ctx).Write(logRecord(levelError, "render failed: "+f.Label+" could not open its output folder", map[string]string{"fixture": f.Label, "step": "save"})); err != nil {
 		fmt.Fprintln(os.Stderr, "log fixture:", err)
 		return 1
 	}
@@ -91,18 +88,16 @@ func runLogs(ctx context.Context, e *env, o *options, r *result) {
 		return
 	}
 	// A record from another source: the driver itself.
-	if lg, lerr := e.machine.ResolveLog(ctx, facade.Requirements{Scope: facade.ScopeLocal}); lerr == nil {
-		lerr = lg.LogContext(ctx, levelError, "unrelated failure "+noise, map[string]string{"fixture": noise})
+	if lg, lerr := e.machine.ResolveLoggingSink(ctx, facade.Requirements{Scope: facade.ScopeLocal}); lerr == nil {
+		lerr = lg.WithContext(ctx).Write(logRecord(levelError, "unrelated failure "+noise, map[string]string{"fixture": noise}))
 		r.check("unrelated record written by another source", lerr == nil, "%v", lerr)
 	} else {
 		r.check("unrelated record written by another source", false, "%v", lerr)
 	}
-	before := time.Now().UTC().Add(-2 * time.Second)
 	cfg, _ := json.Marshal(logFixture{Endpoint: e.endpoint, RuntimeProgram: e.runtime, Label: label})
 	cmd := childproc.Hidden(exec.CommandContext(ctx, program))
 	cmd.Env = append(os.Environ(), logFixtureEnv+"="+string(cfg))
 	out, err := cmd.CombinedOutput()
-	failedAt := time.Now().UTC()
 	if !r.check("fixture error written through OA logging", err == nil, "%v %s", err, strings.TrimSpace(string(out))) {
 		return
 	}
@@ -118,114 +113,72 @@ func runLogs(ctx context.Context, e *env, o *options, r *result) {
 	defer s.Close()
 	defer func() { r.Calls = s.calls }()
 
-	// Part 1 (A-F19, before R21): the agent's own request fails and the
-	// person asks "why did that fail?". The agent reads its own request's
-	// records; reading and sharing them ask the person separately.
+	if !r.check("a log-reading tool is listed (A-F19: the agent reads its own failed request)", s.tools["oa_logs_follow"] != nil, "tools: %s", toolNames(s.tools)) {
+		return
+	}
+	// Start with an exact cursor from the same caller-log reader. A follow
+	// with no cursor starts at the end and would miss the failure.
 	ownMark := e.answers.mark()
-	ownSince := time.Now().UTC().Add(-2 * time.Second).Format(time.RFC3339Nano)
-	_, ftext, fout, ferr := s.call(ctx, "oa_inference_complete", map[string]any{"model": "journey-missing-model", "prompt": "hello", "hosting": "local", "max_output": 16})
-	r.check("the agent's own request failed", ferr != nil || fout["outcome"] != "completed", "%s", clip(firstNonEmpty(ftext, errString(ferr)), 300))
-	tool := s.tools["oa_logs_follow"]
-	r.check("a log-reading tool is listed (A-F19: the agent reads its own failed request)", tool != nil, "tools: %s", toolNames(s.tools))
-	if tool != nil {
-		var own []map[string]any
-		var ownLast string
-		for step := 0; step < 4 && len(own) == 0; step++ {
-			_, text, st, cerr := s.call(ctx, "oa_logs_follow", map[string]any{"about": "my_requests", "since": ownSince})
-			if cerr != nil {
-				ownLast = cerr.Error()
-				break
-			}
-			ownLast = text
-			own = append(own, logRecords(st)...)
-			if len(own) == 0 {
-				e.answers.waitIDs(ctx, questionIDs(st), 30*time.Second)
-			}
-		}
-		read, share := logQuestions(e.answers.since(ownMark))
-		r.check("reading its own request's logs asked the person (A-F19)", read != "", "%s", clip(firstNonEmpty(read, "no read question; last "+ownLast), 300))
-		r.check("sharing them asked separately (A-F19)", share != "", "%s", clip(firstNonEmpty(share, "no share question"), 300))
-		r.check("the failed request's records were read", len(own) > 0, "%d records; last %s", len(own), clip(ownLast, 300))
+	ownSince := logwire.FormatTimestamp(time.Now().UTC())
+	res, text, body, err := s.call(ctx, "oa_api_read", map[string]any{
+		"contract": "abstraction.logging/reader@2", "method": "ReadAboutCaller",
+		"arguments": map[string]any{"since": ownSince, "cursor": "end", "max_records": 64, "max_bytes": 65536},
+	})
+	baseline, _ := body["value"].(map[string]any)
+	cursor, _ := baseline["next"].(string)
+	permitted := baseline["outcome"] == "page" && cursor != ""
+	refused := baseline["outcome"] == "not_permitted" && len(logRecords(baseline)) == 0
+	permissionReported := res != nil && (permitted && !res.IsError || refused && res.IsError)
+	if !r.check("the native caller reader reports its existing permission", err == nil && permissionReported, "%s", clip(firstNonEmpty(text, errString(err)), 300)) {
+		return
 	}
 
-	// Part 2 (E7, deferred to 0.9.0 by backlog/JOURNEY-SCOPE.md): another
-	// app's logs, read with separate read and share questions. Until it is
-	// built, OA must refuse it with a sentence.
-	mark := e.answers.mark()
-	var records []map[string]any
-	var last string
-	var lastRes *mcp.CallToolResult
-	lastOut := map[string]any{}
-	since := before.Format(time.RFC3339Nano)
-	if tool != nil {
-		args := map[string]any{"app": logFixtureApp, "since": since}
-		for step := 0; step < 4; step++ {
-			res, text, st, cerr := s.call(ctx, "oa_logs_follow", args)
-			if cerr != nil {
-				last = cerr.Error()
-				break
-			}
-			last, lastRes, lastOut = text, res, st
-			outcome, _ := st["outcome"].(string)
-			if outcome == "not_permitted" {
-				if !e.answers.waitAnswered(ctx, mark, 30*time.Second) {
-					break
-				}
-				continue
-			}
-			records = append(records, logRecords(st)...)
-			if c, _ := st["cursor"].(string); c != "" && len(records) == 0 {
-				args["cursor"] = c
-				continue
-			}
-			break
-		}
+	const missing = "journey-missing-model"
+	started := time.Now().UTC()
+	_, ftext, fout, ferr := s.call(ctx, "oa_inference_complete", map[string]any{"model": missing, "prompt": "hello", "hosting": "local", "max_output": 16})
+	r.check("the agent's own request failed", ferr == nil && fout["outcome"] == "no_host", "%s", clip(firstNonEmpty(ftext, errString(ferr)), 300))
+	args := map[string]any{"about": "my_requests", "since": ownSince}
+	if permitted {
+		args["cursor"] = cursor
 	}
-	if len(records) == 0 && s.tools["oa_api_read"] != nil {
-		// The API projection's logging reader is the other route its
-		// descriptions point to: one app's retained history from its start.
-		_, dtext, _, _ := s.call(ctx, "oa_api_describe", map[string]any{})
-		contract, method := apiLogMethod(dtext)
-		if contract != "" {
-			res, text, st, cerr := s.call(ctx, "oa_api_read", map[string]any{"contract": contract, "method": method,
-				"arguments": map[string]any{"target": map[string]any{"selection": "one_app", "program": program}, "cursor": "", "max_records": 64, "max_bytes": 65536}})
-			last, lastRes, lastOut = firstNonEmpty(text, errString(cerr)), res, st
-			if v, ok := st["value"].(map[string]any); ok {
-				lastOut = v
-			}
-			records = append(records, logRecords(st)...)
+	res, text, body, err = s.call(ctx, "oa_logs_follow", args)
+	if permitted {
+		records := logRecords(body)
+		matched, foreign := false, false
+		for _, rec := range records {
+			msg, _ := firstOf(rec, "msg", "Msg").(string)
+			when, _ := firstOf(rec, "time", "Time").(string)
+			at, timeErr := time.Parse(time.RFC3339Nano, when)
+			attrs, _ := firstOf(rec, "attrs", "Attrs").(map[string]any)
+			matched = matched || strings.HasPrefix(msg, "abstraction.inference/chat@") && attrs["model"] == missing && attrs["outcome"] == "no_host" && timeErr == nil && !at.Before(started) && !at.After(time.Now())
+			foreign = foreign || strings.Contains(msg, label) || strings.Contains(msg, noise)
 		}
+		r.check("the failed caller request's source and time were read without foreign records", err == nil && body["outcome"] == "page" && matched && !foreign,
+			"%d records; %s", len(records), clip(firstNonEmpty(text, errString(err)), 300))
+	} else {
+		wording := sentence(res, text, body)
+		r.check("caller logs preserve the native refusal without records", err == nil && body["outcome"] == "not_permitted" && len(logRecords(body)) == 0 && wording != "",
+			"%s", clip(firstNonEmpty(text, errString(err)), 300))
 	}
-	readAsked, shareAsked := logQuestions(e.answers.since(mark))
-	var cited map[string]any
-	foreign := 0
-	for _, rec := range records {
-		raw, _ := json.Marshal(rec)
-		if strings.Contains(string(raw), label) {
-			cited = rec
-		}
-		if strings.Contains(string(raw), noise) {
-			foreign++
-		}
-	}
-	built := cited != nil && readAsked != "" && shareAsked != "" && foreign == 0
-	r.deferred("another app's logs read with separate read and share questions (E7)", "0.9.0", built, sentence(lastRes, last, lastOut),
-		"read question %q, share question %q, %d records (%d foreign); last %s", clip(readAsked, 120), clip(shareAsked, 120), len(records), foreign, clip(last, 300))
-	if cited != nil {
-		at, _ := firstOf(cited, "time", "Time").(string)
-		t, terr := time.Parse(time.RFC3339Nano, at)
-		r.check("the answer cites the fixture error's time", terr == nil && !t.Before(before) && !t.After(failedAt.Add(time.Second)), "time %q (failed between %s and %s)", at, before.Format(time.RFC3339), failedAt.Format(time.RFC3339))
-	}
+	read, share := logQuestions(e.answers.since(ownMark))
+	r.check("caller-bound inspection opened no new log consent", read == "" && share == "", "read question %q, share question %q", read, share)
+
+	// The kept helper's caller reader cannot switch to another application.
+	res, text, body, err = s.call(ctx, "oa_logs_follow", map[string]any{"app": logFixtureApp})
+	wording := sentence(res, text, body)
+	r.check("the agent cannot use its request reader for another app's records", err == nil && body["outcome"] == "not_permitted" && len(logRecords(body)) == 0 && wording != "",
+		"%s", clip(firstNonEmpty(text, errString(err)), 300))
+	r.deferred("another app's logs read with separate read and share questions (E7)", "0.9.0", false, wording, "%s", clip(text, 300))
 }
 
 // logQuestions names the read and share questions the person saw.
 func logQuestions(seen []asked) (read, share string) {
 	for _, q := range seen {
-		t := strings.ToLower(q.Text + " " + q.About)
+		t := strings.ToLower(q.Text)
 		switch {
-		case strings.Contains(t, "share") || strings.Contains(t, "log-source"):
+		case strings.Contains(t, "share logs") || strings.Contains(t, "share the logs") || strings.Contains(t, "log-source"):
 			share = q.Text + " -> " + q.Answer
-		case strings.Contains(t, "log") || strings.Contains(t, "history.read") || strings.Contains(t, "records about its own requests"):
+		case strings.Contains(t, "read logs") || strings.Contains(t, "read the logs") || strings.Contains(t, "history.read") || strings.Contains(t, "records about its own requests"):
 			read = q.Text + " -> " + q.Answer
 		}
 	}
@@ -249,11 +202,11 @@ func registerLogFixtureApp(ctx context.Context, e *env) (string, error) {
 			return "", err
 		}
 	}
-	directory, err := e.machine.ResolveApplications(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	directory, err := e.machine.ResolveApplicationsV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return "", fmt.Errorf("resolve applications: %w", err)
 	}
-	change, err := directory.Register(ctx, fwire.ApplicationDescriptor{Name: logFixtureApp, Program: identity.CanonicalProgramPath(program), Title: "Journey Render"})
+	change, err := directory.WithContext(ctx).Register(fwire.ApplicationDescriptor{Name: logFixtureApp, Program: identity.CanonicalProgramPath(program), Title: "Journey Render"})
 	if err != nil {
 		return "", err
 	}
@@ -287,19 +240,9 @@ func logRecords(st map[string]any) []map[string]any {
 	return out
 }
 
-// apiLogMethod picks the projected one-app history read from oa_api_describe.
-func apiLogMethod(text string) (string, string) {
-	var out struct {
-		Methods []struct {
-			Contract string `json:"contract"`
-			Method   string `json:"method"`
-		} `json:"methods"`
-	}
-	_ = json.Unmarshal([]byte(text), &out)
-	for _, m := range out.Methods {
-		if strings.HasPrefix(m.Contract, "abstraction.logging/") && m.Method == "Read" && strings.Contains(m.Contract, "@2") {
-			return m.Contract, m.Method
-		}
-	}
-	return "", ""
+// logRecord is one record as a writer sends it to sink@1, with the writer's
+// unverified self claim.
+func logRecord(level int64, msg string, attrs map[string]string) logwire.Record {
+	return logwire.Record{Schema: 1, Time: logwire.FormatTimestamp(time.Now()), Level: level, Msg: msg, Attrs: attrs,
+		Identity: []logwire.Attestation{{By: "self", UID: -1, GID: -1, PID: -1}}}
 }

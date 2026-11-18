@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openabstractions/abstraction-facade/go/client"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 )
 
@@ -88,7 +88,7 @@ func TestPlaceholderPathsThatLeaveTheirFolderAreRefused(t *testing.T) {
 func TestTheManifestFileIsResolvedBeforeTheFacadeCheck(t *testing.T) {
 	folders, _ := testFolders(t)
 	manifest := `{"name":"example","program":"{app}/bin/app.exe","title":"Example","activation":{"arguments":["--state","{local_app_data}/OpenAbstractions/example","--out","{pictures}/OpenAbstractions/example","--cpu"],"readiness":{"name":"ready","protocol":"example","contract":"example/ready@1"},"readiness_timeout_ms":30000}}`
-	d, err := client.ParseApplicationDescriptorResolving([]byte(manifest), folders.resolve)
+	d, err := appservice.ParseApplicationDescriptorResolving([]byte(manifest), folders.resolve)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,11 +96,11 @@ func TestTheManifestFileIsResolvedBeforeTheFacadeCheck(t *testing.T) {
 		d.Activation.Arguments[3] != filepath.Join(folders["pictures"], "OpenAbstractions", "example") || d.Activation.Arguments[4] != "--cpu" {
 		t.Fatalf("resolved %+v %v", d, d.Activation.Arguments)
 	}
-	if _, err := client.ParseApplicationDescriptor([]byte(manifest)); err == nil {
+	if _, err := appservice.ParseApplicationDescriptor([]byte(manifest)); err == nil {
 		t.Fatal("an unresolved placeholder passed the Facade's own check")
 	}
 	escape := strings.Replace(manifest, "{pictures}/OpenAbstractions/example", "{pictures}/../../evil", 1)
-	if _, err := client.ParseApplicationDescriptorResolving([]byte(escape), folders.resolve); err == nil {
+	if _, err := appservice.ParseApplicationDescriptorResolving([]byte(escape), folders.resolve); err == nil {
 		t.Fatal("an argument that leaves {pictures} was accepted")
 	}
 }

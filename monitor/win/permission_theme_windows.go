@@ -61,7 +61,12 @@ func permissionConsentPair(choices []QuestionChoice) bool {
 
 func permissionChoiceLabel(choice QuestionChoice, pair bool) string {
 	if pair {
+		// The presenter's "Don't allow" stays (the box folder question,
+		// ruling 31(a) of 2026-11-24); every other refusal reads Not now.
 		if choice.Value == "refuse" {
+			if choice.Label == "Don't allow" {
+				return choice.Label
+			}
 			return "Not now"
 		}
 		// An Allow keeps a lifetime it names ("Allow for one hour").

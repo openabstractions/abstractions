@@ -12,6 +12,7 @@ import (
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstraction-identity/go/recordfile"
 	"golang.org/x/sys/windows"
 )
 
@@ -137,52 +138,57 @@ func replaceExclusionContext(ctx context.Context, root *os.Root, rootID fileid.F
 	if err != nil {
 		return fmt.Errorf("stage=atomic-staged-identity: %w", err)
 	}
-	var collision error
-	for {
+	// Each attempt rechecks the root, the target, the holders and the staged
+	// bytes, then renames. recordfile.RetryHeld repeats an attempt refused
+	// with access denied or a sharing violation within ctx's deadline. A
+	// check that fails ends the retry through finish.
+	var collision, stopped error
+	finish := func(err error) error {
+		stopped = err
+		return nil
+	}
+	err = recordfile.RetryHeld(ctx, path, func() error {
 		if err := ctx.Err(); err != nil {
-			return errors.Join(collision, err)
+			return finish(errors.Join(collision, err))
 		}
 		currentRoot, err := fileid.Resolve(ctx, fileid.Self, filepath.Dir(path), fileid.Options{Links: fileid.RefuseLinks})
 		if err != nil {
-			return errors.Join(collision, fmt.Errorf("stage=atomic-root: %w", err))
+			return finish(errors.Join(collision, fmt.Errorf("stage=atomic-root: %w", err)))
 		}
 		if !currentRoot.Equal(rootID) {
-			return errors.Join(collision, errors.New("stage=atomic-root: replacement root changed"))
+			return finish(errors.Join(collision, errors.New("stage=atomic-root: replacement root changed")))
 		}
 		current, err := exclusionAtomicTarget(path, scope)
 		if err != nil {
-			return errors.Join(collision, fmt.Errorf("stage=atomic-target: %w", err))
+			return finish(errors.Join(collision, fmt.Errorf("stage=atomic-target: %w", err)))
 		}
 		if !sameExclusionSnapshot(current, baseline) {
-			return errors.Join(collision, errors.New("stage=atomic-target: record identity or bytes changed while acquiring exclusion"))
+			return finish(errors.Join(collision, errors.New("stage=atomic-target: record identity or bytes changed while acquiring exclusion")))
 		}
 		if filepath.Base(path) != "chain.json" && !processAlive(incoming.Installer, incoming.Begun, time.Now()) {
-			return errors.Join(collision, errors.New("stage=atomic-holder: incoming installer occurrence ended"))
+			return finish(errors.Join(collision, errors.New("stage=atomic-holder: incoming installer occurrence ended")))
 		}
 		if filepath.Base(path) != "chain.json" && current != nil && current.record.Installer != incoming.Installer && processAlive(current.record.Installer, current.record.Begun, time.Now()) {
-			return errors.Join(collision, fmt.Errorf("stage=atomic-holder: installer pid %d already holds this exclusion", current.record.Installer.PID))
+			return finish(errors.Join(collision, fmt.Errorf("stage=atomic-holder: installer pid %d already holds this exclusion", current.record.Installer.PID)))
 		}
 		held, err := openExclusionRead(stage)
 		if err != nil {
-			return errors.Join(collision, fmt.Errorf("stage=atomic-staged-read: %w", err))
+			return finish(errors.Join(collision, fmt.Errorf("stage=atomic-staged-read: %w", err)))
 		}
 		actual, readErr := io.ReadAll(io.LimitReader(held.File(), exclusionMaxBytes+1))
 		sameStage := held.FileID().Equal(stageID)
 		closeErr := held.Close()
 		if readErr != nil || closeErr != nil {
-			return errors.Join(collision, readErr, closeErr)
+			return finish(errors.Join(collision, readErr, closeErr))
 		}
 		if !sameStage || !bytes.Equal(actual, data) {
-			return errors.Join(collision, errors.New("stage=atomic-staged-read: staged identity or bytes changed"))
+			return finish(errors.Join(collision, errors.New("stage=atomic-staged-read: staged identity or bytes changed")))
 		}
 		if err := ctx.Err(); err != nil {
-			return errors.Join(collision, err)
+			return finish(errors.Join(collision, err))
 		}
 		err = root.Rename(filepath.Base(stage), filepath.Base(path))
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		if err == nil || !errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 			return err
 		}
 		// Recheck the exact target before another attempt. Access denied is
@@ -190,10 +196,10 @@ func replaceExclusionContext(ctx context.Context, root *os.Root, rootID fileid.F
 		// unchanged security on every attempt; no attribute/ACL is overridden.
 		current, targetErr := exclusionAtomicTarget(path, scope)
 		if targetErr != nil {
-			return errors.Join(err, fmt.Errorf("stage=collision-target: %w", targetErr))
+			return finish(errors.Join(err, fmt.Errorf("stage=collision-target: %w", targetErr)))
 		}
 		if current == nil || !sameExclusionSnapshot(current, baseline) {
-			return errors.Join(err, errors.New("stage=collision-target: target changed or disappeared"))
+			return finish(errors.Join(err, errors.New("stage=collision-target: target changed or disappeared")))
 		}
 		outcome := "ambiguous-access-denied"
 		if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
@@ -203,12 +209,13 @@ func replaceExclusionContext(ctx context.Context, root *os.Root, rootID fileid.F
 		if observe, ok := ctx.Value(exclusionAtomicRetryObserver{}).(func()); ok {
 			observe()
 		}
-		timer := time.NewTimer(20 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return errors.Join(collision, ctx.Err())
-		case <-timer.C:
-		}
+		return err
+	})
+	if stopped != nil {
+		return stopped
 	}
+	if ctxErr := ctx.Err(); err != nil && collision != nil && ctxErr != nil {
+		return errors.Join(collision, ctxErr)
+	}
+	return err
 }

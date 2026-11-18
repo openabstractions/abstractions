@@ -3,7 +3,7 @@
 // async stream().
 import assert from 'node:assert/strict';
 import {Machine, ResolutionError} from '../../../openabstractions-flat/abstraction-facade/javascript/index.js';
-import {resolveInference, DeltaKind, PartKind, ReplyOutcome, RequestGuarantee, Role} from '../../../openabstractions-flat/abstraction-inference/javascript/index.js';
+import {resolveInferenceChat, DeltaKind, PartKind, ReplyOutcome, RequestGuarantee, Role} from '../../../openabstractions-flat/abstraction-inference/javascript/index.js';
 import {PipeTestConnector} from '../js_services/pipe_connector.mjs';
 
 const [endpoint, absent, mode] = process.argv.slice(2);
@@ -17,11 +17,11 @@ const request = (model, text) => ({
   tools: [], options: null, extensions: {}, requiredExtensions: [], guarantees: [RequestGuarantee.LocalOnly], credential: '',
 });
 
-const absence = await resolveInference(new Machine(absent, {connector, timeout: 10000}), {scope: 'local'}).then(() => null, (e) => e);
+const absence = await resolveInferenceChat(new Machine(absent, {connector, timeout: 10000}), {scope: 'local'}).then(() => null, (e) => e);
 assert.ok(absence instanceof ResolutionError, `absence: ${absence}`);
 assert.equal(absence.status, 'unavailable');
 
-const chat = await resolveInference(new Machine(endpoint, {connector, timeout: 10000}), {scope: 'local'});
+const chat = await resolveInferenceChat(new Machine(endpoint, {connector, timeout: 10000}), {scope: 'local'});
 if (mode === 'refused') {
   const reply = await chat.complete(request('fixture-chat:1b', 'hi'));
   assert.equal(reply.outcome, ReplyOutcome.NotPermitted);

@@ -13,6 +13,8 @@ import (
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
+	hostdeclaration "github.com/openabstractions/abstraction-provider-modelhost/go/declaration"
+	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
 // errProviderConfigProof is a missing designation (config CFG-X1, CFG-E4).
@@ -104,6 +106,14 @@ func (d *applicationDirectory) providerConfigCandidatesKeys(ctx context.Context,
 				if condition.Disabled || condition.Pending {
 					continue
 				}
+				if source.MachineCore {
+					for _, key := range hostdeclaration.ChatConfigKeys() {
+						if wanted[key] && facet.Activation == registration.ActivationOnDemand && d.programConfigManaged != nil && machineCoreModelContext(source, facet) {
+							out[key] = append(out[key], providerConfigRegistration{Key: name, Epoch: record.Epoch, Revision: record.Revision, Facet: facet.Name, ConfigKey: key, Source: source, Managed: true})
+						}
+					}
+					continue
+				}
 				managed := approval.KeptGeneration != record.Epoch
 				if managed && (facet.Activation != registration.ActivationOnDemand || d.programConfigManaged == nil || !registrationProtectedSource(registrationFacetSourceOf(d.v3, name, registration.FacetReference{Kind: registration.FacetKindProvider, Name: facet.Name}))) {
 					continue
@@ -128,18 +138,57 @@ func (d *applicationDirectory) providerConfigCandidateCurrent(ctx context.Contex
 	return err == nil && slices.Contains(rows, row)
 }
 
+// followProviderConfig starts the runtime-owned worker that reconciles
+// provider config grants under the listener's lifetime and returns its stop.
+// A failed pass reports its error. The next attempt requests another pass.
+func (d *applicationDirectory) followProviderConfig(lifetime context.Context) func() {
+	settle := watch.NewCheckedRecheck(lifetime, 0, func(ctx context.Context) error {
+		err := d.reconcileProviderConfigGrants(ctx)
+		if err != nil && ctx.Err() == nil && d.programConfigReport != nil {
+			d.programConfigReport(err)
+		}
+		return err
+	})
+	d.providerConfigSettle = settle
+	return settle.Stop
+}
+
+// reconcileProviderConfigAttempt reconciles provider config grants after an
+// attempt that may have written a factory row. The runtime-owned worker runs
+// the reconciliation, including for callers whose contexts have ended. A
+// caller joins that pass within its own context. A request the stopped worker
+// refuses is reported. The next runtime start reconciles every grant again.
 func (d *applicationDirectory) reconcileProviderConfigAttempt(ctx context.Context) {
-	// The attempt may have lost its caller after writing a factory row. Bound
-	// cleanup independently so cancellation cannot retain a stale system grant.
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if err := d.reconcileProviderConfigGrants(cleanup); err != nil && d.programConfigReport != nil {
-		d.programConfigReport(err)
+	if d.programConfigReconcile == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// A pass reports its own error. A request the stopped worker refused,
+		// or a pass the listener's context ended, is reported here.
+		err := d.providerConfigSettle.RequestAndWait()
+		if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && d.programConfigReport != nil {
+			d.programConfigReport(fmt.Errorf("provider config grants: reconciliation did not finish: %w", err))
+		}
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 
 func (d *applicationDirectory) providerConfigLaunchImage(ctx context.Context, f providerFile) (activationImageHold, applicationV3Source, error) {
 	var none applicationV3Source
+	if f.RegistrationKey != "" {
+		source, revision, err := d.programImage(ctx, f.RegistrationKey)
+		if err != nil {
+			return nil, none, err
+		}
+		if source != nil && source.MachineCore {
+			return d.machineCoreProviderLaunchImage(ctx, f, *source, revision)
+		}
+	}
 	if f.ProviderFacet == nil || len(f.ProviderFacet.ConfigKeys) == 0 {
 		return nil, none, nil
 	}
@@ -176,6 +225,36 @@ func (d *applicationDirectory) providerConfigLaunchImage(ctx context.Context, f 
 	return held, before.Source, nil
 }
 
+func (d *applicationDirectory) machineCoreProviderLaunchImage(ctx context.Context, f providerFile, source applicationV3Source, revision string) (activationImageHold, applicationV3Source, error) {
+	if f.ProviderFacet == nil || !samePrograms(f.Declaration.Program, source.Program) {
+		return nil, applicationV3Source{}, errProviderConfigProof
+	}
+	held, err := recaptureProgramKeepImage(ctx, source)
+	if err != nil {
+		return nil, applicationV3Source{}, err
+	}
+	refuse := func(err error) (activationImageHold, applicationV3Source, error) {
+		return nil, applicationV3Source{}, errors.Join(err, held.Close())
+	}
+	if machineCoreModelContext(source, *f.ProviderFacet) {
+		if d.programConfigKeep == nil {
+			return refuse(errProviderConfigProof)
+		}
+		keys := hostdeclaration.ChatConfigKeys()
+		if err := d.programConfigKeep(ctx, source.Program, keys); err != nil {
+			return refuse(err)
+		}
+	}
+	current, observedRevision, err := d.programImage(ctx, f.RegistrationKey)
+	if err != nil || current == nil || *current != source || observedRevision != revision {
+		return refuse(errors.Join(errProviderConfigProof, err))
+	}
+	if err := held.Recheck(ctx); err != nil {
+		return refuse(err)
+	}
+	return held, source, nil
+}
+
 // managedProviderConfigProof reads the existing live supervisor and its held
 // image. Job membership adds process custody; the image and registry checks
 // remain required. Retiring, attach-only and unproved processes grant nothing.
@@ -200,7 +279,14 @@ func (p *runtimeProviders) managedProviderConfigProof(ctx context.Context, peer 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.file.RegistrationKey != record.Key || s.file.Generation != record.Epoch || s.configSource != record.Source || s.configImage == nil ||
-		s.file.ProviderFacet == nil || !slices.Contains(s.file.ProviderFacet.ConfigKeys, record.ConfigKey) || s.configImage.Recheck(ctx) != nil {
+		s.file.ProviderFacet == nil || s.configImage.Recheck(ctx) != nil {
+		return errProviderConfigProof
+	}
+	if record.Source.MachineCore {
+		if !slices.Contains(hostdeclaration.ChatConfigKeys(), record.ConfigKey) || !machineCoreModelContext(record.Source, *s.file.ProviderFacet) {
+			return errProviderConfigProof
+		}
+	} else if !slices.Contains(s.file.ProviderFacet.ConfigKeys, record.ConfigKey) {
 		return errProviderConfigProof
 	}
 	child, ok := s.child.(interface {
@@ -257,6 +343,9 @@ func (d *applicationDirectory) providerConfigReadCandidate(ctx context.Context, 
 	if applicationV3HeldKey(held) != before.Source.FileKey || held.Code != before.Source.Code || held.Proof != before.Source.Proof || held.Recheck(ctx) != nil {
 		return errProviderConfigProof
 	}
+	if before.Source.MachineCore && validateRetainedMachineCoreImage(ctx, held, before.Source.ImageSHA256) != nil {
+		return errProviderConfigProof
+	}
 	if before.Managed && d.programConfigManaged(ctx, peer, before) != nil {
 		return errProviderConfigProof
 	}
@@ -310,6 +399,9 @@ func (d *applicationDirectory) providerConfigReadProofKeys(ctx context.Context, 
 				if err == nil {
 					i.held = held
 					i.ok = applicationV3HeldKey(held) == row.Source.FileKey && held.Code == row.Source.Code && held.Proof == row.Source.Proof && held.Recheck(ctx) == nil
+					if i.ok && row.Source.MachineCore {
+						i.ok = validateRetainedMachineCoreImage(ctx, held, row.Source.ImageSHA256) == nil
+					}
 				}
 			}
 			if i.ok && (!row.Managed || d.programConfigManaged(ctx, peer, row) == nil) {

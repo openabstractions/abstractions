@@ -95,11 +95,12 @@ func TestJavaScriptServiceExchange(t *testing.T) {
 	}
 	dir := t.TempDir()
 	host := strings.Replace(replyExchangeGo, "v,e:=d.ExchangeFrame(b)", `if os.Args[1]=="oneway"{if e=d.WriteFrame(b);e!=nil{panic(e)};return};v,e:=d.ExchangeFrame(b)`, 1)
-	for name, body := range map[string]string{"go.mod": "module exchange.test\n\ngo 1.22\n", "rec/rec.go": genGo(s), "rec.mjs": genJS(s), "main.go": host, "main.mjs": jsServiceExchangeTest} {
+	codec := genJS(s) + "\nexport {readOAServiceFrame, writeOAServiceFrame, _serviceDecode, _serviceEncode};\n"
+	for name, body := range map[string]string{"go.mod": "module exchange.test\n\ngo 1.22\n", "rec/rec.go": genGo(s), "rec.mjs": codec, "main.go": host, "main.mjs": jsServiceExchangeTest} {
 		writeNamespaceFile(t, dir, name, body)
 	}
 	exe := filepath.Join(dir, "host.exe")
-	c := exec.Command("go", "build", "-o", exe, "main.go")
+	c := exec.Command("go", "build", "-buildvcs=false", "-o", exe, "main.go")
 	c.Dir = dir
 	c.Env = append(os.Environ(), "GOWORK=off")
 	if out, e := c.CombinedOutput(); e != nil {
@@ -156,7 +157,8 @@ const raw='{ "a" : [1,\n false] }';
 assert.equal(new TextDecoder().decode(await c.opaque(raw)),raw);
 assert.equal(await c.reset(),undefined);
 assert.equal(await c.notify(),undefined);
-await assert.rejects(c.fail('future_code'),e=>e instanceof r.ServiceError&&e.code==='future_code');
+for(const [kind,code,message] of [['future_code','future_code',''],['handler_error','handler_error','legacy detail'],['fallback','internal','handler failed']])
+ await assert.rejects(c.fail(kind),e=>e instanceof r.ServiceError&&e.code===code&&e.message===(message||code));
 const count=calls;
 for(const args of [[record,'',false,0],[record,'',0,0n],[{...record,value:'\ud800'},'',false,0n],[record,'',false,9223372036854775808n]]) await assert.rejects(c.echo(...args),r.Refusal);
 for(const value of ['{','{}{}','{"same":1,"same":2}']) await assert.rejects(c.opaque(value),r.Refusal);
@@ -168,5 +170,35 @@ for(const value of [{...good,version:2},{...good,method:'wrong'},{...good,servic
 }
 const offline=new Error('offline');
 await assert.rejects(new r.QueryClient({exchangeFrame:async()=>{throw offline;}}).reset(),e=>e===offline);
+const encoder=new TextEncoder();
+const timedRaw='{ "timeout_ms": [0, "0", 4294967295] }';
+let plain, oneway, timedCalls=0;
+const old=new r.QueryClient({exchangeFrame:async frame=>{plain=frame;return invoke('exchange',frame);},
+ writeFrame:async frame=>{oneway=frame;invoke('oneway',frame);}});
+await old.opaque(timedRaw);
+await old.notify();
+const timedTransport={
+ exchangeFrame() { assert.fail('known timed method used the plain transport'); },
+ async exchangeFrameTimed(frame, head, tail) {
+   assert.equal(this,timedTransport);
+   assert.deepEqual(frame,plain);
+   const envelope=r._serviceDecode(r.readOAServiceFrame,frame,0);
+   assert.equal(envelope.timeoutMs,undefined);
+   let retimed;
+   for (const remaining of [0,1,4294967295,413]) {
+     const digits=encoder.encode(String(remaining));
+     retimed=new Uint8Array(head.byteLength+digits.byteLength+tail.byteLength);
+     retimed.set(head);retimed.set(digits,head.byteLength);retimed.set(tail,head.byteLength+digits.byteLength);
+     assert.deepEqual(retimed,r._serviceEncode(r.writeOAServiceFrame,{...envelope,timeoutMs:BigInt(remaining)},0));
+   }
+   timedCalls++;
+   return invoke('exchange',retimed);
+ },
+ async writeFrame(frame) { assert.deepEqual(frame,oneway);invoke('oneway',frame); },
+};
+const timedClient=new r.QueryClient(timedTransport);
+assert.equal(new TextDecoder().decode(await timedClient.opaque(timedRaw)),timedRaw);
+await timedClient.notify();
+assert.equal(timedCalls,1);
 console.log('PASS: generated JavaScript/Go replies, oneway, exact raw tokens, typed input and hostile reply controls');
 `

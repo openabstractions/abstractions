@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,14 +38,13 @@ func panelConfigRuntime(t *testing.T) func() {
 
 func panelConfigRuntimeWith(t *testing.T, configure func(*host.Options)) func() {
 	t.Helper()
-	if runtime.GOOS == "darwin" {
-		t.Skip("config editing requires Program-bound IPC; native macOS proof remains unavailable")
-	}
+	skipWithoutProgramProof(t, "Program proof on macOS needs XPC (ruling 11)")
 	prefix := fmt.Sprintf("panel-config-%d-%d", os.Getpid(), panelRuntimeSerial.Add(1))
 	options := host.Options{Endpoint: listen.Endpoint(prefix), LogEndpoint: listen.Endpoint(prefix + "-log"), ConfigEndpoint: listen.Endpoint(prefix + "-config")}
 	if configure != nil {
 		configure(&options)
 	}
+	onFixtureNamespace(t, &options)
 	h, err := host.Listen(options)
 	if err != nil {
 		t.Fatal(err)

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -17,13 +18,14 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	job "github.com/openabstractions/abstraction-job/go"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
-// The runtime schedules partial collection from one site. Full collection,
-// which also removes completed results, stays unscheduled until 0.9.0.
-func TestRuntimeJobTmpOnlyPartialCollectionIsScheduled(t *testing.T) {
+// The runtime schedules temporary collection from one site, and only the
+// scheduled pass, which reads policy and logs every removal, calls the
+// collector.
+func TestRuntimeJobTmpCollectionIsScheduledOnce(t *testing.T) {
 	paths, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -50,11 +52,15 @@ func TestRuntimeJobTmpOnlyPartialCollectionIsScheduled(t *testing.T) {
 				name = target.Sel.Name
 			}
 			switch name {
-			case "CollectJobTmp", "CollectTmp":
-				t.Errorf("%s calls full temporary collection, which removes completed results", path)
+			case "CollectJobTmp":
+				if path != "runtime_tmp_retention.go" {
+					t.Errorf("%s calls temporary collection outside the scheduled pass", path)
+				}
+			case "CollectTmp", "CollectJobPartials", "CollectEndedPartials":
+				t.Errorf("%s calls a collector pass outside the scheduled pass", path)
 			case "serveRuntimeJobTmp":
 				if path != "runtime.go" {
-					t.Errorf("%s schedules partial collection outside the runtime start", path)
+					t.Errorf("%s schedules temporary collection outside the runtime start", path)
 				}
 				scheduled++
 			}
@@ -62,7 +68,7 @@ func TestRuntimeJobTmpOnlyPartialCollectionIsScheduled(t *testing.T) {
 		})
 	}
 	if scheduled != 1 {
-		t.Fatalf("runtime schedules partial collection %d times, want 1", scheduled)
+		t.Fatalf("runtime schedules temporary collection %d times, want 1", scheduled)
 	}
 }
 
@@ -72,7 +78,7 @@ type tmpPassFixture struct {
 	removals []acceptanceprovider.TmpRemoval
 }
 
-func (f *tmpPassFixture) CollectJobPartials(_ context.Context, _ time.Time, age time.Duration) ([]acceptanceprovider.TmpRemoval, error) {
+func (f *tmpPassFixture) CollectJobTmp(_ context.Context, _ time.Time, age time.Duration) ([]acceptanceprovider.TmpRemoval, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, age)
@@ -87,10 +93,10 @@ func (f *tmpPassFixture) passes() int {
 
 type tmpLogFixture struct {
 	mu      sync.Mutex
-	records []logging.Record
+	records []logstore.Record
 }
 
-func (f *tmpLogFixture) Write(r logging.Record) error {
+func (f *tmpLogFixture) Write(r logstore.Record) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.records = append(f.records, r)
@@ -150,7 +156,7 @@ func TestRuntimeJobTmpMissingLogSinkNeverCallsCollector(t *testing.T) {
 }
 
 func TestRuntimeJobTmpReadsEveryPassAndLogsEachRemovalOnce(t *testing.T) {
-	collector := &tmpPassFixture{removals: []acceptanceprovider.TmpRemoval{{OperationID: "fixture", Name: "work/fixture"}}}
+	collector := &tmpPassFixture{removals: []acceptanceprovider.TmpRemoval{{OperationID: "fixture", Name: "work/fixture"}, {OperationID: "done", Name: "results/done"}}}
 	sink := &tmpLogFixture{}
 	reads := 0
 	read := func(_ context.Context, keys []string) (wire.ReadResult, error) {
@@ -169,16 +175,20 @@ func TestRuntimeJobTmpReadsEveryPassAndLogsEachRemovalOnce(t *testing.T) {
 	if err := collectRuntimeJobTmpWith(context.Background(), time.Now(), collector, sink, read); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(collector.calls, []time.Duration{36 * time.Hour, 72 * time.Hour}) || reads != 2 || len(sink.records) != 1 {
+	if !reflect.DeepEqual(collector.calls, []time.Duration{36 * time.Hour, 72 * time.Hour}) || reads != 2 || len(sink.records) != 2 {
 		t.Fatal(collector.calls, reads, sink.records)
 	}
 	r := sink.records[0]
 	if r.Msg != "abstraction.storage/retention.removed" || r.Attrs["class"] != "tmp" || r.Attrs["key"] != "fixture" || r.Attrs["name"] != "work/fixture" || r.Attrs["level"] != "user" || r.Attrs["reason"] != "partial of failed or cancelled work" {
 		t.Fatal(r)
 	}
+	r = sink.records[1]
+	if r.Msg != "abstraction.storage/retention.removed" || r.Attrs["key"] != "done" || r.Attrs["name"] != "results/done" || r.Attrs["reason"] != "delivered result past its retention with no other name" || r.Attrs["grace"] != (36*time.Hour).String() || r.Attrs["age"] != "" {
+		t.Fatal(r)
+	}
 }
 
-// A tmp_max_retention below a day still keeps an ended partial for a day.
+// A tmp_max_retention below a day still gives every pass a day of grace.
 func TestRuntimeJobTmpAgeNeverBelowOneDay(t *testing.T) {
 	for _, ms := range []int64{1, 1000, int64(time.Hour / time.Millisecond), int64((24*time.Hour - time.Millisecond) / time.Millisecond)} {
 		collector := &tmpPassFixture{}
@@ -213,7 +223,7 @@ func TestRuntimeJobTmpScheduleRunsPassesAndStops(t *testing.T) {
 		return tmpConfigFixture(), nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	wait := scheduleRuntimeJobTmp(ctx, time.Millisecond, 5*time.Millisecond, time.Now, collector, &tmpLogFixture{}, read, func(err error) {
+	wait := scheduleRuntimeJobTmp(ctx, time.Millisecond, 5*time.Millisecond, time.Minute, time.Now, collector, &tmpLogFixture{}, read, func(err error) {
 		mu.Lock()
 		defer mu.Unlock()
 		reported = append(reported, err)
@@ -244,7 +254,7 @@ func TestRuntimeJobTmpScheduleRunsPassesAndStops(t *testing.T) {
 func TestRuntimeJobTmpScheduleWaitsForFirstPass(t *testing.T) {
 	collector := &tmpPassFixture{}
 	ctx, cancel := context.WithCancel(context.Background())
-	wait := scheduleRuntimeJobTmp(ctx, time.Hour, time.Hour, time.Now, collector, &tmpLogFixture{}, func(context.Context, []string) (wire.ReadResult, error) {
+	wait := scheduleRuntimeJobTmp(ctx, time.Hour, time.Hour, time.Hour, time.Now, collector, &tmpLogFixture{}, func(context.Context, []string) (wire.ReadResult, error) {
 		return tmpConfigFixture(), nil
 	}, nil)
 	cancel()

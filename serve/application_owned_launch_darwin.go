@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	identity "github.com/openabstractions/abstraction-identity"
@@ -62,8 +63,12 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 	cmd := exec.Command(image.program, args...)
 	cmd.Dir = filepath.Dir(image.program)
 	cmd.Env = childEnvironment(os.Environ(), nil)
-	cmd.Stderr = io.Discard
-	cmd.WaitDelay = time.Second
+	// The null device is a file: Wait copies nothing and returns on the
+	// launcher's exit, even while a process it started holds the device.
+	cmd.Stderr = nil
+	// The launch leads a process group of its own, which holds every
+	// process it starts (launchTree).
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -88,6 +93,12 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 		cleanup()
 		return nil, err
 	}
+	exited := make(chan struct{})
+	launch := newOwnedLaunch(&processGroup{id: cmd.Process.Pid, exited: exited})
+	waited := func() {
+		_ = cmd.Wait()
+		close(exited)
+	}
 	// No Wait or Release may race capture of this caller-owned child.
 	pin, err := identity.BindStartedProcess(cmd.Process)
 	p := &ownedApplicationProcess{pin: pin, image: image, binding: binding}
@@ -109,7 +120,7 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 	if err != nil {
 		cleanup()
 		_ = p.close()
-		go func() { _ = cmd.Wait() }()
+		go func() { waited(); launch.drop() }()
 		return nil, errors.Join(errOwnedApplicationUncertain, err)
 	}
 	guard := func(ctx context.Context, b ownedApplicationBinding) error {
@@ -155,16 +166,18 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 	if err != nil {
 		cleanup()
 		_ = p.close()
-		go func() { _ = cmd.Wait() }()
+		go func() { waited(); launch.drop() }()
 		return nil, errors.Join(errOwnedApplicationUncertain, err)
 	}
+	s.launch = launch
 	go func() {
-		_ = cmd.Wait()
+		waited()
 		if cmd.ProcessState != nil {
 			_ = s.processExited()
 		} else {
 			_ = s.Close()
 		}
+		launch.drop()
 	}()
 	transferred = true
 	return s, nil

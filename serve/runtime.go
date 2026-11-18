@@ -5,7 +5,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstraction-facade/go-core/crashoutput"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/signal"
@@ -13,41 +15,59 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	casapi "github.com/openabstractions/abstraction-cas/go/api"
 	config "github.com/openabstractions/abstraction-config/go"
 	configservice "github.com/openabstractions/abstraction-config/go/service"
+	download "github.com/openabstractions/abstraction-download/go"
+	downloadoperators "github.com/openabstractions/abstraction-download/go/abstraction/download/operators"
 	archive "github.com/openabstractions/abstraction-download/go/archive"
 	downloadserve "github.com/openabstractions/abstraction-download/go/serve"
 	"github.com/openabstractions/abstraction-facade/go-core/protected"
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
+	"github.com/openabstractions/abstraction-facade/go/grants"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
+	"github.com/openabstractions/abstraction-facade/go/runtime/readyhint"
+	identity "github.com/openabstractions/abstraction-identity"
 	jobapi "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	logservice "github.com/openabstractions/abstraction-logging/go/service"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	model "github.com/openabstractions/abstraction-model/go"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
+	storage "github.com/openabstractions/abstraction-storage/go"
+	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 )
 
 type runtimeFlags struct {
 	endpoint, logEndpoint, configEndpoint, out string
-	jobRoot, jobOwner, jobEndpoint             string
-	stateDir                                   string
-	withoutJobs                                bool
-	withoutModels                              bool
-	modelEndpoint                              string
-	supervised                                 bool
-	xpc                                        bool
-	executeDownloads                           bool
-	downloadBackend                            string
-	downloadNASRoot                            string
-	isolated                                   string
-	gateway                                    string
+	// crashOutput and crashReport come from the supervisor (LOG-S18):
+	// the inherited handles of the file this run sends its fatal output to
+	// and of the previous run's crash this run writes to its own log.
+	crashOutput, crashReport       string
+	jobRoot, jobOwner, jobEndpoint string
+	stateDir                       string
+	withoutJobs                    bool
+	withoutModels                  bool
+	modelEndpoint                  string
+	supervised                     bool
+	xpc                            bool
+	executeDownloads               bool
+	downloadBackend                string
+	isolated                       string
+	gateway                        string
 	// Only the in-process isolated test fixture sets this; no CLI/config field.
 	// The state guard must prove private ownership before composition can bind.
-	gatewayEphemeral    bool
-	operatorProgram     string
+	gatewayEphemeral bool
+	operatorProgram  string
+	// engineCheck is --engine-check: an isolated runtime that serves engine
+	// packages by path, as openabstractions engine check's own runtime does
+	// (architect ruling 48.4). Every other runtime refuses them. It opens no
+	// credential store, gateway window, pairing or messaging, and its
+	// launcher is its one editor (48a.1).
+	engineCheck         bool
 	remoteConfiguration func(context.Context) (*runtimeRemoteConfig, error)
 	// Set only after runRuntimeReady proves the effective state disjoint and
 	// acquires its guard; CLI text and endpoint spelling do not set this bit.
@@ -57,6 +77,12 @@ type runtimeFlags struct {
 	// composedRights is a test seam called with the composed rights before
 	// anything serves; no flag or configuration sets it.
 	composedRights func(*runtimeRights)
+	// Router fixtures shorten the host reading bound before composition starts.
+	routerReadingEvery time.Duration
+
+	// logKeep is the lowest level of applications' records persisted;
+	// lower levels stay in the memory ring.
+	logKeep string
 }
 
 const runtimeUsage = `Usage: openabstractions serve runtime [options]
@@ -74,6 +100,9 @@ install or register itself with the OS.
   --out PATH                service-owned log file (default: user cache/
                             openabstractions/logging/records.jsonl; with
                             --isolated, <state-dir>/logging/records.jsonl)
+  --log-keep LEVEL          lowest level of applications' records kept on
+                            disk: debug, info, warn or error (default warn;
+                            lower levels stay in memory)
   --state-dir DIR           absolute private durable runtime state directory
   --without-jobs            omit durable job execution
   --without-models          omit model registry lookup
@@ -86,12 +115,7 @@ install or register itself with the OS.
   --jobs-endpoint EP        job service endpoint, same form as --endpoint
   --jobs-run-downloads      execute accepted HTTP(S) downloads
                             inside the service-owned jobs root
-  --jobs-download-backend B download provider: native or nas (managed jobs
-                            only)
-  --jobs-download-nas-root D  override the nas_store configuration setting
-                             (NAS backend reads Settings at startup; a changed
-                              store refuses an existing job-provider binding)
-                            download provider
+  --jobs-download-backend B download provider: native (managed jobs only)
   --gateway PORT            open the inference gateway window on
                             127.0.0.1:PORT for programs holding a local key
                             (default: closed)
@@ -102,6 +126,14 @@ install or register itself with the OS.
                             admit this executable as an operator, such
                             as a Panel built from source; the installed
                             runtime refuses it
+  --engine-check             with --isolated and --state-dir only, and no
+                            listener, --out, --gateway, --xpc or
+                            --operator-program option: serve engine
+                            packages by path, as the runtime that
+                            openabstractions engine check starts does. It
+                            opens no credential store, gateway window,
+                            pairing or messaging; every other runtime
+                            refuses packages by path
   --supervised               installed-parent mode: private stdin pipe EOF
                             cancels; stdout READY 1 after listeners initialize
   --xpc                      use macOS LaunchAgent Mach services; requires
@@ -121,9 +153,10 @@ The grant uses the existing Rights policy; it does not grant another job kind.
 On macOS, add --xpc for native Program proof. Register its MachServices in
 the same user's launchd domain as com.openabstractions.isolated.<name>.<service-v1>.
 
-Exit codes: 0 a supervised runtime told to stop, 1 an unexpected argument, a
-refused value or a startup failure, 2 an unknown flag or a malformed value,
-4 this process sees a packaged app's private copy of AppData.
+Exit codes: 0 done (a supervised runtime told to stop), 1 not now (an
+unexpected argument, a refused value or a startup failure), 2 misuse (an
+unknown flag or a malformed value), 3 refused (this process sees a packaged
+app's private copy of AppData).
 `
 
 func parseRuntime(args []string, output io.Writer) (runtimeFlags, error) {
@@ -152,6 +185,9 @@ func parseRuntimeWithEndpoints(args []string, output io.Writer, endpointFor, ins
 	flags.StringVar(&options.logEndpoint, "log-endpoint", "", "logging service endpoint, same form as --endpoint")
 	flags.StringVar(&options.configEndpoint, "config-endpoint", "", "configuration service endpoint, same form as --endpoint")
 	flags.StringVar(&options.out, "out", "", "service-owned log file (default: user cache/openabstractions/logging/records.jsonl; with --isolated, <state-dir>/logging/records.jsonl)")
+	flags.StringVar(&options.logKeep, "log-keep", "", "lowest level of applications' records kept on disk: debug, info, warn or error (default warn)")
+	flags.StringVar(&options.crashOutput, "crash-output", "", "with --supervised: inherited handle of the file the supervisor reads this run's fatal output from")
+	flags.StringVar(&options.crashReport, "crash-report", "", "with --supervised: inherited handle of the supervisor's report of the previous run's crash, written to the runtime's log once it starts")
 	flags.StringVar(&options.stateDir, "state-dir", "", "absolute private durable runtime state directory")
 	flags.BoolVar(&options.withoutJobs, "without-jobs", false, "omit durable job execution")
 	flags.BoolVar(&options.withoutModels, "without-models", false, "omit model registry lookup")
@@ -160,14 +196,17 @@ func parseRuntimeWithEndpoints(args []string, output io.Writer, endpointFor, ins
 	flags.StringVar(&options.jobOwner, "jobs-owner", "", "stable logical owner for --jobs-root; required together")
 	flags.StringVar(&options.jobEndpoint, "jobs-endpoint", "", "job service endpoint, same form as --endpoint")
 	flags.BoolVar(&options.executeDownloads, "jobs-run-downloads", false, "execute accepted HTTP(S) downloads inside the service-owned jobs root")
-	flags.StringVar(&options.downloadBackend, "jobs-download-backend", "", "download provider: native or nas (managed jobs only)")
-	flags.StringVar(&options.downloadNASRoot, "jobs-download-nas-root", "", "override the nas_store configuration setting for the NAS download provider")
+	flags.StringVar(&options.downloadBackend, "jobs-download-backend", "", "download provider: native (managed jobs only)")
 	flags.StringVar(&options.gateway, "gateway", "", "open the inference gateway window on 127.0.0.1:<port> for programs holding a local key (default: closed)")
 	flags.StringVar(&options.operatorProgram, "operator-program", "", "with --isolated and --state-dir only: also admit this executable as an operator, such as a Panel built from source; the installed runtime refuses it")
+	flags.BoolVar(&options.engineCheck, "engine-check", false, "with --isolated and --state-dir only: serve engine packages by path, as engine check's own runtime does")
 	if err := flags.Parse(args); err != nil {
 		return options, badFlag(flags, output, "serve runtime", runtimeUsage, args, err)
 	}
 	if err := gatewayAddress(options.gateway); err != nil {
+		return options, err
+	}
+	if _, err := runtimeLogKeep(options.logKeep); err != nil {
 		return options, err
 	}
 	if flags.NArg() != 0 {
@@ -179,12 +218,10 @@ func parseRuntimeWithEndpoints(args []string, output io.Writer, endpointFor, ins
 	if options.withoutJobs && (options.jobRoot != "" || options.jobEndpoint != "" || options.executeDownloads) {
 		return options, fmt.Errorf("runtime: --without-jobs conflicts with job options")
 	}
-	if options.downloadBackend != downloadBackendNAS || options.downloadNASRoot != "" {
-		if _, _, err := normalizeDownloadProvider(options.downloadBackend, options.downloadNASRoot); err != nil {
-			return options, err
-		}
+	if _, err := normalizeDownloadProvider(options.downloadBackend); err != nil {
+		return options, err
 	}
-	if options.withoutJobs && (options.downloadBackend != "" || options.downloadNASRoot != "") {
+	if options.withoutJobs && options.downloadBackend != "" {
 		return options, fmt.Errorf("runtime: --without-jobs conflicts with download provider options")
 	}
 	if options.withoutModels && options.modelEndpoint != "" {
@@ -199,6 +236,9 @@ func parseRuntimeWithEndpoints(args []string, output io.Writer, endpointFor, ins
 		}
 	}
 	if err := validateXPCOptions(options, runtime.GOOS); err != nil {
+		return options, err
+	}
+	if err := engineCheckFlags(options); err != nil {
 		return options, err
 	}
 	if options.isolated != "" {
@@ -216,6 +256,9 @@ func parseRuntimeWithEndpoints(args []string, output io.Writer, endpointFor, ins
 		return options, err
 	}
 	if _, err := isolatedOperatorProgramWithState(options, false); err != nil {
+		return options, err
+	}
+	if err := engineCheckState(options); err != nil {
 		return options, err
 	}
 	return options, nil
@@ -388,6 +431,11 @@ func runRuntime(ctx context.Context, options runtimeFlags) error {
 	return runRuntimeReady(ctx, options, nil)
 }
 
+// runtimeApplicationsComposed receives the composed applications host of the
+// runtime whose state directory is stateDir. An in-process test runtime uses
+// it to attach a fixture application to the runtime's own gateway.
+var runtimeApplicationsComposed = func(stateDir string, h *applicationsHost) {}
+
 // runtimeModelEndpoint is the one name of the model listener: the explicit
 // --model-endpoint, else the runtime namespace's model companion.
 func runtimeModelEndpoint(options runtimeFlags) (string, error) {
@@ -403,6 +451,21 @@ func runRuntimeReady(ctx context.Context, options runtimeFlags, ready func() err
 		receive = func(string) error { return ready() }
 	}
 	return runRuntimeReadyAddress(ctx, options, receive)
+}
+
+// runtimeComposedActions are the rights actions the composition's services
+// enforce beside the always-composed ones: the job catalogue with a job
+// store, and the download operator's actions beside a job executor that
+// serves it [DL-O1].
+func runtimeComposedActions(o host.Options) []string {
+	actions := []string{remoteServeAction, host.ConfigKeyReadAction, storage.BorrowAction}
+	if o.JobRoot != "" {
+		actions = append(actions, jobapi.ResourceActions...)
+		if kind, ok := o.JobExecutor.(acceptanceprovider.KindOperatorServer); ok && kind.KindOperatorContract() == host.DownloadOperatorResource {
+			actions = append(actions, downloadoperators.ResourceActions...)
+		}
+	}
+	return actions
 }
 
 // runRuntimeReadyAddress is the same startup owner with the actual gateway
@@ -425,10 +488,29 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 	options.privateState = options.stateDir != ""
 	speakRuntime(options)
 	useHostLogLines()
+	if err := crashoutput.CaptureCrashOutput(options.crashOutput); err != nil {
+		runtimeDiagnostic(logstore.LevelWarn, "runtime: crash output: "+err.Error())
+	}
+	// Read now, so the inherited handle is closed before this run starts a
+	// child of its own; written to the log once the store is open.
+	crashReport, err := readRuntimeCrashReport(options.crashReport)
+	if err != nil {
+		runtimeDiagnostic(logstore.LevelWarn, "runtime: "+err.Error())
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := checkRuntimeTransport(options); err != nil {
+		return err
+	}
+	// Adoption reads the account before the policy load can canonicalize its
+	// file, the registry can attach, or a receiver can bind.
+	rightsState, err := composeRightsBeforeLoad(ctx, options)
+	if errors.Is(err, errInitialPermissionMarker) {
+		return err
+	}
+	defer rightsState.close()
+	if err := composeCollision("runtime rights:", err); err != nil {
 		return err
 	}
 	releaseAppAdmission, err := configureRuntimeAppSandbox(options)
@@ -455,19 +537,28 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		}
 		options.jobRoot = modelplace.JobStoreIn(state)
 		options.executeDownloads = true
-		// The download service checks the person's download archive, which
-		// the Panel sets, before the network, resumes the copies queued for
-		// it, and hashes the archive's plain-named files in the background
-		// [DL-R44].
-		if dir, err := archive.StateFor(options.stateDir); err != nil {
-			complain("runtime: download archive:", err)
+		// A host's Retry-After holds its requests across a restart
+		// [DL-R53].
+		download.UseHostWaits(filepath.Join(state, download.HostWaitsName))
+		// The person's raises outlive a restart until their records carry
+		// them [DL-O3].
+		downloadRaises.Path = filepath.Join(state, download.RaisesName)
+		// Each source's measured rate and health order OA's own requests
+		// across a restart [DL-R56].
+		download.UseSourceRecords(filepath.Join(state, download.SourceRecordsName))
+		// The runtime's account keeps one key, with its state, that tags
+		// the credential bounds the download archive keeps, so only this
+		// account on this machine meets them [DL-R54].
+		if self, err := identity.Self(); err != nil {
+			complain("runtime: download account key:", err)
+		} else if account, err := self.Account(); err != nil {
+			complain("runtime: download account key:", err)
 		} else {
-			archive.UseState(dir)
-			archive.ResumeWrites()
-			archive.StartInventory()
+			download.UseAccountKey(filepath.Join(state, download.AccountKeyName), self.Kind, account)
 		}
 	}
-	sink, closeSink, err := runtimeLogSink(options.out)
+	keep, _ := runtimeLogKeep(options.logKeep)
+	sink, closeSink, err := runtimeKeptLogSink(options.out, keep)
 	if err := composeCollision("runtime logging:", err); err != nil {
 		return err
 	}
@@ -475,17 +566,31 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		defer closeSink.Close()
 	}
 	var executor acceptanceprovider.Executor
-	var restartState *configservice.RestartState
+	// OA's own programs, named once rights are composed below [DL-R56].
+	own := &ownRequests{}
 	report := runtimeReporter(os.Stderr)
+	var packing *runtimePacking
+	chosenKeeps := &chosenOfferKeeps{logf: packingLog}
 	// A managed runtime always executes downloads (set above).
 	if options.executeDownloads {
-		if executor, err = configuredDownloadExecutor(options, report); err != nil {
+		chosenKeeps.pins = compiledArchiveModelPins()
+		if managed {
+			if err := migrateNASBinding(options.jobRoot, report); err != nil {
+				return fmt.Errorf("runtime jobs: %w", err)
+			}
+		}
+		if executor, err = configuredDownloadExecutor(ctx, options, managed, report); err != nil {
 			return fmt.Errorf("runtime jobs: %w", err)
 		}
-		if nas, ok := executor.(*runtimeNASExecutor); ok {
-			restartState = new(configservice.RestartState)
-			nas.admit = func(selected string) error { return admitRuntimeNASStore(restartState, selected) }
-		}
+		// Each model file the download service proves goes to OA's model
+		// packer (download DL-R51, provider kit INF-MP15).
+		packing = newRuntimePacking(packingLog)
+		executor = withProvenHook(executor, func(d download.ProvenDelivery) {
+			packing.proven(d)
+			// Confirmed model members share the chosen archive writer (DL-R61).
+			chosenKeeps.proven(d)
+		})
+		executor = withOwnRequests(executor, own.is, chosenKeeps.modelMember)
 	}
 	var registry *model.Registry
 	var registries []string
@@ -502,27 +607,52 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 			}
 		}
 	}
-	rightsState, err := composeRights(options)
-	defer rightsState.close()
-	if err := composeCollision("runtime rights:", err); err != nil {
-		return err
-	}
 	credentials, err := composeCredentials(options, rightsState, report)
+	// The runtime's rights live in its credentials composition, so a runtime
+	// whose credentials fail to compose reports the failure and does not start.
+	if err != nil {
+		return fmt.Errorf("runtime credentials: %w", err)
+	}
 	// The deferred closes unwind composed applications, inference and credentials
 	// on return. host.Listen also closes hosts it has taken over when it fails;
 	// these deferred closes still run.
 	defer credentials.close()
-	if err := composeCollision("runtime credentials:", err); err != nil {
-		return err
-	}
+	own.rights.Store(credentials.runtimeRights)
 	executor = credentials.executor(executor)
 	hostOptions := host.Options{Endpoint: options.endpoint, LogEndpoint: options.logEndpoint, ConfigEndpoint: options.configEndpoint, Sink: sink,
 		ModelRegistry: registry, ModelEndpoint: options.modelEndpoint,
 		JobRoot: options.jobRoot, JobOwner: options.jobOwner, JobEndpoint: options.jobEndpoint,
 		JobExecutor: executor, ManagedJobs: managed,
-		OnError: func(err error) { writeHostLogLine(os.Stderr, "runtime: "+err.Error()) },
+		JobOfferRequestLookup: func(lookup func(context.Context, string) ([]byte, bool, error)) {
+			chosenKeeps.accepted = lookup
+		},
+		OnError: func(err error) { runtimeDiagnostic(logstore.LevelWarn, "runtime: "+err.Error()) },
 	}
 	hostOptions.ConfigStore, hostOptions.ConfigUserKey = isolatedConfigStore(options.stateDir)
+	var downloadArchive, accountArchive *archiveSetting
+	if managed {
+		// The archive folder is the person's setting; a 0.8 state file's
+		// folder becomes it before the config service serves (ruling B3).
+		if dir, err := archive.StateFor(options.stateDir); err != nil {
+			complain("runtime: download archive:", err)
+		} else {
+			archive.UseState(dir)
+			stopModelWrites := archive.BindModelWrites()
+			defer func() {
+				stopModelWrites()
+				downloadArchive.release()
+				accountArchive.release()
+			}()
+			importArchiveSetting(hostOptions.ConfigStore, hostOptions.ConfigUserKey, report)
+			downloadArchive = useArchiveSetting(ctx, options, report)
+			// Engine check's own runtime reads none of the account's
+			// settings: it downloads no models, and the account's archive
+			// would put the person's archive folder under its inventory.
+			if options.stateDir != "" && !options.engineCheck {
+				accountArchive = useAccountArchive(ctx, report)
+			}
+		}
+	}
 	// A runtime with its own configuration file reads no machine rung either.
 	hostOptions.ConfigWithoutMachine = hostOptions.ConfigStore != nil
 	if hostOptions.ConfigStore != nil {
@@ -532,17 +662,51 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		hostOptions.ConfigObservationSource = configservice.FileObservation(hostOptions.ConfigUserKey)
 	}
 	credentials.configure(&hostOptions)
-	selfLogs, err := runtimeAttributedLogWriter(sink)
+	selfLogs, callerLogs, err := runtimeLogWriters(sink)
 	if err != nil {
 		return fmt.Errorf("runtime self logging: %w", err)
 	}
-	inference, err := composeInference(options, credentials, selfLogs, report)
+	// Each job journal the job store's start sets aside is one log line and
+	// one Activity line (records_set_aside.go).
+	jobNotes := &setAsideNotes{}
+	jobNotes.use(setAsideActivity(selfLogs, report))
+	hostOptions.JobSetAside = func(path, reason string) { jobNotes.note("jobs", filepath.Base(path), reason, false) }
+	// From here until the store closes, the runtime's diagnostics are
+	// records of its own program (L3).
+	stopDiagnostics, err := useRuntimeDiagnostics(sink)
+	if err != nil {
+		runtimeDiagnostic(logstore.LevelWarn, "runtime: diagnostics stay in the host log: "+err.Error())
+	}
+	defer stopDiagnostics()
+	// Rights was composed before this runtime installed its attributed log.
+	previousLogger := slog.Default()
+	useRuntimeCrashLog(selfLogs, os.Stderr)
+	if rightsState != nil && rightsState.policy.Logger == previousLogger {
+		rightsState.policy.Logger = slog.Default()
+	}
+	deliverRuntimeCrashReport(selfLogs, crashReport, report)
+	inference, err := composeInference(options, credentials, callerLogs, report)
+	if inference != nil && inference.providers != nil {
+		inference.providers.useCrashRecords(providerCrashRecorder(sink, report))
+		inference.providers.useOutputRecords(providerOutputRecorder(sink, report))
+		inference.providers.removeLegacyLogs()
+		credentials.designateKeyWrap(inference.providers)
+	}
 	defer inference.close()
 	if err := composeCollision("runtime inference:", err); err != nil {
 		return err
 	}
 	executor = composeInferenceJobs(executor, inference, credentials, report)
 	hostOptions.JobExecutor = executor
+	if packing != nil {
+		// Each name LinkResult gives a download joins its catalogue entry,
+		// and the router lists what OA's model store holds as packages
+		// (provider kit INF-MP16).
+		hostOptions.JobResultLinked = packing.resultLinked
+		if inference != nil && inference.provenance != nil {
+			inference.provenance.packing = packing
+		}
+	}
 	routerEndpoint, err := runtimeRouterEndpoint(options)
 	if err != nil {
 		return err
@@ -557,24 +721,48 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		return err
 	}
 	questions.configure(&hostOptions)
+	if err := inference.openWindows(options.gateway); err != nil {
+		return err
+	}
 	// Every operator edit and answer goes through the change gate (rights
 	// RIGHTS-O17, asks ASK-O17). Its settling workers stop with ctx.
 	changesCtx, stopChanges := context.WithCancel(ctx)
 	changes := rightsState.configureChanges(changesCtx, &hostOptions, questions)
 	defer func() { stopChanges(); changes.wait() }()
 	inference.configureStorageRemoval(&hostOptions, questions)
+	if packing != nil && hostOptions.StorageRemoval != nil {
+		hostOptions.StorageRemoval.Models = packing.modelStore()
+		// The Storage page keeps model files in the download archive (m-2);
+		// OA's pinned model sets came from open sources. Copies are admitted
+		// as archive restore is.
+		rights := inference.content.rights
+		hostOptions.StorageRemoval.ArchiveKeep = packing.archiveKeeper(func(digest string) bool { return chosenKeeps.pins[digest] },
+			func(ctx context.Context, peer *identity.Peer, actor storageservice.ArchiveActor) bool {
+				_, ok := rights.archivePanel(ctx, peer, actor)
+				return ok
+			})
+	}
 	questions.useLogs(selfLogs)
 	rightsState.useLogs(selfLogs)
+	stopIntegrity := rightsState.watchIntegrity(ctx)
+	defer stopIntegrity()
 	questions.useTierFacts(inference.hosts(), inference.managedHost(), registries)
 	// The protected Security-log path (logging LOG-N1, facade FAC-H2) exists
-	// only beside a trusted machine-wide helper; elsewhere the denial stays.
-	protectedSources := composeProtected(options, questions, protected.OwnImage)
+	// only beside a trusted machine-wide helper; elsewhere the denial stays
+	// and the runtime log names the cause.
+	protectedSources, protectedErr := composeProtected(options, questions, protected.OwnImage)
+	if protectedErr != nil {
+		report(protectedErr)
+	}
 	if protectedSources != nil {
 		hostOptions.LogProtectedSources = protectedSources
 	}
 	rightsState.requireApplicationRoles()
 	applications, applicationsEndpoint, appErr := composeApplications(options, rightsState, report)
 	if appErr == nil && applications != nil {
+		// Each record the directory set aside at its open, and from here
+		// on, is one Activity line (records_set_aside.go).
+		applications.directory.setAside.use(setAsideActivity(selfLogs, report))
 		if err := applications.configureMessageAudit(selfLogs); err != nil {
 			applications.Close()
 			applications, appErr = nil, err
@@ -586,14 +774,45 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 	if applications != nil {
 		defer applications.Close()
 		applications.messageNotices = questions
+		if applications.messages != nil {
+			go func() {
+				if err := applications.withdrawLegacyMessagePauses(ctx); err != nil {
+					report(err)
+				}
+			}()
+		}
+		if questions != nil && rightsState != nil {
+			applications.messageFullTools = newMessageFullTools(ctx, questions, func() string { return rightsState.self().Program })
+		}
 		if err := composeCollision("runtime native applications:", enableApplicationV3(ctx, applications, rightsState, questions, sink)); err != nil {
 			return err
 		}
+		if err := rightsState.configureBoxOwn(ctx, applications.directory); err != nil {
+			return err
+		}
+		closeOpenCode, err := listenRuntimeOpenCodeMessages(ctx, options, applications)
+		if err := composeCollision("runtime OpenCode messages:", err); err != nil {
+			return err
+		}
+		defer func() {
+			if err := closeOpenCode(); err != nil {
+				complain("runtime OpenCode messages cleanup:", err)
+			}
+		}()
+		if runtime.GOOS == "windows" && applications.messages != nil {
+			hostOptions.RightsActions = append(hostOptions.RightsActions, grants.ApplicationMessageRetainAction)
+		}
+		applications.startApplicationSessions()
+		runtimeApplicationsComposed(options.stateDir, applications)
 	}
 	configureApplications(&hostOptions, applications, applicationsEndpoint)
 	if inference != nil {
 		bindSetupCheck(applications, hostOptions.Router, hostOptions.ResourceTable, hostOptions.ResourceLeases, inference.operator)
+		if questions != nil {
+			questions.hostBindingOwner = inference.providers
+		}
 	}
+	var registrationQuestions *selfRegisteredQuestions
 	if applications != nil {
 		// A program that registered itself is asked about in the native
 		// prompt (runtime_self_registered.go).
@@ -601,30 +820,46 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		if inference != nil {
 			review = inference.programReview
 		}
-		questions.keepSelfRegisteredWithProgramReview(ctx, applications.directory, review)
+		registrationQuestions = questions.keepSelfRegisteredWithProgramReview(ctx, applications.directory, review, true)
+		defer review.stop()
 		// The person's Set up answer keeps the apps Setup's question named.
 		applications.setup.resumeSetupKeep(ctx, applications.directory, report)
 		if inference != nil && inference.providers != nil && applications.v3 != nil {
+			inference.providers.followReturnedProviderImages(ctx)
 			inference.providers.readyRegistrationDirectory.Store(applications.directory)
+			applications.directory.hostBindingOwner.Store(inference.providers)
+			inference.providers.followInstallationDiscovery(ctx)
 		}
+		// The download operator names each app by its directory title
+		// [DL-O2].
+		downloadTitles.Store(applications.directory)
 	}
 	stopApplicationsLogon := startApplicationsLogon(ctx, options, applications, reconcileRuntimeLogon, report)
 	defer stopApplicationsLogon()
-	composedActions := []string{remoteServeAction, host.ConfigKeyReadAction}
-	if hostOptions.JobRoot != "" {
-		composedActions = append(composedActions, jobapi.ResourceActions...)
-	}
+	composedActions := runtimeComposedActions(hostOptions)
 	gateByRights(&hostOptions, rightsState.decider())
+	hostOptions.LogApplicationHistoryPolicy.Person = rightsState.panelLogReads(hostOptions.LogHistoryPolicy)
+	hostOptions.LogApplicationHistoryPolicy.PersonTargets = runtimeLogTargets(runtimeLogEmitter, report)
+	hostOptions.LogKeepInfoMilestone = runtimeSetupMilestones(rightsState, signedSetupPanel)
+	if err := composeServingLog(&hostOptions, report); err != nil {
+		return err
+	}
 	configureRuntimeTypedConfig(&hostOptions, applications, rightsState, options.out)
-	hostOptions.ConfigTyped.RestartState = restartState
 	configureRuntimeMessageStartSettings(applications, options)
 	gateJobStanding(&hostOptions, rightsState)
-	rightsState.configure(&hostOptions, composedActions)
-	if rightsState != nil {
-		if err := rightsState.install(hostOptions.RightsActions, installationRules(hostOptions, registries)); err != nil {
+	if err := rightsState.configure(&hostOptions, composedActions); err != nil {
+		return err
+	}
+	if rightsState != nil && hostOptions.RightsPolicy != nil && inference != nil && inference.provenance != nil {
+		borrow := &runtimeBorrow{rights: rightsState, providers: inference.providers}
+		inference.provenance.borrow = borrow
+		hostOptions.RightsEnforcer = borrow.enforcer(hostOptions.RightsEnforcer)
+	}
+	if rightsState != nil && !rightsState.policyOutage {
+		if err := rightsState.installContext(ctx, hostOptions.RightsActions, installationRules(hostOptions, registries)); err != nil {
 			complain("runtime rights:", err)
 		}
-		if err := rightsState.installStorageRemovalRules(hostOptions); err != nil {
+		if err := rightsState.withdrawInstalledRemovalRules(hostOptions); err != nil {
 			complain("runtime storage removal:", err)
 		}
 		// A declaration that names a card resource loads weights into it
@@ -639,10 +874,12 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		if inference != nil && inference.providers != nil {
 			for _, written := range []func(){
 				writeCardHoldRules(inference.operator, inference.providers),
+				writeMemoryHoldRules(inference.operator, inference.providers),
+				writeEnginePackageHoldRules(inference.operator, inference.providers),
 				writeStoreRules(inference.operator, inference.providers),
 			} {
 				written()
-				inference.providers.Watch(written)
+				inference.providers.watchDeclarations(written)
 			}
 		}
 	}
@@ -668,11 +905,15 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 	}
 	// MachineControl is composed beside the native registry. Its explicit
 	// receiving preparation owns paired listeners; startup creates no default.
-	pairing, err := composeRuntimePairing(ctx, options, questions, inference, sink, report, applications)
-	if err != nil {
-		report(fmt.Errorf("runtime pairing unavailable: %w", err))
-	} else {
-		defer pairing.Close()
+	// Engine check's own runtime composes no pairing (architect ruling 48a.1).
+	var pairing *runtimePairing
+	if !options.engineCheck {
+		pairing, err = composeRuntimePairing(ctx, options, questions, inference, sink, report, applications)
+		if err != nil {
+			report(fmt.Errorf("runtime pairing unavailable: %w", err))
+		} else {
+			defer pairing.Close()
+		}
 	}
 	remoteListener, err := prepareRuntimeRemoteHost(ctx, options, rightsState, inference, sink, report)
 	if err != nil {
@@ -683,6 +924,11 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		return err
 	}
 	defer runtime.Close()
+	if applications != nil {
+		// The Panel's offer reservation uses this host's Job owner (AL, AM).
+		admit := offerAdmission(runtime.OfferDownload)
+		applications.offerDownload.Store(&admit)
+	}
 	var copyProviders *runtimeProviders
 	if inference != nil {
 		copyProviders = inference.providers
@@ -721,25 +967,52 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 	if err := questions.withdrawStale(); err != nil {
 		return err
 	}
+	if registrationQuestions != nil {
+		registrationQuestions.programReview.attach(registrationQuestions)
+		registrationQuestions.resume()
+	}
 	if pairing != nil {
 		if err := pairing.restoreNormal(); err != nil {
 			report(err)
 		}
 	}
 	retentionCtx, stopRetention := context.WithCancel(ctx)
-	waitRetention := inference.serveInputRetention(retentionCtx)
-	if fileSink, ok := sink.(*logging.FileSink); ok {
-		joinSettings := followRuntimeLogSettings(retentionCtx, options, fileSink, report)
+	waitRetention := inference.serveInputRetention(retentionCtx, runtime.ConfigInvalidated)
+	if fileSink, ok := sink.(*logstore.FileSink); ok {
+		var onRightsChange func(func()) func()
+		if rightsState != nil && rightsState.policy != nil {
+			onRightsChange = rightsState.policy.OnChange
+		}
+		joinSettings := followRuntimeLogSettings(retentionCtx, options, fileSink, runtime.ConfigInvalidated, onRightsChange, report)
 		joinLogs := fileSink.MaintainRetention(retentionCtx, func(err error) {
-			writeHostLogLine(os.Stderr, "runtime: log retention: "+err.Error())
+			runtimeHostLine("runtime: log retention: " + err.Error())
 		})
 		defer func() { stopRetention(); joinSettings(); joinLogs() }()
 	}
 	defer waitRetention()
-	// Failed and cancelled downloads' partial files are collected daily; the
-	// host closes after this pass loop has stopped.
-	waitPartials := serveRuntimeJobTmp(retentionCtx, options, runtime, sink, report)
-	defer waitPartials()
+	waitScrub := inference.serveContentScrub(retentionCtx)
+	defer waitScrub()
+	// A rule that expired while the machine slept is reported at the resume,
+	// where Go's timers can run late (rights RIGHTS-R23).
+	waitResume := followResume(retentionCtx, credentials.runtimeRights.expireDue)
+	defer waitResume()
+	// Finished downloads' temporary files are collected daily: expired
+	// results with no other name, and the partials of failed or cancelled
+	// work. The host closes after this pass loop has stopped.
+	waitTmp := serveRuntimeJobTmp(retentionCtx, options, runtime, sink, report)
+	defer waitTmp()
+	// Expired message records, their lock files and killed writers' staged
+	// files are collected daily under tmp_max_retention.
+	waitRecords := serveRuntimeRecordRetention(retentionCtx, options, applications, sink, report)
+	defer waitRecords()
+	if packing != nil {
+		var apps *applicationV3Gateway
+		if applications != nil {
+			apps = applications.v3
+		}
+		waitPacking := packing.serve(retentionCtx, runtimePackingSetup(options, inference, credentials.runtimeRights, apps))
+		defer waitPacking()
+	}
 	defer stopRetention()
 	if options.isolated != "" {
 		describeIsolated(os.Stderr, options)
@@ -750,11 +1023,17 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 	// binding ID. It completes, and the router reads the adopted hosts,
 	// before the runtime reports ready, so no early request carries the
 	// replaced binding. It follows withdrawStale: questions it opens stay.
-	if inference != nil && inference.providers != nil {
-		if err := inference.providers.adoptAtStartup(ctx); err != nil {
-			return err
+	var hostBindingsReady <-chan struct{}
+	var startupProviders *runtimeProviders
+	if inference != nil {
+		startupProviders = inference.providers
+		var adoptErr error
+		hostBindingsReady, adoptErr = startupProviders.adoptHostsBeforeReady(ctx, report)
+		if adoptErr != nil {
+			return adoptErr
 		}
 	}
+	registrationQuestions.resumeProgramRemovalsAfter(startupProviders.hostRightsReadyAfter(hostBindingsReady), startupProviders.startupHostViewLive)
 	if ready != nil {
 		address := ""
 		if inference != nil {
@@ -762,6 +1041,26 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		}
 		if err := ready(address); err != nil {
 			return err
+		}
+	}
+	if downloadArchive != nil {
+		defer downloadArchive.startWorkers(ctx, runtime.ConfigInvalidated, accountArchive)()
+	}
+	if options.endpoint == "" && options.stateDir == "" {
+		endpoint, err := options.defaultEndpoint("runtime-v1")
+		if err != nil {
+			report(fmt.Errorf("runtime readiness notification: %w", err))
+		} else {
+			// Publication is a wake hint. A busy marker cannot delay service.
+			publication, cancel := context.WithCancel(ctx)
+			published := make(chan struct{})
+			go func() {
+				defer close(published)
+				if err := readyhint.PublishRuntimeReady(publication, endpoint); err != nil && publication.Err() == nil {
+					report(fmt.Errorf("runtime readiness notification: %w", err))
+				}
+			}()
+			defer func() { cancel(); <-published }()
 		}
 	}
 	err = runtime.Serve(ctx)
@@ -842,7 +1141,27 @@ func runtimeLogPath(path string) (string, error) {
 	return path, nil
 }
 
-func runtimeLogSink(path string) (logging.Sink, io.Closer, error) {
+// runtimeLogKeep reads --log-keep. The default is WARN (design §3.2): lower
+// levels stay in the memory ring, which reader@2 ReadMemory serves to the
+// Panel, follow and applications (LOG-P11, ruling A3).
+func runtimeLogKeep(name string) (*logstore.Level, error) {
+	levels := map[string]logstore.Level{"debug": logstore.LevelDebug, "info": logstore.LevelInfo, "warn": logstore.LevelWarn, "error": logstore.LevelError}
+	if name == "" {
+		name = "warn"
+	}
+	level, ok := levels[strings.ToLower(name)]
+	if !ok {
+		return nil, fmt.Errorf("runtime: --log-keep takes debug, info, warn or error")
+	}
+	return &level, nil
+}
+
+func runtimeLogSink(path string) (logstore.Sink, io.Closer, error) {
+	keep, _ := runtimeLogKeep("")
+	return runtimeKeptLogSink(path, keep)
+}
+
+func runtimeKeptLogSink(path string, keep *logstore.Level) (logstore.Sink, io.Closer, error) {
 	path, err := runtimeLogPath(path)
 	if err != nil {
 		return nil, nil, err
@@ -850,7 +1169,11 @@ func runtimeLogSink(path string) (logging.Sink, io.Closer, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, nil, err
 	}
-	sink, err := logging.OpenDefaultRetainedFileSink(path)
+	// The runtime's store is tiered: applications' records enter a memory
+	// ring and reach the disk by policy, compressed and batched.
+	sink, err := logstore.OpenDefaultTieredFileSink(path, logstore.TierPolicy{KeepLevel: keep, Report: func(err error) {
+		runtimeHostLine("runtime: log store: " + err.Error())
+	}})
 	if err != nil {
 		return nil, nil, err
 	}

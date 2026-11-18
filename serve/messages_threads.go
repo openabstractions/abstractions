@@ -19,7 +19,9 @@ import (
 // it has a thread with; other chats are counted per program. A thread is any
 // accepted message between two chats, in either direction. Each chat keeps a
 // small index of the chats it exchanged messages with, newest first. The index
-// is display data: it selects no receiver and grants nothing.
+// selects no receiver and grants nothing. Messages.FullTools reads it to ask
+// the person only about chats that share a thread; a thread past the newest
+// 64 asks nothing (messages_full_tools.go).
 
 const (
 	messageThreadPeers = 64

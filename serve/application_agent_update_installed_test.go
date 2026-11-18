@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -84,6 +86,13 @@ func forgetKeepFacts(t *testing.T, run *selfRegisteredRun, request applications.
 			}
 			a := *mark.Agent
 			a.KeptRelease, a.Companions = nil, json.RawMessage("null")
+			// The kept image's bytes, as its enrollment recorded them.
+			raw, err := os.ReadFile(mark.Program)
+			if err != nil {
+				return err
+			}
+			sum := sha256.Sum256(raw)
+			a.ImageHash = hex.EncodeToString(sum[:])
 			mark.Agent = &a
 			marks[m.Application] = mark
 		}
@@ -257,6 +266,7 @@ func TestAgentUpdateInstalledPreviewShrinkingDeclarationIsSilent(t *testing.T) {
 		old := m.StagedProgram[:len(m.StagedProgram)-len(".staged")]
 		writeAgentImage(t, old, agentPreviewImage(agentReleaseFixture(t, nil), "kept with a tool "+m.Application))
 	}
+	forgetKeepFacts(t, run, request)
 	stageInstalledCopy(t, request, agentPreviewImage(agentReleaseFixture(t, func(d map[string]any) { d["tools"] = []any{} }), "preview without tools"))
 	got := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
 	if got.Reason != "update_ready" || got.Question != "" {

@@ -130,6 +130,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode
 func (ServiceErrorCode) IsKnown() bool
 func (ServiceErrorCode) Known() bool
@@ -318,6 +319,8 @@ type FrameWriter interface
   WriteFrame(frame []byte) error
 type DispatchError string
 func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 type FrameExchanger interface
   ExchangeFrame(frame []byte) ([]byte, error)
 type ServiceError struct
@@ -335,6 +338,7 @@ type ServedService interface
   ServiceContract() string
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
 type MachineControl interface
@@ -350,6 +354,8 @@ type MachineControlClient struct
 func NewMachineControlClient(t MachineControlTransport) *MachineControlClient
 type MachineControlDispatcher struct
   Handler MachineControl
+  HandlerFor func(ctx context.Context) MachineControl
+func (MachineControlClient) WithContext(ctx context.Context) *MachineControlClient
 func (MachineControlDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (MachineControlClient) StartOffer(request MachineRequestIdentity, invitationAddress string, preparation MachinePreparation) (result MachineStart, err error)
 func (MachineControlClient) Enter(request MachineRequestIdentity, code string, preparation MachinePreparation) (result MachineStart, err error)
@@ -363,3 +369,4 @@ func (MachineControlDispatcher) ServiceContract() string
 func (MachineControlDispatcher) DescribeServiceDefinitionHash() string
 func (MachineControlDispatcher) WriteFrame(frame []byte) error
 func (MachineControlDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (MachineControlDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)

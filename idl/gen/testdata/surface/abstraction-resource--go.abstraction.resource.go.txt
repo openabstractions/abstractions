@@ -46,6 +46,22 @@ func (AcquireOutcome) UnmarshalJSON(data []byte) error
 func AcquireOutcomeValues() []AcquireOutcome
 func (AcquireOutcome) IsKnown() bool
 func (AcquireOutcome) Known() bool
+type PendingOutcome uint32
+const PendingOutcomeWaiting
+const PendingOutcomeNone
+const PendingOutcomeInvalid
+const PendingOutcomeForbidden
+const PendingOutcomeUnavailable
+func (PendingOutcome) String() string
+func (PendingOutcome) WireName() (string, bool)
+func ParsePendingOutcome(word string) (PendingOutcome, bool)
+func (PendingOutcome) MarshalText() ([]byte, error)
+func (PendingOutcome) UnmarshalText(text []byte) error
+func (PendingOutcome) MarshalJSON() ([]byte, error)
+func (PendingOutcome) UnmarshalJSON(data []byte) error
+func PendingOutcomeValues() []PendingOutcome
+func (PendingOutcome) IsKnown() bool
+func (PendingOutcome) Known() bool
 type AcquireFreeOutcome uint32
 const AcquireFreeOutcomeAcquired
 const AcquireFreeOutcomeInsufficient
@@ -94,6 +110,25 @@ func (ProcessBindOutcome) UnmarshalJSON(data []byte) error
 func ProcessBindOutcomeValues() []ProcessBindOutcome
 func (ProcessBindOutcome) IsKnown() bool
 func (ProcessBindOutcome) Known() bool
+type GroupChangeOutcome uint32
+const GroupChangeOutcomeApplied
+const GroupChangeOutcomeUnknownLease
+const GroupChangeOutcomeNotPermitted
+const GroupChangeOutcomeOtherPool
+const GroupChangeOutcomeFull
+const GroupChangeOutcomeInvalid
+const GroupChangeOutcomeUnavailable
+const GroupChangeOutcomeForbidden
+func (GroupChangeOutcome) String() string
+func (GroupChangeOutcome) WireName() (string, bool)
+func ParseGroupChangeOutcome(word string) (GroupChangeOutcome, bool)
+func (GroupChangeOutcome) MarshalText() ([]byte, error)
+func (GroupChangeOutcome) UnmarshalText(text []byte) error
+func (GroupChangeOutcome) MarshalJSON() ([]byte, error)
+func (GroupChangeOutcome) UnmarshalJSON(data []byte) error
+func GroupChangeOutcomeValues() []GroupChangeOutcome
+func (GroupChangeOutcome) IsKnown() bool
+func (GroupChangeOutcome) Known() bool
 type ServiceErrorCode string
 const ServiceErrorCodeHandlerError
 const ServiceErrorCodeInvalidResult
@@ -235,6 +270,10 @@ type AcquireResult struct
   Outcome AcquireOutcome
   Lease *Lease
   Asked []YieldRecord
+type PendingAcquire struct
+  Outcome PendingOutcome
+  Word string
+  Revision int64
 type AcquireFreeResult struct
   Outcome AcquireFreeOutcome
   Lease *Lease
@@ -265,6 +304,9 @@ type LeaseChangeResult struct
   Change *LeaseChange
 type ProcessBindResult struct
   Outcome ProcessBindOutcome
+type GroupChangeResult struct
+  Outcome GroupChangeOutcome
+  Borrowers int64
 type EndpointRefusalDetail struct
   Source EndpointRefusalSource
   Decision EndpointRefusalDecision
@@ -310,6 +352,8 @@ type FrameWriter interface
   WriteFrame(frame []byte) error
 type DispatchError string
 func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 func ServiceName(frame []byte) (string, error)
 func ServiceMethod(frame []byte) (service string, method string, err error)
 type FrameExchanger interface
@@ -329,6 +373,7 @@ type ServedService interface
   ServiceContract() string
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
 type Table interface
@@ -340,6 +385,8 @@ type TableClient struct
 func NewTableClient(t TableTransport) *TableClient
 type TableDispatcher struct
   Handler Table
+  HandlerFor func(ctx context.Context) Table
+func (TableClient) WithContext(ctx context.Context) *TableClient
 func (TableDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (TableClient) Resources() (result ResourcesResult, err error)
 func (TableClient) Holders(resource string, fresh bool) (result HoldersResult, err error)
@@ -349,9 +396,13 @@ func (TableDispatcher) ServiceContract() string
 func (TableDispatcher) DescribeServiceDefinitionHash() string
 func (TableDispatcher) WriteFrame(frame []byte) error
 func (TableDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (TableDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+func ParkedServiceMethod(frame []byte) (service, method string, parked bool, err error)
 type Leases interface
   AcquireFor(subject oaImported0, resource string, amount, waitMs int64) (AcquireResult, error)
   Acquire(resource string, amount, waitMs int64) (AcquireResult, error)
+  AcquireRequest(request, resource string, amount, waitMs int64) (AcquireResult, error)
+  ObservePending(request string, revision, waitMs int64) (PendingAcquire, error)
   AcquireFree(resource string, amount int64) (AcquireFreeResult, error)
   Renew(lease string) (LeaseChangeResult, error)
   Release(lease string) (LeaseChangeResult, error)
@@ -359,15 +410,23 @@ type Leases interface
   Answer(request string, answer YieldAnswer, reason string) (AnswerCallResult, error)
   BindProcess(lease string, pid int64) (ProcessBindResult, error)
   Label(lease, text string) (LeaseChangeResult, error)
+  AddBorrower(holding, borrowerLease, borrowerProgram string) (GroupChangeResult, error)
+  RemoveBorrower(holding, borrowerLease string) (GroupChangeResult, error)
+  YieldBorrowers(holding, reason string) (GroupChangeResult, error)
 type LeasesTransport interface
   FrameExchanger
 type LeasesClient struct
 func NewLeasesClient(t LeasesTransport) *LeasesClient
 type LeasesDispatcher struct
   Handler Leases
+  HandlerFor func(ctx context.Context) Leases
+  ParkedObserve func(context.Context, *int64) (Leases, error)
+func (LeasesClient) WithContext(ctx context.Context) *LeasesClient
 func (LeasesDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (LeasesClient) AcquireFor(subject oaImported0, resource string, amount, waitMs int64) (result AcquireResult, err error)
 func (LeasesClient) Acquire(resource string, amount, waitMs int64) (result AcquireResult, err error)
+func (LeasesClient) AcquireRequest(request, resource string, amount, waitMs int64) (result AcquireResult, err error)
+func (LeasesClient) ObservePending(request string, revision, waitMs int64) (result PendingAcquire, err error)
 func (LeasesClient) AcquireFree(resource string, amount int64) (result AcquireFreeResult, err error)
 func (LeasesClient) Renew(lease string) (result LeaseChangeResult, err error)
 func (LeasesClient) Release(lease string) (result LeaseChangeResult, err error)
@@ -375,12 +434,16 @@ func (LeasesClient) Observe(cursor string, waitMs int64) (result ObserveResult, 
 func (LeasesClient) Answer(request string, answer YieldAnswer, reason string) (result AnswerCallResult, err error)
 func (LeasesClient) BindProcess(lease string, pid int64) (result ProcessBindResult, err error)
 func (LeasesClient) Label(lease, text string) (result LeaseChangeResult, err error)
+func (LeasesClient) AddBorrower(holding, borrowerLease, borrowerProgram string) (result GroupChangeResult, err error)
+func (LeasesClient) RemoveBorrower(holding, borrowerLease string) (result GroupChangeResult, err error)
+func (LeasesClient) YieldBorrowers(holding, reason string) (result GroupChangeResult, err error)
 func (LeasesDispatcher) DescribeService() (contract string, ready bool, why string)
 func (LeasesDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (LeasesDispatcher) ServiceContract() string
 func (LeasesDispatcher) DescribeServiceDefinitionHash() string
 func (LeasesDispatcher) WriteFrame(frame []byte) error
 func (LeasesDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (LeasesDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 func DecodeHolderAt(in []byte, depth, limit int) (*Holder, int, error)
 func EncodeHolderAt(v *Holder, depth int) []byte
 func EncodeHolder(v *Holder) []byte
@@ -413,6 +476,10 @@ func DecodeAcquireResultAt(in []byte, depth, limit int) (*AcquireResult, int, er
 func EncodeAcquireResultAt(v *AcquireResult, depth int) []byte
 func EncodeAcquireResult(v *AcquireResult) []byte
 func DecodeAcquireResult(in []byte) (*AcquireResult, error)
+func DecodePendingAcquireAt(in []byte, depth, limit int) (*PendingAcquire, int, error)
+func EncodePendingAcquireAt(v *PendingAcquire, depth int) []byte
+func EncodePendingAcquire(v *PendingAcquire) []byte
+func DecodePendingAcquire(in []byte) (*PendingAcquire, error)
 func DecodeAcquireFreeResultAt(in []byte, depth, limit int) (*AcquireFreeResult, int, error)
 func EncodeAcquireFreeResultAt(v *AcquireFreeResult, depth int) []byte
 func EncodeAcquireFreeResult(v *AcquireFreeResult) []byte
@@ -449,3 +516,7 @@ func DecodeProcessBindResultAt(in []byte, depth, limit int) (*ProcessBindResult,
 func EncodeProcessBindResultAt(v *ProcessBindResult, depth int) []byte
 func EncodeProcessBindResult(v *ProcessBindResult) []byte
 func DecodeProcessBindResult(in []byte) (*ProcessBindResult, error)
+func DecodeGroupChangeResultAt(in []byte, depth, limit int) (*GroupChangeResult, int, error)
+func EncodeGroupChangeResultAt(v *GroupChangeResult, depth int) []byte
+func EncodeGroupChangeResult(v *GroupChangeResult) []byte
+func DecodeGroupChangeResult(in []byte) (*GroupChangeResult, error)

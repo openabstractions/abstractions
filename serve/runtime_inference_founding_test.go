@@ -57,6 +57,7 @@ func TestFoundingUseThroughTheRuntimesDecisionPoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.policy.Definitions = catalog
+	serveFixtureHostBinding(t, r.policy)
 	a, book := firstUseBook(t)
 	a.rights = r
 	r.firstUse, r.awaitQuestions = a.admitFirstUse, a.awaitQuestions
@@ -81,12 +82,14 @@ func TestFoundingUseThroughTheRuntimesDecisionPoint(t *testing.T) {
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(upstream.Close)
-	routes := router.New(router.NewHosted("deepseek", upstream.URL, router.WireOpenAICompatible, "deepseek"))
+	route := router.NewHosted("deepseek", upstream.URL, router.WireOpenAICompatible, "deepseek")
+	route.BindingID = fixtureHostBinding
+	routes := router.New(route)
 	routes.UseCredentials(func(context.Context, string, string, string) (map[string]string, error) {
 		return map[string]string{"Authorization": "Bearer fixture"}, nil
 	})
 	routes.Survey()
-	provider, err := inference.New(inference.Config{Router: routes, SurveyAge: time.Hour, Decide: r.decideInference,
+	provider, err := inference.New(inference.Config{ChatLogicalOwner: "fixture-runtime-job-owner", Router: routes, SurveyAge: time.Hour, Decide: r.decideInference,
 		// The holder's Apply decides use through the runtime's decision
 		// point, which admits the credential's first-use question.
 		Apply: func(ctx context.Context, s inference.Subject, _, name, _ string) (map[string]string, string) {

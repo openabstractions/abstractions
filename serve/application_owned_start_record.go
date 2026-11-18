@@ -1,10 +1,9 @@
 package main
 
 import (
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"strconv"
 	"time"
-
-	logging "github.com/openabstractions/abstraction-logging/go"
 )
 
 // The runtime records who opened an app it started (architect ruling
@@ -31,8 +30,8 @@ func processFiletime(t time.Time) string {
 }
 
 // ownedStartRecord is the log line of one owned host start.
-func ownedStartRecord(at time.Time, application, opener string, b ownedApplicationBinding) logging.Record {
-	return logging.Record{Schema: logging.SchemaVersion, Time: logging.At(at), Level: logging.LevelInfo, Msg: "Started an app for the program that opened it",
+func ownedStartRecord(at time.Time, application, opener string, b ownedApplicationBinding) logstore.Record {
+	return logstore.Record{Schema: logstore.SchemaVersion, Time: logstore.At(at), Level: logstore.LevelInfo, Msg: "Started an app for the program that opened it",
 		Attrs: map[string]string{"oa_event": ownedStartEvent, "application": application, "opener": opener,
 			"host_pid": strconv.Itoa(b.pid), "host_created": processFiletime(b.started)}}
 }

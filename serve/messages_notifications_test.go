@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	asks "github.com/openabstractions/abstraction-asks/go"
 	awire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -111,124 +110,6 @@ func TestMessagesNotificationsNotesRunningTerminalAndBlock(t *testing.T) {
 				t.Fatal(rows, err)
 			}
 		})
-	}
-}
-
-// S2 (architect ruling 2026-11-09): the second refusal pauses the pair for 8
-// hours and posts one notice naming it with Resume; the person's Resume
-// admits the next send; the pause also ends on its own after 8 hours.
-func TestMessagePausePostsResumeAndExpires(t *testing.T) {
-	ctx := context.Background()
-	h, now, actor, q := messagesNoticeFixture(t)
-	// Every step below the Resume runs within one hour.
-	*now = now.Truncate(time.Hour).Add(time.Minute)
-	q.ExpiresUnixMs, q.AnswerByUnixMs = now.Add(time.Hour).UnixMilli(), now.Add(30*time.Minute).UnixMilli()
-	fill := func(prefix string) {
-		t.Helper()
-		for i := 0; i < 20; i++ {
-			q.IdempotencyKey = fmt.Sprintf("%s-%d", prefix, i)
-			q.Body = q.IdempotencyKey
-			if got := h.messages.accept(ctx, actor, "native-target", q, false, ""); got.Outcome != msg.OutcomeSent {
-				t.Fatal(prefix, i, got)
-			}
-		}
-		for i := 0; i < 2; i++ {
-			q.IdempotencyKey = fmt.Sprintf("%s-overflow-%d", prefix, i)
-			q.Body = q.IdempotencyKey
-			if got := h.messages.accept(ctx, actor, "native-target", q, false, ""); got.Outcome != msg.OutcomeExhausted {
-				t.Fatal(got)
-			}
-			if _, err := h.progressPairNotification(ctx, actor, "native-target", q); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	fill("first")
-	if _, err := h.progressPairNotification(ctx, actor, "native-target", q); err != nil {
-		t.Fatal(err)
-	}
-	rows, _, err := h.messageNotices.book.NotificationHistory()
-	if err != nil || len(rows) != 1 || rows[0].State != awire.NotificationStatePosted {
-		t.Fatal(rows, err)
-	}
-	notice := rows[0].Request
-	if notice.Title != "Messages paused" || notice.Body != "“codex” sent “claude” 20 messages in an hour. Resumes in 8 hours." || len(notice.Actions) != 1 || notice.Actions[0].ID != "resume" || notice.Actions[0].Title != "Resume" {
-		t.Fatal("pause notice", notice)
-	}
-	pause := messagesReadPair(t, h.messages, actor, "native-target").PausedUntil
-	if pause != now.Add(8*time.Hour).UnixMilli() || notice.ExpiresMs != pause {
-		t.Fatal("pause length", pause, notice.ExpiresMs)
-	}
-	// Before the person acts, the pause holds.
-	q.IdempotencyKey, q.Body = "still-paused", "still-paused"
-	if err := h.resumeMessageBudget(ctx, actor, "native-target", q); err != nil {
-		t.Fatal(err)
-	}
-	if got := h.messages.accept(ctx, actor, "native-target", q, false, ""); got.Outcome != msg.OutcomeExhausted || got.RetryAfterMs != 8*time.Hour.Milliseconds() {
-		t.Fatal("paused pair admitted", got)
-	}
-	// B1: the person's Resume, recorded by the Act owner, admits the next
-	// sends within the same hour; the hour's recount starts at the Resume.
-	*now = now.Add(time.Minute)
-	if decided, err := h.messageNotices.book.DecideNotification(rows[0].ID, asks.NotificationAct, "resume", filepath.Join(t.TempDir(), "panel.exe"), nil); err != nil || decided.Outcome != awire.NotificationDecisionOutcomeActed {
-		t.Fatal(decided, err)
-	}
-	for i := 0; i < 2; i++ {
-		q.IdempotencyKey, q.Body = fmt.Sprintf("resumed-%d", i), fmt.Sprintf("resumed-%d", i)
-		if err := h.resumeMessageBudget(ctx, actor, "native-target", q); err != nil {
-			t.Fatal(err)
-		}
-		if got := h.messages.accept(ctx, actor, "native-target", q, false, ""); got.Outcome != msg.OutcomeSent {
-			t.Fatal("resumed pair refused within the hour", i, got)
-		}
-	}
-	// Dismiss is no Resume.
-	*now = now.Add(time.Hour)
-	q.ExpiresUnixMs, q.AnswerByUnixMs = now.Add(time.Hour).UnixMilli(), now.Add(30*time.Minute).UnixMilli()
-	fill("dismissed")
-	second := messagesReadPair(t, h.messages, actor, "native-target").PausedUntil
-	secondRef := messagePauseRef(actor, "native-target", "", second)
-	all, _, err := h.messageNotices.book.NotificationHistory()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dismissed := false
-	for _, row := range all {
-		if row.Request.RequestRef.Key == secondRef.Key {
-			decided, err := h.messageNotices.book.DecideNotification(row.ID, asks.NotificationDismiss, "", filepath.Join(t.TempDir(), "panel.exe"), nil)
-			dismissed = err == nil && decided.Outcome == awire.NotificationDecisionOutcomeDismissed
-		}
-	}
-	if !dismissed {
-		t.Fatal("second pause notice not dismissed", all)
-	}
-	q.IdempotencyKey, q.Body = "after-dismiss", "after-dismiss"
-	if err := h.resumeMessageBudget(ctx, actor, "native-target", q); err != nil {
-		t.Fatal(err)
-	}
-	if got := h.messages.accept(ctx, actor, "native-target", q, false, ""); got.Outcome != msg.OutcomeExhausted {
-		t.Fatal("Dismiss resumed the pair", got)
-	}
-	// The pause ends on its own after 8 hours.
-	*now = now.Add(8 * time.Hour)
-	q.IdempotencyKey, q.Body = "after-pause", "after-pause"
-	q.ExpiresUnixMs, q.AnswerByUnixMs = now.Add(time.Hour).UnixMilli(), now.Add(30*time.Minute).UnixMilli()
-	if got := h.messages.accept(ctx, actor, "native-target", q, false, ""); got.Outcome != msg.OutcomeSent {
-		t.Fatal("expired pause still refuses", got)
-	}
-}
-
-// A pause written before PausedUntil existed ends at the end of its day.
-func TestMessageLegacyPauseEndsWithItsDay(t *testing.T) {
-	day := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
-	b := messageBudget{Paused: true, Day: day.UnixMilli() / messageDayMs, Exhaustions: 2}
-	b.roll(day.Add(20 * time.Hour).UnixMilli())
-	if !b.paused(day.Add(20*time.Hour).UnixMilli()) || b.PausedUntil != day.Add(24*time.Hour).UnixMilli() || b.Paused {
-		t.Fatal("legacy pause", b)
-	}
-	b.roll(day.Add(25 * time.Hour).UnixMilli())
-	if b.paused(day.Add(25*time.Hour).UnixMilli()) || b.Exhaustions != 0 {
-		t.Fatal("legacy pause did not end", b)
 	}
 }
 

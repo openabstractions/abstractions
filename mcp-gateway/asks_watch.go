@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
-	asks "github.com/openabstractions/abstraction-asks/go"
+	"fmt"
+
+	waitwire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/responderwait"
+	asksclient "github.com/openabstractions/abstraction-asks/go/client"
 	"github.com/openabstractions/abstraction-facade/go/client"
-	rights "github.com/openabstractions/abstraction-rights/go"
+	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 )
 
@@ -19,13 +22,26 @@ func (b *messagesBackend) AsksWatch(ctx context.Context, in gateway.AsksWatchInp
 	return gateway.ObserveAsks(ctx, in, responder, b.asksAccess)
 }
 
+// asksWatchAccess reads whether this connection's answerer is enrolled. The
+// runtime binds the answerer, for a connector its proven launcher
+// (RULING-2026-11-28-asks-answering-over-mcp), and its responder wait list
+// answers page for an enrolled answerer and forbidden for any other.
 func asksWatchAccess(machine *client.Machine) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
-		reader, err := machine.ResolveRights(ctx, client.Requirements{Scope: client.ScopeLocal})
+		binding, err := machine.ResolveService(ctx, client.AsksResponderWaitContract, client.Requirements{Scope: client.ScopeLocal})
 		if err != nil {
 			return "", err
 		}
-		decision, err := reader.DecideContext(ctx, asks.AnswerAction, rights.MetaScopeApps)
-		return decision.Outcome.String(), err
+		page, err := asksclient.NewResponderWaitWithTransport(binding.Transport()).ListWaitingContext(ctx, "", 1)
+		if err != nil {
+			return "", err
+		}
+		switch page.Outcome {
+		case waitwire.OutcomePage:
+			return rights.DecisionOutcomePermitted.String(), nil
+		case waitwire.OutcomeForbidden:
+			return rights.DecisionOutcomeNotGranted.String(), nil
+		}
+		return "", fmt.Errorf("asks: enrollment unread: %v", page.Outcome)
 	}
 }

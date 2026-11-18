@@ -179,10 +179,9 @@ func reportCollector() (func(error), func() []string) {
 }
 
 // An installation declaration naming its program as a bare file name resolves
-// it against the tools directory the declarations directory sits beside, and
-// the resolved absolute path is what the runtime launches (facade
-// CONTRACT.md FAC-R7, VISION 2026-09-22 on optional features).
-func TestInstallationBundledProgramResolvesAndLaunches(t *testing.T) {
+// it against the tools directory. The resolved image remains a discovery
+// input until there is a canonical registration and Keep for it.
+func TestInstallationBundledProgramResolvesWithoutLaunchingRaw(t *testing.T) {
 	name := fmt.Sprintf("bundled-%d", time.Now().UnixNano()%1_000_000_000)
 	pidDir := t.TempDir()
 	tools, dir := newInstallationDir(t)
@@ -217,14 +216,11 @@ func TestInstallationBundledProgramResolvesAndLaunches(t *testing.T) {
 		cancel()
 		<-served
 	})
-	s := p.lookup(name)
-	if s == nil {
-		t.Fatalf("no supervisor for %q", name)
+	rows, _, err := p.list()
+	if err != nil || len(rows) != 1 || rows[0].Why != registrationPreparingReason ||
+		rows[0].Declaration.Program != "" || p.lookup(name) != nil || len(pids(t, pidDir)) != 0 {
+		t.Fatalf("raw installation reached the serving view: %+v, %v", rows, err)
 	}
-	s.activate()
-	eventually(t, 10*time.Second, "the bundled program launching", func() bool {
-		return len(pids(t, pidDir)) == 1
-	})
 }
 
 // A bundled name that resolves to no file beside the tools directory is

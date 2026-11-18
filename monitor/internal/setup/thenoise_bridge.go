@@ -14,10 +14,12 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	identity "github.com/openabstractions/abstraction-identity"
 	thenoise "github.com/openabstractions/abstraction-provider-thenoise/go"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
@@ -25,7 +27,11 @@ import (
 
 const theNoiseProviderID = product.TheNoise
 
-func theNoiseEnginePath(path string) error {
+// shortBatchFolder refuses an engine folder an engine started through a batch
+// file with ROCm kernel libraries cannot use: one off a local drive, longer
+// than the engine's declared limit, or holding batch characters. It is the
+// "short-batch-folder" install folder rule (engineInstall).
+func shortBatchFolder(path string) error {
 	if err := identity.LocalPath(path); err != nil {
 		return err
 	}
@@ -46,7 +52,7 @@ func theNoiseFolders() (root, state, models string, err error) {
 	if home.Isolated {
 		return "", "", "", errIsolatedProvider
 	}
-	root, err = installPath(theNoiseArtifact())
+	root, err = installPath(checkedEngineArtifact())
 	return root, filepath.Join(home.Data, "OA", "p", "tn"), filepath.Join(home.Data, "OA", "m", "tn"), err
 }
 
@@ -73,21 +79,49 @@ var theNoiseCLI = func(ctx context.Context, args ...string) error {
 	return nil
 }
 
-func (r Runner) installTheNoiseFiles(ctx context.Context, a Artifact, root, archive string) error {
-	if a != theNoiseArtifact() {
-		return errors.New("TheNoise package differs from its reviewed pin")
+const (
+	checkedSettledReason      = "thenoise:removal-settled"
+	checkedOlderSettledReason = "The interrupted removal was stopped; the installed files are intact"
+)
+
+func needsReadinessCheck(effect Effect) bool {
+	return effect.Removing || effect.Phase == Installed && effect.Reason == checkedOlderSettledReason ||
+		effect.Phase == Failed && effect.Reason == checkedSettledReason
+}
+
+func checkedNormalInstall(effect Effect) bool {
+	return effect.Phase == Installed && !needsReadinessCheck(effect)
+}
+
+func checkedReuseRefusal(root string) error {
+	return fmt.Errorf("The files in %s can't be safely reused, so nothing was changed.", root)
+}
+
+func checkedStepRefusal(a Artifact) error {
+	if folder := checkedKeptFolder(a); folder != "" {
+		return checkedReuseRefusal(folder)
 	}
-	if ok, err := ArchiveInstalled(a, root); err != nil || !ok {
-		return errors.New("TheNoise's staged managed package is not verified")
+	return errCheckedEngineOff
+}
+
+func checkedKeptFolder(a Artifact) string {
+	if a != checkedEngineArtifact() {
+		return ""
 	}
-	_, state, _, err := theNoiseFolders()
+	root, err := installPath(a)
 	if err != nil {
-		return err
+		return ""
 	}
-	if err := verifyFile(archive, a); err != nil {
-		return err
+	aside := filepath.Join(filepath.Dir(root), "."+filepath.Base(root)+".removing")
+	for _, path := range []string{root, aside} {
+		hold, err := programfiles.HoldDirectory(path)
+		if err == nil {
+			//unchecked: read-only path observation for display
+			hold.Release()
+			return path
+		}
 	}
-	return theNoiseCLI(ctx, "engine", "install", "-engine-dir", filepath.Join(root, "e"), "-state", state, "-engine-zip", archive)
+	return ""
 }
 
 // ownedTheNoise requires the current approved plan and its installed effect.
@@ -101,7 +135,7 @@ func ownedTheNoise(ctx context.Context, journal Journal) (State, string, error) 
 		return State{}, "", errors.New("approve the current TheNoise package plan first")
 	}
 	a, err := journal.ComponentArtifact(state, "thenoise-engine")
-	if err != nil || a != theNoiseArtifact() || state.Effects["thenoise-engine"].Phase != Installed || state.Effects["thenoise-engine"].Removing {
+	if err != nil || a != checkedEngineArtifact() || !checkedNormalInstall(state.Effects["thenoise-engine"]) {
 		return State{}, "", errors.New("Setup has no current journal-owned TheNoise installation")
 	}
 	root, err := installPath(a)
@@ -122,7 +156,50 @@ type engineRegistry interface {
 }
 
 var setupEngineRegistry = func(ctx context.Context) (engineRegistry, error) {
-	return discoverRuntime().ResolveRegistryV2(ctx, client.Requirements{Scope: client.ScopeLocal})
+	registry, err := discoverRuntime().ResolveRegistryV2(ctx, client.Requirements{Scope: client.ScopeLocal})
+	if err != nil {
+		return nil, err
+	}
+	return registryV2Adapter{registry}, nil
+}
+
+// registryV2Adapter binds each call's context on the generated registry client.
+type registryV2Adapter struct{ c *fwire.RegistryV2Client }
+
+func (r registryV2Adapter) Declarations(ctx context.Context) (fwire.DeclarationListV2, error) {
+	return r.c.WithContext(ctx).Declarations()
+}
+
+func (r registryV2Adapter) Declare(ctx context.Context, revision string, d fwire.DeclarationWithExtensions) (fwire.DeclarationChange, error) {
+	return r.c.WithContext(ctx).Declare(revision, d)
+}
+
+func (r registryV2Adapter) Withdraw(ctx context.Context, revision, name string) (fwire.DeclarationChange, error) {
+	return r.c.WithContext(ctx).Withdraw(revision, name)
+}
+
+// Observe waits for a change after cursor until ctx ends, within the
+// registry's 30-second limit for one wait.
+func (r registryV2Adapter) Observe(ctx context.Context, cursor string) (string, error) {
+	var waitMs int64
+	if cursor != "" {
+		waitMs = registryObserveLimitMs
+		if deadline, ok := ctx.Deadline(); ok {
+			waitMs = min(waitMs, max(time.Until(deadline).Milliseconds(), 0))
+		}
+	}
+	page, err := r.c.WithContext(ctx).Observe(cursor, waitMs)
+	if err == nil && page.Cursor == "" {
+		err = fmt.Errorf("engine registry observation answered %v without a cursor", page.Outcome)
+	}
+	return page.Cursor, err
+}
+
+// registryObserveLimitMs is the registry contract's largest Observe wait.
+const registryObserveLimitMs = 30000
+
+func (r registryV2Adapter) ReplacePinned(ctx context.Context, revision string, d fwire.PinnedDeclaration) (fwire.DeclarationChange, error) {
+	return r.c.WithContext(ctx).ReplacePinned(revision, d)
 }
 
 func theNoiseDeclaration(root, state, models, program, runtimeProgram string) fwire.DeclarationWithExtensions {
@@ -293,11 +370,37 @@ func configureTheNoise(ctx context.Context, journal Journal, assets []ModelAsset
 			return err
 		}
 	}
+	return requireTheNoiseRegistration(ctx, owned, root)
+}
+
+func requireTheNoiseRegistration(ctx context.Context, owned State, root string) error {
 	declaration, err := expectedTheNoiseDeclaration(root)
 	if err != nil {
 		return err
 	}
-	return registerTheNoise(ctx, journal, owned, declaration)
+	// The active exact registration may be read back. A missing row
+	// needs a non-replacing engine file check before Setup can register it.
+	registry, err := setupEngineRegistry(ctx)
+	if err != nil {
+		return err
+	}
+	page, found, err := registryDeclaration(ctx, registry, declaration)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errCheckedEngineOff
+	}
+	prior, ok := owned.EngineDeclarations[TheNoise]
+	if !ok || !sameEngineDeclaration(prior, declaration) {
+		return errors.New("the existing provider declaration has no Setup journal ownership; it was preserved")
+	}
+	for _, row := range page.Declarations {
+		if row.State.Declaration.Name == declaration.Declaration.Name && theNoiseRegistrationReady(row.State.Readiness) {
+			return nil
+		}
+	}
+	return errCheckedEngineOff
 }
 
 // Registration follows the fixed model checks above. A durable exact intent
@@ -312,6 +415,9 @@ func registerSetupEngine(ctx context.Context, journal Journal, owned State, engi
 		return err
 	}
 	if prior, ok := owned.EngineDeclarations[engine]; ok && !sameEngineDeclaration(prior, declaration) {
+		if engine == PyTorch {
+			return errors.New("the recorded PyTorch registration requires an exact replacement")
+		}
 		// Setup's own registration serves other models than it now should:
 		// it is withdrawn and declared afresh.
 		if err := withdrawSetupEngine(ctx, journal, registry, owned.Plan.ID, engine, prior); err != nil {
@@ -320,6 +426,9 @@ func registerSetupEngine(ctx context.Context, journal Journal, owned State, engi
 	}
 	page, found, err := registryDeclaration(ctx, registry, declaration)
 	if errors.Is(err, errRegistryProgramMissing) {
+		if engine == PyTorch {
+			return err
+		}
 		// Setup reinstalls the program, so the leftover declaration of the
 		// deleted one is withdrawn and declared afresh.
 		change, werr := registry.Withdraw(ctx, page.Revision, declaration.Declaration.Name)
@@ -341,6 +450,22 @@ func registerSetupEngine(ctx context.Context, journal Journal, owned State, engi
 			return errors.New("the existing provider declaration has no Setup journal ownership; it was preserved")
 		}
 		return nil
+	}
+	if _, recorded := owned.EngineDeclarations[engine]; engine == PyTorch && recorded {
+		return errPyTorchRegistrationMissing
+	}
+	if engine == PyTorch {
+		home, err := CurrentHome()
+		if err != nil {
+			return err
+		}
+		store, err := installedPictureStoreDeclaration(home)
+		if err != nil {
+			return err
+		}
+		if err := confirmPictureStoreForWrite(ctx, registry, store, page.Revision); err != nil {
+			return err
+		}
 	}
 	if err := journal.saveEngineDeclaration(ctx, owned.Plan.ID, engine, declaration); err != nil {
 		return err
@@ -404,130 +529,10 @@ func withdrawSetupEngine(ctx context.Context, journal Journal, registry engineRe
 	})
 }
 
-// RemoveTheNoise removes only the current Setup-owned engine. The registry's
-// Applied withdrawal returns after its supervisor has halted the owned tree.
-// Personal engines, model files, content, results and audit stay in place.
-func (r Runner) RemoveTheNoise(ctx context.Context) error {
-	controller, err := DefaultTheNoiseController(r.Journal)
-	if err != nil {
-		return err
-	}
-	return controller.withProviderOperation(ctx, func() error { return r.removeTheNoiseLocked(ctx, controller) })
-}
-
-func (r Runner) removeTheNoiseLocked(ctx context.Context, controller ModelController) error {
-	state, err := r.Journal.Load(ctx)
-	if err != nil {
-		return err
-	}
-	a, err := r.Journal.ComponentArtifact(state, "thenoise-engine")
-	if err != nil || state.Plan.ID == "" || state.ApprovedPlanID != state.Plan.ID || a != theNoiseArtifact() || state.Effects["thenoise-engine"].Phase != Installed {
-		return errors.New("Setup has no current journal-owned TheNoise installation")
-	}
-	root, err := installPath(a)
-	if err != nil {
-		return err
-	}
-	if !state.Effects["thenoise-engine"].Removing {
-		if _, _, err := ownedTheNoise(ctx, r.Journal); err != nil {
-			return err
-		}
-	}
-	expected, err := expectedTheNoiseDeclaration(root)
-	if err != nil {
-		return err
-	}
-	declaration, configured := state.EngineDeclarations[TheNoise]
-	if configured && !sameEngineDeclaration(declaration, expected) {
-		return errors.New("the journal's TheNoise declaration differs from its fixed owned paths")
-	}
-	registry, err := setupEngineRegistry(ctx)
-	if err != nil {
-		return err
-	}
-	page, found, err := registryDeclaration(ctx, registry, expected)
-	if errors.Is(err, errRegistryProgramMissing) {
-		found, err = true, nil
-	}
-	if err != nil {
-		return err
-	}
-	if found {
-		if !configured {
-			return errors.New("the TheNoise declaration has no Setup ownership; it was preserved")
-		}
-		change, err := registry.Withdraw(ctx, page.Revision, declaration.Declaration.Name)
-		if err != nil {
-			return err
-		}
-		if change.Outcome != fwire.DeclarationEditOutcomeApplied {
-			return errors.New("TheNoise withdrawal did not confirm its owned processes stopped; engine preserved")
-		}
-	}
-	_, providerState, _, err := theNoiseFolders()
-	if err != nil {
-		return err
-	}
-	if !state.Effects["thenoise-engine"].Removing {
-		if err := theNoiseCLI(ctx, "engine", "unlock", "-engine-dir", filepath.Join(root, "e"), "-state", providerState); err != nil {
-			return err
-		}
-		if err := r.Journal.recordTheNoiseRemoval(ctx, state, false); err != nil {
-			return err
-		}
-	}
-	_, err = removePackageTree(theNoiseArtifact(), root)
-	if err != nil {
-		return err
-	}
-	// Manifest/verification caches may have been reused by a personal CLI
-	// installation. Their independent identity is unproven, so preserve them.
-	state, err = r.Journal.Load(ctx)
-	if err != nil {
-		return err
-	}
-	if err := cas.ChangeLimitContext(ctx, controller.JournalPath, maxJournalBytes, func(raw []byte) ([]byte, error) {
-		model, err := controller.decode(raw)
-		if err != nil {
-			return nil, err
-		}
-		model.ProviderConfigured, model.ProviderConfiguring = false, false
-		model.ProviderFailure = "The owned engine was removed; reinstall it to configure these preserved model files"
-		return json.Marshal(model)
-	}); err != nil {
-		return err
-	}
-	return r.Journal.recordTheNoiseRemoval(ctx, state, true)
-}
-
-func (j Journal) recordTheNoiseRemoval(ctx context.Context, expected State, finished bool) error {
-	return cas.ChangeLimitContext(ctx, j.Path, maxJournalBytes, func(raw []byte) ([]byte, error) {
-		state, err := decodeState(raw)
-		if err != nil {
-			return nil, err
-		}
-		if state.Plan.ID != expected.Plan.ID || state.ApprovedPlanID != state.Plan.ID || !reflect.DeepEqual(state.Effects["thenoise-engine"], expected.Effects["thenoise-engine"]) {
-			return nil, errors.New("engine removal journal changed")
-		}
-		if err := j.Authorize(state.Plan); err != nil {
-			return nil, err
-		}
-		effect := state.Effects["thenoise-engine"]
-		effect.Removing, effect.Revision = !finished, effect.Revision+1
-		if finished {
-			effect.Phase, effect.Reason = Pending, "The owned engine was removed; model files, results and audit were preserved"
-			state.Configuration["thenoise-model"] = false
-			delete(state.EngineDeclarations, TheNoise)
-		}
-		state.Effects["thenoise-engine"] = effect
-		return json.Marshal(state)
-	})
-}
-
 func cpuPictureRuntime() starterPictureRecipe {
 	return starterPictureRecipe{
 		engine: TheNoise, plan: TheNoiseModelPlan, fixedController: cachedPictureController,
-		fixedFactory: DefaultTheNoiseController, removePackage: Runner.RemoveTheNoise,
+		fixedFactory: DefaultTheNoiseController,
 	}
 }
 
@@ -543,6 +548,13 @@ func DefaultTheNoiseController(journal Journal) (ModelController, error) {
 		Guard: func(ctx context.Context) error { _, _, err := ownedTheNoise(ctx, journal); return err },
 		StageModel: func(ctx context.Context, _ string, _ string, files map[string]string, _ func(int64, int64) error) error {
 			return configureTheNoise(ctx, journal, assets, files)
+		},
+		configurePreflight: func(ctx context.Context) error {
+			owned, root, err := ownedTheNoise(ctx, journal)
+			if err != nil {
+				return err
+			}
+			return requireTheNoiseRegistration(ctx, owned, root)
 		},
 		Probe: func(ctx context.Context, _ string) (bool, error) {
 			owned, root, err := ownedTheNoise(ctx, journal)
@@ -581,17 +593,25 @@ func theNoiseReady(ctx context.Context, journal Journal) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return checkedEngineReadyAt(ctx, journal, state)
+}
+
+func checkedEngineReadyAt(ctx context.Context, journal Journal, state State) (bool, error) {
 	if state.Plan.ID == "" || state.ApprovedPlanID != state.Plan.ID || !slices.Contains(state.Plan.Selected, TheNoise) {
 		return false, nil
 	}
 	a, err := journal.ComponentArtifact(state, "thenoise-engine")
-	if err != nil || a != theNoiseArtifact() || state.Effects["thenoise-engine"].Phase != Installed || state.Effects["thenoise-engine"].Removing {
+	if err != nil || a != checkedEngineArtifact() || !checkedNormalInstall(state.Effects["thenoise-engine"]) {
 		return false, nil
 	}
 	root, err := installPath(a)
 	if err != nil {
 		return false, err
 	}
+	return checkedRegistrationAt(ctx, state, root)
+}
+
+func checkedRegistrationAt(ctx context.Context, state State, root string) (bool, error) {
 	expected, err := expectedTheNoiseDeclaration(root)
 	if err != nil {
 		return false, err
@@ -615,7 +635,11 @@ func theNoiseReady(ctx context.Context, journal Journal) (bool, error) {
 			continue
 		}
 		actual := fwire.DeclarationWithExtensions{Declaration: row.State.Declaration, SupportedExtensions: row.SupportedExtensions}
-		return sameEngineDeclaration(actual, expected) && (row.State.Readiness == fwire.DeclarationReadinessIdle || row.State.Readiness == fwire.DeclarationReadinessReady), nil
+		return sameEngineDeclaration(actual, expected) && theNoiseRegistrationReady(row.State.Readiness), nil
 	}
 	return false, nil
+}
+
+func theNoiseRegistrationReady(readiness fwire.DeclarationReadiness) bool {
+	return readiness == fwire.DeclarationReadinessIdle || readiness == fwire.DeclarationReadinessReady
 }

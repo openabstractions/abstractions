@@ -33,7 +33,7 @@ func (f *agent1478PanelFake) SetAgentEnrollment(_ context.Context, r application
 
 func TestApplicationAgentPanelControlIsConditionalAndDoesNotAnswer(t *testing.T) {
 	f := &agent1478PanelFake{read: applications.AgentEnrollmentResult{Outcome: applications.OutcomePage, Enrollment: &applications.AgentEnrollment{Application: "fixture", Program: `C:\Fixture\assistant.exe`, Revision: "seen-revision", State: applications.AgentEnrollmentStateNone}}}
-	p := &servicePanel{comfyApps: f}
+	p := &servicePanel{setupApps: f}
 	request := func(method, body, key string) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, "/app/fixture/agent", strings.NewReader(body))
@@ -51,6 +51,17 @@ func TestApplicationAgentPanelControlIsConditionalAndDoesNotAnswer(t *testing.T)
 	}
 	if len(f.sets) != 0 {
 		t.Fatal("read changed enrollment")
+	}
+	for _, source := range []string{`data-route="/app/fixture/agent"`, `'X-Panel-Key': view.dataset.key`, `view.replaceChildren(...reply.childNodes)`} {
+		if !strings.Contains(w.Body.String(), source) {
+			t.Fatalf("enrollment form does not use its guarded in-window action: %q", source)
+		}
+	}
+	query := httptest.NewRequest(http.MethodPost, "/app/fixture/agent?k=window-key", strings.NewReader("revision=seen-revision&enabled=true"))
+	rejected := httptest.NewRecorder()
+	p.appAgentEnrollment("window-key", "fixture")(rejected, query)
+	if rejected.Code != http.StatusForbidden || len(f.sets) != 0 {
+		t.Fatal("query-only form reached enrollment mutation", rejected.Code, f.sets)
 	}
 	w = request(http.MethodPost, `revision=seen-revision&enabled=true&agent=true`, "window-key")
 	if w.Code != http.StatusBadRequest || len(f.sets) != 0 {
@@ -74,12 +85,12 @@ func TestApplicationAgentPanelControlIsConditionalAndDoesNotAnswer(t *testing.T)
 }
 
 func TestApplicationAgentStartUsesExistingGuardedNativeEnrollmentPage(t *testing.T) {
-	run, err := newPanelRun("agent:opencode")
+	run, err := newPanelRun(t.Context(), "agent:opencode")
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := &agent1478PanelFake{read: applications.AgentEnrollmentResult{Outcome: applications.OutcomePage, Enrollment: &applications.AgentEnrollment{Application: "opencode", Program: `C:\Fixture\cli\opencode.exe`, Revision: "seen", State: applications.AgentEnrollmentStateNone}}}
-	run.panel.comfyApps = f
+	run.panel.setupApps = f
 	if run.start.path != "/app/opencode/agent" {
 		t.Fatal(run.start.path)
 	}

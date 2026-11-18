@@ -27,6 +27,7 @@ class AuthorizationOperatorClient
   registerAction(expectedRevision, action)
   retireAction(expectedRevision, action)
   explainFor(subject, action, resource)
+  listCompiledDefaults()
   listDefaults()
   requestChange(change, waitMs)
   observeChangeRequest(id, waitMs)
@@ -147,6 +148,7 @@ enum ServiceErrorCode
   UnknownService
   UnknownMethod
   WrongMode
+  Internal
 function decode(data)
 function decodeAccountDefault(data)
 function decodeActionDescription(data)
@@ -159,6 +161,8 @@ function decodeCatalogEntry(data)
 function decodeChangeRequestPage(data)
 function decodeChangeRequestState(data)
 function decodeCheckBatchRequest(data)
+function decodeCompiledDefault(data)
+function decodeCompiledDefaultPage(data)
 function decodeConcreteResource(data)
 function decodeDecision(data)
 function decodeDecisionExplanation(data)
@@ -207,6 +211,8 @@ function encodeCatalogEntry(v)
 function encodeChangeRequestPage(v)
 function encodeChangeRequestState(v)
 function encodeCheckBatchRequest(v)
+function encodeCompiledDefault(v)
+function encodeCompiledDefaultPage(v)
 function encodeConcreteResource(v)
 function encodeDecision(v)
 function encodeDecisionExplanation(v)
@@ -245,6 +251,7 @@ function encodeSelectorRuleRecord(v)
 function encodeSubject(v)
 function fromJson(kind, data)
 const knownRights
+string legacyExactResourceProfile
 function newAccountDefault()
   name
   action
@@ -299,6 +306,13 @@ function newCheckBatchRequest()
   expectedRevision
   collectionAdmission
   resources
+function newCompiledDefault()
+  name
+  action
+  resource
+function newCompiledDefaultPage()
+  outcome
+  defaults
 function newConcreteResource()
   permission
   target
@@ -502,5 +516,13 @@ function newSubject()
   program
 const operations
 const refusalCodes
+function resolveRightsAuthorization(machine, options)
+function resolveRightsAuthorizationV2(machine, options)
+function resolveRightsOperator(machine, options)
+function resolveRightsOperatorV2(machine, options)
 const resourceActions
+string rightsAuthorizationContract
+string rightsAuthorizationV2Contract
+string rightsOperatorContract
+string rightsOperatorV2Contract
 function toJson(kind, value)

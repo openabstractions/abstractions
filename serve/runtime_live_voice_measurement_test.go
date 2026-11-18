@@ -298,9 +298,10 @@ func runOneDirectSession(t *testing.T, ctx context.Context, session int) (input,
 }
 
 // runOneOALiveSession streams liveChunkCount chunks through the resolved Live
-// client (the isolated runtime, its router, the real Live provider and
-// go/live_backend.go's OpenAI Realtime backend) against its own fixture, and
-// returns the same two per-chunk latency samples as runOneDirectSession.
+// client (the isolated runtime, its router, the real Live provider and the
+// OpenAI Realtime backend in abstraction-inference's
+// adapters/go/realtime/backend.go) against its own fixture, and returns the
+// same two per-chunk latency samples as runOneDirectSession.
 func runOneOALiveSession(t *testing.T, ctx context.Context, live *inferenceclient.Live, fx *liveEchoFixture, session int) (input, output liveDurations) {
 	t.Helper()
 	req := iwire.LiveRequest{Model: fx.modelID, Voice: "marin", Format: iwire.LiveFormatPcm1624000,
@@ -647,7 +648,7 @@ func runLivePass(t *testing.T, ctx context.Context, bin, self, uid string, sessi
 	// happen to be the same running process.
 	credAdd := exec.CommandContext(ctx, bin, "credentials", "add", "live-cred", "--target", "127.0.0.1",
 		"--for", inference.LiveContract, "--for", "abstraction.router/router@1", "--from-stdin",
-		"--use-by", self, "--use-by", bin, "--endpoint", endpoint, "--timeout", "30s")
+		"--use-by", self, "--use-by", bin, "--endpoint", endpoint, "--runtime-program", bin, "--timeout", "30s")
 	credAdd.Stdin = strings.NewReader(liveFixtureSecret + "\n")
 	if out, err := credAdd.CombinedOutput(); err != nil {
 		t.Fatalf("credentials add: %v\n%s", err, out)
@@ -793,7 +794,7 @@ func TestLiveVoiceMeasurement(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
 	}
-	build := exec.CommandContext(ctx, "go", "build", "-o", bin, ".")
+	build := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build openabstractions: %v\n%s", err, out)
 	}

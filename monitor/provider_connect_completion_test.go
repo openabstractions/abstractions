@@ -169,6 +169,7 @@ func TestProviderUndoRevokesApplyFirstAndPreservesPersonReplacement(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
+			serveHostBindings(t, policy)
 			self := rightsclient.Subject{Account: "fixture", Program: nativePresenterProgram("Panel.exe")}
 			target := rightsclient.Subject{Account: "fixture", Program: record.About}
 			rules := []rightsclient.PolicyRule{}

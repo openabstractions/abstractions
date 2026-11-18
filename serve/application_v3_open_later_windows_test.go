@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -95,12 +96,18 @@ func (run *openLaterRun) park(t *testing.T, n int) applications.OpenResult {
 	return got
 }
 
+// openLaterQuiet is how long a check waits to see that nothing more happens.
+// A delivery in these fixtures lands within 30 ms under parallel gate load
+// (0.8.1 F09); 300 ms is a tenfold margin. Waits for something to happen take
+// openTestWait(t), the test's own deadline.
+const openLaterQuiet = 300 * time.Millisecond
+
 func (run *openLaterRun) note(t *testing.T) applicationV3OpenOutcome {
 	t.Helper()
 	select {
 	case o := <-run.notes:
 		return o
-	case <-time.After(5 * time.Second):
+	case <-time.After(openTestWait(t)):
 		t.Fatal("the Allow delivered no result to the requester")
 		return applicationV3OpenOutcome{}
 	}
@@ -112,10 +119,239 @@ func (run *openLaterRun) noNote(t *testing.T, why string) {
 	select {
 	case o := <-run.notes:
 		t.Fatalf("%s: a result was delivered: %+v", why, o)
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(openLaterQuiet):
 	}
 	if run.launches.Load() != 0 || run.f.effects.Load() != 0 || run.logs.events(openLaterEvent) != 0 {
 		t.Fatalf("%s: launches%d effects%d activity%d", why, run.launches.Load(), run.f.effects.Load(), run.logs.events(openLaterEvent))
+	}
+}
+
+func TestOpenLaterCloseCancelsAndJoinsTheAdmittedOpen(t *testing.T) {
+	run := openLaterFixture(t)
+	parked := run.park(t, 196)
+	loadEntered, loadCanceled, loadRelease := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	noteEntered, noteRelease := make(chan struct{}), make(chan struct{})
+	releaseLoad := sync.OnceFunc(func() { close(loadRelease) })
+	releaseNote := sync.OnceFunc(func() { close(noteRelease) })
+	t.Cleanup(releaseLoad)
+	t.Cleanup(releaseNote)
+	run.f.g.load = func(ctx context.Context, _ *identity.Peer, _ string) (*applicationV3Kept, error) {
+		close(loadEntered)
+		<-ctx.Done()
+		close(loadCanceled)
+		<-loadRelease
+		return nil, ctx.Err()
+	}
+	run.f.g.noteOpen = func(outcome applicationV3OpenOutcome) {
+		close(noteEntered)
+		<-noteRelease
+		run.notes <- outcome
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), openTestWait(t))
+	defer cancel()
+	waitFor := func(event <-chan struct{}, stage string) {
+		t.Helper()
+		select {
+		case <-event:
+		case <-ctx.Done():
+			t.Fatalf("waiting for %s: %v", stage, ctx.Err())
+		}
+	}
+	answerOpen(t, run.permission, parked.Question, "once")
+	waitFor(loadEntered, "the admitted target read")
+	closed := make(chan struct{})
+	go func() {
+		run.f.g.later.close()
+		close(closed)
+	}()
+	waitFor(loadCanceled, "cancellation of the admitted target read")
+	select {
+	case <-closed:
+		t.Fatal("close returned while the admitted read was still held")
+	default:
+	}
+	releaseLoad()
+	waitFor(noteEntered, "the admitted result's final note")
+	select {
+	case <-closed:
+		t.Fatal("close returned while the final note was still held")
+	default:
+	}
+	releaseNote()
+	waitFor(closed, "deferred opens to join")
+	select {
+	case outcome := <-run.notes:
+		if outcome.Question != parked.Question || outcome.Handle != parked.Handle || outcome.Result.Outcome != applications.ActivationOutcomeUnavailable {
+			t.Fatalf("the joined result: %+v", outcome)
+		}
+	default:
+		t.Fatal("close returned before the final note")
+	}
+	if run.launches.Load() != 0 || run.f.effects.Load() != 0 || len(run.notes) != 0 {
+		t.Fatal("the canceled open reached activation or repeated its note")
+	}
+	record, found, err := run.permission.a.book.ApplicationRecord(parked.Question)
+	if err != nil || !found || !record.Yes || record.Option != "once" {
+		t.Fatalf("the person's retained Allow: %+v, found %t, %v", record, found, err)
+	}
+}
+
+func TestOpenLaterCloseLeavesThePendingQuestion(t *testing.T) {
+	run := openLaterFixture(t)
+	parked := run.park(t, 197)
+	gateway := run.f.g
+	gateway.later.mu.Lock()
+	pending := gateway.later.pending[parked.Question]
+	gateway.later.mu.Unlock()
+	if pending == nil {
+		t.Fatal("the native open was not parked")
+	}
+	gateway.later.close()
+	gateway.later.close()
+	var late applicationV3Parked
+	if result := gateway.parkOpen(pending, parked.Question, &late); result.Outcome != applications.ActivationOutcomeNotReady || late.handle != "" {
+		t.Fatalf("the closed owner admitted another park: %+v %+v", result, late)
+	}
+	record, found, err := run.permission.a.book.ApplicationRecord(parked.Question)
+	if err != nil || !found || !record.Pending() {
+		t.Fatalf("pending question after close: %+v, found %t, %v", record, found, err)
+	}
+	answerOpen(t, run.permission, parked.Question, "once")
+	if run.launches.Load() != 0 || run.f.effects.Load() != 0 || len(run.notes) != 0 || run.logs.events(openLaterEvent) != 0 {
+		t.Fatal("an answer after close activated the application or reported a result")
+	}
+}
+
+func TestOpenLaterClaimChecksTheWallDeadline(t *testing.T) {
+	var later applicationV3OpenLater
+	now := time.Now()
+	if claimed, expired := later.claimBefore("deferred-open", now.Add(-time.Hour)); claimed || !expired {
+		t.Fatalf("past deadline claim = %t, expired = %t", claimed, expired)
+	}
+	if claimed, expired := later.claimBefore("deferred-open", now.Add(time.Hour)); !claimed || expired {
+		t.Fatalf("before deadline claim = %t, expired = %t", claimed, expired)
+	}
+	if claimed, expired := later.claimBefore("deferred-open", now.Add(-time.Hour)); claimed || expired {
+		t.Fatalf("already used claim = %t, expired = %t", claimed, expired)
+	}
+}
+
+func TestOpenLaterRetriesUnavailableEnrollmentWithoutLosingAllow(t *testing.T) {
+	run := openLaterFixture(t)
+	directory := run.f.g.directory
+	var unavailable atomic.Bool
+	unknown := make(chan struct{})
+	observed := sync.OnceFunc(func() { close(unknown) })
+	directory.agentStamp = func(string) (applicationAgentStamp, error) {
+		return applicationAgentStamp{}, errors.New("fixture: read the full image evidence")
+	}
+	directory.agentImage = func(ctx context.Context, program, binding string) (applicationAgentImage, error) {
+		if unavailable.Load() {
+			observed()
+			return applicationAgentImage{}, errors.New("fixture: temporary native identity outage")
+		}
+		return readApplicationAgentImage(ctx, program, binding)
+	}
+	parked := run.park(t, 198)
+	unavailable.Store(true)
+	ctx, cancel := context.WithTimeout(t.Context(), openTestWait(t))
+	defer cancel()
+	notify := time.NewTicker(openLaterEnrollmentRetry / 10)
+	defer notify.Stop()
+waiting:
+	for {
+		directory.mu.Lock()
+		directory.notifyDirectoryLocked()
+		directory.mu.Unlock()
+		select {
+		case <-unknown:
+			break waiting
+		case <-notify.C:
+		case <-ctx.Done():
+			t.Fatal("the parked open did not check the unavailable enrollment")
+		}
+	}
+	book := run.permission.a.book
+	record, found, err := book.ApplicationRecord(parked.Question)
+	if err != nil || !found || !record.Pending() || run.launches.Load() != 0 {
+		t.Fatalf("question during the native outage: %+v, found %t, %v", record, found, err)
+	}
+	answerOpen(t, run.permission, parked.Question, "once")
+	unavailable.Store(false)
+	if note := run.note(t); note.Question != parked.Question || note.Handle != parked.Handle || run.launches.Load() != 1 {
+		t.Fatalf("the exact open did not retry after recovery: %+v, starts %d", note, run.launches.Load())
+	}
+	record, found, err = book.ApplicationRecord(parked.Question)
+	if err != nil || !found || !record.Yes || record.Option != "once" {
+		t.Fatalf("Allow after recovery: %+v, found %t, %v", record, found, err)
+	}
+}
+
+func TestOpenLaterPendingRetirementKeepsTheCompetingAllow(t *testing.T) {
+	run := openLaterFixture(t)
+	parked := run.park(t, 199)
+	run.removed.Store(true)
+	gateway := run.f.g
+	gateway.later.mu.Lock()
+	pending := gateway.later.pending[parked.Question]
+	lifetime := gateway.later.lifetime
+	gateway.later.mu.Unlock()
+	if pending == nil {
+		t.Fatal("the native open was not parked")
+	}
+	book := run.permission.a.book
+	answerEntered, answerRelease := make(chan struct{}), make(chan struct{})
+	releaseAnswer := sync.OnceFunc(func() { close(answerRelease) })
+	t.Cleanup(releaseAnswer)
+	answered := make(chan error, 1)
+	go func() {
+		_, outcome, err := book.AnswerApplicationScopedAuthorized(parked.Question, "once", func(r asks.Record, scope string) error {
+			if scope != run.permission.a.scope || r.ID != parked.Question || !r.Pending() {
+				return errors.New("fixture: answer does not own the pending open")
+			}
+			close(answerEntered)
+			<-answerRelease
+			return nil
+		})
+		if err == nil && outcome != "answered" {
+			err = errors.New("fixture: the person's Allow did not commit")
+		}
+		answered <- err
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), openTestWait(t))
+	defer cancel()
+	select {
+	case <-answerEntered:
+	case err := <-answered:
+		t.Fatalf("the answer ended before taking the Book pin: %v", err)
+	case <-ctx.Done():
+		t.Fatal("the answer did not take the Book pin")
+	}
+	retireStarted := make(chan struct{})
+	retired := make(chan error, 1)
+	go func() {
+		close(retireStarted)
+		retired <- gateway.retirePendingOpen(pending, "enrollment", lifetime.Err)
+	}()
+	select {
+	case <-retireStarted:
+	case <-ctx.Done():
+		t.Fatal("the retirement did not start")
+	}
+	releaseAnswer()
+	for _, done := range []<-chan error{answered, retired} {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal("the answer and retirement did not finish")
+		}
+	}
+	record, found, err := book.ApplicationRecord(parked.Question)
+	if err != nil || !found || !record.Yes || record.Option != "once" || run.launches.Load() != 0 {
+		t.Fatalf("competing Allow after retirement: %+v, found %t, %v", record, found, err)
 	}
 }
 
@@ -164,7 +400,7 @@ func TestOpenLaterAllowPerformsTheExactOpenOnceAsTheRequester(t *testing.T) {
 		}
 	}
 	// The occurrence is used: no second effect, however often it is seen.
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(openLaterQuiet)
 	if run.f.g.later.claim(first.Question) || run.launches.Load() != 1 || len(run.notes) != 0 {
 		t.Fatalf("the occurrence ran again: launches%d notes%d", run.launches.Load(), len(run.notes))
 	}
@@ -225,7 +461,7 @@ func TestOpenLaterEndsWithTheRequestersEnrollment(t *testing.T) {
 		t.Fatal(current)
 	}
 	agent1478Set(t, srun, "fixture", current.Enrollment.Revision, false)
-	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(openTestWait(t)); ; time.Sleep(10 * time.Millisecond) {
 		record, found, err := run.permission.a.book.ApplicationRecord(parked.Question)
 		if err != nil {
 			t.Fatal(err)
@@ -252,7 +488,7 @@ func TestOpenLaterExpiredOrWithdrawnQuestionPerformsNothing(t *testing.T) {
 		t.Cleanup(func() { applicationV3OpenQuestionLife = saved })
 		run := openLaterFixture(t)
 		parked := run.park(t, 230)
-		time.Sleep(1500 * time.Millisecond)
+		time.Sleep(applicationV3OpenQuestionLife + openLaterQuiet)
 		if _, state, err := run.permission.a.book.AnswerApplicationScopedAuthorized(parked.Question, "once", func(asks.Record, string) error { return nil }); err == nil && state == "answered" {
 			t.Fatal("an expired question took an answer")
 		}
@@ -319,7 +555,7 @@ func TestOpenLaterWaitingCallAndParkedOpenRunOnce(t *testing.T) {
 	waitOpen(t, done)
 	select {
 	case <-run.notes:
-	case <-time.After(time.Second):
+	case <-time.After(openLaterQuiet):
 	}
 	if run.launches.Load() != 1 {
 		t.Fatalf("one Allow reached the start %d times", run.launches.Load())
@@ -338,7 +574,7 @@ func (run *openLaterRun) describe(t *testing.T, handle, application string) appm
 
 func (run *openLaterRun) handleState(t *testing.T, handle string) appmodel.OpenHandle {
 	t.Helper()
-	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(openTestWait(t)); ; time.Sleep(10 * time.Millisecond) {
 		listing := run.describe(t, handle, "")
 		if listing.Outcome != appmodel.ReadingOutcomePage || listing.Open == nil || len(listing.Applications) != 0 {
 			t.Fatalf("the handle's state: %+v", listing)
@@ -398,7 +634,7 @@ func TestOpenLaterDescribeShowsTheHandleState(t *testing.T) {
 		t.Cleanup(func() { applicationV3OpenQuestionLife = saved })
 		run := openLaterFixture(t)
 		parked := run.park(t, 263)
-		time.Sleep(1500 * time.Millisecond)
+		time.Sleep(applicationV3OpenQuestionLife + openLaterQuiet)
 		if got := run.handleState(t, parked.Handle); got.State != appmodel.OpenHandleStateExpired {
 			t.Fatalf("an expired question: %+v", got)
 		}
@@ -413,6 +649,27 @@ func TestOpenLaterDescribeShowsTheHandleState(t *testing.T) {
 			t.Fatalf("a withdrawn question: %+v", got)
 		}
 	})
+}
+
+func TestOpenLaterDescribeRetainsOnlyTheStartingInstance(t *testing.T) {
+	for _, test := range []struct {
+		name, reason, wantInstance string
+	}{
+		{"backend starting", "activation:refused: starting:loading_custom_nodes", "exact-instance"},
+		{"activation refused", "activation:refused: window closed", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			run := openLaterFixture(t)
+			parked := run.park(t, 265)
+			run.f.g.later.finish(parked.Handle, applications.ActivationResult{
+				Outcome: applications.ActivationOutcomeNotReady, Reason: test.reason, Instance: "exact-instance",
+			})
+			got := run.handleState(t, parked.Handle)
+			if got.State != appmodel.OpenHandleStateRefused || got.Instance != test.wantInstance || got.Reason != "not_ready:"+test.reason {
+				t.Fatalf("native DescribeOpen: %+v", got)
+			}
+		})
+	}
 }
 
 // Architect ruling 2026-11-22: the 40 s wait is the default, capped by the
@@ -477,7 +734,7 @@ func TestOpenLaterDifferentPayloadsAskSeparately(t *testing.T) {
 	if o := run.note(t); o.Handle != a.Handle || o.Question != a.Question {
 		t.Fatalf("the Allow on the first question performed %+v", o)
 	}
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(openLaterQuiet)
 	if run.launches.Load() != 1 || len(run.notes) != 0 {
 		t.Fatalf("one Allow performed %d opens, notes %d", run.launches.Load(), len(run.notes))
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	asks "github.com/openabstractions/abstraction-asks/go"
 	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	asksservice "github.com/openabstractions/abstraction-asks/go/application"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
@@ -39,6 +41,7 @@ func messagePermissionFixtureFor(t *testing.T, f *messagesObserveRun, pipe strin
 	}
 	a.rights.policy.Definitions = catalog
 	endpoint := testPipe("message-access", pipe)
+	f.permissionEndpoint = endpoint
 	h, err := asksservice.Listen(endpoint, a.book)
 	if err != nil {
 		t.Fatal(err)
@@ -61,11 +64,11 @@ func messagePermissionFixtureFor(t *testing.T, f *messagesObserveRun, pipe strin
 			if err != nil {
 				t.Error(err)
 			}
-		case <-time.After(2 * time.Second):
+		case <-testWait(t):
 			t.Error("permission host did not drain")
 		}
 	})
-	return f, askclient.NewPermission(endpoint), askclient.NewPermissionOperator(endpoint)
+	return f, askclient.NewPermissionWithTransport(listen.FrameClient{Endpoint: endpoint}), askclient.NewPermissionOperatorWithTransport(listen.FrameClient{Endpoint: endpoint})
 }
 
 func messagePermissionIntent(name, key string) askswire.PermissionIntent {
@@ -201,6 +204,9 @@ func TestMessagePermissionOneQuestionForEveryReceiver(t *testing.T) {
 func TestMessagePermissionFreshNativeBootstrapAndUndo(t *testing.T) {
 	f, client, operator := messagePermissionFixture(t)
 	ctx := f.run.ctx
+	a := f.run.f.a
+	reportFailure := errors.New("fixture checked Undo report failed")
+	checkDiagnostic := capturePermissionReportFailure(t, a, reportFailure)
 	self := messages1608Presence(t, f.run, f.reader.call, "", "source")
 	pin, err := f.other.call.RetainProcess()
 	if err != nil {
@@ -244,7 +250,6 @@ func TestMessagePermissionFreshNativeBootstrapAndUndo(t *testing.T) {
 	if _, err = operator.AnswerPermissionIfPendingContext(ctx, observed.Answer.ID, "allow"); err != nil {
 		t.Fatal(err)
 	}
-	a := f.run.f.a
 	revision, _, err := a.rights.policy.SelectorSnapshotContext(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -277,10 +282,14 @@ func TestMessagePermissionFreshNativeBootstrapAndUndo(t *testing.T) {
 	if received, err := f.other.Wait(other, "opaque-native-receiver", msg.ViewBody, "", "", 0); err != nil || len(received.Messages) != 1 || received.Messages[0].Body != request.Body {
 		t.Fatal(received, err)
 	}
+	var reports atomic.Int64
+	removeReport := a.rights.policy.OnChangeChecked(func() error { reports.Add(1); return reportFailure })
 	undo, err := a.undoPermissionEffect(ctx, f.run.f.panel, edit.Revision, observed.Answer.ID, func() error { return nil })
-	if err != nil || undo.Outcome != rwire.PolicyEditOutcomeApplied {
+	removeReport()
+	if !errors.Is(err, reportFailure) || undo.Outcome != rwire.PolicyEditOutcomeApplied || reports.Load() != 1 {
 		t.Fatal(undo, err)
 	}
+	checkDiagnostic("permission Undo " + observed.Answer.ID + ": outcome=" + undo.Outcome.String())
 	if page := f.reader.inboxesList(""); !assertOwnOnly(page, "app:native-agent", "source") || len(page.NeedsPermission) != 1 || page.NeedsPermission[0].Program != "app:other-agent" {
 		t.Fatal("undo retained discovery", page)
 	}
@@ -537,22 +546,7 @@ func TestMessagePermissionUnchangedPartyDeadlineRefusesWithoutProjection(t *test
 	if pending, err := a.book.PendingTypedPermissions(); err != nil || len(pending) != 0 {
 		t.Fatal("recorded Allow still pending", pending, err)
 	}
-	// The unsaved Allow was released (owner, 2026-11-09): the same key asks
-	// afresh, and that Allow saves once the party proof completes.
-	replay, err := client.RequestContext(ctx, intent)
-	if err != nil || replay.Outcome != askswire.PermissionOutcomePending || replay.Answer == nil || replay.Answer.ID == out.Answer.ID {
-		t.Fatal("same key did not ask afresh", replay, err)
-	}
-	if answered, err := operator.AnswerPermissionIfPendingContext(ctx, replay.Answer.ID, "allow"); err != nil ||
-		answered.Outcome != askswire.OperatorDecisionOutcomeAnswered {
-		t.Fatal(answered, err)
-	}
-	if _, err := client.RequestContext(ctx, intent); err != nil {
-		t.Fatal(err)
-	}
-	if observed, err := client.ObserveQuestionContext(ctx, replay.Answer.ID, 0); err != nil || observed.Observation.Outcome != askswire.PermissionOutcomePermitted {
-		t.Fatal("recheck did not save the fresh Allow", observed, err)
-	}
+	assertMessagePermissionPreflightKeepsAllow(t, ctx, a, client, intent, out.Answer.ID, revision)
 	prepared, err := f.reader.Prepare(self, "source", msg.PrepareRequest{
 		Receiver: "app:other-agent", Kind: new(msg.KindNote), Body: "requires saved permission"})
 	if err != nil || prepared.Outcome == msg.OutcomeForbidden {
@@ -585,9 +579,10 @@ func finiteMessagePermissionProof(t *testing.T, cancelAfterProof bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The existing presenter allows five seconds. Delay only one otherwise
-	// valid receiver proof after metadata refresh, outside the policy lock.
-	call, cancel := context.WithTimeout(ctx, 5*time.Second)
+	// The caller's budget is the test's remaining time, well past the
+	// decision read budget. Delay only one otherwise valid receiver proof
+	// after metadata refresh, outside the policy lock, past that read budget.
+	call, cancel := testWaitContext(t, ctx)
 	defer cancel()
 	read, refresh := f.run.d.agentImage, a.rights.policy.RefreshMetaHolder
 	var refreshed, started, finished atomic.Bool
@@ -630,25 +625,7 @@ func finiteMessagePermissionProof(t *testing.T, cancelAfterProof bool) {
 			err != nil && !errors.Is(err, context.Canceled) {
 			t.Fatal("cancelled caller completed permission", edit, err)
 		}
-		if current, _, err := a.rights.policy.SelectorSnapshotContext(ctx); err != nil || current != revision {
-			t.Fatal("cancelled completion changed policy", current, revision, err)
-		}
-		// A cancelled completion saved nothing: the Allow was released and
-		// the same key asks afresh (owner, 2026-11-09).
-		replay, replayErr := client.RequestContext(ctx, intent)
-		if replayErr != nil || replay.Outcome != askswire.PermissionOutcomePending || replay.Answer == nil || replay.Answer.ID == id {
-			t.Fatal("cancelled completion did not ask afresh", replay, replayErr)
-		}
-		if out, err := operator.AnswerPermissionIfPendingContext(ctx, replay.Answer.ID, "allow"); err != nil ||
-			out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
-			t.Fatal(out, err)
-		}
-		if _, err := client.RequestContext(ctx, intent); err != nil {
-			t.Fatal(err)
-		}
-		if out, err := client.ObserveQuestionContext(ctx, replay.Answer.ID, 0); err != nil || out.Observation.Outcome != askswire.PermissionOutcomePermitted {
-			t.Fatal("recheck did not save the fresh Allow", out, err)
-		}
+		assertMessagePermissionPreflightKeepsAllow(t, ctx, a, client, intent, id, revision)
 		return
 	}
 	if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
@@ -656,5 +633,40 @@ func finiteMessagePermissionProof(t *testing.T, cancelAfterProof bool) {
 	}
 	if out, err := client.ObserveQuestionContext(ctx, id, 0); err != nil || out.Observation.Outcome != askswire.PermissionOutcomePermitted {
 		t.Fatal(out, err)
+	}
+}
+
+func assertMessagePermissionPreflightKeepsAllow(t *testing.T, ctx context.Context, a *runtimeAsks, client *askclient.PermissionClient, intent askswire.PermissionIntent, id, revision string) {
+	t.Helper()
+	policy := a.rights.policy
+	if current, _, err := policy.SelectorSnapshotContext(ctx); err != nil || current != revision {
+		t.Fatal("interrupted preflight changed policy", current, revision, err)
+	}
+	if record, found, err := a.book.ApplicationRecord(id); err != nil || !found || record.Pending() || record.Option != "allow" || record.AnsweredBy != asks.AnsweredByOperator {
+		t.Fatal("interrupted preflight changed the recorded Allow", record, found, err)
+	}
+	if applied, err := policy.AppliedPermissionEffect(id); err != nil || applied {
+		t.Fatal("interrupted preflight wrote a typed completion receipt", applied, err)
+	}
+	if applied, err := policy.AppliedFirstUseAllow(id); err != nil || applied {
+		t.Fatal("interrupted preflight wrote a first-use completion receipt", applied, err)
+	}
+
+	// Q98A requires completed save proof to release the person's Allow. A
+	// fresh caller budget rechecks the original answer after preflight recovers.
+	var reports atomic.Int64
+	remove := policy.OnChangeChecked(func() error { reports.Add(1); return nil })
+	defer remove()
+	for range 2 {
+		replay, err := client.RequestContext(ctx, intent)
+		if err != nil || replay.Outcome != askswire.PermissionOutcomeAnswered || replay.Answer == nil || replay.Answer.ID != id || replay.Answer.Option != "allow" || reports.Load() != 1 {
+			t.Fatal("recheck did not apply the original Allow exactly once", replay, err, reports.Load())
+		}
+	}
+	if applied, err := policy.AppliedFirstUseAllow(id); err != nil || !applied {
+		t.Fatal("recheck did not save the original completion receipt", applied, err)
+	}
+	if observed, err := client.ObserveQuestionContext(ctx, id, 0); err != nil || observed.Observation.Outcome != askswire.PermissionOutcomePermitted {
+		t.Fatal("recheck did not save the original Allow", observed, err)
 	}
 }

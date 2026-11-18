@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"strings"
 
@@ -17,20 +16,9 @@ import (
 // caller to its own rows rather than refusing the call (CONTRACT.md RES-T4),
 // so this handler forwards whatever the client returns unchanged.
 func (p *servicePanel) cardRoutes(mux *http.ServeMux, key string) {
-	mux.HandleFunc("/card", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("k") != key {
-			http.Error(w, "panel key required", 403)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		//unchecked: a failed write means the client is already gone; there is no response left to recover
-		_, _ = io.WriteString(w, panelPage(r, key, "card", "Device", cardPage))
-	})
+	mux.HandleFunc("/card", panelHTMLPage(key, "card", "Device", cardPage))
 	mux.HandleFunc("/card/table", guard(key, p.cardTable))
 	mux.HandleFunc("/card/awake", guard(key, p.cardAwake))
-	mux.HandleFunc("/card/storage", guard(key, p.storageInventory))
-	mux.HandleFunc("/card/storage/logs", guard(key, p.storageLogs))
-	mux.HandleFunc("/card/storage/remove", guard(key, p.storageRemove))
 	p.deviceRoutes(mux, key)
 }
 
@@ -103,9 +91,9 @@ func (p *servicePanel) titleCardHolders(ctx context.Context, resources []cardRes
 }
 
 // titleHolders asks the titler for each holder's name; the titler decides
-// whether two spellings are one file (identity.SameSubjectProgram), so a
-// junction or an 8.3 alias of the registered program matches, and a twin
-// name the volume keeps apart does not.
+// whether two spellings are one program (identity.SameSubjectProgram), so an
+// 8.3 alias of the registered program matches, while a path through a
+// junction and a twin name the volume keeps apart do not.
 func titleHolders(resources []cardResourceState, titler *programTitler) map[string]string {
 	titles := map[string]string{}
 	for i := range resources {

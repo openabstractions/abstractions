@@ -202,7 +202,16 @@ func TestMessagesForwardProgressRecoversCustodyAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.messages = reopened
-	if err = h.progressMessages(t.Context()); err != nil {
+	// One pass is observed here; the test's deadline bounds it, where the
+	// background ticker would retry within its own 2 s budget.
+	pass, cancelPass := runtimeTestContext(t, t.Context())
+	defer cancelPass()
+	// The restart's expiry worker reads the durable roster before the live
+	// forwarding pass observes it.
+	if err = reopened.sweepExpiry(pass); err != nil {
+		t.Fatal(err)
+	}
+	if err = h.progressMessages(pass); err != nil {
 		t.Fatal(err)
 	}
 	current, err := reopened.readRecord(t.Context(), key)
@@ -457,7 +466,7 @@ func TestMessagesForwardPollTimeoutIsBoundedAndUnconfirmed(t *testing.T) {
 		stall.Close()
 		select {
 		case <-done:
-		case <-time.After(3 * time.Second):
+		case <-testWait(t):
 			t.Error("stalled listener did not join")
 		}
 	})
@@ -518,7 +527,7 @@ func TestMessagesForwardPollOldPeerUnsupported(t *testing.T) {
 			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) {
 				t.Error(err)
 			}
-		case <-time.After(3 * time.Second):
+		case <-testWait(t):
 			t.Error("old-peer server did not join")
 		}
 	})

@@ -1,0 +1,2 @@
+pub fn start(program: &str) -> Result<Started, Box<Error<abstraction_facade_native::TransportError>>>
+pub fn start_with<C>(machine: Machine<C>, program: &str) -> Result<Started, Box<Error<TransportError<C>>>>

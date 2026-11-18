@@ -28,7 +28,7 @@ const (
 )
 
 func registerSelf(ctx context.Context, selected *facade.Machine, out io.Writer) error {
-	apps, err := selected.ResolveApplications(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	apps, err := selected.ResolveApplicationsV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return fmt.Errorf("application directory: %w", err)
 	}
@@ -36,7 +36,7 @@ func registerSelf(ctx context.Context, selected *facade.Machine, out io.Writer) 
 	if err != nil {
 		return err
 	}
-	change, err := apps.Register(ctx, wire.ApplicationDescriptor{Name: applicationName, Program: identity.CanonicalProgramPath(exe), Title: applicationTitle,
+	change, err := apps.WithContext(ctx).Register(wire.ApplicationDescriptor{Name: applicationName, Program: identity.CanonicalProgramPath(exe), Title: applicationTitle,
 		StartGuidance: "Run Download.cmd in the example folder."})
 	if err != nil {
 		return err
@@ -64,7 +64,7 @@ func registerSentence(change wire.ApplicationChange) string {
 }
 
 func readSecret(ctx context.Context, selected *facade.Machine, name string, out io.Writer) error {
-	reader, err := selected.ResolveCredentialReader(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	reader, err := selected.ResolveCredentialsReader(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return fmt.Errorf("secret reader: %w", err)
 	}

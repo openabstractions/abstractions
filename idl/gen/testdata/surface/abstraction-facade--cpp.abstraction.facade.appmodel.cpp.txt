@@ -243,6 +243,9 @@ struct GatewayCall
   std::string context
   std::string proposal
   std::optional<bool> require_read_permit
+struct ApplicationCause
+  std::string reason
+  std::string detail
 struct CallRecord
   std::string subject
   std::string client_label
@@ -350,6 +353,8 @@ inline std::string to_json(const CommandListing& v)
 inline CommandListing from_json<CommandListing>(std::string_view data)
 inline std::string to_json(const GatewayCall& v)
 inline GatewayCall from_json<GatewayCall>(std::string_view data)
+inline std::string to_json(const ApplicationCause& v)
+inline ApplicationCause from_json<ApplicationCause>(std::string_view data)
 inline std::string to_json(const CallRecord& v)
 inline CallRecord from_json<CallRecord>(std::string_view data)
 inline std::string to_json(const Envelope& v)
@@ -424,6 +429,8 @@ inline std::string encode_command_listing(const CommandListing& v)
 inline CommandListing decode_command_listing(std::string_view in)
 inline std::string encode_gateway_call(const GatewayCall& v)
 inline GatewayCall decode_gateway_call(std::string_view in)
+inline std::string encode_application_cause(const ApplicationCause& v)
+inline ApplicationCause decode_application_cause(std::string_view in)
 inline std::string encode_call_record(const CallRecord& v)
 inline CallRecord decode_call_record(std::string_view in)
 inline std::string encode_envelope(const Envelope& v)

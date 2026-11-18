@@ -58,7 +58,7 @@ func TestAgentConnectionPublicationPendingPreservesOriginalError(t *testing.T) {
 			t.Fatal(intent)
 		}
 		return applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: "update_ready"}, nil
-	}, func() error { return original }, func(applications.AgentUpdateResult) error { ready++; return nil })
+	}, func() error { return original }, nil, func(applications.AgentUpdateResult) error { ready++; return nil })
 	var pending *agentConnectionUpdatePending
 	if !errors.As(err, &pending) || pending.Err != original || !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || pending.Intent != "same-intent" || !pending.RestartRequired || commits != 1 || ready != 0 {
 		t.Fatal("safe logging changed original pending error or native authority", err, commits, ready)
@@ -84,7 +84,7 @@ func TestAgentConnectionBatchPublishesOnlyServiceReady(t *testing.T) {
 				}
 				return applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: reason}, nil
 			}
-			err := finishAgentConnectionUpdateBatch(ctx, "service-intent", commit, func() error { published++; return nil })
+			err := finishAgentConnectionUpdateBatch(ctx, "service-intent", commit, func() error { published++; return nil }, nil)
 			if reason == "update_ready" {
 				if err != nil || published != 1 || calls != 2 {
 					t.Fatal(published, calls, err)
@@ -201,7 +201,7 @@ func TestAgentConnectionButtonProjectsOwningBatchOutcome(t *testing.T) {
 				}
 				return applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: state, Intent: "same-intent"}, nil
 			}
-			err := finishAgentConnectionUpdateBatchWithResult(context.Background(), "same-intent", commit, func() error { published++; return nil }, func(value agentHelperUpdateResult) { result = value }, func(applications.AgentUpdateResult) error { return nil }, func(applications.AgentUpdateResult) error { completed++; return nil })
+			err := finishAgentConnectionUpdateBatchWithResult(context.Background(), "same-intent", commit, func() error { published++; return nil }, nil, func(value agentHelperUpdateResult) { result = value }, func(applications.AgentUpdateResult) error { return nil }, func(applications.AgentUpdateResult) error { completed++; return nil })
 			want := reason
 			if reason == "update_ready" {
 				want = "updated"
@@ -221,7 +221,7 @@ func TestAgentConnectionButtonProjectsOwningBatchOutcome(t *testing.T) {
 	var result agentHelperUpdateResult
 	err := finishAgentConnectionUpdateBatchWithResult(context.Background(), "same-intent", func(string) (applications.AgentUpdateResult, error) {
 		return applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: "update_ready"}, nil
-	}, func() error { return setup.ErrAgentUpdateRestartRequired }, func(value agentHelperUpdateResult) { result = value })
+	}, func() error { return setup.ErrAgentUpdateRestartRequired }, nil, func(value agentHelperUpdateResult) { result = value })
 	if err != nil || result.Outcome != "update_pending" || !result.RestartRequired {
 		t.Fatal(result, err)
 	}
@@ -632,7 +632,7 @@ func TestAgentConnectionBatchWaitsForCompanionReadyAndNativeReadback(t *testing.
 		order = append(order, "native-updated")
 		return applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: "updated"}, nil
 	}
-	err := finishAgentConnectionUpdateBatch(context.Background(), "intent", commit, func() error { order = append(order, "publish"); return nil }, func(result applications.AgentUpdateResult) error {
+	err := finishAgentConnectionUpdateBatch(context.Background(), "intent", commit, func() error { order = append(order, "publish"); return nil }, nil, func(result applications.AgentUpdateResult) error {
 		if result.Reason != "updated" {
 			t.Fatal("companion ran before native enrollment")
 		}
@@ -661,7 +661,7 @@ func TestAgentConnectionRetainedApprovalRepairsFailedCompanionWithoutPublish(t *
 		}
 		return nil
 	}
-	err := finishAgentConnectionUpdateBatch(context.Background(), "same-intent", commit, func() error { t.Fatal("completed native image republished"); return nil }, ready)
+	err := finishAgentConnectionUpdateBatch(context.Background(), "same-intent", commit, func() error { t.Fatal("completed native image republished"); return nil }, nil, ready)
 	if err == nil {
 		t.Fatal("companion failure claimed success")
 	}
@@ -703,7 +703,7 @@ func TestClaudeConnectionReadyRequiresActualLoadedCache(t *testing.T) {
 func TestAgentConnectionBatchBusyRetainsSameIntent(t *testing.T) {
 	err := finishAgentConnectionUpdateBatch(context.Background(), "same-intent", func(string) (applications.AgentUpdateResult, error) {
 		return applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: "update_ready"}, nil
-	}, func() error { return setup.ErrAgentUpdateRestartRequired })
+	}, func() error { return setup.ErrAgentUpdateRestartRequired }, nil)
 	var pending *agentConnectionUpdatePending
 	if !errors.As(err, &pending) || pending.Intent != "same-intent" || !pending.RestartRequired {
 		t.Fatal(err)
@@ -713,7 +713,7 @@ func TestAgentConnectionBatchBusyRetainsSameIntent(t *testing.T) {
 func TestAgentConnectionBatchChangedInputStopsWithoutRestartClaim(t *testing.T) {
 	err := finishAgentConnectionUpdateBatch(context.Background(), "same-intent", func(string) (applications.AgentUpdateResult, error) {
 		return applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: "update_ready"}, nil
-	}, func() error { return errors.New("changed staged image") })
+	}, func() error { return errors.New("changed staged image") }, nil)
 	var pending *agentConnectionUpdatePending
 	if err == nil || errors.As(err, &pending) {
 		t.Fatal(err)
@@ -738,7 +738,7 @@ func TestAgentConnectionFreshRunRecoversPublishBeforeLostFinalCommit(t *testing.
 		enrolled = true
 		return applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: "updated"}, nil
 	}
-	err := finishAgentConnectionUpdateBatch(context.Background(), "retained-service-intent", commit, func() error { published = true; return nil })
+	err := finishAgentConnectionUpdateBatch(context.Background(), "retained-service-intent", commit, func() error { published = true; return nil }, nil)
 	if err == nil || !published || enrolled {
 		t.Fatal("missing reproduced published/uncommitted edge", published, enrolled, err)
 	}
@@ -782,7 +782,7 @@ func TestAgentConnectionBatchRetriesLostFinalCommitWithoutRepublishing(t *testin
 			return applications.AgentUpdateResult{}, errors.New("transport interrupted")
 		}
 		return applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: "updated"}, nil
-	}, func() error { published++; return nil })
+	}, func() error { published++; return nil }, nil)
 	if err != nil || published != 1 || commits != 3 {
 		t.Fatal(published, commits, err)
 	}

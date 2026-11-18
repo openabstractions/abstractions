@@ -25,7 +25,7 @@ func TestReconnectingNamesItsCauseAfterAShortWindow(t *testing.T) {
 	t.Cleanup(func() { agentReconnectPlainAfter = saved })
 	runtime := newChaosRuntime()
 	h := startChaosHelper(t, runtime, new(chaosQueue), 191)
-	h.recovered(3 * time.Second)
+	h.recovered()
 	detail := func() (string, string) {
 		t.Helper()
 		out := h.call(gateway.ToolMessagesInboxesList, map[string]any{})
@@ -49,7 +49,7 @@ func TestReconnectingNamesItsCauseAfterAShortWindow(t *testing.T) {
 		t.Fatal("a long outage answered without its cause", state, text)
 	}
 	runtime.set(func(r *chaosRuntime) { r.down = false })
-	h.recovered(3 * time.Second)
+	h.recovered()
 	h.status.admission.mu.Lock()
 	cleared := h.status.admission.cause == nil && h.status.admission.lostSince.IsZero()
 	h.status.admission.mu.Unlock()

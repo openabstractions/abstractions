@@ -110,9 +110,4 @@ func TestInstalledSizeReadsTheReceipt(t *testing.T) {
 	if err != nil || bytes != 1234 || got != folder {
 		t.Fatalf("InstalledSize = %q %d %v", got, bytes, err)
 	}
-	native := pin
-	native.NativeResources = &nativeArchiveResources{}
-	if _, _, err := InstalledSize(native); err == nil {
-		t.Fatal("a native application reported its front files as its size")
-	}
 }

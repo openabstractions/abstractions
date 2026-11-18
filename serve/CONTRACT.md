@@ -23,10 +23,7 @@ reached only through the remote binding (IPC-R1).
 
 ## Reading this page
 
-The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
-"SHOULD NOT", "RECOMMENDED", "MAY" and "OPTIONAL" in this page are to be
-interpreted as described in RFC 2119 and RFC 8174, when, and only when, they
-appear in all capitals, as shown here.
+Key words follow idl/CONVENTIONS.md.
 
 A rule id such as `RUN-S1` is declared once, in bold brackets before its
 title, at the head of the rule it names; tests cite it the same way. A
@@ -73,27 +70,28 @@ printed` row starts being printed.
 | serve runtime | `--xpc` | `RUN-N6` | printed |
 | serve runtime | `--state-dir` | `RUN-R3` | printed |
 | serve runtime | `--out` | `RUN-R3` | printed |
+| serve runtime | `--log-keep` | `RUN-R3` | printed |
 | serve runtime | `--without-jobs` | `RUN-R2` | printed |
 | serve runtime | `--without-models` | `RUN-R2` | printed |
 | serve runtime | `--jobs-root` | `RUN-R4` | printed |
 | serve runtime | `--jobs-owner` | `RUN-R4` | printed |
 | serve runtime | `--jobs-run-downloads` | `RUN-R4` | printed |
 | serve runtime | `--jobs-download-backend` | `RUN-R4` | printed |
-| serve runtime | `--jobs-download-nas-root` | `RUN-R4` | printed |
 | serve runtime | `--gateway` | `RUN-R5` | printed |
 | serve runtime | `--operator-program` | `RUN-A1` | printed |
+| serve runtime | `--engine-check` | `RUN-A3` | printed |
 | serve runtime | `--supervised` | `RUN-S1` | printed |
 | serve runtime | exit 0 | `RUN-E1` | printed |
 | serve runtime | exit 1 | `RUN-E1` | printed |
 | serve runtime | exit 2 | `RUN-E1` | printed |
-| serve runtime | exit 4 | `RUN-R6` | printed |
+| serve runtime | exit 3 | `RUN-R6` | printed |
 | start | `--timeout` | `RUN-T2` | printed |
 | start | `--require-unelevated` | `RUN-T3` | not printed |
 | start | exit 0 | `RUN-T2` | printed |
-| start | exit 1 | `RUN-E1` | printed |
+| start | exit 1 | `RUN-U1` | printed |
 | start | exit 2 | `RUN-E1` | printed |
-| start | exit 3 | `RUN-U1` | printed |
-| start | exit 4 | `RUN-R6` | printed |
+| start | exit 3 | `RUN-R6` | printed |
+| start | exit 5 | `RUN-E1` | printed |
 | status | `--endpoint` | `RUN-N3` | printed |
 | status | `--timeout` | `RUN-Q2` | printed |
 | status | `--json` | `RUN-Q3` | printed |
@@ -148,39 +146,64 @@ corpus, and that corpus holds the rule byte for byte.
 
 **[RUN-C6] One command-line vocabulary.** The help test, the mistake shapes
 of `RUN-C3` and `RUN-C4`, the JSON writer and every exit-code constant MUST
-have one definition in the runtime's source, which every command uses.
-Untestable here: the helpers live in several files today (Divergences); CQ-6
-moves them into one file and records the table in the CQ-0 corpus.
+have one definition in the runtime's source, which every command uses. The
+exit codes are defined once, in `serve/exitcodes.go` (`RUN-E2`). Held by:
+`serve/exitcodes_test.go` (`TestExitNamesKeepRulingTwentyFourNumbers`) for
+the exit codes. The help and mistake helpers still live in several files
+(Divergences).
 
 ## Exit codes
 
 **[RUN-E1] The codes of the runtime, `start` and `status`.** These three
-commands MUST exit with these codes and no others:
+commands MUST exit with these codes of `RUN-E2`'s table and no others:
 
 | code | `serve runtime` | `start` | `status` |
 |---|---|---|---|
-| 0 | a supervised runtime whose parent closed its pipe (`RUN-S1`) | the installation's runtime answers ready | every capability of the roster resolved |
-| 1 | an unexpected argument, a value the runtime's own checks refuse (an endpoint form, an isolated name, a gateway port), or a startup failure | any other failure, the end of `--timeout` included | no runtime answered, or a capability is unavailable or refused |
-| 2 | an unknown flag or a value its flag's type cannot parse (`RUN-C3`) | a flag or command mistake | a flag or command mistake |
-| 3 | — | an installer holds the upgrade exclusion (`RUN-U1`) | — |
-| 4 | this process sees a packaged app's private copy of AppData (`RUN-R6`) | the same refusal for the caller | — |
+| 0 done | a supervised runtime whose parent closed its pipe (`RUN-S1`) | the installation's runtime answers ready | every capability of the roster resolved |
+| 1 not now | an unexpected argument, a value the runtime's own checks refuse (an endpoint form, an isolated name, a gateway port), or a startup failure | an installer holds the upgrade exclusion (`RUN-U1`) | no runtime answered, or a capability is unavailable or refused |
+| 2 misuse | an unknown flag or a value its flag's type cannot parse (`RUN-C3`) | a flag or command mistake | a flag or command mistake |
+| 3 refused | this process sees a packaged app's private copy of AppData (`RUN-R6`) | the same refusal for the caller | — |
+| 5 failed | — | any other failure, the end of `--timeout` included | — |
 
-The SDK's on-demand activation reads `start`'s 3 and 4. Held by:
-`serve/main_test.go` (`TestBadFlagShapeAcrossCommands`),
-`serve/start_test.go` (`TestStartUpgradeRefusalKeepsExitStatus`),
-`serve/profile_test.go` (`TestVirtualizedProfileRefusesWithExitFour`) and
+The SDK's on-demand activation reads `start`'s codes. It reads 1 as an
+upgrade in progress only when `start`'s record names the upgrade exclusion
+(the Go SDK; the C++ binding reads no record and takes 1 alone), and 3 as
+`ErrActivationRefused`. A 0.8 SDK against a 0.9.0 runtime reads a refused
+start (3) as an upgrade in progress; its activation still fails, with the
+wrong error name. Held by: `serve/main_test.go`
+(`TestBadFlagShapeAcrossCommands`), `serve/start_test.go`
+(`TestStartUpgradeRefusalKeepsExitStatus`), `serve/exitcodes_test.go`
+(`TestStartOtherFailureExitsFailed`), `serve/profile_test.go`
+(`TestVirtualizedProfileRefusesWithExitThree`) and
 `scripts/unit_contracts.py` for the codes each help page prints.
 
-**[RUN-E2] One meaning per code across the binary.** A code MUST mean one
-thing in every command of `openabstractions`. Untestable here: today 4 reads
-"unavailable" in `jobs`, "conflict" in `jobs migrate` and "a packaged app's
-private AppData" in `start` and `serve runtime`, and 3 and 5 differ the same
-way (Divergences). CQ-6 writes the one table into the CQ-0 corpus, and the
-download (K1) and job (X5) final forms take it.
+**[RUN-E2] One meaning per code across the binary.** Every command of
+`openabstractions` MUST exit with a code of this table and give it this
+meaning. The numbers are the download module's `DL-E9`, extended with failed
+and still waiting (ruling 24 of `decisions/RULINGS-2026-11-24-backlog-batch.md`).
+
+| code | word | what the caller should do |
+|---|---|---|
+| 0 | done | take the result |
+| 1 | not now | unavailable; run the same command again later |
+| 2 | misuse | fix the command line; nothing was attempted |
+| 3 | refused | change the request or stop; running it again is pointless |
+| 4 | unknown | the outcome is uncertain; find out before deciding |
+| 5 | failed | the command ended without the result |
+| 6 | still waiting | the wait ended before the result; the work continues |
+| 130 | interrupted | stopped by an interrupt; the work continues |
+
+An error that names no code exits 1. `run` and `opencode open` exit with the
+application's own code once it ran. The table is defined once, in
+`serve/exitcodes.go`; `openabstractions --help` prints it, and each help page's
+`Exit codes:` paragraph names a code by its word here, with the command's own
+detail in parentheses. Held by: `serve/exitcodes_test.go`
+(`TestEveryHelpExitCodeComesFromTheTable`, `TestMovedExitCodesThroughTheCLI`).
+`openabstractions-system` is a separate program with its own codes (FAC-H1).
 
 ## Endpoints
 
-For the 0.8.0 namespace migration, canonical Windows names contain the native
+Canonical Windows names contain the native
 process-token SID. Generic Unix sockets use an owned ordinary 0700 namespace
 keyed by native UID; invalid supplied XDG ownership/mode/links refuse without
 fallback. Installed macOS retains its fixed XPC convention. Client naming never
@@ -379,19 +402,32 @@ its durable state in this account's data folder under `runtime-v1`.
 `--state-dir` MUST be absolute; it holds the jobs, a configuration file of its
 own with no machine rung, and the isolated runtime's other state. `--out`
 names the service-owned log file; its default is this account's cache folder
-`openabstractions/logging/records.jsonl`. Held by: `serve/runtime_test.go`
-(`TestRuntimeStateLocation`, `TestRuntimeArguments`).
+`openabstractions/logging/records.jsonl`. `--log-keep` names the lowest level
+of applications' records kept on disk: `debug`, `info`, `warn` or `error`,
+`warn` by default. Lower levels stay in the memory ring, which reader@2
+`ReadMemory` serves (logging LOG-S16, LOG-P11). Held by:
+`serve/runtime_test.go` (`TestRuntimeStateLocation`, `TestRuntimeArguments`)
+and `serve/logs_memory_test.go`.
 
 **[RUN-R4] An explicit job store.** `--jobs-root` and `--jobs-owner` MUST be
 given together and replace the managed store. `--jobs-run-downloads` runs
 accepted anonymous HTTP(S) downloads inside that store.
-`--jobs-download-backend` selects `native` or `nas` for managed jobs, and
-`--jobs-download-nas-root` overrides the `nas_store` setting the NAS backend
-reads at start; a changed store refuses an existing job-provider binding.
-Held by: `serve/runtime_test.go` (`TestRuntimeArguments`) and
+`--jobs-download-backend` selects `native`, the one download provider, for
+managed jobs; any other value is refused. A managed store a 0.8 runtime bound
+to the retired job-folder backend is moved at start: the store is kept aside
+whole, its unfinished downloads are resubmitted to the built-in provider under
+their original binding and key, and `download-migration.json` beside the store
+records the count (architect ruling 2026-11-23, B4). The download archive's
+folder is the config@2 setting `download.archive_folder`, read through the
+runtime's own config service; a 0.8 `download-archive.json` folder is written
+into it once at start and the file stays (B3). The retired network job folder
+setting is ignored with one log line per start.
+Held by: `serve/runtime_test.go` (`TestRuntimeArguments`),
 `serve/runtime_download_test.go`
-(`TestRuntimeNASStoreOverridesAndIsolation`,
-`TestManagedDownloadExecutorPinsNASSelectionAndRejectsReplacement`).
+(`TestManagedDownloadExecutorAdmitsOnlyTheBuiltInProvider`,
+`TestNASBindingMigrationResubmitsPendingDownloadsUnderTheirKeys`,
+`TestNASBindingMigrationFinishesAfterAnInterruptedStart`) and
+`serve/runtime_download_archive_test.go`.
 
 **[RUN-R5] The inference gateway window.** `--gateway PORT` opens the
 inference gateway window on `127.0.0.1:PORT` for programs holding a local
@@ -401,12 +437,12 @@ by: `serve/runtime_inference_gateway_test.go`
 `TestRuntimeGatewayWindowServesAKeyedProgram`).
 
 **[RUN-R6] The real profile only.** A runtime on the account's default state,
-and `start`, MUST refuse with exit 4 when this process sees a packaged app's
+and `start`, MUST refuse with exit 3 when this process sees a packaged app's
 private copy of AppData, or when the profile view cannot be read. A runtime
 given `--state-dir` serves only the clients that name it and skips the check.
 Held by: `serve/profile_test.go`
 (`TestServeRuntimeRefusesAVirtualizedDefaultState`,
-`TestVirtualizedProfileRefusesWithExitFour`).
+`TestVirtualizedProfileRefusesWithExitThree`).
 
 **[RUN-R7] Composition and readiness.** The runtime composes rights,
 credentials, inference, questions and applications before its listeners
@@ -424,6 +460,13 @@ on an unwritable state folder, and `status --json` lists rights, credentials
 and every rights-gated service as `not_ready` with that cause), and P1-7
 turns the order into a declared graph checked for cycles.
 
+Permission questions and shared choices stay with the person in the OA preview.
+The choice requester can also decide its own choice. Answering enrollment
+remains available under ASK-R5 and ASK-R10. Held by:
+`serve/runtime_answerer_test.go` (`TestThePersonCanAnswerWhileTheResponderIsRefused`),
+`serve/runtime_shared_choice_test.go` (`TestSharedChoiceResponderIsOffOverIPC`,
+`TestSharedChoiceResponderRefusesRetainedReplay`).
+
 **[RUN-R11] One runtime per state directory.** A runtime MUST take its
 state directory's exclusive instance claim before it opens retained logging
 or binds any listener, and hold it until it stops. The state directory is
@@ -434,6 +477,27 @@ opens and binds nothing and fails startup. Held by:
 `serve/runtime_instance_test.go`
 (`TestConcurrentRuntimesLeaveOneServingEveryCoreService`,
 `TestRuntimeLosingTheClaimBindsNothing`).
+
+**[RUN-R12] Message records are class `tmp`.** The runtime collects its
+message store daily under storage STO-T1, with the person's
+`tmp_max_retention` read for each pass; a pass that cannot read it removes
+nothing. An expired message's tombstone (`messages-expired@1`) goes once its
+delivery report reached the sender's events or none is owed, its message and
+startup audit lines were written or it has none, no reachable expiry page
+lists it unsettled, and seven days (the longest message lifetime) and then
+`tmp_max_retention` have passed since it expired. Its state, wake and id
+files go first, and a side file that stays keeps the tombstone. Expiry pages
+the chain no longer reaches and lock files whose record is gone and nobody
+holds go too. A staged file a killed writer left in the message or job store
+goes through
+`cas.Sweep` once it is older than `tmp_max_retention`, and at least
+an hour old. Each removal is one
+STO-T6 log record. Forwarding records (`messages-forward@1`) and finished
+job records stay: RETENTION-FORWARD-RECORDS and JOB-HISTORY-EPOCH-CLOSURE.
+Held by: `serve/runtime_record_retention_test.go`
+(`TestRuntimeStartCollectsExpiredMessageRecordsAndKeepsLiveOnes`,
+`TestMessageRetentionKeepsARecordWhileItsStateFileIsHeld`,
+`TestRuntimeRecordRetentionRemovesNothingWithoutPolicy`).
 
 ## Supervision
 
@@ -470,7 +534,7 @@ supervisor claim, waiting at most two seconds; when another supervisor holds
 it, it exits cleanly without launching. Every start path (`start`, the
 service instance, Restart Manager, a login Run value) launches a supervisor,
 and the claim makes concurrent launches one. Before each launch it refuses
-during an installer upgrade (exit 3) and exits cleanly when another runtime
+during an installer upgrade (exit 1) and exits cleanly when another runtime
 answers the account's endpoint. It contains the child in a kill-on-close Job Object and
 registers for restart with Restart Manager. To stop the child it closes the
 pipe and waits 5 seconds for the child to exit, then forces it and waits 2
@@ -569,6 +633,19 @@ runtime as the program that runs it, and the runtime decides as that bound
 caller (IPC-P5). No flag names another subject. Untestable here: a negative
 over every command's flags; the CQ-0 CLI corpus lists them.
 
+**[RUN-A3] Engine check's runtime.** `--engine-check` makes the runtime the
+one that `openabstractions engine check` starts (architect ruling 48a.1,
+`decisions/RULINGS-2026-11-24-backlog-batch.md`; RIGHTS contract). The runtime
+takes it only with `--isolated`, a state folder in engine check's scratch root
+with no link or junction at it, and the isolated name that folder gives. It
+takes no explicit endpoint, log file, gateway, XPC namespace or
+`--operator-program`. Its launcher is its one rule editor, and it opens none
+of the person's credentials, gateway, pairing or messaging. Held by:
+`serve/engine_check_guards_test.go`
+(`TestEngineCheckFlagRefusesWhatTheInstalledRuntimeUses`,
+`TestEngineCheckRuntimeOpensNothingOfThePersons`,
+`TestEngineCheckRuntimesLauncherIsItsOneEditor`).
+
 ## Rules written at start
 
 **[RUN-I1] Installation rules.** At start the runtime MUST write its
@@ -601,7 +678,7 @@ variable passes through. Held by: `serve/provider_environment_test.go`
 ## Upgrade and downgrade
 
 **[RUN-U1] The upgrade exclusion.** While an installer holds the upgrade
-exclusion, every activation path MUST refuse with exit 3 before it launches
+exclusion, every activation path MUST refuse with exit 1 before it launches
 anything: `start`, `serve supervisor` and `service upgrade-check`. Only a
 live, trusted exclusion record that covers this installation counts. Held by:
 `serve/start_test.go` (`TestStartUpgradeRefusalKeepsExitStatus`) and
@@ -669,12 +746,8 @@ nightly installer is the owner's acceptance case.
   `--gateway`) with one line, "openabstractions: <problem>", and exit 1,
   where `RUN-C3` gives other commands three lines and exit 2. CQ-6 gives
   every command one mistake shape.
-- `serve runtime --help` prints a stray line, "download provider", under
-  `--jobs-download-nas-root`.
-- The exit-code constants and the help and mistake helpers live in
-  `serve/jobs.go`, `serve/jobs_migrate.go`, `serve/profile.go`,
-  `serve/upgrade.go` and `serve/mistake.go` (`RUN-C6`); 4 has three meanings
-  across commands (`RUN-E2`).
+- The help and mistake helpers live in `serve/mistake.go` and beside their
+  commands (`RUN-C6`).
 - Composition failures write only standard error (`RUN-R7`).
 - `serve/SUPERVISION.md` still states the supervision rules this page now
   owns; it becomes a pointer here when its next change lands.
@@ -757,11 +830,6 @@ The runtime closes and joins its listener and admitted calls on shutdown.
 
 ## Open decisions
 
-- **The one exit-code table (CQ-6).** The SDK reads `start`'s 3 (upgrade
-  exclusion) and 4 (packaged profile view), so those two keep their
-  meaning. `jobs`' 4 (unavailable), `jobs migrate`'s 4 (conflict) and 5
-  (another job host holds the store) then move, or the SDK's reading moves
-  with an SDK release.
 - **Runtime to runtime.** Which runtime identity holds the remote binding's
   certificate, how a remote runtime appears to resolution, and which
   services may cross are research first (runtime audit P2-6); the remote

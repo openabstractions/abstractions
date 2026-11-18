@@ -1,0 +1,10 @@
+[package]
+name="logging-adoption-rust"
+version="0.0.0"
+edition="2021"
+[dependencies]
+abstraction-facade-native={path="../../../../openabstractions-flat/abstraction-facade/rust-native"}
+abstraction-facade-logging={path="../../../../openabstractions-flat/abstraction-facade/rust-logging"}
+[[bin]]
+name="logging-adoption-rust"
+path="main.rs"

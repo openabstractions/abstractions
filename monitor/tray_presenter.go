@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstraction-asks/go/typedpermission"
 	"log"
 	"maps"
 	"slices"
@@ -24,7 +25,7 @@ import (
 // its own peer proof and authorizes it as an operator (ASK-O1); the presenter
 // sends no identity or authority claim of its own.
 type presenterOperator interface {
-	askclient.DetailsReader
+	typedpermission.DetailsReader
 	ReadAttributedQuestionContext(context.Context, string) (askclient.AttributedQuestion, error)
 	ListAllQuestionsContext(ctx context.Context) ([]askclient.RecordMetadata, error)
 	AnswerQuestionIfPendingContext(ctx context.Context, id, option string) (askclient.OperatorDecision, error)
@@ -81,10 +82,10 @@ type questionPresenter struct {
 	providerComplete   func(context.Context, askclient.RecordMetadata, *askclient.PermissionRequest) error
 	permissionFailures chan<- map[string]string
 	account            string
-	// watchEvery is how often a shown question is re-read so a prompt for a
-	// question answered or dismissed elsewhere closes. Zero disables it.
-	watchEvery time.Duration
-	budget     time.Duration
+	budget             time.Duration
+	// resultHold is how long the Ask window shows an answer's result; zero
+	// uses askResultHold. Tests shorten it.
+	resultHold time.Duration
 }
 
 // presentOutcome is what became of one pending question.
@@ -106,6 +107,8 @@ const (
 	presentAnswered
 	// presentFailed: the native prompt could not be shown.
 	presentFailed
+	// presentPermissions: the pending question is available in Permissions.
+	presentPermissions
 )
 
 type presentResult struct {
@@ -122,6 +125,205 @@ type presentResult struct {
 	// Provider is the hosted provider a failed connection names, when the
 	// question connected one.
 	Provider string
+	// Recorded is the option another answerer recorded, when the re-read
+	// before answering found the question answered elsewhere.
+	Recorded string
+	// ShownInWindow is set when the Ask window showed this result's sentence
+	// before it closed (ASK-INWINDOW-RESULT); no notice repeats it.
+	ShownInWindow bool
+}
+
+// askResultHold is how long the Ask window shows the result sentence before
+// it closes.
+const askResultHold = 3 * time.Second
+
+// answerCommit records the person's answer while the Ask window stays open
+// with its buttons disabled (ASK-INWINDOW-RESULT, architect ruling
+// "same-window confirmation owner", 2026-11-07). The window calls begin once
+// with the chosen option. The presenter reads the result through finish after
+// the window has closed. A surface that never calls begin leaves the answer
+// to the presenter, as before.
+type answerCommit struct {
+	record     func(option string) (presentResult, string)
+	wait, hold time.Duration
+	started    atomic.Bool
+	sentence   chan string
+	done       chan struct{}
+	result     presentResult
+	text       string
+}
+
+func newAnswerCommit(wait, hold time.Duration, record func(option string) (presentResult, string)) *answerCommit {
+	return &answerCommit{record: record, wait: wait, hold: hold, sentence: make(chan string, 1), done: make(chan struct{})}
+}
+
+// begin starts recording option and returns the channel that carries the
+// result sentence. It returns at once, and nil on any later call.
+func (c *answerCommit) begin(option string) <-chan string {
+	if c == nil || !c.started.CompareAndSwap(false, true) {
+		return nil
+	}
+	go func() {
+		defer close(c.done)
+		c.result, c.text = c.record(option)
+		c.sentence <- c.text
+	}()
+	return c.sentence
+}
+
+// finish waits for a begun commit and returns its result; ok is false when
+// the window committed nothing. A sentence the window did not take, because
+// it closed at its wait bound first, was never shown.
+func (c *answerCommit) finish() (presentResult, bool) {
+	if c == nil || !c.started.Load() {
+		return presentResult{}, false
+	}
+	<-c.done
+	select {
+	case <-c.sentence:
+	default:
+		c.result.ShownInWindow = c.text != ""
+	}
+	return c.result, true
+}
+
+// resultWait bounds the Ask window's wait for a committed answer: the answer
+// call's own budget and one second for the re-read and the window's tick.
+func (p *questionPresenter) resultWait() time.Duration { return p.callBudget() + time.Second }
+
+func (p *questionPresenter) resultHoldFor() time.Duration {
+	if p.resultHold > 0 {
+		return p.resultHold
+	}
+	return askResultHold
+}
+
+// answerResultSentence is the one line the Ask window shows after the
+// person's answer, naming the app. message is the ruled Messages permission
+// sentence for the option ("Messages permission follow-up wording"), or
+// empty for any other permission. An empty result closes the window without
+// a line: a deferred or closed prompt, or an option that is no permission
+// answer.
+func answerResultSentence(app, option string, result presentResult, message string) string {
+	if app == "" {
+		app = "The app"
+	}
+	couldNotConfirm := "Couldn't confirm your answer for " + app + "."
+	switch result.Outcome {
+	case presentStale:
+		switch {
+		case result.Recorded != "":
+			return answeredElsewhereSentence(app, result.Recorded)
+		case result.Stale == askclient.OperatorDecisionOutcomeUnknown:
+			return app + "'s request is no longer waiting; nothing was changed."
+		case result.Stale == askclient.OperatorDecisionOutcomeConflict:
+			return app + "'s request changed while it was open; nothing was changed."
+		}
+		return couldNotConfirm
+	case presentUnavailable:
+		if result.Recorded != "" {
+			return answeredElsewhereSentence(app, result.Recorded)
+		}
+		return couldNotConfirm
+	case presentAnswered:
+	default:
+		return ""
+	}
+	decision, effect := answeredEffect(result, option)
+	switch decision.Outcome {
+	case askclient.OperatorDecisionOutcomeAnswered:
+	case askclient.OperatorDecisionOutcomeConflict:
+		recorded := result.Recorded
+		if decision.Record != nil {
+			recorded = decision.Record.Option
+		}
+		return answeredElsewhereSentence(app, recorded)
+	case askclient.OperatorDecisionOutcomeUnknown:
+		return app + "'s request is no longer waiting; nothing was changed."
+	default:
+		return couldNotConfirm
+	}
+	if decision.Record == nil {
+		return couldNotConfirm
+	}
+	switch option {
+	case "refuse":
+		if message != "" {
+			return message
+		}
+		return app + " isn't allowed."
+	case "once":
+		return app + " is allowed this once."
+	case "allow":
+	default:
+		return ""
+	}
+	switch effect {
+	case answerReleased:
+		return app + " will ask again because the permission couldn't be saved."
+	case answerUnconfirmed:
+		return "Your answer for " + app + " is recorded, but the permission isn't confirmed yet."
+	case answerNotWritten:
+		return app + " is allowed; the permission is saved on its next try."
+	}
+	if message != "" {
+		return message
+	}
+	return app + " is allowed and can try again."
+}
+
+// answeredElsewhereSentence reports the option another answerer recorded.
+func answeredElsewhereSentence(app, recorded string) string {
+	switch recorded {
+	case "allow", "once":
+		return app + "'s request was already allowed elsewhere."
+	case "refuse":
+		return app + "'s request was already declined elsewhere."
+	}
+	return app + "'s request was already answered elsewhere."
+}
+
+type answerEffect int
+
+const (
+	answerSaved answerEffect = iota
+	// answerReleased: the owner could not save the Allow and released the
+	// answer; the app asks again.
+	answerReleased
+	// answerUnconfirmed: the effect's outcome is unknown.
+	answerUnconfirmed
+	// answerNotWritten: the answer is recorded and its rule is not written
+	// yet; it is written on the app's next try.
+	answerNotWritten
+)
+
+// answeredEffect is the recorded decision and what became of an Allow's
+// permission, read as presenterResultReport reads them.
+func answeredEffect(result presentResult, option string) (askclient.OperatorDecision, answerEffect) {
+	if typed := result.TypedAnswered; typed != nil {
+		switch {
+		case typed.NotSaved:
+			return typed.Decision, answerReleased
+		case typedPermissionEffectUnconfirmed(*typed, result.Err):
+			return typed.Decision, answerUnconfirmed
+		case option == "allow" && (typed.Edit == nil || typed.Edit.Outcome != rightsclient.PolicyEditOutcomeApplied):
+			return typed.Decision, answerNotWritten
+		}
+		return typed.Decision, answerSaved
+	}
+	answered := result.Answered
+	switch {
+	case answered.NotSaved:
+		return answered.Decision, answerReleased
+	case result.Err != nil || answered.RuleOutcome == "unavailable" ||
+		answered.Edit != nil && answered.Edit.Outcome == rightsclient.PolicyEditOutcomeUnavailable:
+		return answered.Decision, answerUnconfirmed
+	case answered.RuleOutcome == grants.RuleCompleted:
+		return answered.Decision, answerSaved
+	case answered.RuleOutcome != "" || answered.Rule != nil && (answered.Edit == nil || answered.Edit.Outcome != rightsclient.PolicyEditOutcomeApplied):
+		return answered.Decision, answerNotWritten
+	}
+	return answered.Decision, answerSaved
 }
 
 // defaultPresenterOperator resolves the asks operator of the local runtime.
@@ -155,6 +357,9 @@ func (p *questionPresenter) presentProviderMode(ctx context.Context, record askc
 		return presentResult{Outcome: presentDeferred}
 	}
 	revision := p.session.Revision()
+	// The feed's position is read before the question, so a prompt for a
+	// question answered or dismissed elsewhere closes on that change.
+	feed, watched := p.questionFeed(ctx)
 	var content askclient.QuestionContent
 	var checked presentResult
 	if retryMode {
@@ -171,6 +376,9 @@ func (p *questionPresenter) presentProviderMode(ctx context.Context, record askc
 	asker := content.Question
 	details := asker.Details
 	prompt := trayQuestionViewForContent(record, publisherOfRead(details.Question.Question).forPrompt(machineProgramTitler(ctx)), details.Permission, asker.Program, content.Content)
+	if prompt.panelOnly {
+		return presentResult{Outcome: presentPermissions}
+	}
 	prompt = firstSpendPrompt(ctx, prompt, details.Permission, p.spend)
 	var providerAnswered *presentResult
 	var providerPermission *presentResult
@@ -286,11 +494,11 @@ func (p *questionPresenter) presentProviderMode(ctx context.Context, record askc
 	var watching sync.WaitGroup
 	var staleWhileShown bool
 	var staleMu sync.Mutex
-	if p.watchEvery > 0 {
+	if watched {
 		watching.Add(1)
 		go func() {
 			defer watching.Done()
-			if p.watch(watchCtx, record, details.Permission, retryMode, revision) {
+			if p.watch(watchCtx, feed, record, details.Permission, retryMode, revision) {
 				// The protected provider workflow rechecks service state after
 				// its own permission commit and owns its final display outcome.
 				if providerOwnGrant.Load() && !retryMode {
@@ -308,9 +516,35 @@ func (p *questionPresenter) presentProviderMode(ctx context.Context, record askc
 		watching.Wait()
 		return presentResult{Outcome: presentUnavailable, Err: err}
 	}
+	var commit *answerCommit
+	if !providerQuestion && !retryMode && prompt.CredentialForm == nil {
+		// The result names the app the question names: the permission's
+		// program, else the bound program that asked (ASK-O11).
+		requester := ""
+		if details.Permission != nil && len(details.Permission.Targets) > 0 {
+			requester = machineProgramTitler(ctx).promptName(details.Permission.Targets[0].Program)
+		} else if asker.Program != "" {
+			requester = machineProgramTitler(ctx).promptName(asker.Program)
+		}
+		commit = newAnswerCommit(p.resultWait(), p.resultHoldFor(), func(option string) (presentResult, string) {
+			// The window's own answer ends the watch: the question answered
+			// by this click must not close the window as answered elsewhere.
+			stopWatch()
+			watching.Wait()
+			staleMu.Lock()
+			stale := staleWhileShown
+			staleMu.Unlock()
+			result := p.commitQuestion(ctx, record, details.Permission, prompt, option, revision, stale)
+			return result, answerResultSentence(requester, option, result, "")
+		})
+		occurrence = occurrence.withCommit(commit)
+	}
 	option, err := p.askPopup(ctx, occurrence)
 	stopWatch()
 	watching.Wait()
+	if result, ok := commit.finish(); ok {
+		return result
+	}
 	if providerAnswered != nil {
 		return *providerAnswered
 	}
@@ -338,6 +572,17 @@ func (p *questionPresenter) presentProviderMode(ctx context.Context, record askc
 	staleMu.Lock()
 	stale := staleWhileShown
 	staleMu.Unlock()
+	return p.commitQuestion(ctx, record, details.Permission, prompt, option, revision, stale)
+}
+
+// commitQuestion sends the person's option for a question shown as prompt,
+// after the prompt's own checks: a Dismiss value is no answer, and a question
+// that changed while shown is answered only by the person's own choice.
+func (p *questionPresenter) commitQuestion(ctx context.Context, record askclient.RecordMetadata, permission *askclient.PermissionRequest,
+	prompt trayQuestionPresentation, option string, revision uint64, stale bool) presentResult {
+	if p.session.Revision() != revision || !p.session.Unlocked() {
+		return presentResult{Outcome: presentDeferred}
+	}
 	if option == trayNotNow && prompt.Dismiss == trayNotNow && !slices.Contains(record.Options, option) {
 		option = ""
 	}
@@ -356,9 +601,15 @@ func (p *questionPresenter) presentProviderMode(ctx context.Context, record askc
 	if !slices.Contains(record.Options, option) {
 		return presentResult{Outcome: presentStale, Stale: askclient.OperatorDecisionOutcomeInvalid}
 	}
-	result := p.answer(ctx, record, details.Permission, option, revision)
-	if details.Permission != nil && len(details.Permission.Targets) > 0 {
-		result.Requester = machineProgramTitler(ctx).promptName(details.Permission.Targets[0].Program)
+	result := p.answer(ctx, record, permission, option, revision)
+	if permission != nil && len(permission.Targets) > 0 {
+		result.Requester = machineProgramTitler(ctx).promptName(permission.Targets[0].Program)
+	}
+	// An answer that landed elsewhere after the re-read conflicts; the
+	// question's own record names the option it recorded.
+	if decision := result.Answered.Decision; result.Outcome == presentAnswered && decision.Outcome == askclient.OperatorDecisionOutcomeConflict && decision.Record == nil {
+		_, current := p.readShownQuestion(ctx, record)
+		result.Recorded = current.Recorded
 	}
 	if record.Key == asks.ProgramReviewKey && option == "repair" && result.Outcome == presentAnswered &&
 		result.Answered.Decision.Outcome == askclient.OperatorDecisionOutcomeAnswered && result.Answered.Decision.Record != nil &&
@@ -463,7 +714,7 @@ func (p *questionPresenter) readShownQuestion(ctx context.Context, record askcli
 	case read.Outcome != askclient.OperatorQuestionOutcomeFound || read.Record == nil:
 		return askclient.QuestionContent{}, presentResult{Outcome: presentUnavailable, Stale: askclient.OperatorDecisionOutcomeUnavailable}
 	case read.Record.Option != "" || !sameQuestionContent(record, *read.Record):
-		return askclient.QuestionContent{}, presentResult{Outcome: presentStale, Stale: askclient.OperatorDecisionOutcomeConflict, ClosedElsewhere: true}
+		return askclient.QuestionContent{}, presentResult{Outcome: presentStale, Stale: askclient.OperatorDecisionOutcomeConflict, ClosedElsewhere: true, Recorded: read.Record.Option}
 	}
 	if asker.Details.Permission != nil {
 		permission := *asker.Details.Permission
@@ -492,7 +743,7 @@ func (p *questionPresenter) answer(ctx context.Context, shown askclient.RecordMe
 		return presentResult{Outcome: presentUnavailable, Stale: askclient.OperatorDecisionOutcomeUnavailable, Err: err}
 	}
 	if outcome, ok := revalidateQuestion(shown, current); !ok {
-		return presentResult{Outcome: presentStale, Stale: outcome}
+		return presentResult{Outcome: presentStale, Stale: outcome, Recorded: recordedOption(shown.ID, current)}
 	}
 	content, checked := p.readShownQuestion(ctx, shown)
 	if checked.Outcome != presentAnswered {
@@ -561,18 +812,28 @@ func (p *questionPresenter) afterAnswer(decision askclient.OperatorDecision) {
 	launch(owner, protected.OperationSecurityLogPage, record.ID)
 }
 
-// watch re-reads the question until ctx ends and reports true once it is no
-// longer pending as shown. A read that fails keeps the prompt open; the
-// answer path re-reads again before sending.
-func (p *questionPresenter) watch(ctx context.Context, shown askclient.RecordMetadata, permission *askclient.PermissionRequest, retryProvider bool, revision uint64) bool {
-	ticker := time.NewTicker(p.watchEvery)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-ticker.C:
-		}
+// questionFeed reads operator@1's change feed position for a prompt about
+// to read the occurrence it shows. ok is false when the operator offers no
+// feed.
+func (p *questionPresenter) questionFeed(ctx context.Context) (occurrenceFeed, bool) {
+	if p.operator == nil {
+		return occurrenceFeed{}, false
+	}
+	read, cancel := context.WithTimeout(ctx, p.callBudget())
+	operator, err := p.operator(read)
+	cancel()
+	if err != nil {
+		return occurrenceFeed{}, false
+	}
+	return startOccurrenceFeed(ctx, observerOf(operator), p.callBudget())
+}
+
+// watch re-reads the question on each change to it and each session change,
+// until ctx ends, and reports true once it is no longer pending as shown. A
+// read that fails keeps the prompt open; the answer path re-reads again
+// before sending.
+func (p *questionPresenter) watch(ctx context.Context, feed occurrenceFeed, shown askclient.RecordMetadata, permission *askclient.PermissionRequest, retryProvider bool, revision uint64) bool {
+	for feed.next(ctx, shown.ID, p.session) {
 		if !p.session.Unlocked() || p.session.Revision() != revision {
 			return true
 		}
@@ -596,6 +857,7 @@ func (p *questionPresenter) watch(ctx context.Context, shown askclient.RecordMet
 			return true
 		}
 	}
+	return false
 }
 
 func samePermissionTargets(a, b *askclient.PermissionRequest) bool {
@@ -647,6 +909,16 @@ func revalidateQuestion(shown askclient.RecordMetadata, current []askclient.Reco
 		return askclient.OperatorDecisionOutcomeAnswered, true
 	}
 	return askclient.OperatorDecisionOutcomeUnknown, false
+}
+
+// recordedOption is the option the current book records for id, or empty.
+func recordedOption(id string, current []askclient.RecordMetadata) string {
+	for _, record := range current {
+		if record.ID == id {
+			return record.Option
+		}
+	}
+	return ""
 }
 
 func sameQuestionContent(a, b askclient.RecordMetadata) bool {
@@ -703,10 +975,19 @@ type presenterReport struct {
 // answer finishes at the question dialog; the requesting application retries
 // its action after the answer.
 func presenterResultReport(result presentResult) presenterReport {
+	if result.ShownInWindow {
+		// The Ask window showed the result sentence before it closed
+		// (ASK-INWINDOW-RESULT): no notice or page repeats it. An answer
+		// that could not be confirmed still opens the Questions page.
+		if result.Outcome == presentUnavailable || result.Outcome == presentFailed {
+			return presenterReport{OpenQuestions: true}
+		}
+		return presenterReport{}
+	}
 	switch result.Outcome {
 	case presentDeferred:
 		return presenterReport{Requeue: true}
-	case presentClosed:
+	case presentClosed, presentPermissions:
 		return presenterReport{}
 	case presentFailed:
 		return presenterReport{OpenQuestions: true}

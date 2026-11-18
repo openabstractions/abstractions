@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -61,8 +62,8 @@ func TestMessagesStartPairChargeIsDurableAndIdempotent(t *testing.T) {
 	}
 	key := s.key(actor, request.IdempotencyKey)
 	r, err := s.readRecord(context.Background(), key)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || r == nil {
+		t.Fatalf("read canonical question: %v", err)
 	}
 	var workers sync.WaitGroup
 	for i := 0; i < 8; i++ {
@@ -79,52 +80,76 @@ func TestMessagesStartPairChargeIsDurableAndIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	want := []messageStartCharge{{Key: key, Token: r.Token, At: now.UnixMilli()}}
+	if p := messagesReadPair(t, reopened, actor, "native-receiver"); !slices.Equal(p.Starts, want) {
+		t.Fatalf("reopened launch charges = %+v, want %+v", p.Starts, want)
+	}
 	if ok, err := reopened.chargeMessageStart(context.Background(), key, r); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	p := messagesReadPair(t, s, actor, "native-receiver")
-	if p.Count != 2 || len(p.Starts) != 1 {
-		t.Fatalf("pair %+v", p)
-	}
-	// Recovery before another request preserves the start's hourly cost.
+	// An ordinary question still recovers and preserves the existing launch charge.
 	request.IdempotencyKey, request.Body = "second", "different"
-	if got := s.accept(context.Background(), actor, "native-receiver", request, false, ""); got.Outcome != msg.OutcomeSent {
+	if got := reopened.accept(context.Background(), actor, "native-receiver", request, false, ""); got.Outcome != msg.OutcomeSent {
 		t.Fatal(got)
 	}
-	if p := messagesReadPair(t, s, actor, "native-receiver"); p.Count != 3 {
-		t.Fatal("lost startup charge", p.Count)
+	if p := messagesReadPair(t, reopened, actor, "native-receiver"); !slices.Equal(p.Starts, want) {
+		t.Fatalf("launch charges after ordinary question = %+v, want %+v", p.Starts, want)
 	}
 }
 
 func TestMessagesStartPairBudgetRefusesBeforeDispatch(t *testing.T) {
 	s, now, actor, request := messagesStoreFixture(t)
 	request.Kind, request.AnswerByUnixMs = msg.KindQuestion, now.Add(time.Minute).UnixMilli()
-	var first *messageRecord
-	var key string
-	for i := 0; i < 20; i++ {
+	const launchBudget = 20
+	want := make([]messageStartCharge, 0, launchBudget)
+	for i := range launchBudget + 1 {
 		request.IdempotencyKey = string(rune('a' + i))
 		request.Body = request.IdempotencyKey
 		if got := s.accept(context.Background(), actor, "native-receiver", request, false, ""); got.Outcome != msg.OutcomeSent {
 			t.Fatal(got)
 		}
-		if i == 0 {
-			key = s.key(actor, request.IdempotencyKey)
-			first, _ = s.readRecord(context.Background(), key)
+		key := s.key(actor, request.IdempotencyKey)
+		r, err := s.readRecord(context.Background(), key)
+		if err != nil || r == nil {
+			t.Fatalf("read canonical question %d: %v", i+1, err)
+		}
+		charged, err := s.chargeMessageStart(context.Background(), key, r)
+		if err != nil || charged != (i < launchBudget) {
+			t.Fatalf("launch charge %d = %v, %v", i+1, charged, err)
+		}
+		if charged {
+			want = append(want, messageStartCharge{Key: key, Token: r.Token, At: now.UnixMilli()})
 		}
 	}
-	if ok, err := s.chargeMessageStart(context.Background(), key, first); err != nil || ok {
-		t.Fatal("exhausted pair started", ok, err)
+	if p := messagesReadPair(t, s, actor, "native-receiver"); !slices.Equal(p.Starts, want) {
+		t.Fatalf("launch charges after refusal = %+v, want %+v", p.Starts, want)
 	}
 }
 
 func TestMessagesStartNotesAndRepliesNeverPrepareProfiles(t *testing.T) {
-	for _, kind := range []msg.Kind{msg.KindNote, msg.KindReply} {
-		s, _, actor, request := messagesStoreFixture(t)
-		request.Kind = kind
-		r := &messageRecord{Actor: actor, Spec: msg.EncodeSendRequest(&request)}
-		h := &applicationsHost{messages: s}
-		if err := h.progressMessageStartSettled(context.Background(), "unused", r); err != nil {
-			t.Fatal(err)
+	s, _, actor, request := messagesStoreFixture(t)
+	ctx := t.Context()
+	if got := s.accept(ctx, actor, "native-receiver", request, false, ""); got.Outcome != msg.OutcomeSent {
+		t.Fatal(got)
+	}
+	key := s.key(actor, request.IdempotencyKey)
+	note, err := s.readRecord(ctx, key)
+	if err != nil || note == nil {
+		t.Fatal(note, err)
+	}
+	h := &applicationsHost{messages: s}
+	if err := h.progressMessageStartSettled(ctx, key, note); err != nil {
+		t.Fatal("default settings admitted a note start", err)
+	}
+
+	request.Kind = msg.KindReply
+	reply := &messageRecord{Actor: actor, Spec: msg.EncodeSendRequest(&request)}
+	s.inspect = func(op string, _ int) {
+		if op == "record_read" {
+			t.Fatal("a reply reached the startup record reader")
 		}
+	}
+	if err := h.progressMessageStartSettled(ctx, s.key(actor, "unpublished-reply"), reply); err != nil {
+		t.Fatal(err)
 	}
 }

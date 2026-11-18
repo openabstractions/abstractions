@@ -155,11 +155,11 @@ func prune(s *Definition, only []string) *Definition {
 	out := &Definition{
 		ConfigCatalogue: s.ConfigCatalogue,
 		Encoding:        s.Encoding,
-		Imports:         s.Imports, Foreign: s.Foreign, ForeignEnums: s.ForeignEnums, NamedCodecs: s.NamedCodecs, GoImports: s.GoImports, JSImports: s.JSImports, RustImports: s.RustImports,
-		Namespaces: s.Namespaces,
-		Typedefs:   s.Typedefs,
-		Refusals:   s.Refusals,
-		byName:     map[string]*Struct{},
+		Imports:         s.Imports, Foreign: s.Foreign, ForeignEnums: s.ForeignEnums, NamedCodecs: s.NamedCodecs, GoImports: s.GoImports, GoTypeAliases: s.GoTypeAliases, JSImports: s.JSImports, RustImports: s.RustImports,
+		Namespaces: s.Namespaces, Resolve: s.Resolve, SDKNames: s.SDKNames,
+		Typedefs: s.Typedefs,
+		Refusals: s.Refusals,
+		byName:   map[string]*Struct{},
 	}
 	for _, st := range s.Structs {
 		if contains(only, st.Name) {

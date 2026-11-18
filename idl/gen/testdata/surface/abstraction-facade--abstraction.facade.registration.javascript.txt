@@ -34,6 +34,16 @@ enum Outcome
   Unavailable
   Unsupported
   Gap
+enum PanelInputSource
+  Entity
+  Folder
+enum PanelSectionKind
+  Status
+  Commands
+  Settings
+  Folders
+  Pane
+  Agent
 enum Placement
   Local
   Hosted
@@ -52,6 +62,8 @@ class RegistryV3Client
   remove(expectedRevision, facet)
   setEnabled(expectedRevision, facet, enabled)
   observe(cursor, waitMs)
+  declareOffers(provider, offers)
+  listOffers(cursor)
 object RegistryV3Service {wireName, Client}
 class ServiceError
 enum ServiceErrorCode
@@ -61,6 +73,14 @@ enum ServiceErrorCode
   UnknownService
   UnknownMethod
   WrongMode
+  Internal
+enum SettingKind
+  Boolean
+  Integer
+  Bytes
+  Duration
+  Text
+  Choice
 enum Source
   Installation
   Operator
@@ -78,8 +98,11 @@ enum Verification
   Unverified
 function decode(data)
 function decodeActivationVerb(data)
+function decodeAgentHost(data)
 function decodeApplicationFacet(data)
 function decodeApplicationReading(data)
+function decodeBoxDeclaration(data)
+function decodeBoxWidening(data)
 function decodeChange(data)
 function decodeChooser(data)
 function decodeChoosers(data)
@@ -90,12 +113,22 @@ function decodeFacetReference(data)
 function decodeHostRecipe(data)
 function decodeManifest(data)
 function decodeModelNeed(data)
+function decodeModelOffer(data)
+function decodeModelOffers(data)
 function decodeModelRecipe(data)
 function decodeNeeds(data)
 function decodeNetworkRequirement(data)
+function decodeOfferFile(data)
+function decodeOffersPage(data)
 function decodePage(data)
+function decodePanelDeclaration(data)
+function decodePanelInput(data)
+function decodePanelManifest(data)
+function decodePanelPane(data)
+function decodePanelSection(data)
 function decodeProducerCheck(data)
 function decodeProviderFacet(data)
+function decodeProviderOffers(data)
 function decodePublisher(data)
 function decodeRecipeObject(data)
 function decodeRegistration(data)
@@ -107,10 +140,14 @@ function decodeRequiredExtension(data)
 function decodeScopedModel(data)
 function decodeServerFacet(data)
 function decodeServiceState(data)
+function decodeSettingDeclaration(data)
 function encode(v)
 function encodeActivationVerb(v)
+function encodeAgentHost(v)
 function encodeApplicationFacet(v)
 function encodeApplicationReading(v)
+function encodeBoxDeclaration(v)
+function encodeBoxWidening(v)
 function encodeChange(v)
 function encodeChooser(v)
 function encodeChoosers(v)
@@ -121,12 +158,22 @@ function encodeFacetReference(v)
 function encodeHostRecipe(v)
 function encodeManifest(v)
 function encodeModelNeed(v)
+function encodeModelOffer(v)
+function encodeModelOffers(v)
 function encodeModelRecipe(v)
 function encodeNeeds(v)
 function encodeNetworkRequirement(v)
+function encodeOfferFile(v)
+function encodeOffersPage(v)
 function encodePage(v)
+function encodePanelDeclaration(v)
+function encodePanelInput(v)
+function encodePanelManifest(v)
+function encodePanelPane(v)
+function encodePanelSection(v)
 function encodeProducerCheck(v)
 function encodeProviderFacet(v)
+function encodeProviderOffers(v)
 function encodePublisher(v)
 function encodeRecipeObject(v)
 function encodeRegistration(v)
@@ -138,11 +185,16 @@ function encodeRequiredExtension(v)
 function encodeScopedModel(v)
 function encodeServerFacet(v)
 function encodeServiceState(v)
+function encodeSettingDeclaration(v)
 function fromJson(kind, data)
 function newActivationVerb()
   name
   class
   inputSchema
+function newAgentHost()
+  program
+  signer
+  uninstallKey
 function newApplicationFacet()
   name
   manifest
@@ -151,6 +203,12 @@ function newApplicationReading()
   manifestDigest
   instances
   ownedInstances
+function newBoxDeclaration()
+  widenings
+  host
+function newBoxWidening()
+  kind
+  reason
 function newChange()
   outcome
   revision
@@ -204,6 +262,16 @@ function newModelNeed()
   minimumContext
   placement
   reserve
+function newModelOffer()
+  model
+  title
+  engine
+  modalities
+  license
+  terms
+  files
+function newModelOffers()
+  offers
 function newModelRecipe()
   model
   engine
@@ -214,6 +282,15 @@ function newNeeds()
   models
 function newNetworkRequirement()
   hosts
+function newOfferFile()
+  role
+  name
+  artifact
+  sources
+function newOffersPage()
+  outcome
+  providers
+  next
 function newPage()
   outcome
   revision
@@ -222,6 +299,32 @@ function newPage()
   removals
   reason
   refusal
+function newPanelDeclaration()
+  sections
+function newPanelInput()
+  command
+  member
+  source
+function newPanelManifest()
+  name
+  settings
+  panel
+  agentHost
+  box
+function newPanelPane()
+  bundle
+  sha256
+  api
+function newPanelSection()
+  id
+  title
+  kind
+  context
+  keys
+  setup
+  pane
+  inputs
+  commands
 function newProducerCheck()
   kind
   copy
@@ -241,6 +344,9 @@ function newProviderFacet()
   engines
   recipes
   configKeys
+function newProviderOffers()
+  provider
+  offers
 function newPublisher()
   key
   subject
@@ -314,4 +420,17 @@ function newServiceState()
   guarantees
   capabilities
   definitionHash
+function newSettingDeclaration()
+  key
+  kind
+  description
+  minimum
+  maximum
+  choices
+  lockable
+  defaultBoolean
+  defaultNumber
+  defaultText
+string registryV3Contract
+function resolveRegistryV3(machine, options)
 function toJson(kind, value)

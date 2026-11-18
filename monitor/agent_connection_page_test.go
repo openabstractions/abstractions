@@ -179,8 +179,12 @@ const sentences=text=>text.split(/(?<=[.!?])\s+/).filter(Boolean);
   [{outcome:'current'},'Claude already has the current connector.'],
   [{outcome:'not_now'},'Update postponed; the current connector stays in use.'],
   [{outcome:'surprise'},'Update result unknown; check again.'],
-  [Error('Claude setup is in progress'),'Update failed: another change is in progress.'],
-  [Error('previous image retained at C:\\x; staged image C:\\y: active connection image requires restart'),'Update waits until Claude is closed.'],
+  [Object.assign(Error('Claude setup is in progress'),{cause:'in_progress'}),'Update failed: another change is in progress.'],
+  [Object.assign(Error('previous image retained at C:\\x; staged image C:\\y: active connection image requires restart'),{cause:'restart_required'}),'Update waits until Claude is closed.'],
+  [Object.assign(Error('Claude connection changed; preserved'),{cause:'changed'}),'Update failed: the connection changed, check again.'],
+  [Object.assign(Error('context deadline exceeded'),{cause:'timeout'}),'Update failed: it took too long.'],
+  // The sentence comes from the cause word alone: words in the text decide nothing.
+  [Error('Claude setup is in progress; image changed; refused'),'Update failed: see Details.'],
   [Error('integration update requires inspection; previous image retained at C:\\x'),'Update failed: see Details.'],
  ];
  for(const [reply,expected] of cases){
@@ -212,6 +216,7 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
  vm.runInContext(input.script,context);
  if(host==='opencode'){
   assert.equal(pending[0].path,path+'/state');pending[0].resolve({...page('start'),owned:false,registration:'absent',helper_enrollment:'none',host_registration:'absent'});await tick();
+  assert.equal(pending.length,1,'opening the page only reads the connection');
   assert.equal(el('agent-status').textContent,'Not connected');assert.equal(el('agent-primary').disabled,false);
   const change=el('agent-primary').onclick();assert.equal(pending[1].path,path+'/connect');assert.equal(pending[1].body.revision,'start');pending[1].resolve({...page('pending'),outcome:'connect_pending',owned:false,registration:'absent'});await change;
   assert.equal(el('agent-status').textContent,'Needs attention');assert(el('agent-guidance').textContent.includes('pending'));assert.equal(pending.length,2);

@@ -17,6 +17,10 @@ var CredentialGuarantees
 var ScopedCredentialGuarantees
 var NetworkCostGuarantees
 var WaitingExtensions
+var ScheduleExtensions
+var ScheduleClasses
+var SubmitExtensions
+var ProvenanceExtensions
 type Constraints struct
   Network Network
 type Artifact struct

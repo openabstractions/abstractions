@@ -52,7 +52,7 @@ func openRegisteredApplication(ctx context.Context, apps setupApplications, name
 // answers the function that withdraws it. A notice that cannot be posted is
 // skipped; the open goes on. Tests replace it.
 var openingNotice = func(ctx context.Context, title string) func() {
-	notifications, err := panelMachine().ResolveAsksNotifications(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	notifications, err := panelMachine().ResolveAsksNotification(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return func() {}
 	}

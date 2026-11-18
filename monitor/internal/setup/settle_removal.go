@@ -6,27 +6,10 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"reflect"
 
 	"github.com/openabstractions/abstraction-cas/go"
 )
-
-// ErrRemovalUnderway is SettleRemoval's answer for a removal that already
-// moved the package aside and deleted part of it: the Panel continues the
-// removal (Runner.UninstallNative), which resumes from the moved folder.
-var ErrRemovalUnderway = errors.New("the removal already deleted part of the package; it continues")
-
-// removalUnderway reports whether root's removal moved it aside
-// (removePackageTreeContext's "."+name+".removing"). The moved folder is a
-// real folder; a junction or link in its place is no removal.
-func removalUnderway(root string) bool {
-	if _, err := os.Lstat(root); err == nil {
-		return false
-	}
-	info, err := os.Lstat(filepath.Join(filepath.Dir(root), "."+filepath.Base(root)+".removing"))
-	return err == nil && info.Mode().Type() == fs.ModeDir
-}
 
 // rootGone reports whether root no longer exists.
 func rootGone(root string) bool {
@@ -34,14 +17,14 @@ func rootGone(root string) bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
-// SettleRemoval ends a removal no step is running: an uninstall whose
-// registration step refused, whose reply was lost, or that an update
-// interrupted. The caller checks that no Setup step for the component runs.
-// An installed or uncertain package whose receipt and registered program
-// are intact is installed. An installed one whose files changed is refused,
-// and the person removes or reinstalls it; an uncertain one stays uncertain
-// for its own retry. Any other phase keeps its phase. Nothing is deleted and
-// nothing is registered.
+// SettleRemoval drops the removal mark an earlier release saved (owner,
+// 2026-12-05: native-archive folders get no Remove; their files stay). The
+// caller checks that no Setup step for the component runs. The checked engine saves
+// Failed. An installed or uncertain package whose receipt and registered
+// program are intact is installed. An installed one whose folder is gone is
+// Failed, and Try again installs it; one whose files changed stays
+// installed. An uncertain one stays uncertain for its own retry. Any other
+// phase keeps its phase. Nothing is deleted and nothing is registered.
 func (r Runner) SettleRemoval(ctx context.Context, componentID string) (Status, error) {
 	state, err := r.Journal.Load(ctx)
 	if err != nil {
@@ -56,7 +39,12 @@ func (r Runner) SettleRemoval(ctx context.Context, componentID string) (Status, 
 	}
 	reason := "The interrupted removal was stopped; the package stays as it was"
 	phase := effect.Phase
-	if phase == Installed || phase == Uncertain {
+	if isCheckedEngine(componentID) {
+		if _, ok := planComponent(state.Plan, componentID); !ok {
+			return r.status(ctx, state), errors.New("component is not part of the approved setup plan")
+		}
+		phase, reason = Failed, checkedSettledReason
+	} else if phase == Installed || phase == Uncertain {
 		component, ok := planComponent(state.Plan, componentID)
 		if !ok || component.Artifact == nil {
 			return r.status(ctx, state), errors.New("component has no reviewed release artifact")
@@ -65,19 +53,18 @@ func (r Runner) SettleRemoval(ctx context.Context, componentID string) (Status, 
 		if err != nil {
 			return r.status(ctx, state), err
 		}
-		// The receipt UninstallNative checks before it records a removal, and
-		// the program the registration names.
+		// The package's receipt and the program its registration names.
 		_, receiptErr := matchingReceiptContext(ctx, *component.Artifact, root)
 		intact := receiptErr == nil && (component.Artifact.ApplicationProgram == "" || verifyInstalledPath(root, component.Artifact.ApplicationProgram) == nil)
 		switch {
 		case intact:
 			phase = Installed
 			reason = "The interrupted removal was stopped; the installed files are intact"
-		case phase == Installed && (removalUnderway(root) || rootGone(root)):
-			// An uncertain one keeps its own retry below.
-			return r.status(ctx, state), ErrRemovalUnderway
+		case phase == Installed && rootGone(root):
+			phase = Failed
+			reason = "The interrupted removal was stopped; Try again installs the package again"
 		case phase == Installed:
-			return r.status(ctx, state), errors.New("the package's files changed during the interrupted removal; remove it again or reinstall it")
+			// Changed files stay installed as they are.
 		default:
 			reason = "The interrupted removal was stopped; Try again checks the package again"
 		}
@@ -88,7 +75,9 @@ func (r Runner) SettleRemoval(ctx context.Context, componentID string) (Status, 
 		if err != nil {
 			return nil, err
 		}
-		if current.Plan.ID != state.Plan.ID || current.ApprovedPlanID != state.ApprovedPlanID || !reflect.DeepEqual(current.Effects[componentID], effect) {
+		if current.Plan.ID != state.Plan.ID || current.ApprovedPlanID != state.ApprovedPlanID ||
+			(isCheckedEngine(componentID) && !reflect.DeepEqual(current.Plan, state.Plan)) ||
+			!reflect.DeepEqual(current.Effects[componentID], effect) {
 			return nil, errors.New("the removal changed while it was settled; reload and try again")
 		}
 		e := current.Effects[componentID]

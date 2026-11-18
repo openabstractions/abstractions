@@ -6,16 +6,16 @@ import (
 	"fmt"
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/manifest"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
-	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 func applicationV3Activation(out applications.ActivationOutcome, reason string) applications.ActivationResult {
@@ -34,7 +34,7 @@ func (g *applicationV3Gateway) activationSession(ctx context.Context, k *applica
 	for _, b := range exited {
 		if lease, found := g.directory.instances[b.instance]; found && lease.application == b.application && lease.session == b.desktop {
 			g.directory.recordPresenceEndLocked(lease, applicationPresenceWithdrawn)
-			delete(g.directory.instances, b.instance)
+			g.directory.removeInstanceLocked(b.instance)
 			withdrawn = true
 		}
 	}
@@ -284,7 +284,7 @@ func (g *applicationV3Gateway) openBlockedByRule(ctx context.Context, c applicat
 // An open class may proceed with a permit or a missing rule, which can
 // still need a person's answer. An unknown action and an explicit deny refuse.
 func openClassMayProceed(outcome rights.DecisionOutcome) bool {
-	if !rightsclient.Evaluated(outcome) {
+	if !enforce.Evaluated(outcome) {
 		return false
 	}
 	switch outcome {
@@ -540,6 +540,36 @@ func (g *applicationV3Gateway) activateKept(ctx context.Context, c applicationV3
 	if err != nil {
 		return refuse(applications.ActivationOutcomeUnavailable, "receipt")
 	}
+	// Every answer after admission settles the receipt with that answer, and
+	// a retry with the same key replays it (applications.thrift Activate:
+	// equal key/body replays). finish settles the answers from the start
+	// onwards; this deferred call settles the refusals and parked opens
+	// before it. An unsettled receipt stays in flight until the runtime
+	// closes: its retry reads unknown/receipt, and it holds one of the
+	// caller's 16 in-flight receipts.
+	settled := false
+	if token != nil {
+		defer func() {
+			if !settled {
+				g.settleActivation(ctx, *token, answer, *parked)
+			}
+		}()
+	}
+	// classRight is the caller's current activation right and no stored deny
+	// on the verb's class. It asks nothing.
+	classRight := func(ctx context.Context) error {
+		if err := activationRight(ctx); err != nil {
+			return err
+		}
+		d := g.policy.decide(ctx, c.subject, "abstraction.facade/command."+verb.Class.String(), "app:"+request.Application)
+		switch d.Outcome {
+		case rights.DecisionOutcomeDenied:
+			return errors.New("rights")
+		case rights.DecisionOutcomeUnavailable:
+			return errors.New("rights")
+		}
+		return nil
+	}
 	call := appmodel.GatewayCall{Application: request.Application, Tool: request.Verb, Arguments: appmodel.Raw(request.Payload)}
 	v := applicationV3Invocation{class: verb.Class}
 	var prior *applications.ActivationResult
@@ -547,9 +577,26 @@ func (g *applicationV3Gateway) activateKept(ctx context.Context, c applicationV3
 		if previous.State != "complete" {
 			return refuse(applications.ActivationOutcomeUnknown, "receipt")
 		}
-		prior, err = applications.DecodeActivationResult(previous.Reply)
+		var stored *applications.OpenResult
+		stored, err = decodeSettledActivation(previous.Reply)
+		if err == nil {
+			prior = &stored.Result
+		}
 		if err != nil {
 			return refuse(applications.ActivationOutcomeUnavailable, "receipt")
+		}
+		// An answer naming no instance (a refusal, a parked open, or a start
+		// or delivery that ended without one) names nothing to reach. It
+		// replays as it was after the quiet recheck of the caller's current
+		// right, with no question. An answer naming an instance replays
+		// only after the authorization below.
+		if prior.Instance == "" {
+			if classRight(ctx) != nil {
+				return refuse(applications.ActivationOutcomeForbidden, "rights")
+			}
+			// A parked open replays its question and handle to Open.
+			parked.question, parked.handle = stored.Question, stored.Handle
+			return *prior
 		}
 		call.Instance = prior.Instance
 		v.context = &appmodel.ContextRef{Instance: call.Instance, Context: request.Context}
@@ -562,19 +609,7 @@ func (g *applicationV3Gateway) activateKept(ctx context.Context, c applicationV3
 		// class is decided before anything starts.
 		return refuse(applications.ActivationOutcomeForbidden, "rights")
 	}
-	authorization := applicationV3ConsentResult{recheck: func(ctx context.Context) error {
-		if err := activationRight(ctx); err != nil {
-			return err
-		}
-		d := g.policy.decide(ctx, c.subject, "abstraction.facade/command."+verb.Class.String(), "app:"+request.Application)
-		switch d.Outcome {
-		case rights.DecisionOutcomeDenied:
-			return errors.New("rights")
-		case rights.DecisionOutcomeUnavailable:
-			return errors.New("rights")
-		}
-		return nil
-	}}
+	authorization := applicationV3ConsentResult{recheck: classRight}
 	// personStart is true once the person's own once-answer covers this
 	// agent's start: an agent never starts a stopped application under a
 	// standing or answerer-written permit (coordinator, 2026-11-09).
@@ -590,7 +625,7 @@ func (g *applicationV3Gateway) activateKept(ctx context.Context, c applicationV3
 	if !sensitive || token == nil {
 		switch {
 		case operator && !sensitive:
-			// FAC-M32 (backlog/APP-LAUNCH-JOB.md ruling 2): a caller holding
+			// FAC-M32 (done/APP-LAUNCH-JOB.md ruling 2): a caller holding
 			// application.activate, such as the Panel after the person's
 			// Open, is decided by that rule alone. A stored deny on the
 			// verb's class refuses; a class without a rule asks nothing.
@@ -646,7 +681,8 @@ func (g *applicationV3Gateway) activateKept(ctx context.Context, c applicationV3
 		return *result
 	}
 	finish := func(result applications.ActivationResult) applications.ActivationResult {
-		if err := g.receipts.finish(ctx, *token, applications.EncodeActivationResult(&result)); err != nil {
+		settled = true
+		if err := g.settleActivation(ctx, *token, result, *parked); err != nil {
 			return refuse(applications.ActivationOutcomeUnknown, "receipt")
 		}
 		if quiet(ctx) != nil {
@@ -734,11 +770,11 @@ func (g *applicationV3Gateway) activateKept(ctx context.Context, c applicationV3
 			return finish(refuse(applications.ActivationOutcomeForbidden, authorization.reason))
 		}
 	}
-	text, err := s.call(budget, &call, func(raw []byte) error { _, err := client.ParseHostActivationResult(raw); return err }, func(ctx context.Context, _ ownedApplicationBinding, _ *appmodel.GatewayCall) error { return quiet(ctx) })
+	text, err := s.call(budget, &call, func(raw []byte) error { _, err := appservice.ParseHostActivationResult(raw); return err }, func(ctx context.Context, _ ownedApplicationBinding, _ *appmodel.GatewayCall) error { return quiet(ctx) })
 	if err != nil {
 		return finish(refuse(applications.ActivationOutcomeUnknown, "activation"))
 	}
-	result, err := client.ParseHostActivationResult(text)
+	result, err := appservice.ParseHostActivationResult(text)
 	if err != nil {
 		return finish(refuse(applications.ActivationOutcomeUnknown, "activation"))
 	}
@@ -759,6 +795,66 @@ func (g *applicationV3Gateway) activateKept(ctx context.Context, c applicationV3
 	default:
 		return finish(refuse(applications.ActivationOutcomeUnknown, "activation"))
 	}
+}
+
+// applicationV3SettleWait bounds the write that settles an open's or a
+// command call's receipt. The write may run after the caller left. It is the
+// runtime's own record, and the caller's cancellation leaves no receipt in
+// flight.
+const applicationV3SettleWait = 5 * time.Second
+
+// settleActivation records result as the answer of the open t admitted,
+// with the question and handle of an open it parked, as Open answers them
+// (architect ruling 2026-11-23). Activate replays the result alone.
+func (g *applicationV3Gateway) settleActivation(ctx context.Context, t applicationV3ReceiptToken, result applications.ActivationResult, parked applicationV3Parked) error {
+	answer := applications.OpenResult{Result: result}
+	if parked.question != "" && parked.handle != "" {
+		answer.Question, answer.Handle = parked.question, parked.handle
+	}
+	return g.settleReceipt(ctx, t, "open", applications.EncodeOpenResult(&answer), false)
+}
+
+// decodeSettledActivation reads a settled open's answer: an OpenResult, or
+// the ActivationResult a runtime before Open recorded.
+func decodeSettledActivation(reply []byte) (*applications.OpenResult, error) {
+	if answer, err := applications.DecodeOpenResult(reply); err == nil {
+		return answer, nil
+	}
+	result, err := applications.DecodeActivationResult(reply)
+	if err != nil {
+		return nil, err
+	}
+	return &applications.OpenResult{Result: *result}, nil
+}
+
+// settleCall records result as the answer of the command call t admitted.
+// unanswered marks a result the runtime built, holding no answer of the
+// application.
+//
+// The receipt keeps a CallWithDetailResult: Call's answer and the screened
+// detail beside it, which a replay through either method returns as that
+// method answers (architect ruling 2026-11-27). Without a detail its bytes
+// are the CallResult's.
+func (g *applicationV3Gateway) settleCall(ctx context.Context, t applicationV3ReceiptToken, result applications.CallResult, detail string, unanswered bool) error {
+	return g.settleReceipt(ctx, t, "command", applications.EncodeCallWithDetailResult(&applications.CallWithDetailResult{Outcome: result.Outcome, Answer: result.Answer, Reason: result.Reason, Detail: detail}), unanswered)
+}
+
+// settleReceipt records reply as the answer of the request t admitted, in a
+// write detached from the caller and bounded by applicationV3SettleWait.
+// unanswered records that the runtime built reply itself. A failed write is
+// reported, and the receipt then stays in flight.
+func (g *applicationV3Gateway) settleReceipt(ctx context.Context, t applicationV3ReceiptToken, what string, reply []byte, unanswered bool) error {
+	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), applicationV3SettleWait)
+	defer cancel()
+	finish := g.receipts.finish
+	if unanswered {
+		finish = g.receipts.finishUnanswered
+	}
+	err := finish(write, t, reply)
+	if err != nil && g.report != nil {
+		g.report(fmt.Errorf("applications@3: settle %s receipt: %w", what, err))
+	}
+	return err
 }
 
 // applicationV3HostDetail keeps the application's own detail of a refused or

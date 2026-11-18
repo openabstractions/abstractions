@@ -55,8 +55,8 @@ func TestNativeRoleReceiptStartupFailureKeepsEligibilityUnavailable(t *testing.T
 	if got := f.a.rights.policy.ExplainForContext(t.Context(), f.answerer, asks.AnswerAction, rights.MetaScopeApps); got.Outcome != rwire.DecisionOutcomePermitted {
 		t.Fatal("verified empty owner", got)
 	}
-	if !f.answerable(f.me(), question, "allow") {
-		t.Fatal("verified empty owner refused eligible enrolled app")
+	if enrolled, _, err := f.a.answererGate(t.Context(), f.me()); err != nil || !enrolled {
+		t.Fatal("verified empty owner refused eligible enrolled app", enrolled, err)
 	}
 	f.a.rights.requireApplicationRoles()
 	if got := f.a.rights.policy.ExplainForContext(t.Context(), f.answerer, asks.AnswerAction, rights.MetaScopeApps); got.Outcome != rwire.DecisionOutcomeUnavailable || got.PolicyRevision != "" {
@@ -84,9 +84,6 @@ func TestDeclaredHostVetoesExistingEnrollmentAndRuntimeConsumers(t *testing.T) {
 	}
 	if f.answerable(who, question, "allow") {
 		t.Error("retained enrollment answered legacy first use")
-	}
-	if _, err := f.a.authorizeChoiceAnswerer(context.Background(), who, asks.ChoiceCandidate{AskerProgram: f.comfy.Program}); !errors.Is(err, asks.ErrAnswererForbidden) {
-		t.Error("retained enrollment answered choice", err)
 	}
 	if got := f.a.askForAnswering(context.Background(), who); got.Outcome != rwire.DecisionOutcomeForbidden {
 		t.Error("enrollment request", got)
@@ -116,7 +113,7 @@ func TestDeclaredHostVetoesExistingEnrollmentAndRuntimeConsumers(t *testing.T) {
 
 // asks ASK-R7, rights RIGHTS-R22: the shared table runs through every
 // runtime caller. The download default refuses a script host (Host); an
-// answerer enrollment, a first-use answer and a shared choice answer refuse
+// answerer enrollment, the caller check and a shared choice answer refuse
 // every program that runs foreign code (Foreign), a host named by the
 // receiving peer's publisher evidence included. Enrollment reads the program
 // alone: a row whose program alone runs foreign code is refused there and is
@@ -147,7 +144,6 @@ func TestScriptHostRuleForEveryRuntimeCaller(t *testing.T) {
 	}
 
 	f := newAnswererFixture(t)
-	question := f.ask(t, f.comfy, host.ModelLookupAction, "hf")
 	for _, c := range cases {
 		if c.Evidence == (asks.Publisher{}) {
 			continue
@@ -171,13 +167,8 @@ func TestScriptHostRuleForEveryRuntimeCaller(t *testing.T) {
 			f.a.rights.policy.MetaHolder = holder
 		}
 		who := answerer{subject: subject, publisher: c.Evidence}
-		if f.answerable(who, question, "allow") == c.Foreign {
-			t.Errorf("first-use answer by %s: answerable=%t, want %t", c.Name, !c.Foreign, !c.Foreign)
-		}
-		choice := asks.ChoiceCandidate{AskerProgram: filepath.Join(t.TempDir(), "asker.exe")}
-		_, err := f.a.authorizeChoiceAnswerer(ctx, who, choice)
-		if (err != nil) != c.Foreign {
-			t.Errorf("shared choice answer by %s: %v, want refused=%t", c.Name, err, c.Foreign)
+		if enrolled, _, err := f.a.answererGate(ctx, who); (err != nil) != c.Foreign || enrolled == c.Foreign {
+			t.Errorf("caller check by %s: enrolled=%t, err=%v, want refused=%t", c.Name, enrolled, err, c.Foreign)
 		}
 	}
 }

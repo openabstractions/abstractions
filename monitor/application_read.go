@@ -11,14 +11,12 @@ import (
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 )
 
-// Registration grants nobody read or activation on the registered entry
-// (openabstractions-flat/abstraction-facade/APPLICATIONS.md). The person's
-// confirmed Register click in the Panel also lets the Panel list and open what
-// the person registered: the Panel writes two permit rules in one conditional
-// edit, application read and application activate on app:<name> for its own
-// program, through the rights service as the rules' writer. A later revoke
-// stays revoked until the person confirms another registration of that name;
-// a confirmed Remove clears both rules.
+// The person's confirmed Connect or Setup action lets the Panel list and
+// open what the person registered. The Panel writes two permit rules in one
+// conditional edit, application read and application activate on app:<name>
+// for its own program. The runtime owns the add-only edit for newly created
+// entries, and both sets of permissions survive an uninstaller's removal
+// (openabstractions-flat/abstraction-facade/APPLICATIONS.md).
 
 const (
 	// applicationReadAction is the Applications service's Observe permission.
@@ -36,11 +34,10 @@ const (
 // applicationResource is the rights resource of one registered name.
 func applicationResource(name string) string { return "app:" + name }
 
-// applicationReadRules writes and clears the Panel's own read rule for one
-// registered name. servicePanel.appReadRules replaces it in tests.
+// applicationReadRules writes the Panel's own rules after a person's
+// confirmed action. servicePanel.appReadRules replaces it in tests.
 type applicationReadRules interface {
 	allowPanelRead(ctx context.Context, name string) error
-	clearPanelRead(ctx context.Context, name string) error
 }
 
 // applicationReads is the rule writer the confirm handlers use.
@@ -54,9 +51,7 @@ func (p *servicePanel) applicationReads() applicationReadRules {
 // applicationReadOperator is the rights operator surface the rule needs.
 type applicationReadOperator interface {
 	ListPolicyContext(ctx context.Context, cursor string, limit int64) (rightsclient.PolicyPage, error)
-	ReadRuleContext(ctx context.Context, subject rightsclient.Subject, action, resource string) (rightsclient.RuleRead, error)
 	SetRulesForContext(ctx context.Context, expected string, rules []rightsclient.PolicyRule, ttl time.Duration, why string) (rightsclient.PolicyEdit, error)
-	RevokeRuleContext(ctx context.Context, expected string, subject rightsclient.Subject, action, resource string) (rightsclient.PolicyEdit, error)
 }
 
 // panelApplicationReads writes through the runtime's rights operator for the
@@ -86,14 +81,6 @@ func (r panelApplicationReads) allowPanelRead(ctx context.Context, name string) 
 		return err
 	}
 	return allowApplicationRead(ctx, operator, subject, name)
-}
-
-func (r panelApplicationReads) clearPanelRead(ctx context.Context, name string) error {
-	operator, subject, err := r.resolve(ctx)
-	if err != nil {
-		return err
-	}
-	return clearApplicationRead(ctx, operator, subject, name)
 }
 
 // panelEntryActions are the two permissions a confirmed registration gives the
@@ -129,44 +116,4 @@ func allowApplicationRead(ctx context.Context, operator applicationReadOperator,
 		}
 	}
 	return errors.New("the permissions kept changing while the Panel wrote its rule")
-}
-
-// clearApplicationRead revokes the Panel's read and activate rules on the
-// name, whichever way each decides; a name without a rule is already clear.
-func clearApplicationRead(ctx context.Context, operator applicationReadOperator, subject rightsclient.Subject, name string) error {
-	for _, action := range panelEntryActions {
-		if err := clearApplicationRule(ctx, operator, subject, action, name); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func clearApplicationRule(ctx context.Context, operator applicationReadOperator, subject rightsclient.Subject, action, name string) error {
-	for attempt := 0; attempt < applicationReadAttempts; attempt++ {
-		read, err := operator.ReadRuleContext(ctx, subject, action, applicationResource(name))
-		if err != nil {
-			return err
-		}
-		switch read.Outcome {
-		case rightsclient.RuleReadOutcomeUnknown:
-			return nil
-		case rightsclient.RuleReadOutcomeFound, rightsclient.RuleReadOutcomeExpired:
-		default:
-			return fmt.Errorf("the permission service answered %s", read.Outcome)
-		}
-		edit, err := operator.RevokeRuleContext(ctx, read.Revision, subject, action, applicationResource(name))
-		if err != nil {
-			return err
-		}
-		switch edit.Outcome {
-		case rightsclient.PolicyEditOutcomeApplied:
-			return nil
-		case rightsclient.PolicyEditOutcomeConflict:
-			continue
-		default:
-			return fmt.Errorf("the permission service answered %s", edit.Outcome)
-		}
-	}
-	return errors.New("the permissions kept changing while the Panel removed its rule")
 }

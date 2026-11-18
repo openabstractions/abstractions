@@ -79,7 +79,7 @@ func TestAgentUpdateCompletionWaitsForFinalOwnerReadback(t *testing.T) {
 				}
 				return updated, nil
 			}
-			err := finishAgentConnectionUpdateBatch(ctx, updated.Intent, commit, func() error { return nil }, func(applications.AgentUpdateResult) error {
+			err := finishAgentConnectionUpdateBatch(ctx, updated.Intent, commit, func() error { return nil }, nil, func(applications.AgentUpdateResult) error {
 				if mode == "ready-failed" {
 					return errors.New("cache remains stale")
 				}
@@ -171,7 +171,7 @@ func TestAgentUpdateCompletionRecoveredOwnerFailureNotifiesOnlyAfterSuccess(t *t
 		return nil
 	}
 	complete := func(applications.AgentUpdateResult) error { notifications++; return nil }
-	if err := finishAgentConnectionUpdateBatch(context.Background(), result.Intent, commit, func() error { t.Fatal("completed image republished"); return nil }, ready, complete); err == nil || notifications != 0 {
+	if err := finishAgentConnectionUpdateBatch(context.Background(), result.Intent, commit, func() error { t.Fatal("completed image republished"); return nil }, nil, ready, complete); err == nil || notifications != 0 {
 		t.Fatal(notifications, err)
 	}
 	readyFailed = false

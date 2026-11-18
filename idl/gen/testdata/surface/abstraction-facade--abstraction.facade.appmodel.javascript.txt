@@ -62,6 +62,7 @@ enum RevealStyle
 const bindingTools
 const commandActions
 function decode(data)
+function decodeApplicationCause(data)
 function decodeApplicationListing(data)
 function decodeApplicationOpenVerbs(data)
 function decodeApplicationsQuery(data)
@@ -100,6 +101,7 @@ function decodeReveal(data)
 function decodeSelection(data)
 function decodeUndoRequest(data)
 function encode(v)
+function encodeApplicationCause(v)
 function encodeApplicationListing(v)
 function encodeApplicationOpenVerbs(v)
 function encodeApplicationsQuery(v)
@@ -141,6 +143,9 @@ const extensions
 function fromJson(kind, data)
 const gatewayTools
 const metaKeys
+function newApplicationCause()
+  reason
+  detail
 function newApplicationListing()
   outcome
   applications

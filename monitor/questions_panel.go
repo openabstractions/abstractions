@@ -113,6 +113,8 @@ type questionPage struct {
 	// Sentences words each first-use question with firstUseSentence, the
 	// sentence the native prompt shows (live walkthrough 2026-10-02, D5).
 	Sentences map[string]string `json:"sentences,omitempty"`
+	// Details keeps program paths and verification facts behind disclosure.
+	Details map[string]string `json:"details,omitempty"`
 	// Choices labels each question's options as the native prompt's buttons
 	// do (questionChoices).
 	Choices     map[string][]trayQuestionChoice        `json:"choices,omitempty"`
@@ -141,27 +143,6 @@ type questionProgram struct {
 	Publisher    string `json:"publisher,omitempty"`
 	OriginalName string `json:"originalName,omitempty"`
 	ScriptHost   string `json:"scriptHost,omitempty"`
-}
-
-// recordedProgram reads one first-use question's recorded publisher, the
-// same read the Tray prompt makes. ok is false when the read fails or no
-// trusted signature was recorded; the page then names the program by its
-// file name and shows no publisher. The publisher returned is the zero value
-// unless ok.
-func recordedProgram(ctx context.Context, operator askclient.DetailsReader, record askclient.RecordMetadata) (trayPublisher, questionProgram, bool) {
-	details, err := readQuestionDetails(ctx, operator, probe.Self().Account, record.ID)
-	read := details.Question.Question
-	if err != nil || read.Outcome != askclient.OperatorQuestionOutcomeFound || !read.PublisherTrusted {
-		return trayPublisher{}, questionProgram{}, false
-	}
-	if details.Permission == nil {
-		return trayPublisher{}, questionProgram{}, false
-	}
-	program := details.Permission.Targets[0].Program
-	publisher := publisherOfRead(read)
-	return publisher, questionProgram{Name: programDisplayName(publisher, program), Description: read.ProgramDescription,
-		Publisher: read.Publisher, OriginalName: read.ProgramOriginalName,
-		ScriptHost: scriptHostSentence(publisher, program)}, true
 }
 
 func (r *panelRules) SetRuleForContext(ctx context.Context, expected string, rule rightsclient.PolicyRule, ttl time.Duration, why string) (rightsclient.PolicyEdit, error) {
@@ -316,6 +297,14 @@ func (p *servicePanel) questions(w http.ResponseWriter, r *http.Request) {
 			// names the program by its display name.
 			content, readErr := readListedQuestionContent(ctx, operator, account, record)
 			asker := content.Question
+			if record.Key == asks.ProgramReviewKey {
+				var retained *askclient.CatalogueContent
+				if readErr == nil {
+					retained = content.Content
+				}
+				listed.addProgramReview(record, retained)
+				continue
+			}
 			if record.Key == asks.SetupModelsKey {
 				if listed.Choices == nil {
 					listed.Choices = map[string][]trayQuestionChoice{}
@@ -341,6 +330,38 @@ func (p *servicePanel) questions(w http.ResponseWriter, r *http.Request) {
 				}
 				listed.Askers[record.ID] = questionAsker{Name: names.name(asker.Program), Program: asker.Program}
 			}
+			// A question about a box names the box as the runtime pinned it,
+			// "OpenCode in site" (ASK-B1).
+			var box asks.BoxDisplay
+			boxed := false
+			if readErr == nil && content.Content != nil {
+				if box, boxed = asks.BoxDisplayOf(content.Content.Slots); boxed {
+					if listed.Askers == nil {
+						listed.Askers = map[string]questionAsker{}
+					}
+					listed.Askers[record.ID] = questionAsker{Name: box.Name(), Program: box.Subject}
+				}
+			}
+			// A browser extension's question names it beside its browser,
+			// "Page Assist in Chrome" (inference ruling 39).
+			var extension asks.ExtensionDisplay
+			extended := false
+			if readErr == nil && content.Content != nil && !boxed {
+				if extension, extended = asks.ExtensionDisplayOf(content.Content.Slots); extended {
+					if listed.Askers == nil {
+						listed.Askers = map[string]questionAsker{}
+					}
+					listed.Askers[record.ID] = questionAsker{Name: extension.Name(), Program: asker.Program}
+				}
+			}
+			if boxed && record.Key == asks.BoxFolderChangeKey {
+				if words, ok := asks.QuestionPresentation(record.Key, record.Asker, content.Content.Slots); ok {
+					if listed.Sentences == nil {
+						listed.Sentences = map[string]string{}
+					}
+					listed.Sentences[record.ID] = strings.TrimSpace(words.Heading + "\n" + words.Body)
+				}
+			}
 			if record.Key == asks.FirstUseKey {
 				details := asker.Details
 				if readErr != nil || details.Permission == nil {
@@ -364,6 +385,34 @@ func (p *servicePanel) questions(w http.ResponseWriter, r *http.Request) {
 					listed.Sentences = map[string]string{}
 				}
 				listed.Sentences[record.ID] = firstUseSentence(publisher, program, action, resource)
+				if boxed && box.AppSubject() == program && box.Working() != "" {
+					listed.Sentences[record.ID] += "\n" + box.Working()
+				}
+				if extended {
+					listed.Sentences[record.ID] = extension.Name() + " wants to " + firstUseRequestNamed(publisher.Names, action, resource) + ".\n" + extension.Unverified()
+				}
+			}
+			// A catalogue question with popup words reads as its popup's
+			// question line and body. Its record text, with the request code,
+			// expiry and exact values, sits under Technical details
+			// (architect ruling 2026-11-22, popup-style-and-asks).
+			if plainWordedQuestionKeys[record.Key] {
+				var retained *askclient.CatalogueContent
+				if readErr == nil {
+					retained = content.Content
+				}
+				if listed.Sentences == nil {
+					listed.Sentences = map[string]string{}
+				}
+				listed.Sentences[record.ID] = plainQuestionPanelSentence(record, publisherOfRead(asker.Details.Question.Question).withNames(names), asker.Program, retained)
+			}
+			// A pairing question reads as its popup does: the heading naming
+			// the other computer and the grouped check code.
+			if record.Key == asks.PairingKey {
+				if listed.Sentences == nil {
+					listed.Sentences = map[string]string{}
+				}
+				listed.Sentences[record.ID] = pairingPanelSentence(record)
 			}
 			// A connection question names the app the person knows; the
 			// record keeps its retained title.
@@ -403,6 +452,13 @@ func (p *servicePanel) questions(w http.ResponseWriter, r *http.Request) {
 			if choices := questionChoices(pageOptions(record)); len(choices) > 0 {
 				if record.Key == asks.SelfRegisteredKey {
 					choices, _ = projectCataloguePopupChoices(record.Key, record.Options, choices)
+				}
+				// Each button reads as the popup's button for the same option.
+				labels := popupChoiceLabels(record.Key, record.Options)
+				for i := range choices {
+					if label, ok := labels[choices[i].Option]; ok {
+						choices[i].Label = label
+					}
 				}
 				if readErr == nil && providerPairPermission(asker.Details.Permission) {
 					if listed.NativePrompts == nil {
@@ -481,4 +537,55 @@ func (p *servicePanel) questions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	panelJSON(w, result)
+}
+
+func (p *questionPage) addProgramReview(record askclient.RecordMetadata, retained *askclient.CatalogueContent) {
+	if p.Choices == nil {
+		p.Choices = map[string][]trayQuestionChoice{}
+	}
+	if p.Sentences == nil {
+		p.Sentences = map[string]string{}
+	}
+	view := trayQuestionViewForContent(record, trayPublisher{}, nil, "", retained)
+	if len(view.Choices) == 0 {
+		// Explicitly empty choices keep the page from showing unverified
+		// options from the record metadata on a failed retained-content read.
+		p.Choices[record.ID] = []trayQuestionChoice{}
+		p.Sentences[record.ID] = "Program review details are unavailable."
+		return
+	}
+	if p.Details == nil {
+		p.Details = map[string]string{}
+	}
+	p.Choices[record.ID] = view.Choices
+	p.Sentences[record.ID] = strings.TrimSpace(view.Instruction + "\n" + view.Content)
+	p.Details[record.ID] = strings.TrimSuffix(view.Details, "\n"+promptCloseDetail)
+}
+
+// plainWordedQuestionKeys are the catalogue questions whose popup words come
+// from asks.QuestionPresentation, or from slotlessQuestionLine when the
+// retained slots cannot be read. The box folder question has its own branch.
+var plainWordedQuestionKeys = map[string]bool{
+	asks.ApplicationCommandOnceKey: true,
+	asks.RightsChangeKey:           true,
+	asks.MessagesFullToolsKey:      true,
+	asks.SystemSecurityLogKey:      true,
+	"content.replace":              true,
+	"rights.register":              true,
+	"download.reach":               true,
+}
+
+// plainQuestionPanelSentence is the Questions page line for a catalogue
+// question with popup words: the popup's question line, then its body when
+// it has one. Both are built by the view the popups use.
+func plainQuestionPanelSentence(record askclient.RecordMetadata, publisher trayPublisher, askerProgram string, retained *askclient.CatalogueContent) string {
+	view := trayQuestionViewForContent(record, publisher, nil, askerProgram, retained)
+	return strings.TrimSpace(view.Instruction + "\n" + view.Content)
+}
+
+// pairingPanelSentence is the Questions page line for a pairing question,
+// built by the same view the popups use.
+func pairingPanelSentence(record askclient.RecordMetadata) string {
+	view := trayQuestionViewForAsker(record, trayPublisher{}, nil, "")
+	return view.Instruction + "\n" + view.Content
 }

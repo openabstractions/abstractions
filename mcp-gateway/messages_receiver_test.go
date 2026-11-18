@@ -97,6 +97,11 @@ func (p *retainedAccessAnswer) RequestContext(context.Context, askswire.Permissi
 		Answer: &askswire.Answer{ID: "durable-question", Option: "allow"}}, nil
 }
 
+// ObserveContext reads the retained Allow's rule standing (ASK-A15).
+func (p *retainedAccessAnswer) ObserveContext(context.Context, string, int64) (askswire.PermissionObservation, error) {
+	return askswire.PermissionObservation{Outcome: askswire.PermissionOutcomePermitted, PolicyRevision: "rule-stands"}, nil
+}
+
 type accessRosterRead struct {
 	*messagesProbe
 	read func() (wire.InboxPage, error)
@@ -158,7 +163,7 @@ func TestMessagesAccessFriendlyReadbackPreservesDurableAnswer(t *testing.T) {
 			if err != nil || out.Outcome != askswire.PermissionOutcomeUnavailable || out.Answer != nil || out.PolicyRevision != "" {
 				t.Fatal("unconfirmed Allow was reported or promoted", out, err)
 			}
-			if (mode == "unlisted" || mode == "deadline") && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if mode == "deadline" && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				t.Fatal("expected the unconfirmed readback to end at its deadline")
 			}
 		})

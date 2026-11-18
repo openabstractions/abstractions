@@ -1,0 +1,261 @@
+oa_handle_view
+oa_handle_ops
+using Raw = std::string
+class Refusal : public std::runtime_error
+  const char* word
+  std::size_t offset
+enum class Delivery {Bytes, Mapping, Device, Promise}
+inline constexpr std::string_view wire_name(Delivery value)
+inline std::optional<Delivery> parse_delivery(std::string_view name)
+inline constexpr bool operator==(Delivery value, std::string_view name)
+inline constexpr bool operator!=(Delivery value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, Delivery value)
+inline constexpr bool operator!=(std::string_view name, Delivery value)
+inline const std::vector<std::string> kDeliveryNames
+enum class Backing {Section, Memfd, File}
+inline constexpr std::string_view wire_name(Backing value)
+inline std::optional<Backing> parse_backing(std::string_view name)
+inline constexpr bool operator==(Backing value, std::string_view name)
+inline constexpr bool operator!=(Backing value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, Backing value)
+inline constexpr bool operator!=(std::string_view name, Backing value)
+inline const std::vector<std::string> kBackingNames
+enum class DeviceHandle {VkNt, VkFd, HipIpc, CudaVmm, D3d12Heap, Dmabuf, MetalShared}
+inline constexpr std::string_view wire_name(DeviceHandle value)
+inline std::optional<DeviceHandle> parse_device_handle(std::string_view name)
+inline constexpr bool operator==(DeviceHandle value, std::string_view name)
+inline constexpr bool operator!=(DeviceHandle value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, DeviceHandle value)
+inline constexpr bool operator!=(std::string_view name, DeviceHandle value)
+inline const std::vector<std::string> kDeviceHandleNames
+inline const std::vector<std::string> kResidenceNames
+inline constexpr std::string_view kResidenceStored
+inline constexpr std::string_view kResidenceMemory
+inline constexpr std::string_view kResidenceDevice
+enum class BorrowOutcome {Lent, UnknownModel, NoAcceptableDelivery, Busy, NotPermitted, Invalid, Unavailable, Forbidden}
+inline constexpr std::string_view wire_name(BorrowOutcome value)
+inline std::optional<BorrowOutcome> parse_borrow_outcome(std::string_view name)
+inline constexpr bool operator==(BorrowOutcome value, std::string_view name)
+inline constexpr bool operator!=(BorrowOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, BorrowOutcome value)
+inline constexpr bool operator!=(std::string_view name, BorrowOutcome value)
+inline const std::vector<std::string> kBorrowOutcomeNames
+enum class ReturnOutcome {Returned, Unknown, NotPermitted, Invalid, Unavailable, Forbidden}
+inline constexpr std::string_view wire_name(ReturnOutcome value)
+inline std::optional<ReturnOutcome> parse_return_outcome(std::string_view name)
+inline constexpr bool operator==(ReturnOutcome value, std::string_view name)
+inline constexpr bool operator!=(ReturnOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, ReturnOutcome value)
+inline constexpr bool operator!=(std::string_view name, ReturnOutcome value)
+inline const std::vector<std::string> kReturnOutcomeNames
+enum class LoansOutcome {Page, NotPermitted, Invalid, Unavailable, Forbidden}
+inline constexpr std::string_view wire_name(LoansOutcome value)
+inline std::optional<LoansOutcome> parse_loans_outcome(std::string_view name)
+inline constexpr bool operator==(LoansOutcome value, std::string_view name)
+inline constexpr bool operator!=(LoansOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, LoansOutcome value)
+inline constexpr bool operator!=(std::string_view name, LoansOutcome value)
+inline const std::vector<std::string> kLoansOutcomeNames
+inline const std::vector<std::string> kServiceErrorCodeNames
+inline constexpr std::string_view kServiceErrorCodeHandlerError
+inline constexpr std::string_view kServiceErrorCodeInvalidResult
+inline constexpr std::string_view kServiceErrorCodeUnknownVersion
+inline constexpr std::string_view kServiceErrorCodeUnknownService
+inline constexpr std::string_view kServiceErrorCodeUnknownMethod
+inline constexpr std::string_view kServiceErrorCodeWrongMode
+inline constexpr std::string_view kServiceErrorCodeInternal
+inline constexpr std::string_view kServiceErrorCodeCallerUnavailable
+inline constexpr std::string_view kServiceErrorCodeIdentityRequired
+enum class EndpointServiceReadiness {Ready, NotReady, Unknown}
+inline constexpr std::string_view wire_name(EndpointServiceReadiness value)
+inline std::optional<EndpointServiceReadiness> parse_endpoint_service_readiness(std::string_view name)
+inline constexpr bool operator==(EndpointServiceReadiness value, std::string_view name)
+inline constexpr bool operator!=(EndpointServiceReadiness value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, EndpointServiceReadiness value)
+inline constexpr bool operator!=(std::string_view name, EndpointServiceReadiness value)
+inline const std::vector<std::string> kEndpointServiceReadinessNames
+inline const std::vector<std::string> kEndpointRefusalSourceNames
+inline constexpr std::string_view kEndpointRefusalSourceRights
+inline constexpr std::string_view kEndpointRefusalSourceCredentials
+inline constexpr std::string_view kEndpointRefusalSourceLicense
+inline constexpr std::string_view kEndpointRefusalSourceTerms
+inline constexpr std::string_view kEndpointRefusalSourceIdentity
+inline constexpr std::string_view kEndpointRefusalSourceOs
+enum class EndpointRefusalDecision {Denied, NotGranted, PersonOnly}
+inline constexpr std::string_view wire_name(EndpointRefusalDecision value)
+inline std::optional<EndpointRefusalDecision> parse_endpoint_refusal_decision(std::string_view name)
+inline constexpr bool operator==(EndpointRefusalDecision value, std::string_view name)
+inline constexpr bool operator!=(EndpointRefusalDecision value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, EndpointRefusalDecision value)
+inline constexpr bool operator!=(std::string_view name, EndpointRefusalDecision value)
+inline const std::vector<std::string> kEndpointRefusalDecisionNames
+enum class EndpointRefusalAsk {Available, None}
+inline constexpr std::string_view wire_name(EndpointRefusalAsk value)
+inline std::optional<EndpointRefusalAsk> parse_endpoint_refusal_ask(std::string_view name)
+inline constexpr bool operator==(EndpointRefusalAsk value, std::string_view name)
+inline constexpr bool operator!=(EndpointRefusalAsk value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, EndpointRefusalAsk value)
+inline constexpr bool operator!=(std::string_view name, EndpointRefusalAsk value)
+inline const std::vector<std::string> kEndpointRefusalAskNames
+enum class EndpointProducerCheckState {Current, Repaired, Stale, Refused, Unverified}
+inline constexpr std::string_view wire_name(EndpointProducerCheckState value)
+inline std::optional<EndpointProducerCheckState> parse_endpoint_producer_check_state(std::string_view name)
+inline constexpr bool operator==(EndpointProducerCheckState value, std::string_view name)
+inline constexpr bool operator!=(EndpointProducerCheckState value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, EndpointProducerCheckState value)
+inline constexpr bool operator!=(std::string_view name, EndpointProducerCheckState value)
+inline const std::vector<std::string> kEndpointProducerCheckStateNames
+enum class EndpointDescriptionOutcome {Described, Forbidden, Unavailable, Invalid, Unsupported}
+inline constexpr std::string_view wire_name(EndpointDescriptionOutcome value)
+inline std::optional<EndpointDescriptionOutcome> parse_endpoint_description_outcome(std::string_view name)
+inline constexpr bool operator==(EndpointDescriptionOutcome value, std::string_view name)
+inline constexpr bool operator!=(EndpointDescriptionOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, EndpointDescriptionOutcome value)
+inline constexpr bool operator!=(std::string_view name, EndpointDescriptionOutcome value)
+inline const std::vector<std::string> kEndpointDescriptionOutcomeNames
+inline const std::vector<std::string> kLoanErrorCodes
+inline constexpr std::int32_t kMaxLoanBytes
+struct Part
+  std::string role
+  std::string digest
+  std::int64_t length
+  Delivery delivery
+  std::optional<Backing> backing
+  std::optional<DeviceHandle> device
+  std::int64_t handle
+  std::int64_t offset
+  bool writable
+struct Loan
+  std::string id
+  std::string model
+  std::vector<Part> parts
+  std::int64_t lease
+  std::string residence
+  bool proven
+struct BorrowResult
+  BorrowOutcome outcome
+  std::optional<Loan> loan
+  std::string detail
+  std::optional<::abstraction::rights::api::RefusalDetail> refusal
+struct ReturnResult
+  ReturnOutcome outcome
+  std::string detail
+struct LoanPage
+  LoansOutcome outcome
+  std::vector<Loan> loans
+  std::string continuation
+  bool complete
+struct EndpointRefusalDetail
+  std::string source
+  EndpointRefusalDecision decision
+  EndpointRefusalAsk ask
+  std::string action
+  std::string question
+  std::string credential
+  std::int64_t retry_after_ms
+struct EndpointProducerCheck
+  std::string kind
+  std::string copy
+  EndpointProducerCheckState state
+  std::string reason
+  std::string checked
+struct EndpointServiceState
+  std::string service
+  EndpointServiceReadiness readiness
+  std::string reason
+  std::vector<std::string> guarantees
+  std::map<std::string, std::string> capabilities
+  std::string definition_hash
+struct EndpointDescription
+  EndpointDescriptionOutcome outcome
+  std::string program
+  std::string version
+  std::vector<EndpointServiceState> services
+  std::optional<EndpointRefusalDetail> refusal
+  std::string reason
+  std::vector<EndpointProducerCheck> checks
+struct EndpointDescriptionResult
+  EndpointDescription value
+inline Loan decode(std::string_view data)
+T from_json(std::string_view data)
+inline std::string to_json(const Part& v)
+inline Part from_json<Part>(std::string_view data)
+inline std::string to_json(const Loan& v)
+inline Loan from_json<Loan>(std::string_view data)
+inline std::string to_json(const BorrowResult& v)
+inline BorrowResult from_json<BorrowResult>(std::string_view data)
+inline std::string to_json(const ReturnResult& v)
+inline ReturnResult from_json<ReturnResult>(std::string_view data)
+inline std::string to_json(const LoanPage& v)
+inline LoanPage from_json<LoanPage>(std::string_view data)
+inline std::string to_json(const EndpointRefusalDetail& v)
+inline EndpointRefusalDetail from_json<EndpointRefusalDetail>(std::string_view data)
+inline std::string to_json(const EndpointProducerCheck& v)
+inline EndpointProducerCheck from_json<EndpointProducerCheck>(std::string_view data)
+inline std::string to_json(const EndpointServiceState& v)
+inline EndpointServiceState from_json<EndpointServiceState>(std::string_view data)
+inline std::string to_json(const EndpointDescription& v)
+inline EndpointDescription from_json<EndpointDescription>(std::string_view data)
+inline std::string to_json(const EndpointDescriptionResult& v)
+inline EndpointDescriptionResult from_json<EndpointDescriptionResult>(std::string_view data)
+struct FrameWriter
+  virtual void write_frame(std::string_view frame)
+struct DispatchError : std::runtime_error
+struct FrameExchanger
+  virtual std::string exchange_frame(std::string_view frame)
+struct ServiceError : std::runtime_error
+  std::string code, message
+struct CallContext
+  std::optional<std::chrono::steady_clock::time_point> deadline
+  const std::atomic<bool>* closed
+  std::optional<std::chrono::milliseconds> remaining() const
+  bool done() const
+inline CallContext call_context()
+inline constexpr std::string_view kEndpointContract
+inline constexpr std::string_view kEndpointV2Contract
+struct DescribedService
+  std::string contract
+  bool ready
+  std::string why
+std::string describe_endpoint_with_checks(std::string_view frame, const std::string& program, const std::string& version, const std::vector<EndpointProducerCheck>& checks, const Services& . . . services)
+std::string describe_endpoint(std::string_view frame, const std::string& program, const std::string& version, const Services& . . . services)
+struct Borrowing
+  virtual BorrowResult borrow(const std::string& model, const std::string& launch, const std::vector<Delivery>& accepts, const std::vector<DeviceHandle>& devices, const std::string& resource_lease)
+  virtual ReturnResult return_(const std::string& loan)
+  virtual LoanPage loans(const std::string& continuation, const std::int64_t& limit)
+template<class Transport>struct BorrowingClient : Borrowing
+  Transport& transport_
+  BorrowResult borrow(const std::string& model, const std::string& launch, const std::vector<Delivery>& accepts, const std::vector<DeviceHandle>& devices, const std::string& resource_lease) override
+  ReturnResult return_(const std::string& loan) override
+  LoanPage loans(const std::string& continuation, const std::int64_t& limit) override
+struct BorrowingService
+  inline static constexpr std::string_view kWireName
+  inline static constexpr std::string_view kCapability
+struct BorrowingDispatcher : FrameWriter, FrameExchanger
+  Borrowing& handler
+  DescribedService describe_service() const
+  std::string describe_service_definition_hash() const
+  std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
+  void write_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
+class ReceiveError : public std::runtime_error
+  const char* word
+class ReceivedLoan
+  const void* data
+  std::uint64_t size
+  const Loan& document() const
+  std::optional<Region> mapped(std::string_view key) const
+  void release()
+inline ReceivedLoan receive_loan(std::int64_t handle, const oa_handle_ops& ops)
+inline std::string encode_part(const Part& v)
+inline Part decode_part(std::string_view in)
+inline std::string encode_loan(const Loan& v)
+inline Loan decode_loan(std::string_view in)
+inline std::string encode_borrow_result(const BorrowResult& v)
+inline BorrowResult decode_borrow_result(std::string_view in)
+inline std::string encode_return_result(const ReturnResult& v)
+inline ReturnResult decode_return_result(std::string_view in)
+inline std::string encode_loan_page(const LoanPage& v)
+inline LoanPage decode_loan_page(std::string_view in)
+inline std::string encode(const Loan& v)

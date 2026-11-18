@@ -1,6 +1,6 @@
-// opencode.go dispatches `openabstractions opencode open`, the sandboxed
-// session (move step 7, after 0.4.0), and holds the plugin identity checks it
-// uses. The adopter's own adopters/opencode/configure.js writes OpenCode's
+// opencode.go dispatches `openabstractions opencode open`, OpenCode in its
+// box (box admission ruling of 2026-11-23, §1), and holds the plugin identity
+// checks it uses. The adopter's own adopters/opencode/configure.js writes OpenCode's
 // config (VISION 2026-10-06, move step 6).
 package main
 
@@ -18,8 +18,8 @@ import (
 const opencodeUsage = `Usage: openabstractions opencode <command>
 
 Commands:
-  open        open the installed native CLI in its Windows sandbox with an
-              approved project folder (open --help lists launch options)
+  open        open the installed native CLI in its box for a project folder
+              (open --help lists launch options)
 
 The adopter's own configure.js, shipped with its plugin, writes OpenCode's
 config and lists the servable chat models (node configure.js --help).

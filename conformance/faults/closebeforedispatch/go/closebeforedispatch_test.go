@@ -154,6 +154,14 @@ func (s *generatedHistoryService) CancelWork(acceptance.RequestIdentity) (accept
 	s.unexpected = append(s.unexpected, "CancelWork")
 	return acceptance.CancellationResult{}, errors.New("unexpected fixture CancelWork callback")
 }
+func (s *generatedHistoryService) SubmitSet(acceptance.JobSet) (acceptance.SetAcceptance, error) {
+	s.unexpected = append(s.unexpected, "SubmitSet")
+	return acceptance.SetAcceptance{}, errors.New("unexpected fixture SubmitSet callback")
+}
+func (s *generatedHistoryService) SubmitWithExtensions(acceptance.SubmissionWithExtensions) (acceptance.AcceptanceResult, error) {
+	s.unexpected = append(s.unexpected, "SubmitWithExtensions")
+	return acceptance.AcceptanceResult{}, errors.New("unexpected fixture SubmitWithExtensions callback")
+}
 
 type countedGeneratedTransport struct {
 	inner  Exchanger

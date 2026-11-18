@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,13 +22,10 @@ import (
 )
 
 // The session presenter shows application notifications natively (ASK-N7).
-// It reads them through notification-operator@1, shows each posted one once
-// per presentation token, removes native items whose occurrence ended, and
+// It follows them through notification-operator@1 Observe (ASK-O18), shows
+// each posted one once per presentation token, removes native items whose occurrence ended, and
 // sends each click back with the token it was shown with. It holds no
 // durable state: the service record decides every outcome.
-
-// notificationPollInterval is how often the presenter lists notifications.
-const notificationPollInterval = 3 * time.Second
 
 // notificationPopupWindow is how recently a notification must have been
 // posted for a presenter that first sees it to pop it up; an older one goes
@@ -72,17 +70,24 @@ type notificationOperator interface {
 
 // notificationPresenter tracks what this process has on screen.
 type notificationPresenter struct {
+	ctx     context.Context
 	surface notificationSurface
 	now     func() time.Time
 	mu      sync.Mutex
 	// shown maps a record ID to the token and group it was shown with.
 	shown map[string]shownKey
+	// Failed draws can retry. Report each live occurrence only once.
+	failed       map[string]*notificationShowFailure
+	showActivity applicationActivityLog
+	// posted is every posted notification as the observed changes left it,
+	// in the order they were first observed.
+	posted []askclient.NotificationRecord
 }
 
 type shownKey struct{ token, group string }
 
-func newNotificationPresenter(surface notificationSurface) *notificationPresenter {
-	return &notificationPresenter{surface: surface, now: time.Now, shown: map[string]shownKey{}}
+func newNotificationPresenter(ctx context.Context, surface notificationSurface) *notificationPresenter {
+	return &notificationPresenter{ctx: ctx, surface: surface, now: time.Now, shown: map[string]shownKey{}, failed: map[string]*notificationShowFailure{}}
 }
 
 // notificationGroup groups one program's notifications natively; the group
@@ -102,15 +107,46 @@ func senderName(record askclient.NotificationRecord, names *programTitler) strin
 	return programDisplayName(publisher, record.Program)
 }
 
+// apply takes one observation: each changed record as it stands and the ids
+// no longer retained. present is an observation from an empty cursor, which
+// holds every scheduled and posted notification and replaces what the
+// presenter knew. It then syncs the native surface with every posted record.
+func (p *notificationPresenter) apply(changes askclient.NotificationChangePage, present, unlocked bool, names *programTitler) {
+	p.mu.Lock()
+	if present {
+		p.posted = nil
+	}
+	for _, record := range changes.Records {
+		p.posted = slices.DeleteFunc(p.posted, func(known askclient.NotificationRecord) bool { return known.ID == record.ID })
+		if record.State == askclient.NotificationStatePosted {
+			p.posted = append(p.posted, record)
+		}
+	}
+	for _, id := range changes.Removed {
+		p.posted = slices.DeleteFunc(p.posted, func(known askclient.NotificationRecord) bool { return known.ID == id })
+	}
+	posted := slices.Clone(p.posted)
+	p.mu.Unlock()
+	p.sync(posted, unlocked, names)
+}
+
+// resync shows what a locked session held back, after a session change.
+func (p *notificationPresenter) resync(unlocked bool, names *programTitler) {
+	p.mu.Lock()
+	posted := slices.Clone(p.posted)
+	p.mu.Unlock()
+	p.sync(posted, unlocked, names)
+}
+
 // sync shows each posted record not yet shown with its current token, and
 // removes the native item of each record that ended or left the list. A
 // locked session shows nothing new.
 func (p *notificationPresenter) sync(records []askclient.NotificationRecord, unlocked bool, names *programTitler) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	live := map[string]bool{}
+	now := p.now()
 	for _, record := range records {
-		if record.State != askclient.NotificationStatePosted {
+		if record.State != askclient.NotificationStatePosted || record.Request.ExpiresMs <= now.UnixMilli() {
 			continue
 		}
 		live[record.ID] = true
@@ -125,12 +161,23 @@ func (p *notificationPresenter) sync(records []askclient.NotificationRecord, unl
 			// A replacement after a runtime restart, or an old notification
 			// this presenter first sees, goes to the center quietly.
 			Silently: seen || p.now().Sub(posted) > notificationPopupWindow}
-		if err := p.surface.Show(n); err != nil {
-			log.Printf("notification %s: %v", record.ID, err)
-			continue
-		}
-		p.shown[record.ID] = shownKey{token: record.Presentation, group: group}
+		p.showCurrentLocked(n, now)
 	}
+	p.finishNativeSyncLocked(live, now)
+}
+
+func (p *notificationPresenter) showCurrentLocked(n shownNotification, now time.Time) {
+	if err := p.show(n); err != nil {
+		if p.failed[n.ID] == nil && now.Before(n.Expires) {
+			p.failed[n.ID] = newNotificationShowFailure(n.ID, now, n.Expires, err)
+		}
+		return
+	}
+	p.shown[n.ID] = shownKey{token: n.Token, group: n.Group}
+}
+
+// finishNativeSyncLocked releases the presenter lock before writing Activity.
+func (p *notificationPresenter) finishNativeSyncLocked(live map[string]bool, now time.Time) {
 	for id, key := range p.shown {
 		if live[id] {
 			continue
@@ -139,6 +186,19 @@ func (p *notificationPresenter) sync(records []askclient.NotificationRecord, unl
 			log.Printf("notification %s removal: %v", id, err)
 		}
 		delete(p.shown, id)
+	}
+	var failures []*notificationShowFailure
+	for id, failure := range p.failed {
+		if !live[id] && (failure.saved || !now.Before(failure.expires)) {
+			delete(p.failed, id)
+		} else if !failure.saved && !failure.writing && !now.Before(failure.retry) {
+			failure.writing = true
+			failures = append(failures, failure)
+		}
+	}
+	p.mu.Unlock()
+	for _, failure := range failures {
+		p.recordShowFailure(failure)
 	}
 }
 
@@ -243,7 +303,7 @@ func (c notificationClicks) handle(ctx context.Context, args string) error {
 		return err
 	}
 	switch decision.Outcome {
-	case askclient.NotificationDecisionActed:
+	case askclient.NotificationDecisionOutcomeActed:
 		if decision.Record != nil && decision.Record.Result != nil && decision.Record.Result.Action == action {
 			for _, a := range record.Request.Actions {
 				if a.ID == action && a.Activation == askclient.NotificationActivationApp && c.application != nil {
@@ -255,7 +315,7 @@ func (c notificationClicks) handle(ctx context.Context, args string) error {
 			}
 		}
 		return nil
-	case askclient.NotificationDecisionExpired, askclient.NotificationDecisionGone, askclient.NotificationDecisionUnknown:
+	case askclient.NotificationDecisionOutcomeExpired, askclient.NotificationDecisionOutcomeGone, askclient.NotificationDecisionOutcomeUnknown:
 		return c.surface.Remove(click.ID, group)
 	}
 	return fmt.Errorf("notification %s action %s: %s", click.ID, action, decision.Outcome)
@@ -318,36 +378,76 @@ func panelNotificationClicks(surface notificationSurface) notificationClicks {
 	}
 }
 
-// pollNotifications keeps the native surface in step with the service until
-// ctx ends. unlocked reports the person's unlocked interactive session.
-func pollNotifications(ctx context.Context, presenter *notificationPresenter, unlocked func() bool) {
-	ticker := time.NewTicker(notificationPollInterval)
-	defer ticker.Stop()
+// notificationSession is the person's session as notifications read it.
+type notificationSession interface {
+	Unlocked() bool
+	Changed() <-chan struct{}
+}
+
+// notificationObserver is notification-operator@1's change feed.
+type notificationObserver interface {
+	ObserveContext(ctx context.Context, cursor string, waitMS int64) (askclient.NotificationChangePage, error)
+}
+
+// resolveNotificationObserver resolves the feed observeNotifications follows;
+// tests replace it.
+var resolveNotificationObserver = func(ctx context.Context) (notificationObserver, error) {
+	return panelMachine().ResolveAsksNotificationOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+}
+
+// observeNotifications keeps the native surface in step with the service
+// until ctx ends: it waits on notification-operator Observe (ASK-O18) for
+// each change and shows what a locked session held back once the session
+// changes.
+func observeNotifications(ctx context.Context, presenter *notificationPresenter, session notificationSession) {
+	var operator notificationObserver
+	cursor := ""
 	degraded := false
-	for {
-		listCtx, cancel := context.WithTimeout(ctx, trayPollBudget)
-		operator, err := panelMachine().ResolveAsksNotificationOperator(listCtx, facade.Requirements{Scope: facade.ScopeLocal})
-		var records []askclient.NotificationRecord
+	for ctx.Err() == nil {
+		changed := session.Changed()
+		var err error
+		if operator == nil {
+			read, cancel := context.WithTimeout(ctx, trayCallBudget)
+			operator, err = resolveNotificationObserver(read)
+			cancel()
+		}
+		var changes askclient.NotificationChangePage
+		sessionMoved := false
 		if err == nil {
-			records, err = operator.ListAllNotificationsContext(listCtx)
+			wait, cancel := untilSessionChange(ctx, changed)
+			changes, err = operator.ObserveContext(wait, cursor, observeWaitMS(wait))
+			sessionMoved = wait.Err() != nil
+			cancel()
 		}
-		cancel()
-		if (err != nil) != degraded {
-			degraded = err != nil
-			if degraded {
-				log.Printf("notifications: runtime unavailable; continuing to poll: %v", err)
-			} else {
-				log.Print("notifications: runtime available")
-			}
+		if err == nil && changes.Outcome != askclient.OperatorPageOutcomePage && changes.Outcome != askclient.OperatorPageOutcomeGap {
+			err = errObserveRefused{changes.Outcome}
 		}
-		if err == nil {
-			presenter.sync(records, unlocked(), machineProgramTitler(ctx))
-		}
-		select {
-		case <-ctx.Done():
+		switch {
+		case ctx.Err() != nil:
 			return
-		case <-ticker.C:
+		case sessionMoved:
+			presenter.resync(session.Unlocked(), machineProgramTitler(ctx))
+			continue
+		case err != nil:
+			operator = nil
+			if !degraded {
+				degraded = true
+				log.Printf("notifications: runtime unavailable; waiting for it: %v", err)
+			}
+			if waitForRuntime(ctx, changed) != nil {
+				return
+			}
+			continue
+		case changes.Outcome == askclient.OperatorPageOutcomeGap:
+			cursor = ""
+			continue
 		}
+		if degraded {
+			degraded = false
+			log.Print("notifications: runtime available")
+		}
+		presenter.apply(changes, cursor == "", session.Unlocked(), machineProgramTitler(ctx))
+		cursor = changes.Next
 	}
 }
 

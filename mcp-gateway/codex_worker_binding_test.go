@@ -10,6 +10,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
+	"github.com/openabstractions/abstractions/mcp-gateway/internal/journeyfixture"
+	"github.com/openabstractions/abstractions/mcp-gateway/internal/setupio"
 )
 
 // Threads named by UUIDv7, as Codex names them: the first 48 bits are the
@@ -88,6 +90,45 @@ func TestCodexSessionRecordNamesTopLevelThreads(t *testing.T) {
 	}
 }
 
+func TestCodexJourneyStandInBindsThroughNativeSessionStart(t *testing.T) {
+	shortenAgentTiming(t)
+	home, thread, err := journeyfixture.NewCodexThread(t.TempDir(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", home)
+	beforeHome, beforeProof := codexReceivingHome, codexThreadTopLevel
+	codexReceivingHome, codexThreadTopLevel = setupio.CodexHome, codexProvenTopLevel
+	t.Cleanup(func() { codexReceivingHome, codexThreadTopLevel = beforeHome, beforeProof })
+
+	runtime, queue := newChaosRuntime(), new(chaosQueue)
+	h := startChaosHelper(t, runtime, queue, 0)
+	if out := h.call(codexSessionStartTool, map[string]any{}); !out.IsError {
+		t.Fatal("an unjournaled thread reached native session start", out)
+	}
+	h.thread = thread
+	deadline := time.Now().Add(testBound(t))
+	for {
+		out := h.call(codexSessionStartTool, map[string]any{})
+		if !out.IsError && outcomeOf(out) == "observed" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the journey journal did not admit its own stand-in thread", out)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	h.recovered()
+	runtime.deliver()
+	woken(t, queue, 1)
+	queue.mu.Lock()
+	wakes := queue.threads[thread]
+	queue.mu.Unlock()
+	if wakes != 1 {
+		t.Fatal("native receiving did not wake the journaled stand-in thread")
+	}
+}
+
 // Architect ruling 3, 2026-11-22: a restarted helper whose worker thread
 // calls first stays unbound; the main chat then binds on its next call, and
 // the worker's listing shows no mine row and no other_chats counts while
@@ -149,10 +190,10 @@ func TestCodexWorkerCallingFirstLeavesTheRestartedHelperUnbound(t *testing.T) {
 	}
 
 	// The main chat binds on its next call.
-	h.recovered(5 * time.Second)
+	h.recovered()
 	assertWorkerList(workerList())
 	runtime.deliver()
-	woken(t, queue, 1, 5*time.Second)
+	woken(t, queue, 1)
 	queue.mu.Lock()
 	woke := queue.threads[codexMainThreadV7]
 	queue.mu.Unlock()

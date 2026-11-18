@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-asks/go/typedpermission"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +20,7 @@ import (
 	asksservice "github.com/openabstractions/abstraction-asks/go/application"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	"github.com/openabstractions/abstraction-facade/go/grants"
+	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go"
@@ -56,57 +60,7 @@ func configureApplicationPermissionRuntime(t *testing.T, f *answererFixture) {
 	}
 }
 
-func TestRuntimeDeclaredHostTypedAnswerReadReplayAndCASGuard(t *testing.T) {
-	f := applicationPermissionRuntime(t)
-	f.enroll(t, f.answerer)
-	p, err := grants.ApplicationPermission(f.comfy, "app:editor", "Editor", "read")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, outcome, err := f.a.book.AskTypedPermissionOccurrenceAuthorizedFrom(f.a.scope, "runtime", "declared-role", p, listen.Seen{}, asks.Publisher{}, func() error { return nil })
-	if err != nil || outcome != "pending" {
-		t.Fatal(outcome, err)
-	}
-	d := f.a.rights.applications
-	prepared, err := f.a.rights.policy.PrepareMetaHolderContext(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	effect, err := f.a.authorizeAnswerer(prepared, f.me(), r, f.a.scope, "allow")
-	if err != nil || effect == nil {
-		t.Fatal(err)
-	}
-	// This seam supplies immutable role facts directly after outer preparation.
-	f.a.rights.policy.RefreshMetaHolder = nil
-	d.roles.Store(&applicationRoles{hosts: []asks.DeclaredHost{{Program: f.answerer.Program}}})
-	// The guard runs under the real policy CAS with the directory locked.
-	d.mu.Lock()
-	result, _ := effect(prepared, func() error { return nil }, true)
-	d.mu.Unlock()
-	if result != askswire.ResponderEffectOutcomeForbidden {
-		t.Fatal("late typed effect", result)
-	}
-	for _, selection := range p.Effect.Selections {
-		if got := f.decide(f.comfy, selection.Permission.Action, "app:editor"); got == rwire.DecisionOutcomePermitted {
-			t.Fatal("late typed effect committed")
-		}
-	}
-	if f.answerable(f.me(), r, "allow") {
-		t.Fatal("typed read listed declared host")
-	}
-	if _, _, err := f.a.book.AnswerTypedPermissionAsResponderAuthorized(r.ID, "allow", f.answerer.Program, func(record asks.Record, scope string) error {
-		_, err := f.a.authorizeAnswerer(t.Context(), f.me(), record, scope, "allow")
-		return err
-	}); !errors.Is(err, asks.ErrAnswererForbidden) {
-		t.Fatal("typed answer/replay", err)
-	}
-	d.roles.Store(nil)
-	if _, err := f.a.authorizeAnswerer(t.Context(), f.me(), r, f.a.scope, "allow"); !errors.Is(err, rights.ErrMetaHolderUnavailable) {
-		t.Fatal("typed unavailable", err)
-	}
-}
-
-func TestRuntimeApplicationPermissionRoutineEnrollmentAndAtomicEffect(t *testing.T) {
+func TestRuntimeDelegatedTypedPermissionsAreForbiddenBeforeAnyEffect(t *testing.T) {
 	f := applicationPermissionRuntime(t)
 	p, err := grants.ApplicationPermission(f.comfy, "app:editor", "Editor", "read")
 	if err != nil {
@@ -116,69 +70,140 @@ func TestRuntimeApplicationPermissionRoutineEnrollmentAndAtomicEffect(t *testing
 	if err != nil || outcome != "pending" {
 		t.Fatal(outcome, err)
 	}
-	if f.answerable(f.me(), r, "allow") {
-		t.Fatal("unenrolled assistant offered routine bundle")
+	f.enroll(t, f.answerer)
+	check := func(option string) {
+		t.Helper()
+		if f.answerable(f.me(), r, option) {
+			t.Fatal("typed permission offered to an enrolled responder", option)
+		}
+		_, _, err := f.a.book.AnswerTypedPermissionAsResponderAuthorized(r.ID, option, f.answerer.Program, func(record asks.Record, scope string) error {
+			effect, err := f.a.authorizeAnswerer(t.Context(), f.me(), record, scope, option)
+			if effect != nil {
+				t.Error("permission authorization returned an effect", option)
+			}
+			return err
+		})
+		if !errors.Is(err, asks.ErrAnswererForbidden) {
+			t.Fatal("typed permission answer", option, err)
+		}
 	}
-	name, err := asks.FirstUseAnswerResource(f.comfy.Program, p.Effect.Selections[1].Permission.Action, "app:editor", "allow")
+	before := f.revision(t)
+	check("allow")
+	check("refuse")
+	if pending, ok, err := f.a.book.ApplicationRecord(r.ID); err != nil || !ok || !pending.Pending() {
+		t.Fatal("delegated attempt changed the person's question", pending, ok, err)
+	}
+	// The retained responder attribution is an inert historical fixture.
+	// It carries no target rule or historical permission effect.
+	if _, outcome, err := f.a.book.AnswerTypedPermissionAsResponderAuthorized(r.ID, "allow", f.answerer.Program, func(asks.Record, string) error { return nil }); err != nil || outcome != "answered" {
+		t.Fatal(outcome, err)
+	}
+	check("allow")
+	check("refuse")
+	if f.revision(t) != before {
+		t.Fatal("a typed answer or its replay changed Rights")
+	}
+	edit, err := f.a.applyPermissionAllow(t.Context(), f.panel, before, r.ID, func() error { return nil })
+	if err != nil || edit.Outcome != rwire.PolicyEditOutcomeInvalid || f.revision(t) != before {
+		t.Fatal("operator retry changed the historical delegated answer", edit, err)
+	}
+}
+
+func TestRuntimeResponderWaitOmitsLivePermissionRequests(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("fixture uses native Program IPC; no XPC proof")
+	}
+	f := applicationPermissionRuntime(t)
+	program := copyTestBinary(t, "oa-responder-preview")
+	respondingProgram := rwire.Subject{Account: f.answerer.Account, Program: program}
+	if edit := f.enroll(t, respondingProgram); edit.Outcome != rwire.PolicyEditOutcomeApplied {
+		t.Fatal("responder enrollment", edit)
+	}
+	p, err := grants.ApplicationPermission(f.comfy, "app:editor", "Editor", "read")
 	if err != nil {
 		t.Fatal(err)
 	}
-	permit := true
-	if _, err := f.a.rights.policy.ChangeRule(f.revision(t), f.answerer, asks.AnswerAction, name, rights.RuleEdit{Permit: &permit, By: f.panel, TTL: time.Minute}, func() error { return nil }); err != nil {
+	typed, outcome, err := f.a.book.AskTypedPermissionOccurrenceAuthorizedFrom(f.a.scope, "runtime", "live-permission", p, listen.Seen{}, asks.Publisher{}, func() error { return nil })
+	if err != nil || outcome != "pending" {
+		t.Fatal(outcome, err)
+	}
+	first := f.ask(t, f.comfy, host.ModelLookupAction, "hf")
+	for _, record := range []asks.Record{first, typed} {
+		_, release := f.a.book.ObserveQuestionWait(record.ID)
+		t.Cleanup(release)
+		if f.a.book.LiveQuestionWaiters(record.ID) != 1 {
+			t.Fatal("permission wait fixture is absent", record.ID)
+		}
+	}
+	f.a.endpoint = listen.Endpoint(fmt.Sprintf("preview-permission-responder-%d-%d", os.Getpid(), endpointSeq.Add(1)))
+	var options host.Options
+	f.a.configure(&options)
+	h, err := asksservice.Listen(options.QuestionEndpoint, options.QuestionBook)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if f.answerable(f.me(), r, "allow") {
-		t.Fatal("exact delegation bypassed required enrollment")
-	}
-	f.enroll(t, f.answerer)
-	generic := r
-	gp := asks.TypedPermission{Origin: "service", Effect: rwire.PermissionEffect{Subject: f.comfy, Selections: []rwire.PermissionSelection{typedTestSelection(false)}}, Display: askswire.PermissionDisplay{Selections: []askswire.PermissionDisplaySelection{{Operation: "Read saved value", Target: "test saved value"}}}}
-	gp.Digest = asks.PermissionEffectDigest(gp.Effect)
-	generic.TypedPermission = &gp
-	if f.answerable(f.me(), generic, "allow") {
-		t.Fatal("generic typed effect offered to responder")
-	}
-	if !f.answerable(f.me(), r, "allow") {
-		t.Fatal("enrolled nonparty could not answer")
-	}
-	for _, who := range []answerer{{subject: f.comfy}, {subject: f.panel}, {subject: rwire.Subject{Account: "foreign", Program: f.answerer.Program}}} {
-		if f.answerable(who, r, "allow") {
-			t.Fatal("ineligible answerer offered", who)
+	t.Cleanup(func() { _ = h.Close() })
+	for _, configure := range []func() error{
+		func() error { return h.EnableResponderPreparation(f.a.rights.policy.PrepareMetaHolderContext) },
+		func() error { return h.EnableResponderAdmission(options.QuestionResponderAdmission) },
+		func() error { return h.EnableResponder(options.QuestionResponder) },
+		func() error { return h.EnableResponderWait(options.QuestionResponderWait) },
+	} {
+		if err := configure(); err != nil {
+			t.Fatal(err)
 		}
 	}
-	var effect asksservice.ResponderEffect
-	answered, outcome, err := f.a.book.AnswerTypedPermissionAsResponderAuthorized(r.ID, "allow", f.answerer.Program, func(record asks.Record, scope string) error {
-		var e error
-		effect, e = f.a.authorizeAnswerer(t.Context(), f.me(), record, scope, "allow")
-		return e
+	done := make(chan error, 1)
+	go func() { done <- h.Serve(t.Context()) }()
+	t.Cleanup(func() {
+		_ = h.Close()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
 	})
-	if err != nil || outcome != "answered" || effect == nil || answered.Answerer != f.answerer.Program {
-		t.Fatal(answered, outcome, err)
+	before := f.revision(t)
+	var view permissionWaitFixtureView
+	if err := json.Unmarshal(runHelper(t, program, runtimeFlags{endpoint: options.QuestionEndpoint}, "permission-wait", typed.ID), &view); err != nil {
+		t.Fatal(err)
 	}
-	result, decision := effect(t.Context(), func() error { return nil }, true)
-	if result != askswire.ResponderEffectOutcomeApplied || decision != "permitted" {
-		t.Fatal(result, decision)
+	if page := view.Waiting; page.Outcome != askclient.OutcomePage || len(page.IDs) != 0 || !page.Complete {
+		t.Fatal("permission questions appeared in responder-wait", page)
 	}
-	for _, s := range p.Effect.Selections {
-		if got := f.decide(f.comfy, s.Permission.Action, "app:editor"); got != rwire.DecisionOutcomePermitted {
-			t.Fatal(got)
+	for _, answer := range view.Answers {
+		if answer.Outcome != askswire.OperatorDecisionOutcomeForbidden || answer.Record != nil || answer.Effect != askswire.ResponderEffectOutcomeNone || answer.TargetOutcome != "" {
+			t.Fatal("typed permission answer displayed or applied", answer)
 		}
 	}
-	// The saved responder Allow is already applied. Operator retry never turns
-	// it into person-owned grants; by-ID Undo retains the recorded answerer.
-	edit, err := f.a.applyPermissionAllow(t.Context(), f.panel, f.revision(t), r.ID, func() error { return nil })
-	if err != nil || edit.Outcome != rwire.PolicyEditOutcomeInvalid {
-		t.Fatal(edit, err)
-	}
-	edit, err = f.a.undoPermissionEffect(t.Context(), f.panel, f.revision(t), r.ID, func() error { return nil })
-	if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
-		t.Fatal(edit, err)
-	}
-	for _, s := range p.Effect.Selections {
-		if got := f.decide(f.comfy, s.Permission.Action, "app:editor"); got != rwire.DecisionOutcomeNotGranted {
-			t.Fatal(got)
+	for _, record := range []asks.Record{first, typed} {
+		if current, found, err := f.a.book.ApplicationRecord(record.ID); err != nil || !found || !current.Pending() {
+			t.Fatal("permission question left the person", current, found, err)
 		}
 	}
+	if f.revision(t) != before {
+		t.Fatal("responding to a permission question changed Rights")
+	}
+}
+
+type permissionWaitFixtureView struct {
+	Waiting askclient.WaitingPage
+	Answers [2]askswire.ResponderDecision
+}
+
+func readPermissionWaitFixture(ctx context.Context, transport listen.FrameClient, id string) (permissionWaitFixtureView, error) {
+	var view permissionWaitFixtureView
+	var err error
+	view.Waiting, err = askclient.NewResponderWaitWithTransport(transport).ListWaitingContext(ctx, "", 16)
+	if err != nil {
+		return view, err
+	}
+	responder := askclient.NewResponderWithTransport(transport)
+	for i, option := range []string{"allow", "refuse"} {
+		view.Answers[i], err = responder.AnswerContext(ctx, id, option)
+		if err != nil {
+			return view, err
+		}
+	}
+	return view, nil
 }
 
 func TestRuntimeApplicationPermissionStandingPersonOnlyAndRetainedOperatorCompletion(t *testing.T) {
@@ -209,39 +234,60 @@ func TestRuntimeApplicationPermissionStandingPersonOnlyAndRetainedOperatorComple
 	}
 }
 
-func TestRuntimeApplicationPermissionResponderRefuseRenewsWithoutGrant(t *testing.T) {
+func TestTypedAllowReportFailureKeepsTheSavedEffect(t *testing.T) {
 	f := applicationPermissionRuntime(t)
-	f.enroll(t, f.answerer)
-	before := f.a.rights.policy.ReadRule(f.answerer, asks.AnswerAction, rights.MetaScopeApps)
-	f.advance(24 * time.Hour)
-	p, err := grants.ApplicationPermission(f.comfy, "app:editor", "Editor", "reveal")
+	a := f.a
+	p, err := grants.ApplicationPermission(f.comfy, "app:editor", "Editor", "edit")
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, _, err := f.a.book.AskTypedPermissionOccurrenceAuthorizedFrom(f.a.scope, "runtime", "routine-refuse", p, listen.Seen{}, asks.Publisher{}, func() error { return nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	var effect asksservice.ResponderEffect
-	_, outcome, err := f.a.book.AnswerTypedPermissionAsResponderAuthorized(r.ID, "refuse", f.answerer.Program, func(record asks.Record, scope string) error {
-		var e error
-		effect, e = f.a.authorizeAnswerer(t.Context(), f.me(), record, scope, "refuse")
-		return e
-	})
-	if err != nil || outcome != "answered" || effect == nil {
+	q, outcome, err := a.book.AskTypedPermissionOccurrenceAuthorizedFrom(a.scope, "runtime", "typed-allow-report", p, listen.Seen{}, asks.Publisher{}, func() error { return nil })
+	if err != nil || outcome != "pending" {
 		t.Fatal(outcome, err)
 	}
-	result, decision := effect(t.Context(), func() error { return nil }, true)
-	if result != askswire.ResponderEffectOutcomeNone || decision != "not_granted" {
-		t.Fatal(result, decision)
+	if _, outcome, err := a.book.AnswerTypedPermissionIfPendingAuthorized(q.ID, "allow", func(asks.Record, string) error { return nil }); err != nil || outcome != "answered" {
+		t.Fatal(outcome, err)
 	}
-	after := f.a.rights.policy.ReadRule(f.answerer, asks.AnswerAction, rights.MetaScopeApps)
-	if before.Record == nil || after.Record == nil || after.Record.Expires <= before.Record.Expires {
-		t.Fatal(before, after)
+	reportFailure := errors.New("fixture checked typed Allow report failed")
+	var reports, diagnostics atomic.Int64
+	want := fmt.Sprintf("asks: typed permission: permission Allow %s: outcome=%s: %v", q.ID, rwire.PolicyEditOutcomeApplied, reportFailure)
+	report := a.report
+	a.report = func(err error) {
+		if err.Error() == want {
+			diagnostics.Add(1)
+		} else if report != nil {
+			report(err)
+		}
 	}
-	for _, s := range p.Effect.Selections {
-		if got := f.decide(f.comfy, s.Permission.Action, "app:editor"); got != rwire.DecisionOutcomeNotGranted {
-			t.Fatal("Refuse wrote grant", got)
+	remove := a.rights.policy.OnChangeChecked(func() error {
+		reports.Add(1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		found, err := a.book.WithApplicationRecordContext(ctx, q.ID, func(record asks.Record, _ string, _ []string) error {
+			if record.Option != "allow" {
+				return errors.New("typed Allow report lost the retained answer")
+			}
+			return nil
+		})
+		if err != nil || !found {
+			t.Errorf("typed Allow report could not take the released Book pin: found=%t err=%v", found, err)
+		}
+		return reportFailure
+	})
+	defer remove()
+	edit, err := a.applyPermissionAllow(t.Context(), f.panel, f.revision(t), q.ID, func() error { return nil })
+	if edit.Outcome != rwire.PolicyEditOutcomeApplied || !errors.Is(err, reportFailure) || reports.Load() != 1 || diagnostics.Load() != 1 {
+		t.Fatal(edit, err, reports.Load(), diagnostics.Load())
+	}
+	if saved, err := a.rights.policy.AppliedFirstUseAllow(q.ID); err != nil || !saved {
+		t.Fatal("the report failure changed the typed legacy receipt", saved, err)
+	}
+	if record, found, err := a.book.ApplicationRecord(q.ID); err != nil || !found || record.Option != "allow" {
+		t.Fatal("the report failure released the retained Allow", record, found, err)
+	}
+	for _, selection := range p.Effect.Selections {
+		if got := f.decide(f.comfy, selection.Permission.Action, "app:editor"); got != rwire.DecisionOutcomePermitted {
+			t.Fatal("the report failure changed the granted effect", got)
 		}
 	}
 }
@@ -311,7 +357,10 @@ func TestRuntimeApplicationPermissionNativeConsentLifecycle(t *testing.T) {
 				}
 			})
 			called := make(chan error, 1)
-			go func() { _, err := askclient.NewResponder(endpoint).RequestAnsweringContext(t.Context()); called <- err }()
+			go func() {
+				_, err := askclient.NewResponderWithTransport(listen.FrameClient{Endpoint: endpoint}).RequestAnsweringContext(t.Context())
+				called <- err
+			}()
 			var pending asks.Record
 			until := time.After(2 * time.Second)
 			for pending.ID == "" {
@@ -456,6 +505,16 @@ func TestRuntimeTypedPermissionNativeRequestAllowAtomicRetryUndo(t *testing.T) {
 		t.Skip("fixture uses native non-XPC Program transport; no Mac proof claimed")
 	}
 	a, subject := typedRuntime(t)
+	reportFailure := errors.New("fixture checked Undo report failed")
+	var expectedUndoDiagnostic atomic.Pointer[string]
+	var undoDiagnostics atomic.Int64
+	report := a.report
+	a.report = func(err error) {
+		if want := expectedUndoDiagnostic.Load(); want != nil && err.Error() == *want && undoDiagnostics.Add(1) == 1 {
+			return
+		}
+		report(err)
+	}
 	endpoint := listen.Endpoint(fmt.Sprintf("runtime-typed-%d-%d", os.Getpid(), time.Now().UnixNano()))
 	rightsHost, err := rightsservice.Listen(endpoint+"-rights", a.rights.policy, nil)
 	if err != nil {
@@ -512,7 +571,7 @@ func TestRuntimeTypedPermissionNativeRequestAllowAtomicRetryUndo(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	app, operator := askclient.NewPermission(endpoint), askclient.NewPermissionOperator(endpoint)
+	app, operator := askclient.NewPermissionWithTransport(listen.FrameClient{Endpoint: endpoint}), askclient.NewPermissionOperatorWithTransport(listen.FrameClient{Endpoint: endpoint})
 	selection := typedTestSelection(true)
 	intent := askswire.PermissionIntent{RequestKey: "typed-all", Selection: &selection, Purpose: "Read saved values"}
 	observation, err := app.RequestContext(ctx, intent)
@@ -520,7 +579,7 @@ func TestRuntimeTypedPermissionNativeRequestAllowAtomicRetryUndo(t *testing.T) {
 		t.Fatalf("request %+v %v", observation, err)
 	}
 	id := observation.Answer.ID
-	details, err := askclient.ReadPermissionDetailsContext(ctx, operator, subject.Account, id)
+	details, err := typedpermission.ReadPermissionDetailsContext(ctx, operator, subject.Account, id, typedPermissionValidators())
 	if err != nil || details.Effect.Subject != subject || details.Display.Selections[0].AllEffect != "All present and future saved values" {
 		t.Fatalf("details %+v %v", details, err)
 	}
@@ -530,6 +589,12 @@ func TestRuntimeTypedPermissionNativeRequestAllowAtomicRetryUndo(t *testing.T) {
 	beforeCommit, err := app.ObserveQuestionContext(ctx, id, 0)
 	if err != nil || beforeCommit.Observation.Outcome != askswire.PermissionOutcomePending {
 		t.Fatal("recorded Allow supplied authority", beforeCommit, err)
+	}
+	if saved, err := a.rights.policy.AppliedPermissionEffect(id); err != nil || saved {
+		t.Fatal("recorded Allow supplied an early typed receipt", saved, err)
+	}
+	if saved, err := a.rights.policy.AppliedFirstUseAllow(id); err != nil || saved {
+		t.Fatal("recorded Allow supplied an early legacy receipt", saved, err)
 	}
 	observed := make(chan askswire.PendingQuestion, 1)
 	go func() {
@@ -546,7 +611,7 @@ func TestRuntimeTypedPermissionNativeRequestAllowAtomicRetryUndo(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	policyClient := rightsclient.NewSelectorOperator(endpoint + "-rights")
+	policyClient := rightsclient.NewSelectorOperatorWithTransport(listen.FrameClient{Endpoint: endpoint + "-rights"})
 	result, err := grants.RetryPermissionEffect(ctx, operator, policyClient, subject.Account, id)
 	if err != nil || result.Edit == nil || result.Edit.Outcome != rwire.PolicyEditOutcomeApplied {
 		t.Fatalf("effect %+v %v", result, err)
@@ -572,9 +637,38 @@ func TestRuntimeTypedPermissionNativeRequestAllowAtomicRetryUndo(t *testing.T) {
 		t.Fatalf("receipt replay %+v %v", edit, err)
 	}
 	revision, _, _ = a.rights.policy.SelectorSnapshotContext(ctx)
+	var reports atomic.Int64
+	removeReport := a.rights.policy.OnChangeChecked(func() error {
+		reports.Add(1)
+		check, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		found, err := a.book.WithApplicationRecordContext(check, id, func(record asks.Record, _ string, _ []string) error {
+			if record.Option != "allow" {
+				return errors.New("Undo report lost the retained answer")
+			}
+			return nil
+		})
+		if err != nil || !found {
+			t.Errorf("Undo report could not take the released Book pin: found=%t err=%v", found, err)
+		}
+		return reportFailure
+	})
+	want := fmt.Sprintf("asks: typed permission: permission Undo %s: outcome=%s: %v", id, rwire.PolicyEditOutcomeApplied, reportFailure)
+	expectedUndoDiagnostic.Store(&want)
 	edit, err = policyClient.UndoPermissionEffectContext(ctx, revision, id)
-	if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
-		t.Fatalf("Undo %+v %v", edit, err)
+	expectedUndoDiagnostic.Store(nil)
+	removeReport()
+	if err != nil || edit.Outcome != rwire.PolicyEditOutcomeUnavailable || reports.Load() != 1 {
+		t.Fatalf("Undo with failed report: %+v %v reports=%d", edit, err, reports.Load())
+	}
+	if got := undoDiagnostics.Load(); got != 1 {
+		t.Fatalf("expected one Undo diagnostic %q, got %d", want, got)
+	}
+	if record, found, err := a.book.ApplicationRecord(id); err != nil || !found || record.Option != "allow" {
+		t.Fatal("Undo report failure released the retained Allow", record, found, err)
+	}
+	if saved, err := a.rights.policy.AppliedPermissionEffect(id); err != nil || !saved {
+		t.Fatal("Undo report failure changed the typed receipt", saved, err)
 	}
 	current = a.rights.policy.CheckPermissionEffectContext(ctx, *details.Effect, "")
 	if permissionDisposition(current, 1) != askswire.PermissionOutcomePending {

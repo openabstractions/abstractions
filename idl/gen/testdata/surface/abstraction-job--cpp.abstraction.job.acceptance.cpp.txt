@@ -18,6 +18,14 @@ inline constexpr bool operator!=(CancellationOutcome value, std::string_view nam
 inline constexpr bool operator==(std::string_view name, CancellationOutcome value)
 inline constexpr bool operator!=(std::string_view name, CancellationOutcome value)
 inline const std::vector<std::string> kCancellationOutcomeNames
+enum class DependencyOn {Complete, Terminal}
+inline constexpr std::string_view wire_name(DependencyOn value)
+inline std::optional<DependencyOn> parse_dependency_on(std::string_view name)
+inline constexpr bool operator==(DependencyOn value, std::string_view name)
+inline constexpr bool operator!=(DependencyOn value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, DependencyOn value)
+inline constexpr bool operator!=(std::string_view name, DependencyOn value)
+inline const std::vector<std::string> kDependencyOnNames
 enum class WorkState {Pending, Running, Transferred, Complete, Failed, Cancelled}
 inline constexpr std::string_view wire_name(WorkState value)
 inline std::optional<WorkState> parse_work_state(std::string_view name)
@@ -46,6 +54,7 @@ inline constexpr std::string_view kFailureCauseServerError
 inline constexpr std::string_view kFailureCauseTransport
 inline constexpr std::string_view kFailureCauseResultLost
 inline constexpr std::string_view kFailureCauseCredential
+inline constexpr std::string_view kFailureCauseDependency
 enum class ObservationOutcome {Observed, Unknown, Forbidden, Invalid, DefinitelyNotAccepted, Unavailable}
 inline constexpr std::string_view wire_name(ObservationOutcome value)
 inline std::optional<ObservationOutcome> parse_observation_outcome(std::string_view name)
@@ -94,6 +103,14 @@ inline constexpr bool operator!=(InventoryOutcome value, std::string_view name)
 inline constexpr bool operator==(std::string_view name, InventoryOutcome value)
 inline constexpr bool operator!=(std::string_view name, InventoryOutcome value)
 inline const std::vector<std::string> kInventoryOutcomeNames
+enum class InventoryObservationOutcome {Changed, Unchanged, Gap, Forbidden, Unavailable, Invalid}
+inline constexpr std::string_view wire_name(InventoryObservationOutcome value)
+inline std::optional<InventoryObservationOutcome> parse_inventory_observation_outcome(std::string_view name)
+inline constexpr bool operator==(InventoryObservationOutcome value, std::string_view name)
+inline constexpr bool operator!=(InventoryObservationOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, InventoryObservationOutcome value)
+inline constexpr bool operator!=(std::string_view name, InventoryObservationOutcome value)
+inline const std::vector<std::string> kInventoryObservationOutcomeNames
 enum class OperatorCancellationOutcome {Requested, AlreadyTerminal, Unknown, Forbidden, Invalid, Unavailable}
 inline constexpr std::string_view wire_name(OperatorCancellationOutcome value)
 inline std::optional<OperatorCancellationOutcome> parse_operator_cancellation_outcome(std::string_view name)
@@ -102,6 +119,14 @@ inline constexpr bool operator!=(OperatorCancellationOutcome value, std::string_
 inline constexpr bool operator==(std::string_view name, OperatorCancellationOutcome value)
 inline constexpr bool operator!=(std::string_view name, OperatorCancellationOutcome value)
 inline const std::vector<std::string> kOperatorCancellationOutcomeNames
+enum class OperatorIntentOutcome {Requested, AlreadyTerminal, CancelRequested, Unsupported, Unknown, Forbidden, Invalid, Unavailable}
+inline constexpr std::string_view wire_name(OperatorIntentOutcome value)
+inline std::optional<OperatorIntentOutcome> parse_operator_intent_outcome(std::string_view name)
+inline constexpr bool operator==(OperatorIntentOutcome value, std::string_view name)
+inline constexpr bool operator!=(OperatorIntentOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, OperatorIntentOutcome value)
+inline constexpr bool operator!=(std::string_view name, OperatorIntentOutcome value)
+inline const std::vector<std::string> kOperatorIntentOutcomeNames
 inline const std::vector<std::string> kServiceErrorCodeNames
 inline constexpr std::string_view kServiceErrorCodeHandlerError
 inline constexpr std::string_view kServiceErrorCodeInvalidResult
@@ -109,6 +134,7 @@ inline constexpr std::string_view kServiceErrorCodeUnknownVersion
 inline constexpr std::string_view kServiceErrorCodeUnknownService
 inline constexpr std::string_view kServiceErrorCodeUnknownMethod
 inline constexpr std::string_view kServiceErrorCodeWrongMode
+inline constexpr std::string_view kServiceErrorCodeInternal
 inline constexpr std::string_view kServiceErrorCodeForbidden
 enum class EndpointServiceReadiness {Ready, NotReady, Unknown}
 inline constexpr std::string_view wire_name(EndpointServiceReadiness value)
@@ -170,6 +196,9 @@ struct Submission
   std::vector<std::uint8_t> spec
   std::vector<std::string> required_guarantees
   std::string label
+struct SubmissionWithExtensions
+  Submission submission
+  std::map<std::string, Raw> extensions
 struct Receipt
   RequestIdentity identity
   std::string logical_owner
@@ -187,6 +216,21 @@ struct HistoryWindow
   std::int64_t result_retention_ms
 struct CancellationResult
   CancellationOutcome outcome
+struct SetMember
+  Submission submission
+  std::string parent
+  std::vector<std::string> after
+  DependencyOn on
+  std::map<std::string, Raw> extensions
+struct JobSet
+  std::vector<SetMember> members
+  bool group
+  std::string label
+struct SetAcceptance
+  AcceptanceOutcome outcome
+  std::vector<Receipt> receipts
+  std::string reason
+  std::string group
 struct WorkProgress
   std::int64_t done
   std::int64_t total
@@ -224,13 +268,44 @@ struct WorkObservation
   std::string next
   std::optional<OperationSnapshot> snapshot
   WorkObservationMechanism mechanism
+struct TreeNode
+  OperationSnapshot snapshot
+  std::string parent
+  std::string group
+  std::int64_t depth
+struct WorkTree
+  ObservationOutcome outcome
+  WorkProgress progress
+  std::vector<TreeNode> nodes
+  bool complete
 struct InventoryPage
   InventoryOutcome outcome
   std::vector<OperationSnapshot> snapshots
   std::string next
   bool complete
+struct InventoryObservation
+  InventoryObservationOutcome outcome
+  std::string next
 struct OperatorCancellation
   OperatorCancellationOutcome outcome
+struct OperatorIntent
+  OperatorIntentOutcome outcome
+struct WorkUnit
+  std::string head
+  bool group
+  WorkState state
+  WorkProgress progress
+  std::int64_t operations
+  bool complete
+  bool cancellation_requested
+  std::string label
+  std::string waiting
+  std::optional<WorkFailure> failure
+struct WorkUnitPage
+  InventoryOutcome outcome
+  std::vector<WorkUnit> units
+  std::string next
+  bool complete
 struct EndpointRefusalDetail
   std::string source
   EndpointRefusalDecision decision
@@ -269,6 +344,8 @@ inline std::string to_json(const RequestIdentity& v)
 inline RequestIdentity from_json<RequestIdentity>(std::string_view data)
 inline std::string to_json(const Submission& v)
 inline Submission from_json<Submission>(std::string_view data)
+inline std::string to_json(const SubmissionWithExtensions& v)
+inline SubmissionWithExtensions from_json<SubmissionWithExtensions>(std::string_view data)
 inline std::string to_json(const Receipt& v)
 inline Receipt from_json<Receipt>(std::string_view data)
 inline std::string to_json(const AcceptanceResult& v)
@@ -277,6 +354,12 @@ inline std::string to_json(const HistoryWindow& v)
 inline HistoryWindow from_json<HistoryWindow>(std::string_view data)
 inline std::string to_json(const CancellationResult& v)
 inline CancellationResult from_json<CancellationResult>(std::string_view data)
+inline std::string to_json(const SetMember& v)
+inline SetMember from_json<SetMember>(std::string_view data)
+inline std::string to_json(const JobSet& v)
+inline JobSet from_json<JobSet>(std::string_view data)
+inline std::string to_json(const SetAcceptance& v)
+inline SetAcceptance from_json<SetAcceptance>(std::string_view data)
 inline std::string to_json(const WorkProgress& v)
 inline WorkProgress from_json<WorkProgress>(std::string_view data)
 inline std::string to_json(const WorkFailure& v)
@@ -293,10 +376,22 @@ inline std::string to_json(const ResultLink& v)
 inline ResultLink from_json<ResultLink>(std::string_view data)
 inline std::string to_json(const WorkObservation& v)
 inline WorkObservation from_json<WorkObservation>(std::string_view data)
+inline std::string to_json(const TreeNode& v)
+inline TreeNode from_json<TreeNode>(std::string_view data)
+inline std::string to_json(const WorkTree& v)
+inline WorkTree from_json<WorkTree>(std::string_view data)
 inline std::string to_json(const InventoryPage& v)
 inline InventoryPage from_json<InventoryPage>(std::string_view data)
+inline std::string to_json(const InventoryObservation& v)
+inline InventoryObservation from_json<InventoryObservation>(std::string_view data)
 inline std::string to_json(const OperatorCancellation& v)
 inline OperatorCancellation from_json<OperatorCancellation>(std::string_view data)
+inline std::string to_json(const OperatorIntent& v)
+inline OperatorIntent from_json<OperatorIntent>(std::string_view data)
+inline std::string to_json(const WorkUnit& v)
+inline WorkUnit from_json<WorkUnit>(std::string_view data)
+inline std::string to_json(const WorkUnitPage& v)
+inline WorkUnitPage from_json<WorkUnitPage>(std::string_view data)
 inline std::string to_json(const EndpointRefusalDetail& v)
 inline EndpointRefusalDetail from_json<EndpointRefusalDetail>(std::string_view data)
 inline std::string to_json(const EndpointProducerCheck& v)
@@ -315,6 +410,12 @@ struct FrameExchanger
   virtual std::string exchange_frame(std::string_view frame)
 struct ServiceError : std::runtime_error
   std::string code, message
+struct CallContext
+  std::optional<std::chrono::steady_clock::time_point> deadline
+  const std::atomic<bool>* closed
+  std::optional<std::chrono::milliseconds> remaining() const
+  bool done() const
+inline CallContext call_context()
 inline constexpr std::string_view kEndpointContract
 inline constexpr std::string_view kEndpointV2Contract
 struct DescribedService
@@ -328,12 +429,16 @@ struct RecoverableAcceptance
   virtual AcceptanceResult submit(const Submission& submission)
   virtual AcceptanceResult reconcile(const RequestIdentity& identity)
   virtual CancellationResult cancel_work(const RequestIdentity& identity)
+  virtual SetAcceptance submit_set(const JobSet& job_set)
+  virtual AcceptanceResult submit_with_extensions(const SubmissionWithExtensions& request)
 template<class Transport>struct RecoverableAcceptanceClient : RecoverableAcceptance
   Transport& transport_
   HistoryWindow get_history_window() override
   AcceptanceResult submit(const Submission& submission) override
   AcceptanceResult reconcile(const RequestIdentity& identity) override
   CancellationResult cancel_work(const RequestIdentity& identity) override
+  SetAcceptance submit_set(const JobSet& job_set) override
+  AcceptanceResult submit_with_extensions(const SubmissionWithExtensions& request) override
 struct RecoverableAcceptanceService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -344,18 +449,26 @@ struct RecoverableAcceptanceDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct OperationControl
   virtual ObservationResult observe_work(const RequestIdentity& identity)
   virtual WorkObservation follow_work(const RequestIdentity& identity, const std::string& after, const std::int64_t& wait_ms)
   virtual ResultRead read_result(const RequestIdentity& identity, const std::int64_t& offset, const std::int64_t& max_bytes)
   virtual ResultLink link_result(const RequestIdentity& identity, const std::string& destination)
+  virtual InventoryPage children(const RequestIdentity& parent, const std::string& cursor)
+  virtual WorkTree tree(const RequestIdentity& identity)
+  virtual WorkObservation follow_job(const RequestIdentity& identity, const std::string& after, const std::int64_t& wait_ms)
 template<class Transport>struct OperationControlClient : OperationControl
   Transport& transport_
   ObservationResult observe_work(const RequestIdentity& identity) override
   WorkObservation follow_work(const RequestIdentity& identity, const std::string& after, const std::int64_t& wait_ms) override
   ResultRead read_result(const RequestIdentity& identity, const std::int64_t& offset, const std::int64_t& max_bytes) override
   ResultLink link_result(const RequestIdentity& identity, const std::string& destination) override
+  InventoryPage children(const RequestIdentity& parent, const std::string& cursor) override
+  WorkTree tree(const RequestIdentity& identity) override
+  WorkObservation follow_job(const RequestIdentity& identity, const std::string& after, const std::int64_t& wait_ms) override
   auto follow_work_pages(const RequestIdentity& identity, const std::string& after, const std::int64_t& wait_ms)
+  auto follow_job_pages(const RequestIdentity& identity, const std::string& after, const std::int64_t& wait_ms)
 struct OperationControlService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -366,11 +479,15 @@ struct OperationControlDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct JobInventory
   virtual InventoryPage list_work(const std::string& cursor, const std::int64_t& limit)
+  virtual InventoryObservation observe_inventory(const std::string& after, const std::int64_t& wait_ms)
 template<class Transport>struct JobInventoryClient : JobInventory
   Transport& transport_
   InventoryPage list_work(const std::string& cursor, const std::int64_t& limit) override
+  InventoryObservation observe_inventory(const std::string& after, const std::int64_t& wait_ms) override
+  auto observe_inventory_pages(const std::string& after, const std::int64_t& wait_ms)
 struct JobInventoryService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -381,13 +498,25 @@ struct JobInventoryDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct JobOperator
   virtual InventoryPage list_account_work(const std::string& cursor, const std::int64_t& limit)
   virtual OperatorCancellation cancel_operation(const std::string& operation_id)
+  virtual WorkUnitPage list_account_units(const std::string& cursor, const std::int64_t& limit)
+  virtual WorkTree read_account_unit(const std::string& operation_id)
+  virtual OperatorIntent pause_operation(const std::string& operation_id)
+  virtual OperatorIntent resume_operation(const std::string& operation_id)
+  virtual InventoryObservation observe_account_inventory(const std::string& after, const std::int64_t& wait_ms)
 template<class Transport>struct JobOperatorClient : JobOperator
   Transport& transport_
   InventoryPage list_account_work(const std::string& cursor, const std::int64_t& limit) override
   OperatorCancellation cancel_operation(const std::string& operation_id) override
+  WorkUnitPage list_account_units(const std::string& cursor, const std::int64_t& limit) override
+  WorkTree read_account_unit(const std::string& operation_id) override
+  OperatorIntent pause_operation(const std::string& operation_id) override
+  OperatorIntent resume_operation(const std::string& operation_id) override
+  InventoryObservation observe_account_inventory(const std::string& after, const std::int64_t& wait_ms) override
+  auto observe_account_inventory_pages(const std::string& after, const std::int64_t& wait_ms)
 struct JobOperatorService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -398,10 +527,13 @@ struct JobOperatorDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 inline std::string encode_request_identity(const RequestIdentity& v)
 inline RequestIdentity decode_request_identity(std::string_view in)
 inline std::string encode_submission(const Submission& v)
 inline Submission decode_submission(std::string_view in)
+inline std::string encode_submission_with_extensions(const SubmissionWithExtensions& v)
+inline SubmissionWithExtensions decode_submission_with_extensions(std::string_view in)
 inline std::string encode_receipt(const Receipt& v)
 inline Receipt decode_receipt(std::string_view in)
 inline std::string encode_acceptance_result(const AcceptanceResult& v)
@@ -410,6 +542,12 @@ inline std::string encode_history_window(const HistoryWindow& v)
 inline HistoryWindow decode_history_window(std::string_view in)
 inline std::string encode_cancellation_result(const CancellationResult& v)
 inline CancellationResult decode_cancellation_result(std::string_view in)
+inline std::string encode_set_member(const SetMember& v)
+inline SetMember decode_set_member(std::string_view in)
+inline std::string encode_job_set(const JobSet& v)
+inline JobSet decode_job_set(std::string_view in)
+inline std::string encode_set_acceptance(const SetAcceptance& v)
+inline SetAcceptance decode_set_acceptance(std::string_view in)
 inline std::string encode_work_progress(const WorkProgress& v)
 inline WorkProgress decode_work_progress(std::string_view in)
 inline std::string encode_work_failure(const WorkFailure& v)
@@ -426,7 +564,19 @@ inline std::string encode_result_link(const ResultLink& v)
 inline ResultLink decode_result_link(std::string_view in)
 inline std::string encode_work_observation(const WorkObservation& v)
 inline WorkObservation decode_work_observation(std::string_view in)
+inline std::string encode_tree_node(const TreeNode& v)
+inline TreeNode decode_tree_node(std::string_view in)
+inline std::string encode_work_tree(const WorkTree& v)
+inline WorkTree decode_work_tree(std::string_view in)
 inline std::string encode_inventory_page(const InventoryPage& v)
 inline InventoryPage decode_inventory_page(std::string_view in)
+inline std::string encode_inventory_observation(const InventoryObservation& v)
+inline InventoryObservation decode_inventory_observation(std::string_view in)
 inline std::string encode_operator_cancellation(const OperatorCancellation& v)
 inline OperatorCancellation decode_operator_cancellation(std::string_view in)
+inline std::string encode_operator_intent(const OperatorIntent& v)
+inline OperatorIntent decode_operator_intent(std::string_view in)
+inline std::string encode_work_unit(const WorkUnit& v)
+inline WorkUnit decode_work_unit(std::string_view in)
+inline std::string encode_work_unit_page(const WorkUnitPage& v)
+inline WorkUnitPage decode_work_unit_page(std::string_view in)

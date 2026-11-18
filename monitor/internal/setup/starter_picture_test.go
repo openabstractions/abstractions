@@ -151,7 +151,6 @@ func TestInstalledPictureModelUsesEligibleOffersAndRecordedServedModel(t *testin
 	t.Run("eligible offers in default order", func(t *testing.T) {
 		journal := Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
 		prepare(t, journal, TheNoiseModelPlan())
-		prepare(t, journal, ZImageComfyModelPlan())
 		check(t, journal, "")
 		lemonade := ApprovedBF16Plan()
 		prepare(t, journal, lemonade)

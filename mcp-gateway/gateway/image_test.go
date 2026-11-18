@@ -43,6 +43,10 @@ type fakePictures struct {
 	data      []byte
 	digest    string
 	ready     atomic.Bool
+	// readied is closed and replaced when ready changes (setReady); a
+	// follow read waits on it.
+	readied   chan struct{}
+	follows   atomic.Int32
 	refuseFor int // submissions answered with a first-use refusal
 	submitted []JobSubmitInput
 	handles   map[string]string // request key to handle
@@ -62,8 +66,55 @@ func newFakePictures(t *testing.T) *fakePictures {
 	if err := os.MkdirAll(f.folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	f.readied = make(chan struct{})
 	f.ready.Store(true)
 	return f
+}
+
+// setReady changes whether accepted jobs are finished and wakes the follow
+// reads waiting on the change.
+func (f *fakePictures) setReady(ready bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ready.Store(ready)
+	close(f.readied)
+	f.readied = make(chan struct{})
+}
+
+// status is the job's present state and its cursor.
+func (f *fakePictures) status() (JobStatusOutput, string) {
+	if !f.ready.Load() {
+		return JobStatusOutput{Outcome: "observed", State: "running", Progress: map[string]int64{"done": 5, "total": 9}}, "running"
+	}
+	return JobStatusOutput{Outcome: "observed", State: "complete", ResultOutcome: "data", Result: &jobwire.JobResult{
+		Profile: jobwire.ProfileImageBatch, Host: "pytorch-image", Model: "starter-picture",
+		Deliveries: []jobwire.Delivery{{Digest: f.digest, MediaType: "image/png", Size: int64(len(f.data)), Location: "local"}}}}, "complete"
+}
+
+// follow is FollowWork's read: the present state for an empty or stale
+// cursor, else the next change within wait.
+func (f *fakePictures) follow(ctx context.Context, _ string, after string, wait time.Duration) (JobStatusOutput, string, bool, error) {
+	f.follows.Add(1)
+	f.mu.Lock()
+	changed := f.readied
+	out, cursor := f.status()
+	f.mu.Unlock()
+	if cursor != after {
+		return out, cursor, true, nil
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-changed:
+		f.mu.Lock()
+		out, cursor = f.status()
+		f.mu.Unlock()
+		return out, cursor, cursor != after, nil
+	case <-timer.C:
+		return JobStatusOutput{}, after, false, nil
+	case <-ctx.Done():
+		return JobStatusOutput{}, after, false, ctx.Err()
+	}
 }
 
 func (f *fakePictures) steps() pictureSteps {
@@ -100,14 +151,7 @@ func (f *fakePictures) steps() pictureSteps {
 			}
 			return JobSubmitOutput{Handle: handle, Outcome: "accepted"}, nil
 		},
-		status: func(_ context.Context, handle string) (JobStatusOutput, error) {
-			if !f.ready.Load() {
-				return JobStatusOutput{Outcome: "observed", State: "running", Progress: map[string]int64{"done": 5, "total": 9}}, nil
-			}
-			return JobStatusOutput{Outcome: "observed", State: "complete", ResultOutcome: "data", Result: &jobwire.JobResult{
-				Profile: jobwire.ProfileImageBatch, Host: "pytorch-image", Model: "starter-picture",
-				Deliveries: []jobwire.Delivery{{Digest: f.digest, MediaType: "image/png", Size: int64(len(f.data)), Location: "local"}}}}, nil
-		},
+		follow: f.follow,
 		read: func(context.Context, jobwire.Delivery) ([]byte, error) {
 			f.reads.Add(1)
 			return f.data, nil
@@ -301,7 +345,7 @@ func TestPictureFirstUseAllowWithinTheWaitSucceeds(t *testing.T) {
 
 func TestPictureSlowerThanTheWaitAnswersAHandleToCallAgainWith(t *testing.T) {
 	b := newPictureBackend(t)
-	b.pictures.ready.Store(false)
+	b.pictures.setReady(false)
 	_, cs := connected(t, b, "picture-client", "2026-07-28")
 	started := time.Now()
 	result, out := call[ImageOutput](t, cs, ToolImageGenerate, map[string]any{"prompt": "a fox", "wait_ms": 1000})
@@ -314,7 +358,7 @@ func TestPictureSlowerThanTheWaitAnswersAHandleToCallAgainWith(t *testing.T) {
 	if names := savedFiles(t, b.pictures.folder); len(names) != 0 {
 		t.Fatalf("an unfinished picture saved %v", names)
 	}
-	b.pictures.ready.Store(true)
+	b.pictures.setReady(true)
 	result, again := call[ImageOutput](t, cs, ToolImageGenerate, map[string]any{"handle": out.Handle})
 	if result.IsError || again.Outcome != "saved" || len(b.pictures.submitted) != 1 {
 		t.Fatalf("%+v submitted %d", again, len(b.pictures.submitted))
@@ -426,8 +470,9 @@ func TestToolVisibilityFollowsThePicturePolicy(t *testing.T) {
 			b := newPictureBackend(t)
 			b.image, b.servedErr = c.image, c.err
 			_, cs := connected(t, b, "visibility-client", "2026-07-28")
+			waitForToolVisibility(t, cs, ToolImageGenerate, c.listed, func() bool { return b.listReads.Load() > 0 })
 			for range 2 {
-				listed, err := cs.ListTools(context.Background(), nil)
+				listed, err := listAllTools(context.Background(), cs)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -466,9 +511,7 @@ func TestToolsListWithNoRulesRaisesNoQuestion(t *testing.T) {
 	b := newPictureBackend(t)
 	b.image = false
 	_, cs := connected(t, b, "no-rules-client", "2026-07-28")
-	if _, err := cs.ListTools(context.Background(), nil); err != nil {
-		t.Fatal(err)
-	}
+	waitForToolVisibility(t, cs, ToolImageGenerate, false, nil)
 	if b.listReads.Load() != 1 || b.awaits.Load() != 0 || b.providerEffects != 0 || b.pictures.models.Load() != 0 ||
 		len(b.pictures.submitted) != 0 || len(b.pictures.sniffed) != 0 {
 		t.Fatalf("tools/list did more than read the picture policy: reads %d awaits %d effects %d", b.listReads.Load(), b.awaits.Load(), b.providerEffects)
@@ -487,7 +530,7 @@ func TestToolsListWithNoRulesRaisesNoQuestion(t *testing.T) {
 func TestPictureAndJobToolsCarryTheRulingDescriptions(t *testing.T) {
 	b := newPictureBackend(t)
 	_, cs := connected(t, b, "description-client", "2026-07-28")
-	listed, err := cs.ListTools(context.Background(), nil)
+	listed, err := listAllTools(context.Background(), cs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -734,7 +777,7 @@ func TestPictureWithoutWaitFollowsTheDefault(t *testing.T) {
 	defaultCallWait = 700 * time.Millisecond
 	t.Cleanup(func() { defaultCallWait = wait })
 	b := newPictureBackend(t)
-	b.pictures.ready.Store(false)
+	b.pictures.setReady(false)
 	_, cs := connected(t, b, "picture-client", "2026-07-28")
 	started := time.Now()
 	_, out := call[ImageOutput](t, cs, ToolImageGenerate, map[string]any{"prompt": "a fox"})
@@ -750,12 +793,16 @@ func TestPictureLongWaitSavesInOneCall(t *testing.T) {
 	defaultCallWait = 300 * time.Millisecond
 	t.Cleanup(func() { defaultCallWait = wait })
 	b := newPictureBackend(t)
-	b.pictures.ready.Store(false)
-	time.AfterFunc(2*time.Second, func() { b.pictures.ready.Store(true) })
+	b.pictures.setReady(false)
+	time.AfterFunc(2*time.Second, func() { b.pictures.setReady(true) })
 	_, cs := connected(t, b, "picture-client", "2026-07-28")
 	result, out := call[ImageOutput](t, cs, ToolImageGenerate, map[string]any{"prompt": "a fox", "wait_ms": 10000})
 	if result.IsError || out.Outcome != "saved" || out.Path == "" {
 		t.Fatalf("%+v", out)
+	}
+	// One read for the present state and one for the change that ended it.
+	if n := b.pictures.follows.Load(); n != 2 {
+		t.Fatalf("followed with %d reads for one change", n)
 	}
 	_, refused := call[ImageOutput](t, cs, ToolImageGenerate, map[string]any{"prompt": "a fox", "wait_ms": -1})
 	if refused.Outcome != "invalid" || refused.Field != "wait_ms" {
@@ -765,7 +812,7 @@ func TestPictureLongWaitSavesInOneCall(t *testing.T) {
 
 func TestPictureProgressNotificationsFollowTheToken(t *testing.T) {
 	b := newPictureBackend(t)
-	b.pictures.ready.Store(false)
+	b.pictures.setReady(false)
 	st, ct := mcp.NewInMemoryTransports()
 	ss, err := NewServer(b).Connect(context.Background(), st, nil)
 	if err != nil {

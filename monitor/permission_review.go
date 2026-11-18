@@ -27,7 +27,14 @@ import (
 	router "github.com/openabstractions/abstraction-router/go/service"
 )
 
+// permissionReviewTTL bounds how long a shown review stays open for a choice:
+// a choice posted after its link expires writes nothing. An Allow writes
+// lasting rules, as a popup's Allow does, which the person removes on the
+// Permissions page (ruling 31(b) of 2026-11-24).
 const permissionReviewTTL = time.Hour
+
+// permissionReviewNow is the clock review links are opened and checked by.
+var permissionReviewNow = time.Now
 
 // These are proposals for the person's personal permission editor. They carry
 // no authority: review and apply both resolve the account, program and feature.
@@ -172,11 +179,12 @@ type permissionReviewView struct {
 	HostLabel    string                  `json:"host_label,omitempty"`
 	Rules        []grants.Rule           `json:"rules"`
 	Sentences    []string                `json:"sentences"`
-	Lifetime     string                  `json:"lifetime"`
-	TTLMS        int64                   `json:"ttl_ms"`
-	Disclosure   string                  `json:"disclosure"`
-	Revision     string                  `json:"revision"`
-	ID           string                  `json:"id"`
+	// LinkExpires is when this shown review stops accepting a choice,
+	// RFC 3339 in UTC; the shown id binds it (sealPermissionReview).
+	LinkExpires string `json:"link_expires"`
+	Disclosure  string `json:"disclosure"`
+	Revision    string `json:"revision"`
+	ID          string `json:"id"`
 }
 
 func reviewDigest(v permissionReviewView) string {
@@ -184,6 +192,32 @@ func reviewDigest(v permissionReviewView) string {
 	raw, _ := json.Marshal(v)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
+}
+
+// permissionReviewKept says how long a reviewed permission lasts.
+const permissionReviewKept = "Saved until you remove it on the Permissions page."
+
+// sealPermissionReview stamps a built review with its link's expiry and binds
+// that expiry into the shown id. A choice is checked against the sealed id.
+func sealPermissionReview(v permissionReviewView, expires time.Time) permissionReviewView {
+	v.LinkExpires = expires.UTC().Format(time.RFC3339Nano)
+	v.ID = reviewDigest(v)
+	return v
+}
+
+// openPermissionReviewLocked is when the review of c stops accepting a
+// choice. Showing a review whose link expired opens a fresh link; a reload
+// before then keeps the shown one. The caller holds permissionReviewActionMu.
+func (p *servicePanel) openPermissionReviewLocked(c permissionReviewContext, now time.Time) time.Time {
+	if expires, open := p.permissionReviewLinks[c]; open && now.Before(expires) {
+		return expires
+	}
+	if p.permissionReviewLinks == nil {
+		p.permissionReviewLinks = map[permissionReviewContext]time.Time{}
+	}
+	expires := now.Add(permissionReviewTTL)
+	p.permissionReviewLinks[c] = expires
+	return expires
 }
 
 func reviewImageHosts(list iclient.HostList) []iclient.HostEntry {
@@ -200,7 +234,7 @@ func reviewImageHosts(list iclient.HostList) []iclient.HostEntry {
 }
 
 func buildPermissionReview(ctx context.Context, s permissionReviewSources, proposal permissionReviewContext) (permissionReviewView, permissionReviewOperator, rights.Subject, error) {
-	v := permissionReviewView{Context: proposal, TTLMS: permissionReviewTTL.Milliseconds(), Lifetime: "One hour", Nonce: s.Nonce}
+	v := permissionReviewView{Context: proposal, Nonce: s.Nonce}
 	if !proposal.valid() {
 		return v, nil, rights.Subject{}, errors.New("invalid permission review context")
 	}
@@ -230,8 +264,12 @@ func buildPermissionReview(ctx context.Context, s permissionReviewSources, propo
 	// Unregistered programs are deliberately described by the actual image.
 	// Notification access belongs to every script that runs through that image.
 	if proposal.Feature == "notifications" {
-		v.Title = programStem(v.Program.Program)
-		v.Disclosure = "This permission covers this executable whenever it runs during the next hour."
+		v.Title = identity.ProgramFileTitle(v.Program.Program)
+		v.Disclosure = "This permission covers this executable whenever it runs."
+		if title, ok := (*programTitler)(nil).title(v.Program.Program); ok && title == oaProductTitle {
+			v.Title = title
+			v.Disclosure = "This covers " + title + " every time it runs."
+		}
 		if asks.ScriptHostSubject(v.Subject, asks.Publisher{}) {
 			v.Disclosure = "This permission covers all scripts using this executable, including scripts you run later."
 		}
@@ -335,7 +373,7 @@ func settledPermissionReviewFragment(d permissionReviewDecision) string {
 	for _, saved := range d.Result.Landed {
 		for i, rule := range d.View.Rules {
 			if rule.Action == saved.Rule.Action && rule.Resource == saved.Rule.Resource {
-				rows = append(rows, oaRow(d.View.Sentences[i], "Saved until "+saved.Expires, "", ""))
+				rows = append(rows, oaRow(d.View.Sentences[i], permissionReviewKept, "", ""))
 			}
 		}
 	}
@@ -400,7 +438,7 @@ func writePermissionReviewReceipt(path string, s permissionReviewSources, v perm
 	if err := validatePermissionReceiptPath(path); err != nil {
 		return err
 	}
-	receipt := permissionReviewReceipt{Profile: "oa-personal-permission-review@1", PID: os.Getpid(), StartedAt: s.StartedAt, DecidedAt: time.Now().UTC().Format(time.RFC3339Nano), Review: v, NativeActor: actor, Result: result}
+	receipt := permissionReviewReceipt{Profile: "oa-personal-permission-review@2", PID: os.Getpid(), StartedAt: s.StartedAt, DecidedAt: time.Now().UTC().Format(time.RFC3339Nano), Review: v, NativeActor: actor, Result: result}
 	data, err := json.MarshalIndent(receipt, "", "  ")
 	if err != nil {
 		return err
@@ -449,15 +487,18 @@ func reviewRecordMatches(read rights.RuleRead, rule rights.PolicyRule, setter ri
 	if r.Rule != rule || r.SetBy != setter || r.Why != why {
 		return false
 	}
-	set, err := time.Parse(time.RFC3339Nano, r.SetAt)
-	if err != nil {
-		return false
-	}
-	expires, err := time.Parse(time.RFC3339Nano, r.Expires)
-	return err == nil && expires.Sub(set) == permissionReviewTTL
+	_, err := time.Parse(time.RFC3339Nano, r.SetAt)
+	// A reviewed permission lasts until the person removes it.
+	return err == nil && r.Expires == ""
 }
 
-func applyPermissionReview(ctx context.Context, s permissionReviewSources, choice permissionReviewChoice) (permissionReviewResult, error) {
+// errPermissionReviewExpired refuses a choice on a review whose link expired;
+// nothing is written.
+var errPermissionReviewExpired = errors.New("this review link expired; open the review again")
+
+// applyPermissionReview writes the rules of the review shown with the link
+// that expires at linkExpires, exactly as shown, and lasting.
+func applyPermissionReview(ctx context.Context, s permissionReviewSources, choice permissionReviewChoice, linkExpires time.Time) (permissionReviewResult, error) {
 	result := permissionReviewResult{Outcome: "refused", Message: "No permissions were changed.", Landed: []rights.RuleRecord{}}
 	if !choice.Allow {
 		return result, nil
@@ -466,12 +507,17 @@ func applyPermissionReview(ctx context.Context, s permissionReviewSources, choic
 	if err != nil {
 		return result, err
 	}
+	// Checked after the review is read again, the last step before a write.
+	if !permissionReviewNow().Before(linkExpires) {
+		return result, errPermissionReviewExpired
+	}
+	v = sealPermissionReview(v, linkExpires)
 	if choice.Shown == "" || choice.Shown != v.ID {
 		return result, errors.New("the app, server or permissions changed; review again")
 	}
 	why := "personal review " + v.ID
 	w := &reviewedPermissionWriter{op: op, setter: setter, started: time.Now()}
-	written, err := grants.Write(ctx, w, v.Revision, v.Subject, v.Rules, permissionReviewTTL, why)
+	written, err := grants.Write(ctx, w, v.Revision, v.Subject, v.Rules, 0, why)
 	result.Landed, result.Stopped, result.Unknown, result.Revision = w.records, written.Stopped, w.unknown, written.Revision
 	if err != nil || written.Outcome != "applied" {
 		result.Outcome = "partial"
@@ -489,7 +535,7 @@ func applyPermissionReview(ctx context.Context, s permissionReviewSources, choic
 			return result, nil
 		}
 	}
-	result.Outcome, result.Message = "applied", "Permissions saved for one hour."
+	result.Outcome, result.Message = "applied", "Permissions saved."
 	return result, nil
 }
 
@@ -517,7 +563,16 @@ func (p *servicePanel) decidePermissionReview(ctx context.Context, choice permis
 		return refusal("this review already has a decision; open a fresh review for another choice", 409)
 	}
 	view, _, actor, err := buildPermissionReview(ctx, source, choice.Context)
-	if err != nil || view.ID != choice.Shown {
+	if err != nil {
+		return refusal("the review changed; review again", 409)
+	}
+	// Only a review shown through its open link takes a choice. An expired
+	// link is neither claimed nor written, so the person can open it again.
+	linkExpires, shown := p.permissionReviewLinks[view.Context]
+	if !shown || !permissionReviewNow().Before(linkExpires) {
+		return refusal(errPermissionReviewExpired.Error(), http.StatusGone)
+	}
+	if view = sealPermissionReview(view, linkExpires); view.ID != choice.Shown {
 		return refusal("the review changed; review again", 409)
 	}
 	if p.permissionReviewDecisions == nil {
@@ -528,7 +583,13 @@ func (p *servicePanel) decidePermissionReview(ctx context.Context, choice permis
 	if err := validatePermissionReceiptPath(startPermissionReviewReceipt); err != nil {
 		return refusal(err.Error(), 409)
 	}
-	result, err := applyPermissionReview(ctx, source, choice)
+	result, err := applyPermissionReview(ctx, source, choice, linkExpires)
+	if errors.Is(err, errPermissionReviewExpired) {
+		// The link expired while the review was read again: nothing was
+		// written, so the claim is released and the person can open it again.
+		delete(p.permissionReviewDecisions, choice.Context)
+		return refusal(err.Error(), http.StatusGone)
+	}
 	if err != nil {
 		return refusal(err.Error(), 409)
 	}
@@ -541,8 +602,12 @@ func (p *servicePanel) decidePermissionReview(ctx context.Context, choice permis
 	return result, 200, nil
 }
 
+func permissionReviewAcceptsJSON(r *http.Request) bool {
+	return strings.Contains(r.Header.Get("Accept"), "application/json")
+}
+
 func (p *servicePanel) permissionReviewRoutes(mux *http.ServeMux, key string) {
-	mux.HandleFunc("/permission-review", guard(key, func(w http.ResponseWriter, r *http.Request) {
+	readReview := func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "GET required", 405)
 			return
@@ -554,7 +619,7 @@ func (p *servicePanel) permissionReviewRoutes(mux *http.ServeMux, key string) {
 			proposal = startPermissionReview
 		}
 		if terminal, decided := p.settledPermissionReview(proposal); decided {
-			if strings.Contains(r.Header.Get("Accept"), "application/json") {
+			if permissionReviewAcceptsJSON(r) {
 				panelJSON(w, terminal.Result)
 				return
 			}
@@ -596,14 +661,26 @@ func (p *servicePanel) permissionReviewRoutes(mux *http.ServeMux, key string) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
-		if strings.Contains(r.Header.Get("Accept"), "application/json") {
+		p.permissionReviewActionMu.Lock()
+		linkExpires := p.openPermissionReviewLocked(view.Context, permissionReviewNow())
+		p.permissionReviewActionMu.Unlock()
+		view = sealPermissionReview(view, linkExpires)
+		if permissionReviewAcceptsJSON(r) {
 			panelJSON(w, view)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = io.WriteString(w, panelPage(r, key, "rights", "", permissionReviewFragment(view)))
-	}))
+	}
+	document, api := panelDocumentGuard(key, readReview), guard(key, readReview)
+	mux.HandleFunc("/permission-review", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && !permissionReviewAcceptsJSON(r) {
+			document(w, r)
+			return
+		}
+		api(w, r)
+	})
 	mux.HandleFunc("/permission-review/choice", guard(key, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "POST required", 405)
@@ -630,14 +707,17 @@ func (p *servicePanel) permissionReviewRoutes(mux *http.ServeMux, key string) {
 func permissionReviewFragment(v permissionReviewView) string {
 	e := html.EscapeString
 	choice, _ := json.Marshal(permissionReviewChoice{Context: v.Context, Shown: v.ID})
+	operationsLabel := "Allowed operations"
+	if v.Context.Feature == "notifications" {
+		operationsLabel = "Wants to"
+	}
 	var operations strings.Builder
-	operations.WriteString(`<div class="oa-row"><div class="oa-row-text"><span class="oa-row-label">Allowed operations</span><ul>`)
+	operations.WriteString(`<div class="oa-row"><div class="oa-row-text"><span class="oa-row-label">` + operationsLabel + `</span><ul>`)
 	for _, sentence := range v.Sentences {
 		operations.WriteString(`<li>` + e(sentence) + `</li>`)
 	}
 	operations.WriteString(`</ul></div></div>`)
 	rows := []string{operations.String()}
-	rows = append(rows, oaRow("Lifetime: One hour", "Each permission stops applying when it expires.", "", ""))
 	if v.Host != nil {
 		rows = append(rows, oaRow(v.HostLabel, "Selected image server.", "", ""))
 	}
@@ -647,8 +727,13 @@ func permissionReviewFragment(v permissionReviewView) string {
 		features = append(features, map[string]string{"action": rule.Action, "resource": rule.Resource, "sentence": v.Sentences[i]})
 	}
 	featureJSON, _ := json.Marshal(features)
-	rows = append(rows, oaTechnicalDetails(`<dl><dt>Program file</dt><dd>`+e(v.Program.Program)+`</dd><dt>Account</dt><dd>`+e(v.Subject.Account)+`</dd></dl><pre>`+e(string(details))+`</pre>`), oaRow("Your choice", "", `<button id="review-allow" class="oa-primary">Allow for one hour</button><button id="review-refuse">Refuse</button>`, "review-status"), `<div id="review-saved"></div>`)
-	return `<h1>Review permissions</h1>` + oaGroup("permission-review", "Allow "+v.Title+" to use these features?", v.Disclosure, rows...) + `<script>` + serviceCommonScript + `const reviewChoice=` + string(choice) + `;const reviewFeatures=` + string(featureJSON) + `;` + permissionReviewScript + `</script>`
+	kept, _ := json.Marshal(permissionReviewKept)
+	linkExpires := v.LinkExpires
+	if at, err := time.Parse(time.RFC3339Nano, v.LinkExpires); err == nil {
+		linkExpires = at.Local().Format("15:04 on 2 January 2006")
+	}
+	rows = append(rows, oaTechnicalDetails(`<p>`+e(permissionReviewKept)+`</p><dl><dt>This review link expires</dt><dd>`+e(linkExpires)+`</dd><dt>Program file</dt><dd>`+e(v.Program.Program)+`</dd><dt>Account</dt><dd>`+e(v.Subject.Account)+`</dd></dl><pre>`+e(string(details))+`</pre>`), oaRow("Your choice", "", `<button id="review-allow" class="oa-primary">Allow</button><button id="review-refuse">Don't allow</button>`, "review-status"), `<div id="review-saved"></div>`)
+	return `<h1>Review permissions</h1>` + oaGroup("permission-review", "Allow "+v.Title+" to use these features?", v.Disclosure, rows...) + `<script>` + serviceCommonScript + `const reviewChoice=` + string(choice) + `;const reviewFeatures=` + string(featureJSON) + `;const reviewKept=` + string(kept) + `;` + permissionReviewScript + `</script>`
 }
 
 const permissionReviewScript = `
@@ -660,7 +745,7 @@ async function choosePermission(allow){
   const result=await call('/permission-review/choice',{...reviewChoice,allow});
   el('review-status').textContent=result.message;
   const list=el('review-saved');list.replaceChildren();
-  for(const record of result.landed||[]){const feature=reviewFeatures.find(f=>f.action===record.Rule.Action&&f.resource===record.Rule.Resource);const p=document.createElement('p');p.textContent=(feature?feature.sentence:'Saved permission')+' Ends '+new Date(record.Expires).toLocaleString()+'.';list.append(p)}
+  for(const record of result.landed||[]){const feature=reviewFeatures.find(f=>f.action===record.Rule.Action&&f.resource===record.Rule.Resource);const p=document.createElement('p');p.textContent=(feature?feature.sentence:'Saved permission')+' '+reviewKept;list.append(p)}
  }catch(e){el('review-status').textContent=e.message+' Review again before continuing.'}
 }
 el('review-allow').onclick=()=>choosePermission(true);

@@ -68,15 +68,15 @@ class DependencyBoundary(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "go list failed"):
             self.findings()
 
-    def test_only_existing_pure_digest_owner_is_allowed(self):
+    def test_only_existing_pure_storage_owners_are_allowed(self):
         storage = "github.com/openabstractions/abstraction-storage/go"
         self.write("go.mod", (self.root / "go.mod").read_text() +
                    "require " + storage + " v0.0.0\nreplace " + storage + " => ./storage\n")
         self.write("storage/go.mod", "module " + storage + "\n\ngo 1.22\n")
-        for package in ("digest", "other"):
+        for package in ("digest", "layout", "other"):
             self.write("storage/" + package + "/owner.go", "package " + package + "\n")
         self.write("storage/store.go", "package storage\n")
-        for suffix, allowed in (("/digest", True), ("", False), ("/other", False)):
+        for suffix, allowed in (("/digest", True), ("/layout", True), ("", False), ("/other", False)):
             with self.subTest(package=storage + suffix):
                 self.write("client/client.go", 'package client\nimport _ "' + storage + suffix + '"\n')
                 self.assertEqual(not allowed, bool(self.findings()))
@@ -92,7 +92,7 @@ class DependencyBoundary(unittest.TestCase):
         self.write("asks/book.go", "package asks\n")
         self.write("client/client.go", 'package client\nimport _ "' + asks + '/client"\n')
         production = Path(__file__).resolve().parents[3] / "openabstractions-flat/abstraction-asks/go/client"
-        for name in ("details", "choice", "content", "notification", "operator", "permission", "responder"):
+        for name in ("choice", "content", "notification", "operator", "permission", "responder"):
             with self.subTest(edge=name):
                 self.assertNotIn('"' + asks + '"', (production / (name + ".go")).read_text(encoding="utf-8"))
                 self.write("asks/client/" + name + ".go", 'package client\nimport _ "' + asks + '"\n')

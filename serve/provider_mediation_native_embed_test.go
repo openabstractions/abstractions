@@ -108,7 +108,13 @@ func newNativeEmbedTestProvider(t *testing.T, name string, embed func(iwire.Embe
 // before the rights decision.
 func runtimeEmbedProvider(t *testing.T, providers *runtimeProviders, host *router.Host) *inference.Provider {
 	t.Helper()
-	p, err := inference.New(inference.Config{Router: router.New(host),
+	// The runtime surveys its router before serving; a call never meets an
+	// unsurveyed router whose demand survey cannot fit a short deadline.
+	routes := router.New(host)
+	if err := routes.SurveyContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p, err := inference.New(inference.Config{Router: routes,
 		Admit:  providers.nativeAdmit,
 		Decide: func(context.Context, inference.Subject, string, string) (string, error) { return "permitted", nil },
 		Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
@@ -161,11 +167,6 @@ func TestRuntimeEmbedsThroughANativeProviderActivatingThenReady(t *testing.T) {
 	})
 	p := runtimeEmbedProvider(t, providers, host)
 
-	go func() {
-		time.Sleep(150 * time.Millisecond)
-		s.set(wire.DeclarationReadinessReady, "")
-	}()
-
 	shortCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	first := p.Embed(shortCtx, nativeEmbedCaller, iwire.EmbedRequest{Model: "owner/fixture-model", Inputs: []string{"a"}})
@@ -176,7 +177,14 @@ func TestRuntimeEmbedsThroughANativeProviderActivatingThenReady(t *testing.T) {
 		t.Fatalf("the launch was not activated")
 	}
 
-	laterCtx, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+	// The provider becomes ready while the later call waits, simulating a
+	// slow-starting on-demand provider. Readiness comes only after the first
+	// answer, which a loaded machine can delay past any fixed sleep.
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		s.set(wire.DeclarationReadinessReady, "")
+	}()
+	laterCtx, cancel2 := runtimeTestContext(t, context.Background())
 	defer cancel2()
 	second := p.Embed(laterCtx, nativeEmbedCaller, iwire.EmbedRequest{Model: "owner/fixture-model", Inputs: []string{"a"}})
 	if second.Outcome != iwire.EmbedOutcomeCompleted || len(second.Vectors) != 1 {

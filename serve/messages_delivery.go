@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -17,7 +18,13 @@ type messageDelivery struct {
 	// Earlier cursors of the live page. A replay that grew the page keeps
 	// each earlier cursor able to acknowledge exactly the pointers it showed.
 	Earlier []messageEarlierCursor `json:",omitempty"`
+	// Acked holds the most recent acknowledged cursors, newest last. Each
+	// stays a no-op position (architect ruling 2026-11-28, 5).
+	Acked []string `json:",omitempty"`
 }
+
+// messageAckedCursors bounds the acknowledged cursors a delivery file keeps.
+const messageAckedCursors = 8
 
 type messageEarlierCursor struct {
 	Cursor string
@@ -38,7 +45,7 @@ func readMessageDelivery(raw []byte) (messageDelivery, error) {
 	if raw == nil {
 		return d, nil
 	}
-	if err := messageStoredJSON(raw, &d); err != nil || d.Profile != "messages-delivery@1" || d.Pointers == nil || len(d.Pointers) > 10 || len(d.Earlier) > 10 {
+	if err := messageStoredJSON(raw, &d); err != nil || d.Profile != "messages-delivery@1" || d.Pointers == nil || len(d.Pointers) > 10 || len(d.Earlier) > 10 || len(d.Acked) > messageAckedCursors {
 		return d, errors.New("messages: invalid delivery state")
 	}
 	for _, ref := range d.Pointers {
@@ -57,6 +64,10 @@ func readMessageDelivery(raw []byte) (messageDelivery, error) {
 		}
 	}
 	return d, nil
+}
+
+func (s *messageStore) deliveryPath(account, receiver, contextName string) string {
+	return filepath.Join(s.dir, "cursors", messageDigest(account+"\x00"+receiver+"\x00"+contextName)+".json")
 }
 
 func (s *messageStore) queueCandidates(ctx context.Context, account, receiver, contextName string) ([]messagePointer, error) {
@@ -153,22 +164,18 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 	defer s.mu.Unlock()
 	page := msg.Page{Outcome: msg.OutcomeUnknown, Messages: []msg.Message{}, Headers: []msg.Header{}}
 	var handed []messagePointer // incoming bodies on the persisted page
-	path := filepath.Join(s.dir, "cursors", messageDigest(account+"\x00"+receiver+"\x00"+contextName)+".json")
+	path := s.deliveryPath(account, receiver, contextName)
 	err := cas.ChangeLimitContext(ctx, path, messageDeliveryLimit, func(raw []byte) ([]byte, error) {
 		d, err := readMessageDelivery(raw)
 		if err != nil {
 			return nil, err
 		}
-		if d.Owner != owner {
-			if after != "" {
-				page.Outcome = msg.OutcomeGap
-				if raw == nil {
-					return json.Marshal(d)
-				}
-				return raw, nil
-			}
-			d.Owner, d.LastAck, d.Cursor, d.Pointers, d.Earlier = owner, "", "", []messagePointer{}, nil
-		}
+		// A body cursor lives as long as its inbox (architect ruling
+		// 2026-11-28, 3): inbox renewal, helper re-admission and runtime
+		// restart keep the live page, its earlier cursors and the
+		// acknowledged positions. The caller is the verified current owner.
+		d.Owner = owner
+		unknown := false
 		if after != "" {
 			// The live cursor acknowledges the whole page. An earlier cursor of
 			// a page that grew on replay acknowledges only what it showed.
@@ -189,16 +196,14 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 				}
 			}
 			if matched {
-				// Expiry retires a page's acknowledgment position. Check the
-				// retained pointers before touching records: collection may have
-				// replaced their bodies with tombstones already.
+				// An entry that expired since its page was read is skipped;
+				// collection may have replaced its body with a tombstone
+				// already. The page's other entries are acknowledged (ruling
+				// 2026-11-28, 4).
 				for _, ref := range shown {
 					if ref.ExpiresUnixMs <= s.now().UnixMilli() {
-						page.Outcome = msg.OutcomeGap
-						return raw, nil
+						continue
 					}
-				}
-				for _, ref := range shown {
 					if ref.DeliveryReport != "" {
 						if err := s.observeDeliveryReport(ctx, messageActor{Account: account, Program: receiver, Context: contextName}, messageEventRef{Key: ref.Key, Token: ref.Token, Change: ref.EventChange, Version: ref.EventVersion, ExpiresUnixMs: ref.ExpiresUnixMs, AcceptedAt: ref.AcceptedAt, DeliveryReport: ref.DeliveryReport}); err != nil {
 							return nil, err
@@ -229,9 +234,15 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 					return nil, err
 				}
 				d.LastAck, d.Cursor, d.Pointers, d.Earlier = after, "", []messagePointer{}, nil
-			} else if after != d.LastAck {
-				page.Outcome = msg.OutcomeGap
-				return raw, nil
+				d.Acked = append(slices.DeleteFunc(d.Acked, func(c string) bool { return c == after }), after)
+				if len(d.Acked) > messageAckedCursors {
+					d.Acked = d.Acked[len(d.Acked)-messageAckedCursors:]
+				}
+			} else if after != d.LastAck && !slices.Contains(d.Acked, after) {
+				// An unknown cursor answers gap with the live page: the
+				// unacknowledged messages under that page's cursor. It
+				// acknowledges nothing (ruling 2026-11-28, 5).
+				unknown = true
 			}
 		}
 		// A replayed page must not hide a newer eligible body. The live page's
@@ -345,6 +356,12 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 					continue
 				} else if r.Receiver != receiver || request.Context != contextName {
 					return nil, errors.New("messages: body routing mismatch")
+				} else if requestToLauncherChat(request) {
+					if _, err := s.launcherDeliveryTarget(ctx, account, receiver, contextName); errors.Is(err, errMessageChatRetired) {
+						continue
+					} else if err != nil {
+						return nil, err
+					}
 				}
 				view, err := messageRecordView(r, state)
 				if err != nil {
@@ -403,6 +420,9 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 				}
 			}
 			page.Outcome, page.Cursor = msg.OutcomePage, d.Cursor
+			if unknown {
+				page.Outcome = msg.OutcomeGap
+			}
 			if err = s.at("before_delivery_page"); err != nil {
 				return nil, err
 			}
@@ -420,7 +440,7 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 	if err != nil || s.at("delivery_page_persisted") != nil {
 		return msg.Page{Outcome: msg.OutcomeUnknown, Messages: []msg.Message{}, Headers: []msg.Header{}}, nil
 	}
-	if after != "" {
+	if after != "" && page.Outcome == msg.OutcomePage {
 		s.advance()
 	}
 	return page, handed

@@ -179,30 +179,18 @@ func nativeHostToolMetadata(t *testing.T, application string) ([]*mcp.Tool, stri
 			t.Error("native roster server did not join")
 		}
 	}()
-	var tools []*mcp.Tool
-	params := &mcp.ListToolsParams{}
-	cursors := map[string]bool{}
-	for range 32 {
-		page, err := session.ListTools(ctx, params)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tools = append(tools, page.Tools...)
-		if page.NextCursor == "" {
-			return tools, session.InitializeResult().Instructions
-		}
-		if cursors[page.NextCursor] {
-			t.Fatal("tool-list cursor repeated")
-		}
-		cursors[page.NextCursor] = true
-		params.Cursor = page.NextCursor
+	// The public surface is every tool: the core and each group
+	// oa_tools_more adds (MCPG-T1).
+	tools, err := gateway.DiscloseAll(ctx, session)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatal("tool-list pagination did not finish")
-	return nil, ""
+	return tools, session.InitializeResult().Instructions
 }
 
-func TestAgentCatalogueMatchesActualNativeHelperPublicSurface(t *testing.T) {
-	raw, err := os.ReadFile("../adopters/opencode/generated/agent-tools.json")
+func agentToolCatalogue(t *testing.T) ([]*mcp.Tool, string) {
+	t.Helper()
+	raw, err := os.ReadFile("generated/agent-tools.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,6 +201,11 @@ func TestAgentCatalogueMatchesActualNativeHelperPublicSurface(t *testing.T) {
 	if err := json.Unmarshal(raw, &catalogue); err != nil {
 		t.Fatal(err)
 	}
+	return catalogue.Tools, catalogue.Instructions
+}
+
+func TestAgentCatalogueMatchesActualNativeHelperPublicSurface(t *testing.T) {
+	tools, wantInstructions := agentToolCatalogue(t)
 	canonical := func(tools []*mcp.Tool) map[string]string {
 		result := map[string]string{}
 		for _, tool := range tools {
@@ -231,8 +224,8 @@ func TestAgentCatalogueMatchesActualNativeHelperPublicSurface(t *testing.T) {
 		}
 		return result
 	}
-	projected := canonical(catalogue.Tools)
-	if len(projected) != len(catalogue.Tools) {
+	projected := canonical(tools)
+	if len(projected) != len(tools) {
 		t.Fatal("internal lifecycle tool projected")
 	}
 	for _, application := range []string{"oa-claude-integration", "oa-codex-integration", "oa-opencode-integration"} {
@@ -241,7 +234,7 @@ func TestAgentCatalogueMatchesActualNativeHelperPublicSurface(t *testing.T) {
 			if !reflect.DeepEqual(projected, canonical(actual)) {
 				t.Fatal("public native helper tools, descriptions or schemas differ from the generated agent catalogue")
 			}
-			if catalogue.Instructions != instructions {
+			if wantInstructions != instructions {
 				t.Fatal("native helper instruction drift")
 			}
 		})
@@ -272,10 +265,10 @@ func TestClaudePluginActualHelperToolRosterIsCanonicalAndUnique(t *testing.T) {
 		t.Fatal("companion duplicates the MCP owner", companion, err)
 	}
 	actual := nativeHostToolRoster(t, application)
-	assertCanonicalToolRoster(t, actual, generatedRosterNames(t, "claude-plugin/hooks/messages-tools.json"), generatedRosterNames(t, "../adopters/opencode/generated/asks-tools.json"))
+	assertCanonicalToolRoster(t, actual, generatedRosterNames(t, "claude-plugin/hooks/messages-tools.json"), generatedRosterNames(t, "generated/asks-tools.json"))
 }
 
 func TestCodexProductionToolRosterIsCanonicalAndUnique(t *testing.T) {
 	actual := nativeHostToolRoster(t, "oa-codex-integration")
-	assertCanonicalToolRoster(t, actual, generatedRosterNames(t, "../adopters/opencode/generated/messages-tools.json"), generatedRosterNames(t, "../adopters/opencode/generated/asks-tools.json"))
+	assertCanonicalToolRoster(t, actual, generatedRosterNames(t, "generated/messages-tools.json"), generatedRosterNames(t, "generated/asks-tools.json"))
 }

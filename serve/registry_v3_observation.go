@@ -15,6 +15,19 @@ func (p *runtimeProviders) describeProgramRegistrations(ctx context.Context, rec
 	if p == nil || ctx.Err() != nil {
 		return records
 	}
+	// Group review takes the provider lock to order question admission with
+	// the off mask. Read its own state before taking that lock here.
+	for i := range records {
+		record := &records[i]
+		if record.State == registration.StatePendingApproval && p.programReviewUnavailable != nil && p.programReviewUnavailable(record.Key, record.Revision) {
+			record.Reason = "approval:unavailable"
+		}
+		if p.programReviewQuestion != nil {
+			if question := p.programReviewQuestion(record.Key, record.Revision); question != "" {
+				record.Reason = "Review the open OpenAbstractions question " + question + "."
+			}
+		}
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	files, _, err := p.readCached()
@@ -29,14 +42,6 @@ func (p *runtimeProviders) describeProgramRegistrations(ctx context.Context, rec
 	}
 	for i := range records {
 		record := &records[i]
-		if record.State == registration.StatePendingApproval && p.programReviewUnavailable != nil && p.programReviewUnavailable(record.Key, record.Revision) {
-			record.Reason = "approval:unavailable"
-		}
-		if p.programReviewQuestion != nil {
-			if question := p.programReviewQuestion(record.Key, record.Revision); question != "" {
-				record.Reason = "Review the open OpenAbstractions question " + question + "."
-			}
-		}
 		record.Described = []registration.ServiceState{}
 		record.Checks = nil
 		facets := slices.Clone(record.Spec.Providers)

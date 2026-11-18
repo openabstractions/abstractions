@@ -86,16 +86,32 @@ func (b *messagesBackend) MessagesWatch(ctx context.Context, in gateway.Messages
 		}
 	}
 	out, err := b.messagesWatch(ctx, in)
-	if err == nil && observeAsks && out.Outcome.String() == "page" {
-		b.readAsksWake(ctx, &out.WatchMetadata)
+	if err == nil && out.Outcome.String() == "page" {
+		if observeAsks {
+			b.readAsksWake(ctx, &out.WatchMetadata)
+		}
+		if out.Reason == "" {
+			// Publish the live mark after the watch's last blocking
+			// observation. Its approval must match this response.
+			turn := b.turnBackend()
+			out.PeerFullTools, out.ReplyOnlySender = turn.peerFullTools(ctx, true)
+		}
 	}
 	return out, err
 }
 
-// asksEnrollment returns the native decision word or an unknown result.
+// AsksAnswering is false for connector helpers on the existing answering
+// service (question 32). The private launcher hold still supports A-1.
+func (b *messagesBackend) AsksAnswering() bool { return false }
+
+// asksEnrollment returns the native decision word or an unknown result. A
+// connection whose answerer is not bound reads not_granted.
 func (b *messagesBackend) asksEnrollment(ctx context.Context) string {
 	if b.asksAccess == nil || b.responder == nil {
 		return ""
+	}
+	if !b.asksAnswering {
+		return rights.DecisionOutcomeNotGranted.String()
 	}
 	access, err := b.asksAccess(ctx)
 	if err != nil {
@@ -108,35 +124,85 @@ func (b *messagesBackend) asksEnrollment(ctx context.Context) string {
 	return access
 }
 
-// readAsksWake lists what the service lets this program answer now:
+// asksWakeFlight is one Asks observation in progress. A Watch that finds it
+// running receives its result when it ends.
+type asksWakeFlight struct {
+	done chan struct{}
+	meta gateway.WatchMetadata
+}
+
+// readAsksWake adds this connection's Asks wake metadata to out. Concurrent
+// Watch calls may complete Messages in a different order; one observation
+// owns the Asks snapshot and state update at a time, and a Watch that arrives
+// during it shares its result within its own deadline.
+func (b *messagesBackend) readAsksWake(ctx context.Context, out *gateway.WatchMetadata) {
+	b.readAsksWakeFrom(ctx, out, nil)
+}
+
+// An Observe event supplies its own ListWaiting result. Its snapshot starts
+// after any previously running read, so it can observe the triggering change.
+func (b *messagesBackend) readAsksWakeFrom(ctx context.Context, out *gateway.WatchMetadata, waiting *waitwire.WaitingPage) bool {
+	f := &asksWakeFlight{done: make(chan struct{})}
+	for ctx.Err() == nil {
+		b.asksFlightMu.Lock()
+		current := b.asksFlight
+		if current == nil {
+			b.asksFlight = f
+			b.asksFlightMu.Unlock()
+			defer func() {
+				b.asksFlightMu.Lock()
+				b.asksFlight = nil
+				close(f.done)
+				b.asksFlightMu.Unlock()
+			}()
+			changed := b.observeAsksWake(ctx, &f.meta, waiting)
+			copyAsksWake(out, &f.meta)
+			return changed
+		}
+		b.asksFlightMu.Unlock()
+		select {
+		case <-current.done:
+			if waiting == nil {
+				copyAsksWake(out, &current.meta)
+				return false
+			}
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return false
+}
+
+func copyAsksWake(out, from *gateway.WatchMetadata) {
+	out.AsksWake, out.OldestAsksWake, out.WaitingAsksWake = from.AsksWake, from.OldestAsksWake, from.WaitingAsksWake
+	out.AnswerableAsks, out.WaitingAsks = from.AnswerableAsks, from.WaitingAsks
+}
+
+// observeAsksWake lists what the service lets this program answer now:
 // routine first-use questions about other programs (ASK-R5) and shared
 // options of ordinary choices (ASK-R9). Only IDs enter the key.
-func (b *messagesBackend) readAsksWake(ctx context.Context, out *gateway.WatchMetadata) {
-	// Concurrent Watch calls may complete Messages in a different order.
-	// Only one owns the subsequent Asks snapshot and state update at a time.
-	if !b.asksObservation.TryLock() {
-		return
-	}
-	defer b.asksObservation.Unlock()
+func (b *messagesBackend) observeAsksWake(ctx context.Context, out *gateway.WatchMetadata, waiting *waitwire.WaitingPage) bool {
 	if !b.admitAsksWakeRead(ctx, out) {
-		return
+		return false
 	}
 	responder, err := b.AsksResponder(ctx)
 	if err != nil {
 		log.Printf("asks wake: responder unavailable: %v", err)
-		return
+		return false
 	}
 	questions, err := responder.ListAnswerableContext(ctx, "", 64)
-	if err != nil || questions.Outcome != asks.OperatorPageOutcomePage {
+	questionsRead := err == nil && questions.Outcome == asks.OperatorPageOutcomePage
+	if !questionsRead {
 		log.Printf("asks wake: questions unread: %v %v", questions.Outcome, err)
-		return
+		questions = asks.OperatorPage{}
 	}
 	choices, err := responder.ListChoicesContext(ctx, "", 64)
-	if err != nil || choices.Outcome != asks.OperatorPageOutcomePage {
+	choicesRead := err == nil && choices.Outcome == asks.OperatorPageOutcomePage
+	if !choicesRead {
 		log.Printf("asks wake: choices unread: %v %v", choices.Outcome, err)
-		return
+		choices = asks.AnswerableChoicePage{}
 	}
-	complete := questions.Complete && choices.Complete
+	complete := questionsRead && questions.Complete && choicesRead && choices.Complete
 	ids := make([]string, 0, len(questions.Records)+len(choices.Choices))
 	questionIDs := make(map[string]struct{}, len(questions.Records))
 	for _, q := range questions.Records {
@@ -146,31 +212,39 @@ func (b *messagesBackend) readAsksWake(ctx context.Context, out *gateway.WatchMe
 	for _, c := range choices.Choices {
 		ids = append(ids, "choice:"+c.ID)
 	}
-	if !b.admitAsksWakeRead(ctx, out) {
-		return
+	var waitingIDs []string
+	waitingComplete := waiting == nil && b.waitingAsks != nil && questionsRead && questions.Complete && len(questionIDs) == 0
+	if waiting == nil && b.waitingAsks != nil && len(questionIDs) > 0 {
+		page, err := b.waitingAsks(ctx)
+		if err == nil {
+			waiting = &page
+		}
 	}
+	if questionsRead && waiting != nil && waiting.Outcome == waitwire.OutcomePage {
+		waitingComplete = questions.Complete && waiting.Complete
+		for _, id := range waiting.IDs {
+			if _, ok := questionIDs[id]; ok {
+				waitingIDs = append(waitingIDs, id)
+				delete(questionIDs, id)
+			}
+		}
+	}
+	if !b.admitAsksWakeRead(ctx, out) {
+		return false
+	}
+	// A partial read can add known occurrences. Only full coverage can
+	// retire old ordinals or authoritatively clear a previously seen set.
+	contributed := len(ids) > 0 || complete && len(b.asksWake.seen) > 0 ||
+		len(waitingIDs) > 0 || waitingComplete && len(b.asksWaitingWake.seen) > 0
 	if complete || len(ids) > 0 {
 		out.OldestAsksWake, out.AsksWake = b.asksWake.keys(ids, complete, time.Now)
 		out.AnswerableAsks = new(int64(len(ids)))
 	}
-	var waitingIDs []string
-	waitingComplete := b.waitingAsks != nil && len(questionIDs) == 0
-	if b.waitingAsks != nil && len(questionIDs) > 0 {
-		waiting, err := b.waitingAsks(ctx)
-		waitingComplete = err == nil && waiting.Outcome == waitwire.OutcomePage && waiting.Complete
-		if waitingComplete {
-			for _, id := range waiting.IDs {
-				if _, ok := questionIDs[id]; ok {
-					waitingIDs = append(waitingIDs, id)
-					delete(questionIDs, id)
-				}
-			}
-		}
-	}
-	if waitingComplete && (questions.Complete || len(waitingIDs) > 0) && b.admitAsksWakeRead(ctx, out) {
-		_, out.WaitingAsksWake = b.asksWaitingWake.keys(waitingIDs, questions.Complete, time.Now)
+	if waitingComplete || len(waitingIDs) > 0 {
+		_, out.WaitingAsksWake = b.asksWaitingWake.keys(waitingIDs, waitingComplete, time.Now)
 		out.WaitingAsks = new(int64(len(waitingIDs)))
 	}
+	return contributed
 }
 
 func (b *messagesBackend) admitAsksWakeRead(ctx context.Context, out *gateway.WatchMetadata) bool {
@@ -188,7 +262,7 @@ func (b *messagesBackend) admitAsksWakeRead(ctx context.Context, out *gateway.Wa
 
 func nativeWaitingAsks(machine *client.Machine) func(context.Context) (waitwire.WaitingPage, error) {
 	return func(ctx context.Context) (waitwire.WaitingPage, error) {
-		binding, err := machine.ResolveService(ctx, asksclient.ResponderWaitContract, client.Requirements{Scope: client.ScopeLocal})
+		binding, err := machine.ResolveService(ctx, client.AsksResponderWaitContract, client.Requirements{Scope: client.ScopeLocal})
 		if err != nil {
 			return waitwire.WaitingPage{}, err
 		}

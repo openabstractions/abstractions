@@ -80,7 +80,7 @@ func newDiskSpaceTest(t *testing.T, disk func(folder string) (free, total uint64
 	localDownloadDiskSpace = disk
 	t.Cleanup(func() { localDownloadDiskSpace = read })
 	root := privatetest.Dir(t)
-	executor, err := managedDownloadExecutor(root, nil, "native", "")
+	executor, err := managedDownloadExecutor(root, nil, "native")
 	if err != nil {
 		t.Fatal(err)
 	}

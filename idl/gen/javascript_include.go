@@ -145,7 +145,7 @@ func emitJSIncluded(b backend, s *Definition) (string, error) {
 		if s.Encoding.TrailingNewline() {
 			result = "  const out = new Uint8Array(bytes.length + 1);\n  out.set(bytes);\n  out[bytes.length] = 0x0a;\n  return out;\n"
 		}
-		fmt.Fprintf(&tail, jsNamedCodec, jsStem(st.Name), derive, result)
+		fmt.Fprintf(&tail, jsNamedCodec, jsStem(st.Name), derive, result, membersOneNamed(s, st, "javascript"))
 	}
 	return head.String() + body + tail.String(), nil
 }
@@ -279,6 +279,6 @@ export function decode%[1]s(data) {
   r.pos = n;
   r.ws();
   if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
-  return v;
+%[4]s  return v;
 }
 `

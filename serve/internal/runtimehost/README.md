@@ -53,7 +53,7 @@ itself. Each sits inside this package's job unless it breaks away.
 | Provider and engine hosts | `startProviderChild` (`serve/provider_process_windows.go`) | own nested `supervision` job; refuses breakaway |
 | Native app CLI sessions | App session launcher | own nested `supervision` job |
 | Foundry Local status probe | `runDeclarationProbe` (`serve/runtime_inference_declared.go`) | own nested `supervision` job; stdout through a pipe |
-| Owned application launch | `startOwnedApplication` (`serve/application_owned_launch_windows.go`); the Messages start launcher (`serve/application_message_start_owned.go:39`) | CREATE_BREAKAWAY_FROM_JOB; outlives the runtime (FAC-P5) |
+| Owned application launch | `startOwnedApplication` (`serve/application_owned_launch_windows.go`); the Messages start launcher (`serve/application_message_start_owned.go:39`) | `supervision.StartRetained`: its own job, broken away from this one, with no kill-on-close and no breakaway; outlives the runtime (FAC-P5); a woken turn's revoke waits for it and stops it at its deadline |
 | Windows event-log reads | `runNativeCommand` (`abstraction-logging/go/service/native_sources.go`), `wevtutil.exe` from the system folder | this package's job |
 | Elevated (protected) helper | `go-core/protected/launch_windows.go` (ShellExecuteExW runas) | Windows' elevation service starts it, outside the job |
 | Applications opened through the shell | `serve/shelllaunch_windows.go` (IShellDispatch2::ShellExecute) | Explorer starts them, outside the job |

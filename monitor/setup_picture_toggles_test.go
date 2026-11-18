@@ -23,7 +23,7 @@ func TestPictureModelTogglesSelectThePlansToPrepare(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	compact, full, zimage := setup.PyTorchModelPlan(), setup.PyTorchFullModelPlan(), setup.ZImageComfyModelPlan()
+	compact, full := setup.PyTorchModelPlan(), setup.PyTorchFullModelPlan()
 	selected := func(offers []setupPictureOffer) []string {
 		var ids []string
 		for _, o := range offers {
@@ -38,11 +38,10 @@ func TestPictureModelTogglesSelectThePlansToPrepare(t *testing.T) {
 	if err != nil || starter == nil || starter.ID != compact.ID || len(others) != 0 {
 		t.Fatalf("default selection %v %v %v", starter, others, err)
 	}
-	if len(offers) != 3 || !offers[0].Recommended || offers[1].Recommended || offers[2].RequiredApplication != setup.ComfyUI ||
-		offers[0].RequiredApplication != "" || offers[1].RequiredApplication != "" || !slices.Equal(selected(offers), []string{compact.ID}) {
+	if len(offers) != 3 || !offers[0].Recommended || offers[1].Recommended || offers[2].Recommended || !slices.Equal(selected(offers), []string{compact.ID}) {
 		t.Fatalf("default offers %+v", offers)
 	}
-	for i, want := range []string{"Recommended for this computer", "Full precision, larger", "Photorealistic, for ComfyUI"} {
+	for i, want := range []string{"Recommended for this computer", "Full precision, larger", "Photorealistic"} {
 		if got := offers[i].Caption; got != want {
 			t.Fatalf("offer %d caption %q, want %q", i, got, want)
 		}
@@ -54,8 +53,8 @@ func TestPictureModelTogglesSelectThePlansToPrepare(t *testing.T) {
 		t.Fatalf("offer row %s", raw)
 	}
 
-	starter, others, _, err = setupPictureSelection(ctx, journal, plan, []string{full.ID, zimage.ID})
-	if err != nil || starter != nil || !slices.Equal(others, []string{full.ID, zimage.ID}) {
+	starter, others, _, err = setupPictureSelection(ctx, journal, plan, []string{full.ID})
+	if err != nil || starter != nil || !slices.Equal(others, []string{full.ID}) {
 		t.Fatalf("larger models only: %v %v %v", starter, others, err)
 	}
 	if starter, others, _, err = setupPictureSelection(ctx, journal, plan, []string{}); err != nil || starter != nil || len(others) != 0 {
@@ -85,7 +84,7 @@ func TestPictureModelTogglesSelectThePlansToPrepare(t *testing.T) {
 	if starter, _, _, _ := setupPictureSelection(ctx, journal, plan, nil); starter != nil {
 		t.Fatal("the starter is offered beside a prepared model")
 	}
-	if err := os.WriteFile(setup.PictureModelJournal(journal, zimage), []byte("{"), 0o600); err != nil {
+	if err := os.WriteFile(setup.PictureModelJournal(journal, compact), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if starter, others, offers, err := setupPictureSelection(ctx, journal, plan, []string{compact.ID}); err != nil ||
@@ -98,15 +97,15 @@ func TestPictureModelTogglesSelectThePlansToPrepare(t *testing.T) {
 // lists the other toggles as the engine's choices.
 func TestPyTorchToggleChoicesAreTheEngineChoices(t *testing.T) {
 	choices := engineChoices(setup.PyTorch, setup.PyTorchModelPlan().ID)
-	if len(choices) != 2 || choices[0].ID != setup.PyTorchFullModelPlan().ID || choices[1].ID != setup.ZImageComfyModelPlan().ID {
+	if len(choices) != 2 || choices[0].ID != setup.PyTorchFullModelPlan().ID || choices[1].ID != setup.PyTorchZImageModelPlan().ID {
 		t.Fatalf("PyTorch choices %v", choices)
 	}
 	// With the full-precision Klein served, the compact one is a choice.
 	served := engineChoices(setup.PyTorch, setup.PyTorchFullModelPlan().ID)
-	if len(served) != 2 || served[0].ID != setup.PyTorchModelPlan().ID {
+	if len(served) != 2 || served[0].ID != setup.PyTorchModelPlan().ID || served[1].ID != setup.PyTorchZImageModelPlan().ID {
 		t.Fatalf("choices beside the full Klein %v", served)
 	}
-	if !isEngineChoice(setup.PyTorch, choices[1].ID) || !isEngineChoice(setup.PyTorch, setup.PyTorchModelPlan().ID) || isEngineChoice(setup.PyTorch, "x") || isEngineChoice(setup.Lemonade, choices[0].ID) {
+	if !isEngineChoice(setup.PyTorch, choices[0].ID) || !isEngineChoice(setup.PyTorch, setup.PyTorchModelPlan().ID) || isEngineChoice(setup.PyTorch, "x") || isEngineChoice(setup.Lemonade, choices[0].ID) {
 		t.Fatal("choice membership")
 	}
 	if len(engineChoices(setup.Lemonade, "")) != len(setup.PictureModelChoices()) || engineChoices(setup.TheNoise, "") != nil {
@@ -129,14 +128,7 @@ func TestStepPicturesCountAPreparedFullKleinAsConfigured(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		o := stepPictureOwners{model: model,
-			feature: func(setup.AppID) (setup.FeatureStatus, error) {
-				return setup.FeatureStatus{Installed: true, Available: true}, nil
-			},
-			engineOffer: func(context.Context, setup.FeatureStatus, setup.AppID) (setup.StepPictureOffer, error) {
-				return setup.StepPictureOffer{}, nil
-			}}
-		got, err := o.offer(ctx, setup.StepApp{Program: filepath.Join(t.TempDir(), "ComfyUI.exe"), Engine: setup.PyTorch, Title: "ComfyUI", Name: "comfyui"})
+		got, err := stepPictureOwners{model: model}.offerModel(ctx, setup.StepPictureOffer{Engine: setup.PyTorch})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ import (
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 )
 
 // env is one isolated runtime with its Panel, owned by this run.
@@ -35,18 +37,21 @@ type env struct {
 	// tools holds the product programs under test: openabstractions.exe,
 	// Abstraction Panel.exe and the providers beside them (an installed
 	// build's tools folder, or the build's bin).
-	tools      string
-	runtime    string // absolute runtime executable
-	endpoint   string
-	panelURL   string // base URL without query
-	panelKey   string
-	machine    *facade.Machine
-	answers    *answerer
-	procs      []*exec.Cmd
-	runtimeCmd *exec.Cmd
-	agents     map[string]*agent
-	isolated   string // the --isolated name
-	logf       func(string, ...any)
+	tools              string
+	runtime            string // absolute runtime executable
+	endpoint           string
+	panelURL           string // base URL without query
+	panelKey           string
+	machine            *facade.Machine
+	answers            *answerer
+	procsMu            sync.Mutex // connect runs from several goroutines in J-MSG-LOAD
+	procs              []*exec.Cmd
+	runtimeCmd         *exec.Cmd
+	nasArchiveCleanup  string
+	agents             map[string]*agent
+	isolated           string // the --isolated name
+	logf               func(string, ...any)
+	installedMessaging *installedMessagingImages
 }
 
 func newID() string {
@@ -70,8 +75,8 @@ var panelLine = regexp.MustCompile(`^service control panel: (http://[^/?\s]+)[^?
 // startEnv starts the isolated runtime (this driver is its operator program)
 // and the Panel beside it, which the runtime admits as an installed sibling.
 // The runtime is named isolated, or jrn-<10 hex> when isolated is empty.
-func startEnv(ctx context.Context, bin, tools, work, isolated string, logf func(string, ...any)) (*env, error) {
-	e := &env{bin: bin, tools: tools, work: work, state: filepath.Join(work, "state"), runtime: filepath.Join(tools, "openabstractions.exe"), logf: logf}
+func startEnv(ctx context.Context, bin, tools, work, isolated string, logf func(string, ...any), installed *installedMessagingImages) (*env, error) {
+	e := &env{bin: bin, tools: tools, work: work, state: filepath.Join(work, "state"), runtime: filepath.Join(tools, "openabstractions.exe"), logf: logf, installedMessaging: installed}
 	e.isolated = isolated
 	if e.isolated == "" {
 		e.isolated = "jrn-" + newID()[:10]
@@ -86,6 +91,9 @@ func startEnv(ctx context.Context, bin, tools, work, isolated string, logf func(
 		return nil, err
 	}
 	e.machine = facade.NewVerified(e.endpoint, listen.ServerExpectation{Principal: who, Program: identity.CanonicalProgramPath(filepath.Clean(e.runtime))})
+	if e.installedMessaging != nil {
+		return e, nil
+	}
 	panel := childproc.Hidden(exec.Command(filepath.Join(tools, "Abstraction Panel.exe"), "-native=false", "-open=false", "-addr", "127.0.0.1:0",
 		"-runtime-endpoint", e.endpoint, "-runtime-program", e.runtime, "-runtime-state-dir", e.state))
 	// A program the Panel starts (a connector's register-self) dials this
@@ -124,6 +132,12 @@ func startEnv(ctx context.Context, bin, tools, work, isolated string, logf func(
 }
 
 func (e *env) startRuntime(ctx context.Context) error {
+	if e.installedMessaging != nil {
+		pin, err := messagingImagePin(e.runtime)
+		if err != nil || pin != e.installedMessaging.Runtime {
+			return fmt.Errorf("registered runtime bytes changed: %v", err)
+		}
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -226,6 +240,11 @@ func (e *env) close() {
 		}
 	}
 	removeIsolatedCredentials(e.isolated, e.logf)
+	if e.nasArchiveCleanup != "" {
+		if err := os.RemoveAll(e.nasArchiveCleanup); err != nil {
+			e.logf("J-NAS archive fixture cleanup: %v", err)
+		}
+	}
 }
 
 // panel calls one Panel route with the page's key header.
@@ -348,6 +367,10 @@ func (a *answerer) run() {
 }
 
 func (a *answerer) poll(ctx context.Context) {
+	if a.e.installedMessaging != nil {
+		a.pollMessagingConsent(ctx)
+		return
+	}
 	var page struct {
 		Records []struct {
 			ID, Key, About, Text, Option string
@@ -485,15 +508,19 @@ func (e *env) enrollAgentOnce(ctx context.Context, base, title string) (*agent, 
 		return nil, err
 	}
 	program := filepath.Join(dir, base+".exe")
-	if err := copyFile(filepath.Join(e.bin, "gateway.test.exe"), program); err != nil {
+	from := filepath.Join(e.bin, "gateway.test.exe")
+	if e.installedMessaging != nil {
+		from = filepath.Join(e.tools, "openabstractions-mcp.exe")
+	}
+	if err := copyFile(from, program); err != nil {
 		return nil, err
 	}
 	req := facade.Requirements{Scope: facade.ScopeLocal}
-	directory, err := e.machine.ResolveApplications(ctx, req)
+	directory, err := e.machine.ResolveApplicationsV2(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("resolve applications: %w", err)
 	}
-	change, err := directory.Register(ctx, fwire.ApplicationDescriptor{Name: base, Program: identity.CanonicalProgramPath(program), Title: title})
+	change, err := directory.WithContext(ctx).Register(fwire.ApplicationDescriptor{Name: base, Program: identity.CanonicalProgramPath(program), Title: title})
 	if err != nil {
 		return nil, fmt.Errorf("register %s: %w", base, err)
 	}
@@ -550,7 +577,9 @@ type session struct {
 	name  string
 	calls int
 	tools map[string]*mcp.Tool
-	logf  func(string, ...any)
+	// meta is the host's request metadata on every call: Codex's threadId.
+	meta mcp.Meta
+	logf func(string, ...any)
 }
 
 // connect launches the helper the way the agent app does: as a stdio MCP
@@ -560,16 +589,28 @@ func (e *env) connect(ctx context.Context, a *agent, hostEnv []string) (*session
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		return nil, err
 	}
-	cfg, _ := json.Marshal(map[string]any{"endpoint": e.endpoint, "runtime_program": e.runtime, "args": []string{"--state-dir", state}})
-	cmd := childproc.Hidden(exec.Command(a.program, "-test.run=^$"))
-	cmd.Env = append(append(os.Environ(), "OA_JOURNEY_GATEWAY="+string(cfg)), hostEnv...)
+	var cmd *exec.Cmd
+	if e.installedMessaging == nil {
+		cfg, _ := json.Marshal(map[string]any{"endpoint": e.endpoint, "runtime_program": e.runtime, "args": []string{"--state-dir", state}})
+		cmd = childproc.Hidden(exec.Command(a.program, "-test.run=^$"))
+		cmd.Env = append(append(os.Environ(), "OA_JOURNEY_GATEWAY="+string(cfg)), hostEnv...)
+	} else {
+		pin, err := messagingImagePin(a.program)
+		if err != nil || pin != e.installedMessaging.Helper {
+			return nil, fmt.Errorf("shipped helper bytes changed for %s: %v", a.base, err)
+		}
+		cmd = childproc.Hidden(exec.Command(a.program, "--state-dir", state))
+		cmd.Env = append(isolatedEnvironment(e.endpoint), hostEnv...)
+	}
 	cmd.Stderr = mustLog(e.work, a.base+".stderr.log")
 	client := mcp.NewClient(&mcp.Implementation{Name: a.title, Version: "journey"}, nil)
 	cs, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("connect %s: %w", a.base, err)
 	}
+	e.procsMu.Lock()
 	e.procs = append(e.procs, cmd)
+	e.procsMu.Unlock()
 	if cmd.Process != nil {
 		own(cmd.Process.Pid)
 	}
@@ -578,7 +619,15 @@ func (e *env) connect(ctx context.Context, a *agent, hostEnv []string) (*session
 	if err != nil {
 		return nil, err
 	}
-	for _, t := range list.Tools {
+	tools := list.Tools
+	// An agent adds the groups it needs through oa_tools_more (MCPG-T1); a
+	// journey adds them all.
+	if slices.ContainsFunc(tools, func(t *mcp.Tool) bool { return t.Name == gateway.ToolToolsMore }) {
+		if tools, err = gateway.DiscloseAll(ctx, cs); err != nil {
+			return nil, err
+		}
+	}
+	for _, t := range tools {
 		s.tools[t.Name] = t
 	}
 	return s, nil
@@ -589,7 +638,7 @@ func (e *env) connect(ctx context.Context, a *agent, hostEnv []string) (*session
 func (s *session) call(ctx context.Context, name string, args map[string]any) (*mcp.CallToolResult, string, map[string]any, error) {
 	s.calls++
 	start := time.Now()
-	res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args, Meta: s.meta})
 	if err != nil {
 		s.logf("%s -> %s %v: error %v (%.1fs)", s.name, name, args, err, time.Since(start).Seconds())
 		return nil, "", nil, err

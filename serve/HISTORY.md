@@ -32,7 +32,7 @@ runtime's rules lived in four places:
 - The help pages of `serve runtime`, `start` and `status`: flags and exit codes,
   now indexed under the contract's command line index and `RUN-E1`.
 - Source comments in `serve/endpoint.go`, `serve/profile.go` and
-  `serve/upgrade.go`: the endpoint rule (`RUN-N3`), the packaged-profile
+  `b04a6f1dce:serve/upgrade.go`: the endpoint rule (`RUN-N3`), the packaged-profile
   refusal (`RUN-R6`) and the upgrade exclusion (`RUN-U1`).
 - The runtime audit of the 0.8.0 plan
   (`research/release-0.8.0/audit/runtime.md`, moves P0-1 and P1-6), which

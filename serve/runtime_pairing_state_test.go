@@ -62,6 +62,57 @@ func pairingStateAdmission(cert *x509.Certificate) remote.Peer {
 	return remote.Peer{Certificate: cert, Key: sha256.Sum256(cert.RawSubjectPublicKeyInfo)}
 }
 
+func TestPairingStateDeferredNotificationsKeepEachAttempt(t *testing.T) {
+	state, other := pairingStateFixture(t), pairingStateFixture(t)
+	var notified []string
+	observe := func(s *runtimePairingState, label string) func() {
+		return func() {
+			if !s.mu.TryLock() {
+				t.Fatal("notification ran under its pairing lock")
+			}
+			s.mu.Unlock()
+			notified = append(notified, label)
+		}
+	}
+	other.onChanged = observe(other, "other")
+	ctx, cancel := context.WithCancel(t.Context())
+	deferred, finish := state.deferNotifications(ctx)
+	defer cancel()
+	defer finish()
+	revision, _ := pairingStateRead(t, state)
+	unchanged := func(*pairingDocument) error { return nil }
+	state.onChanged = observe(state, "unchanged")
+	if got, err := state.change(deferred, revision, unchanged); err != nil || got != revision {
+		t.Fatalf("unchanged state: %d %v", got, err)
+	}
+	refused := errors.New("fixture declined the edit")
+	state.onChanged = observe(state, "declined")
+	if _, err := state.change(deferred, revision, func(*pairingDocument) error { return refused }); !errors.Is(err, refused) {
+		t.Fatalf("declined edit: %v", err)
+	}
+	state.onChanged = observe(state, "operation check failed")
+	if _, err := state.change(deferred, revision, unchanged, func() error { return refused }); !errors.Is(err, refused) {
+		t.Fatalf("declined operation check: %v", err)
+	}
+	otherRevision, _ := pairingStateRead(t, other)
+	if _, err := other.change(deferred, otherRevision, unchanged); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(notified, []string{"other"}) {
+		t.Fatalf("notifications before release: %v", notified)
+	}
+	cancel()
+	finish()
+	finish()
+	state.onChanged = observe(state, "late")
+	if _, err := state.change(context.WithoutCancel(deferred), revision, unchanged); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(notified, []string{"other", "unchanged", "declined", "late"}) {
+		t.Fatalf("notifications after release: %v", notified)
+	}
+}
+
 func TestPairingStateOrdinaryParentAndRetainedIdentity(t *testing.T) {
 	ctx := context.Background()
 	parent := filepath.Join(t.TempDir(), "ordinary-runtime-state")

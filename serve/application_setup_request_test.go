@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	asks "github.com/openabstractions/abstraction-asks/go"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
@@ -28,7 +27,7 @@ func (h *setupRequestWireHandler) RequestSetup(use string) (applications.SetupRe
 }
 
 func (h *setupRequestWireHandler) ReceiveSetupRequest(after string) (applications.SetupRequestRead, error) {
-	return h.q.read(h.ctx, h.d, h.subject, after), nil
+	return h.q.read(h.ctx, h.d, h.subject, after, nil), nil
 }
 func (h *setupRequestWireHandler) ReportSetupStep(receipt applications.SetupPresenterReceipt) (applications.SetupStepReport, error) {
 	return h.q.report(h.ctx, h.d, h.subject, receipt, func() error { return nil }), nil
@@ -57,12 +56,15 @@ func TestReceiveSetupRequestWireAcknowledgesUnderOperatorAuthority(t *testing.T)
 		t.Fatal("acknowledgement did not clear request", err, q.pending)
 	}
 	h.ctx = context.Background()
-	started, err := client.ReportSetupStep(applications.SetupPresenterReceipt{Outcome: applications.SetupReceiptOutcomeStarted, Key: setupReceiptKey(t), Request: got.Request.ID, Facts: setupSlots(t, func() asks.SetupQuestionFacts {
-		f := setupFrozenQuestion()
-		f.Requester = got.Request.Application
-		f.RequestUse = got.Request.Use
-		return f
-	}())})
+	facts := setupFrozenQuestion()
+	facts.Requester, facts.RequestUse = got.Request.Application, got.Request.Use
+	receipt := applications.SetupPresenterReceipt{Outcome: applications.SetupReceiptOutcomeStarted, Key: setupReceiptKey(t), Request: got.Request.ID, Facts: setupSlots(t, facts)}
+	if rejected, err := client.ReportSetupStep(receipt); err != nil || rejected.Outcome != applications.OutcomeInvalid || rejected.Reason != "request facts" {
+		t.Fatal("native request targeted a catalog app", rejected, err)
+	}
+	facts.Targets = nil
+	receipt.Facts = setupSlots(t, facts)
+	started, err := client.ReportSetupStep(receipt)
 	if err != nil || started.Outcome != applications.OutcomePage || started.Question == "" {
 		t.Fatal("native question start", started, err)
 	}
@@ -128,14 +130,14 @@ func TestRequestSetupKeepsOnePendingRequest(t *testing.T) {
 		t.Fatalf("second request = %+v", got)
 	}
 	panel := rights.Subject{Account: setupTestAccount, Program: setupTestPanel}
-	read := q.read(ctx, d, panel, "")
+	read := q.read(ctx, d, panel, "", nil)
 	if read.Outcome != applications.OutcomePage || read.Request == nil || *read.Request != first || read.Request.Use != "code" || read.Request.Application != "OpenCode" {
 		t.Fatalf("read = %+v", read)
 	}
 	// Clearing receive leaves the request in flight until started is reported.
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
 	defer cancel()
-	q.read(readCtx, d, panel, first.ID)
+	q.read(readCtx, d, panel, first.ID, nil)
 	if q.pending != nil || q.lastRequest == nil || q.lastRequest.ID != first.ID {
 		t.Fatal("clearing receive lost the in-flight request", q.pending, q.lastRequest)
 	}
@@ -164,7 +166,7 @@ func TestRequestSetupRefusals(t *testing.T) {
 	if q.pending != nil {
 		t.Fatal("a refused call kept a request")
 	}
-	if read := q.read(ctx, d, app, ""); read.Outcome != applications.OutcomeForbidden || read.Request != nil {
+	if read := q.read(ctx, d, app, "", nil); read.Outcome != applications.OutcomeForbidden || read.Request != nil {
 		t.Fatalf("an app read the request: %+v", read)
 	}
 }
@@ -189,43 +191,64 @@ func TestRequestSetupExpires(t *testing.T) {
 // request is kept; anything else is the person's to answer.
 func TestRequestSetupCheckAnswersFromFitAndTheChatDefault(t *testing.T) {
 	ctx := context.Background()
+	caller := rights.Subject{Account: setupTestAccount, Program: setupTestApp}
 	entries := []modelwire.FitEntry{
 		{Title: "Paired big", Family: "big", Fit: modelwire.FitNo, Availability: modelwire.AvailabilityServed, Machine: "studio", NeedBytes: 70e9},
 		{Title: "Qwen3.6 35B", Family: "qwen3.6-35b-a3b", Fit: modelwire.FitFits, Availability: modelwire.AvailabilityDownload, NeedBytes: 25e9},
 	}
 	pool := int64(30e9)
 	fit := func(context.Context, modelwire.CatalogUse) modelwire.FitResult {
-		return modelwire.FitResult{Outcome: modelwire.FitOutcomeFitted, PoolBytes: pool, Entries: entries}
+		r := modelwire.FitResult{Outcome: modelwire.FitOutcomeFitted, PoolBytes: pool, Entries: entries}
+		r.Pick, r.Smallest = catalogPick(entries)
+		return r
 	}
 	selected := iwire.SelectionReadV2{Outcome: iwire.SelectionReadOutcomeFound, Policy: &iwire.SelectionPolicyV2{Name: "chat",
 		Candidates: []iwire.SelectionCandidateV2{{Model: "qwen3.6-35b-a3b", Placement: iwire.CandidatePlacementLocal}}}}
 	chat := func(context.Context, string) iwire.SelectionReadV2 { return selected }
 	check := runtimeSetupCheck(fit, chat)
-	if _, _, ok := check(ctx, setupTestAccount, "code"); ok {
+	if _, _, ok := check(ctx, caller, "code"); ok {
 		t.Fatal("a pick that needs a download answered without the person")
 	}
 	entries[1].Availability = modelwire.AvailabilityServed
-	if outcome, reason, ok := check(ctx, setupTestAccount, "code"); !ok || outcome != applications.SetupOutcomeAlreadySetUp || reason != "Apps use Qwen3.6 35B on this computer." {
+	if outcome, reason, ok := check(ctx, caller, "code"); !ok || outcome != applications.SetupOutcomeAlreadySetUp || reason != "Apps use Qwen3.6 35B on this computer." {
 		t.Fatalf("served and selected = %v %q %v", outcome, reason, ok)
 	}
 	selected.Policy.Candidates[0].Model = "another"
-	if _, _, ok := check(ctx, setupTestAccount, "code"); ok {
+	if _, _, ok := check(ctx, caller, "code"); ok {
 		t.Fatal("a served pick the chat default does not select answered without the person")
 	}
 	entries[1].Availability, entries[1].Fit = modelwire.AvailabilityDownload, modelwire.FitNo
 	// Fit now reports the lease book's available amount, including a main
 	// model reservation whose bytes the instrument has not measured yet.
 	pool = 10e9
-	if outcome, reason, ok := check(ctx, setupTestAccount, "code"); !ok || outcome != applications.SetupOutcomeCannotRun || reason != "This computer has 10 GB free for models; Qwen3.6 35B needs 24 GB." {
+	if outcome, reason, ok := check(ctx, caller, "code"); !ok || outcome != applications.SetupOutcomeCannotRun || reason != "This computer has 10 GB free for models; Qwen3.6 35B needs 24 GB." {
 		t.Fatalf("nothing fits = %v %q %v", outcome, reason, ok)
 	}
-	if _, _, ok := check(ctx, setupTestAccount, "image"); ok {
+	if _, _, ok := check(ctx, caller, "image"); ok {
 		t.Fatal("the picture use answered without the person")
 	}
 	// Bound to the request, cannot_run keeps no request.
 	q := &setupRequests{}
 	q.bind(check)
-	if got := q.request(ctx, setupDirectory(setupGrants()), rights.Subject{Account: setupTestAccount, Program: setupTestApp}, "code"); got.Outcome != applications.SetupOutcomeCannotRun || q.pending != nil {
+	if got := q.request(ctx, setupDirectory(setupGrants()), caller, "code"); got.Outcome != applications.SetupOutcomeCannotRun || q.pending != nil {
 		t.Fatalf("bound check = %+v pending %v", got, q.pending)
 	}
+}
+
+// catalogPick is the catalogue's pick rule (abstraction-model/go/service
+// localPick), which this test's fake Fit answers with.
+func catalogPick(entries []modelwire.FitEntry) (pick, smallest *int64) {
+	for i, e := range entries {
+		if e.Machine != "" {
+			continue
+		}
+		at := int64(i)
+		if smallest == nil || e.NeedBytes < entries[*smallest].NeedBytes {
+			smallest = &at
+		}
+		if pick == nil && (e.Availability == modelwire.AvailabilityServed || e.Fit == modelwire.FitFits) {
+			pick = &at
+		}
+	}
+	return pick, smallest
 }

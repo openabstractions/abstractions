@@ -39,8 +39,6 @@ const (
 	videoQualitySize     = "1280x704"
 	videoQuickDuration   = 1000
 	videoQualityDuration = 5000
-	videoPollFirst       = time.Second
-	videoPollMost        = 5 * time.Second
 )
 
 // videoFinishRoom is kept from a call's budget for reading and saving a
@@ -239,7 +237,7 @@ func makeVideo(ctx context.Context, backend Backend, in VideoInput) (VideoOutput
 		}
 		handle = submitted.Handle
 	}
-	status, err := followJob(ctx, backend.Status, handle, callWait(in.WaitMS, defaultCallWait))
+	status, err := followJob(ctx, backend, handle, callWait(in.WaitMS, defaultCallWait))
 	if err != nil {
 		return VideoOutput{}, err
 	}
@@ -280,12 +278,21 @@ func videoAnswer(handle string, status JobStatusOutput) VideoOutput {
 	return VideoOutput{Outcome: "working", Handle: handle, Phase: phase, Message: message}
 }
 
-// followJob reads a job until it ends or wait passes, whichever is first,
+// statusFollower is a backend that follows a job's changes (OA.FollowStatus).
+type statusFollower interface {
+	FollowStatus(ctx context.Context, in JobHandleInput, after string, wait time.Duration) (JobStatusOutput, string, bool, error)
+}
+
+// followJob follows a job until it ends or wait passes, whichever is first,
 // and answers its last state. The wait ends early enough to save a finished
-// clip within the call's deadline. Each read reports one progress line. A
-// read that fails, as while the runtime restarts, is tried again until the
-// wait passes.
-func followJob(ctx context.Context, status func(context.Context, JobHandleInput) (JobStatusOutput, error), handle string, wait time.Duration) (JobStatusOutput, error) {
+// clip within the call's deadline. Each read waits at the runtime for the
+// job's next change and reports one progress line. A backend that cannot
+// follow is read once.
+func followJob(ctx context.Context, backend Backend, handle string, wait time.Duration) (JobStatusOutput, error) {
+	follower, ok := backend.(statusFollower)
+	if !ok {
+		return backend.Status(ctx, JobHandleInput{Handle: handle})
+	}
 	started := time.Now()
 	until := started.Add(wait)
 	if deadline, ok := ctx.Deadline(); ok {
@@ -294,32 +301,33 @@ func followJob(ctx context.Context, status func(context.Context, JobHandleInput)
 			until = last
 		}
 	}
-	pause := videoPollFirst
+	var out JobStatusOutput
+	after := ""
 	for {
-		out, err := status(ctx, JobHandleInput{Handle: handle})
-		if err == nil && (out.Outcome != "observed" || out.State == "complete" || out.State == "failed" || out.State == "cancelled") {
+		left := time.Until(until)
+		if after != "" && left <= 0 {
 			return out, nil
 		}
-		if err == nil {
-			seconds := int64(time.Since(started).Round(time.Second) / time.Second)
-			done, total := float64(seconds), 0.0
-			if out.Progress["total"] > 0 {
-				done, total = float64(out.Progress["done"]), float64(out.Progress["total"])
+		read, next, changed, err := follower.FollowStatus(ctx, JobHandleInput{Handle: handle}, after, left)
+		if err != nil {
+			if after != "" && ctx.Err() != nil {
+				return out, nil
 			}
-			reportProgress(ctx, fmt.Sprintf("%s, %d s so far", phaseOrStarting(out.Phase), seconds), done, total)
-		}
-		left := time.Until(until)
-		if left <= 0 || ctx.Err() != nil {
 			return out, err
 		}
-		timer := time.NewTimer(min(pause, left))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return out, err
-		case <-timer.C:
+		if !changed {
+			continue
 		}
-		pause = min(pause*2, videoPollMost)
+		out, after = read, next
+		if after == "" || out.Outcome != "observed" || out.State == "complete" || out.State == "failed" || out.State == "cancelled" {
+			return out, nil
+		}
+		seconds := int64(time.Since(started).Round(time.Second) / time.Second)
+		done, total := float64(seconds), 0.0
+		if out.Progress["total"] > 0 {
+			done, total = float64(out.Progress["done"]), float64(out.Progress["total"])
+		}
+		reportProgress(ctx, fmt.Sprintf("%s, %d s so far", phaseOrStarting(out.Phase), seconds), done, total)
 	}
 }
 

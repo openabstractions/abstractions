@@ -18,6 +18,7 @@ const applicationManifestSealedResource = "Resources/OA_APPLICATION_MANIFEST.jso
 // identities retain the locator association used for registration and launch.
 type heldApplicationManifest struct {
 	Bytes         []byte
+	Panel         []byte
 	Code          identity.Code
 	Proof         identity.Proof
 	Signed        bool

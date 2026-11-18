@@ -125,7 +125,7 @@ func validateRuntimeStateSelection(o runtimeFlags) error {
 			return err
 		}
 	}
-	if o.withoutJobs && (o.downloadBackend != "" || o.downloadNASRoot != "") {
+	if o.withoutJobs && o.downloadBackend != "" {
 		return fmt.Errorf("runtime: conflicting download selection")
 	}
 	if o.stateDir != "" && (!filepath.IsAbs(o.stateDir) || o.jobRoot != "") {

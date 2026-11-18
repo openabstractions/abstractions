@@ -38,6 +38,14 @@ func (p *statusMessagesProbe) StopForPerson(string) (msg.StopResult, error) {
 	return msg.StopResult{}, errors.New("person-only stop is unavailable to the status probe")
 }
 
+func (p *statusMessagesProbe) RequestFullTools(string, string, msg.FullToolsRequest) (msg.FullToolsResult, error) {
+	return msg.FullToolsResult{Outcome: msg.FullToolsOutcomeForbidden}, nil
+}
+
+func (p *statusMessagesProbe) PersonTurn(string, string) (msg.TurnWakeResult, error) {
+	return msg.TurnWakeResult{Outcome: msg.OutcomePage}, nil
+}
+
 func (p *statusMessagesProbe) TurnWake(string, string, string) (msg.TurnWakeResult, error) {
 	return msg.TurnWakeResult{Outcome: msg.OutcomePage}, nil
 }
@@ -372,5 +380,66 @@ func TestMessagesTypedClaimRetainsOriginalSourceCancellationAndDeadline(t *testi
 				t.Fatal("lost source dispatched another claim", out, claims.Load())
 			}
 		})
+	}
+}
+
+// A renewal that starts while a person's explicit Open is at the runtime
+// waits for it: the runtime applies the explicit status first, the renewal
+// then sends it again, and the helper keeps it confirmed. The status fields
+// stay free while the explicit Open is at the runtime.
+func TestMessagesStatusRenewalNeverOvertakesExplicitOpen(t *testing.T) {
+	p := &statusMessagesProbe{entered: make(chan struct{}), release: make(chan struct{})}
+	state := new(messagesInboxStatus)
+	ctx := testCaller(t)
+	explicit := "reviewing"
+	opened := make(chan error, 1)
+	go func() {
+		_, err := state.openContext(ctx, p.client(), "actual", "kept", &explicit)
+		opened <- err
+	}()
+	<-p.entered
+	if !state.recordWatchHealth(ctx, "") {
+		t.Fatal("status fields waited for a runtime call")
+	}
+	renewed := make(chan error, 1)
+	go func() {
+		_, err := state.openContext(ctx, p.client(), "actual", "kept", nil)
+		renewed <- err
+	}()
+	close(p.release)
+	if err := <-opened; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-renewed; err != nil {
+		t.Fatal(err)
+	}
+	values := p.snapshot()
+	if len(values) != 2 || values[0] != explicit || values[1] != explicit || state.confirmed != explicit {
+		t.Fatal("renewal overtook the explicit Open", values, state.confirmed)
+	}
+}
+
+// An explicit Open whose answer is unknown blocks a renewal that started
+// behind it until a matching explicit Open reconciles it.
+func TestMessagesStatusUnknownExplicitOpenBlocksQueuedRenewal(t *testing.T) {
+	p := &statusMessagesProbe{entered: make(chan struct{}), release: make(chan struct{}), outcome: msg.OutcomeUnknown}
+	state := new(messagesInboxStatus)
+	ctx := testCaller(t)
+	explicit := "reviewing"
+	opened := make(chan error, 1)
+	go func() {
+		_, err := state.openContext(ctx, p.client(), "actual", "kept", &explicit)
+		opened <- err
+	}()
+	<-p.entered
+	renewed := make(chan error, 1)
+	go func() {
+		_, err := state.openContext(ctx, p.client(), "actual", "kept", nil)
+		renewed <- err
+	}()
+	close(p.release)
+	<-opened
+	if err := <-renewed; !errors.Is(err, errMessagesInboxStatusUnknown) {
+		t.Fatal("a renewal passed an unreconciled explicit Open", err, p.snapshot())
 	}
 }

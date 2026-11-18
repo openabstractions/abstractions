@@ -2,8 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"testing"
-	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
@@ -13,16 +14,12 @@ import (
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 )
 
-// The 0.4.0 rights slice end to end over the runtime's IPC (ASK-R5,
-// RIGHTS-R16): the operator enrolls a program, the program answers a
-// routine first-use question through responder@1, the record names it as
-// the answerer, a script host cannot be enrolled, and Stop with cleanup takes the permit
-// it gave.
-func TestAnEnrolledProgramAnswersOverIPCAndStopTakesItsPermit(t *testing.T) {
+// A real enrolled caller can still enroll and Stop but cannot take a
+// permission question from the person in this preview.
+func TestAnEnrolledProgramCannotAnswerPermissionsOverIPC(t *testing.T) {
 	options := gatedRuntime(t)
 	bin := probeBinary(t)
 	answererProgram := copyTestBinary(t, "oa-assistant")
-	python := copyTestBinary(t, "python")
 	if result, _ := probeAs(t, bin, options, "model", "resolve", "hf:org/model@not/a/revision"); result.Outcome != "forbidden" {
 		t.Fatalf("first use %+v", result)
 	}
@@ -30,68 +27,94 @@ func TestAnEnrolledProgramAnswersOverIPCAndStopTakesItsPermit(t *testing.T) {
 	if len(pending) != 1 {
 		t.Fatalf("pending %+v", pending)
 	}
-	if page := respondAs(t, answererProgram, options, "list"); page.Outcome != "page" || listsQuestion(page, pending[0].ID) {
-		t.Fatalf("a program never enrolled was offered %+v", page)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), runtimeWait)
+	delegate(t, options, answererProgram, rights.MetaScopeApps, rights.MetaRuleLapse)
+	ctx, cancel := context.WithTimeout(t.Context(), runtimeWait)
 	defer cancel()
 	machine := client.NewVerified(options.endpoint, runtimeExpectation(t))
 	operator, err := machine.ResolveRightsOperator(ctx, local)
 	if err != nil {
 		t.Fatal(err)
 	}
-	enroll := func(program string) string {
+	asker := rightsclient.Subject{Account: probeSelf().Account, Program: answererProgram}
+	before, err := operator.ReadRuleContext(ctx, asker, asks.AnswerAction, rights.MetaScopeApps)
+	if err != nil || before.Outcome.String() != "found" || before.Record == nil {
+		t.Fatal(before, err)
+	}
+	if page := respondAs(t, answererProgram, options, "list"); page.Outcome != "page" || len(page.Records) != 0 {
+		t.Fatalf("permission question was listed: %+v", page)
+	}
+	var waiting responderWaitView
+	if err := json.Unmarshal(runHelper(t, answererProgram, options, "wait", "wait"), &waiting); err != nil || !slices.Equal(waiting.Outcomes, []string{"page", "page"}) || len(waiting.IDs) != 0 {
+		t.Fatalf("enrolled wait: %+v %v", waiting, err)
+	}
+	for _, option := range []string{"allow", "refuse"} {
+		checkPermissionAnswerRefusal(t, respondAs(t, answererProgram, options, "answer", pending[0].ID, option))
+	}
+	questions, err := machine.ResolveAsksOperator(ctx, local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := questions.ReadAttributedQuestionContext(ctx, pending[0].ID)
+	if err != nil || read.Question.Outcome != askclient.OperatorQuestionOutcomeFound || read.Question.AnsweredBy != nil || read.Question.Record == nil || read.Question.Record.Option != "" {
+		t.Fatalf("responder changed the pending record: %+v %v", read, err)
+	}
+	answer, err := questions.AnswerQuestionIfPendingContext(ctx, pending[0].ID, "refuse")
+	if err != nil || answer.Outcome != askclient.OperatorDecisionOutcomeAnswered {
+		t.Fatalf("person's Refuse: %+v %v", answer, err)
+	}
+	checkPermissionAnswerRefusal(t, respondAs(t, answererProgram, options, "answer", pending[0].ID, "refuse"))
+	after, err := operator.ReadRuleContext(ctx, asker, asks.AnswerAction, rights.MetaScopeApps)
+	if err != nil || after.Record == nil || after.Record.Expires != before.Record.Expires || after.Revision != before.Revision {
+		t.Fatalf("permission answers edited Rights: %+v %v", after, err)
+	}
+	target := rightsclient.Subject{Account: probeSelf().Account, Program: bin}
+	if rule, err := operator.ReadRuleContext(ctx, target, host.ModelLookupAction, "hf"); err != nil || rule.Outcome.String() != "unknown" {
+		t.Fatalf("permission appeared: %+v %v", rule, err)
+	}
+	stop, err := operator.StopAnswererContext(ctx, after.Revision, asker, true)
+	if err != nil || stop.Outcome.String() != "applied" {
+		t.Fatalf("stop %+v %v", stop, err)
+	}
+}
+
+// RULING-2026-11-28-asks-answering-over-mcp over the runtime's IPC: a
+// connector answers as the app that started it, read from the runtime's own
+// process snapshot. Started here by the unsigned test binary, which names no
+// publisher, Claude's helper answers nothing, even with an enrollment made
+// for the helper alone.
+func TestAConnectorWithAnUnprovenLauncherAnswersNothingOverIPC(t *testing.T) {
+	options := gatedRuntime(t)
+	bin := probeBinary(t)
+	connector := copyTestBinary(t, "oa-claude-integration")
+	if result, _ := probeAs(t, bin, options, "model", "resolve", "hf:org/model@not/a/revision"); result.Outcome != "forbidden" {
+		t.Fatalf("first use %+v", result)
+	}
+	pending := pendingFirstUse(t, options)
+	if len(pending) != 1 {
+		t.Fatalf("pending %+v", pending)
+	}
+	delegateApps := func(program string) {
 		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), runtimeWait)
+		defer cancel()
+		operator, err := client.NewVerified(options.endpoint, runtimeExpectation(t)).ResolveRightsOperator(ctx, local)
+		if err != nil {
+			t.Fatal(err)
+		}
 		policy, err := operator.ListPolicyContext(ctx, "", 1)
 		if err != nil {
 			t.Fatal(err)
 		}
 		rule := rightsclient.PolicyRule{Subject: rightsclient.Subject{Account: probeSelf().Account, Program: program}, Action: asks.AnswerAction, Resource: rights.MetaScopeApps, Permit: true}
-		set, err := operator.SetRuleForContext(ctx, policy.Revision, rule, rights.MetaRuleLapse, "Let the assistant answer OpenAbstractions questions for you")
-		if err != nil {
-			t.Fatal(err)
+		if set, err := operator.SetRuleForContext(ctx, policy.Revision, rule, rights.MetaRuleLapse, "Let the assistant answer OpenAbstractions questions for you"); err != nil || set.Outcome.String() != "applied" {
+			t.Fatalf("enrolling the helper alone: %+v %v", set, err)
 		}
-		return set.Outcome.String()
 	}
-	if got := enroll(python); got != "invalid" {
-		t.Fatalf("enrolling a script host: %s", got)
+	delegateApps(connector)
+	if page := respondAs(t, connector, options, "list"); listsQuestion(page, pending[0].ID) {
+		t.Fatalf("a connector with an unproven launcher was offered the question %+v", page)
 	}
-	if got := enroll(answererProgram); got != "applied" {
-		t.Fatalf("enrolling the assistant: %s", got)
-	}
-	page := respondAs(t, answererProgram, options, "list")
-	if page.Outcome != "page" || !listsQuestion(page, pending[0].ID) {
-		t.Fatalf("the enrolled program was not offered the routine question %+v", page)
-	}
-	answer := respondAs(t, answererProgram, options, "answer", pending[0].ID, "allow")
-	if answer.Outcome != "answered" || answer.Effect != "applied" || answer.Target != "permitted" {
-		t.Fatalf("answer %+v", answer)
-	}
-	asksOperator, err := machine.ResolveAsksOperator(ctx, local)
-	if err != nil {
-		t.Fatal(err)
-	}
-	read, err := asksOperator.ReadAttributedQuestionContext(ctx, pending[0].ID)
-	if err != nil || read.Question.Outcome != askclient.OperatorQuestionOutcomeFound || read.Question.AnsweredBy == nil || read.Question.AnsweredBy.String() != "responder" || !samePrograms(read.Answerer, answererProgram) {
-		t.Fatalf("the record does not carry the answerer: %+v %v", read, err)
-	}
-	target := rightsclient.Subject{Account: probeSelf().Account, Program: bin}
-	rule, err := operator.ReadRuleContext(ctx, target, host.ModelLookupAction, "hf")
-	if err != nil || rule.Outcome.String() != "found" || rule.Record == nil || !samePrograms(rule.Record.SetBy.Program, answererProgram) {
-		t.Fatalf("the permit %+v %v", rule, err)
-	}
-	if expires, err := time.Parse(time.RFC3339Nano, rule.Record.Expires); err != nil || time.Until(expires) < rights.MetaRuleLapse-time.Hour {
-		t.Fatalf("the permit does not last until the enrollment ends: %q %v", rule.Record.Expires, err)
-	}
-	policy, err := operator.ListPolicyContext(ctx, "", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stop, err := operator.StopAnswererContext(ctx, policy.Revision, rightsclient.Subject{Account: probeSelf().Account, Program: answererProgram}, true)
-	if err != nil || stop.Outcome.String() != "applied" {
-		t.Fatalf("stop %+v %v", stop, err)
-	}
-	if after, err := operator.ReadRuleContext(ctx, target, host.ModelLookupAction, "hf"); err != nil || after.Outcome.String() != "unknown" {
-		t.Fatalf("the permit outlived Stop %+v %v", after, err)
+	if answer := respondAs(t, connector, options, "answer", pending[0].ID, "allow"); answer.Outcome == "answered" || answer.Effect == "applied" {
+		t.Fatalf("a connector with an unproven launcher answered %+v", answer)
 	}
 }

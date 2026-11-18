@@ -8,17 +8,42 @@ import (
 
 // Rights and directory edits wake the existing gate after publication. Each
 // wait uses its own current authority and storage checks before answering.
+// Each committed rights change also decides every running woken turn again
+// and ends the ones it refuses before the edit replies (RIGHTS-R23).
 func (h *applicationsHost) followMessageChanges(ctx context.Context) func() {
 	d, store := h.directory, h.messages
 	recheck := watch.NewRecheck(ctx, 0, func(context.Context) { store.advance() })
 	d.mu.Lock()
 	d.messageRecheck = recheck
+	d.messageProgressChanged = func(receiver string) {
+		if receiver == "" {
+			store.progress.publish(true, false)
+		} else {
+			store.progress.receiverChanged(receiver)
+		}
+	}
 	d.unlock()
-	remove := h.messageRights.policy.OnChange(recheck.Request)
+	remove := h.messageRights.policy.OnChange(func() {
+		recheck.Request()
+		store.progress.publish(true, false)
+	})
+	// A committed rights edit ends every retained agent admission inside the
+	// edit's own path (architect ruling 2026-11-28, agent admission reuse).
+	removeAdmissions := h.messageRights.policy.OnChangeChecked(func() error {
+		d.agentAdmissionChangedElsewhere()
+		return nil
+	})
+	stopTurns := func() {}
+	if owned := d.messageStartOwned; owned != nil {
+		stopTurns = recheckRightsOnChange(h.messageRights, owned.recheckTurns)
+	}
 	return func() {
+		stopTurns()
+		removeAdmissions()
 		remove()
 		d.mu.Lock()
 		d.messageRecheck = nil
+		d.messageProgressChanged = nil
 		d.unlock()
 		recheck.Stop()
 	}

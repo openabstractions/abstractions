@@ -26,3 +26,11 @@ func TestServiceRejectsDescribeMetadataHookCollision(t *testing.T) {
 		})
 	}
 }
+
+func TestServiceRejectsExtendedMethodNameCollision(t *testing.T) {
+	_, err := parse(head + `struct Record {1:required string value}(document="true",unknown_fields="refuse")
+service Lookup { Record Read(1:string key,2:optional string proof(omit="absent")) Record ReadWithProof(1:string key) }(wire_name="test/lookup@1")`)
+	if err == nil || !strings.Contains(err.Error(), "generated extended method collides") {
+		t.Fatalf("got %v; expected extended method collision", err)
+	}
+}

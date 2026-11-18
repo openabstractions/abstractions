@@ -16,7 +16,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	job "github.com/openabstractions/abstraction-job/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 )
 
@@ -48,7 +48,7 @@ func (c *runtimeContent) archiveRestorePanel(subject rwire.Subject) bool {
 
 func (c *runtimeContent) archiveRestorePolicy(ctx context.Context, subject rwire.Subject, digest string) error {
 	for _, resource := range []string{storageservice.RemovalAccount, ResourceStore(c.store.Name())} {
-		if err := c.rights.storageRemovalGateFor(ctx, subject, resource); err != nil {
+		if err := c.rights.storageRemovalGateFor(ctx, subject, nil, resource, false); err != nil {
 			return err
 		}
 	}
@@ -56,7 +56,7 @@ func (c *runtimeContent) archiveRestorePolicy(ctx context.Context, subject rwire
 	// private placement. An explicit existing denial still vetoes it.
 	outcome := c.decision(ctx, subject, contentWriteAction, digest)
 	switch {
-	case rightsclient.PermittedOrNotGranted(outcome):
+	case enforce.PermittedOrNotGranted(outcome):
 		return nil
 	case outcome == rwire.DecisionOutcomeUnavailable:
 		return storageservice.ErrPolicyUnavailable
@@ -65,13 +65,25 @@ func (c *runtimeContent) archiveRestorePolicy(ctx context.Context, subject rwire
 	}
 }
 
+// archivePanel admits the owner's bound Panel to the Storage page's writes
+// to the person's download archive: restoring removed content and keeping a
+// model file there (ruling m-2). actor is the caller as the receiving
+// boundary captured it.
+func (r *runtimeRights) archivePanel(ctx context.Context, peer *identity.Peer, actor storageservice.ArchiveActor) (rwire.Subject, bool) {
+	subject, err := enforce.SubjectFromPeer(peer)
+	if err != nil || subject.Account != r.owner || !r.isPanelPeer(ctx, peer) ||
+		actor.Account != subject.Account || !identity.SameSubjectProgram(actor.Program, subject.Program) {
+		return rwire.Subject{}, false
+	}
+	return subject, true
+}
+
 func (c *runtimeContent) restoreRemovedArchive(ctx context.Context, questions *runtimeAsks, peer *identity.Peer, actor storageservice.ArchiveActor, selection string) storageservice.ArchiveRestoreReply {
 	answer := func(out string) storageservice.ArchiveRestoreReply {
 		return storageservice.ArchiveRestoreReply{Outcome: out}
 	}
-	subject, err := rightsclient.SubjectFromPeer(peer)
-	if err != nil || subject.Account != c.rights.owner || !c.rights.isPanelPeer(ctx, peer) ||
-		actor.Account != subject.Account || !identity.SameSubjectProgram(actor.Program, subject.Program) {
+	subject, ok := c.rights.archivePanel(ctx, peer, actor)
+	if !ok {
 		return answer("forbidden")
 	}
 	// Concurrent Panel requests observe the first request's durable admission
@@ -168,6 +180,7 @@ func (c *runtimeContent) restoreRemovedArchive(ctx context.Context, questions *r
 		if err != nil {
 			return answer("unavailable")
 		}
+		c.wakeArchiveRestore()
 		return answer("queued")
 	}
 	if occurrence != "" {
@@ -189,56 +202,116 @@ func archiveSelectionOutcome(state job.State, matches bool) string {
 	}
 }
 
+// archiveRestoreSignal is the in-process wake a restore submission sends
+// the restore worker. One pending wake is enough: the worker's next pass
+// reads every record.
+func (c *runtimeContent) archiveRestoreSignal() chan struct{} {
+	c.restoreWakeOnce.Do(func() { c.restoreWake = make(chan struct{}, 1) })
+	return c.restoreWake
+}
+
+// wakeArchiveRestore tells the restore worker a job was submitted.
+func (c *runtimeContent) wakeArchiveRestore() {
+	select {
+	case c.archiveRestoreSignal() <- struct{}{}:
+	default:
+	}
+}
+
+// archiveRestoreWorker runs each claimable restore job and settles each ended
+// one. It passes over the store when it starts, when a submission signals it,
+// when the store reports a change, and when the earliest lease a record
+// holds lapses. A failed settlement is tried again on the next pass.
 func (c *runtimeContent) archiveRestoreWorker(ctx context.Context, questions *runtimeAsks, place storageservice.ArchivePlacement, release storageservice.ArchiveRelease) {
 	jobs, err := c.archiveRestoreJobs()
 	if err != nil {
 		slog.Warn("Storage archive restore jobs could not start", "error", err)
+		c.reportArchiveRestore(err)
 		return
 	}
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
+	changes := job.Watch(jobs, download.Kind)
+	//unchecked: Close on a job watcher ends its reads and returns nil.
+	defer changes.Close()
+	wake := c.archiveRestoreSignal()
 	settled := make(map[string]bool)
 	for ctx.Err() == nil {
-		records, _ := jobs.List()
-		for _, rec := range records {
-			if ctx.Err() != nil {
-				return
-			}
-			a, spec, ok := archiveAdmission(rec)
-			if !ok {
-				continue
-			}
-			if rec.State.Terminal() {
-				if !settled[rec.ID] {
-					err := errors.Join(download.CleanArchiveRestore(jobs, rec), release(a.Actor, rec.ID, spec.Artifact.Digest, spec.Artifact.Size))
-					if err != nil {
-						slog.Warn("Storage archive restore staging could not be cleaned", "id", rec.ID, "error", err)
-					} else {
-						settled[rec.ID] = true
-					}
-				}
-				continue
-			}
-			if !jobs.Claimable(rec) {
-				continue
-			}
-			unlock, err := cas.LockContext(ctx, filepath.Join(c.store.Root(), "archive-restore-worker"), false)
-			if err != nil {
-				return
-			}
-			err = c.runArchiveRestore(ctx, questions, jobs, rec.ID, a, spec.Artifact, place)
-			if err != nil && ctx.Err() == nil {
-				slog.Warn("Storage archive restore did not complete", "id", rec.ID, "error", err)
-				if !errors.Is(err, errArchiveRestoreSettlement) {
-					settleArchiveRestoreFailure(jobs, rec.ID)
-				}
-			}
-			unlock()
+		lapse, ok := c.archiveRestorePass(ctx, questions, jobs, settled, place, release)
+		if !ok {
+			return
+		}
+		var lapsed <-chan time.Time
+		stop := func() bool { return false }
+		if !lapse.IsZero() {
+			timer := time.NewTimer(time.Until(lapse))
+			lapsed, stop = timer.C, timer.Stop
 		}
 		select {
-		case <-tick.C:
+		case <-wake:
+		case <-changes.Changes():
+		case <-lapsed:
 		case <-ctx.Done():
 		}
+		stop()
+	}
+}
+
+// archiveRestorePass is one read of the restore store. It answers the
+// earliest time a held lease lapses on unfinished work, zero when none does,
+// and false when the worker must stop.
+func (c *runtimeContent) archiveRestorePass(ctx context.Context, questions *runtimeAsks, jobs *job.FileStore, settled map[string]bool,
+	place storageservice.ArchivePlacement, release storageservice.ArchiveRelease) (time.Time, bool) {
+	records, err := jobs.List()
+	if err != nil {
+		// List answers every record it could read beside the error. A store
+		// that cannot be read at all is reported, never taken for no work.
+		slog.Warn("Storage archive restore jobs could not be read", "error", err)
+		c.reportArchiveRestore(err)
+	}
+	var lapse time.Time
+	for _, rec := range records {
+		if ctx.Err() != nil {
+			return time.Time{}, false
+		}
+		a, spec, ok := archiveAdmission(rec)
+		if !ok {
+			continue
+		}
+		if rec.State.Terminal() {
+			if !settled[rec.ID] {
+				err := errors.Join(download.CleanArchiveRestore(jobs, rec), release(a.Actor, rec.ID, spec.Artifact.Digest, spec.Artifact.Size))
+				if err != nil {
+					slog.Warn("Storage archive restore staging could not be cleaned", "id", rec.ID, "error", err)
+				} else {
+					settled[rec.ID] = true
+				}
+			}
+			continue
+		}
+		if !jobs.Claimable(rec) {
+			if at := rec.Lease.ExpiresAt.Time; lapse.IsZero() || at.Before(lapse) {
+				lapse = at
+			}
+			continue
+		}
+		unlock, err := cas.LockContext(ctx, filepath.Join(c.store.Root(), "archive-restore-worker"), false)
+		if err != nil {
+			return time.Time{}, false
+		}
+		err = c.runArchiveRestore(ctx, questions, jobs, rec.ID, a, spec.Artifact, place)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("Storage archive restore did not complete", "id", rec.ID, "error", err)
+			if !errors.Is(err, errArchiveRestoreSettlement) {
+				settleArchiveRestoreFailure(jobs, rec.ID)
+			}
+		}
+		unlock()
+	}
+	return lapse, true
+}
+
+func (c *runtimeContent) reportArchiveRestore(err error) {
+	if c.report != nil {
+		c.report(err)
 	}
 }
 

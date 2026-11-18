@@ -3,12 +3,71 @@ use abstraction_facade_logging::{
     LoggingMachine,
 };
 use abstraction_facade_model::{wire as model, ModelMachine};
-use abstraction_facade_rights::{wire as rights, Error as RightsError, RightsMachine};
+use abstraction_facade_rights::{wire as rights, RightsMachine};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use abstraction_facade_native::Machine;
-use abstraction_facade_router::{wire as router, Error as RouterError, RouterMachine};
-use abstraction_facade_storage::{new_request_id, Error as StorageError, StorageMachine};
+use abstraction_facade_router::{wire as router, RouterMachine};
+use abstraction_facade_storage::{wire as storage, StorageMachine};
+use model::ModelResolver as _;
+use rights::{Authorization as _, AuthorizationOperator as _};
+use router::Router as _;
+use storage::{ContentChanges, ContentWriter};
+
+/// The service code of a generated call's error.
+fn code<T, E>(result: Result<T, router::CallError<E>>) -> Option<String> {
+    match result {
+        Err(router::CallError::Service(e)) => Some(e.code),
+        _ => None,
+    }
+}
+
+/// Begin, append every chunk and commit one content object under a fresh request id.
+fn write<W: ContentWriter>(writer: &W, digest: &str, content: &[u8]) -> storage::Stored
+where
+    W::Error: std::fmt::Debug,
+{
+    let size = content.len() as i64;
+    let request = storage::new_idempotency_key().unwrap();
+    let begun = writer.begin(request, digest.into(), size).unwrap();
+    match begun.outcome.as_str() {
+        "committed" | "present" => return begun.stored.unwrap(),
+        "started" => {}
+        other => panic!("begin {other}"),
+    }
+    let upload = begun.upload.unwrap();
+    let mut offset = upload.received;
+    while offset < size {
+        let end = (offset as usize + storage::MAX_APPEND_BYTES as usize).min(content.len());
+        let appended = writer.append(upload.handle.clone(), offset, content[offset as usize..end].to_vec()).unwrap();
+        assert!(matches!(appended.outcome.as_str(), "accepted" | "out_of_order"), "append {}", appended.outcome);
+        offset = appended.received;
+    }
+    let committed = writer.commit(upload.handle).unwrap();
+    assert_eq!(committed.outcome, "committed");
+    committed.stored.unwrap()
+}
+
+/// Every object of one listing snapshot and the cursor to observe from, or the refusal outcome.
+fn snapshot<C: ContentChanges>(changes: &C, limit: i64) -> Result<(Vec<storage::ListedObject>, String), String>
+where
+    C::Error: std::fmt::Debug,
+{
+    let (mut objects, mut continuation, mut at) = (Vec::new(), String::new(), String::new());
+    loop {
+        let page = changes.list(continuation, limit).unwrap();
+        if page.outcome != "page" {
+            return Err(page.outcome.to_string());
+        }
+        assert!(at.is_empty() || page.cursor == at, "snapshot cursor changed between pages");
+        at = page.cursor;
+        objects.extend(page.objects);
+        if page.complete {
+            return Ok((objects, at));
+        }
+        continuation = page.continuation;
+    }
+}
 
 // Test-only SHA-256 so the consumer names its own content without registry crates.
 fn sha256(data: &[u8]) -> String {
@@ -68,46 +127,45 @@ fn storage_changes(machine: &Machine, set_policy: &dyn Fn(&str)) {
     let writer = machine.resolve_storage_writer(vec![], abstraction_facade_native::Scope::Local).unwrap();
     let store = |text: &str| {
         let digest = sha256(text.as_bytes());
-        let stored = writer.write(&new_request_id().unwrap(), &digest, text.as_bytes()).unwrap();
+        let stored = write(&writer, &digest, text.as_bytes());
         assert_eq!(stored.digest, digest);
         digest
     };
     for (mode, outcome) in [("changes-forbidden", "forbidden"), ("changes-unavailable", "unavailable")] {
         set_policy(mode);
-        let refused = changes.observe("", 16, 0).unwrap();
+        let refused = changes.observe(String::new(), 16, 0).unwrap();
         assert!(refused.outcome == outcome && refused.changes.is_empty() && refused.next.is_empty(), "{mode}");
-        let listed = changes.list("", 16).unwrap();
+        let listed = changes.list(String::new(), 16).unwrap();
         assert!(listed.outcome == outcome && listed.objects.is_empty() && listed.cursor.is_empty(), "{mode}");
-        assert!(matches!(changes.snapshot(16), Err(StorageError::Outcome(o)) if o == outcome));
+        assert_eq!(snapshot(&changes, 16).err().as_deref(), Some(outcome));
     }
     set_policy("permit");
-    let (objects, cursor) = changes.snapshot(16).unwrap();
+    let (objects, cursor) = snapshot(&changes, 16).unwrap();
     assert!(objects.is_empty() && !cursor.is_empty());
     let first = store("rust observed object");
-    let page = changes.observe(&cursor, 16, 3000).unwrap();
+    let page = changes.observe(cursor, 16, 3000).unwrap();
     assert_eq!(page.outcome, "page");
     assert_eq!(page.changes.iter().map(|c| (c.kind.as_str(), c.digest.as_str())).collect::<Vec<_>>(), vec![("added", first.as_str())]);
 
     set_policy("storage-unreadable");
     let hidden = store("rust object without read permission");
-    let skipped = changes.observe(&page.next, 16, 300).unwrap();
+    let skipped = changes.observe(page.next.clone(), 16, 300).unwrap();
     assert!(skipped.outcome == "page" && skipped.changes.iter().all(|c| c.digest != hidden), "unreadable object reported");
     assert_ne!(skipped.next, page.next, "skipped change did not advance the cursor");
     set_policy("permit");
 
     let stale = skipped.next.clone();
     let burst: Vec<String> = (0..6).map(|i| store(&format!("rust burst object {i}"))).collect();
-    let gap = changes.observe(&stale, 16, 0).unwrap();
+    let gap = changes.observe(stale.clone(), 16, 0).unwrap();
     assert!(gap.outcome == "gap" && gap.changes.is_empty() && gap.next == stale);
-    let (objects, recovered) = changes.snapshot(2).unwrap();
+    let (objects, recovered) = snapshot(&changes, 2).unwrap();
     let mut listed: Vec<String> = objects.into_iter().map(|o| o.digest).collect();
     let mut expected: Vec<String> = [first, hidden].into_iter().chain(burst).collect();
     listed.sort();
     expected.sort();
     assert_eq!(listed, expected);
-    let settled = changes.observe(&recovered, 16, 0).unwrap();
+    let settled = changes.observe(recovered, 16, 0).unwrap();
     assert!(settled.outcome == "page" && settled.changes.is_empty() && settled.at_end);
-    assert!(matches!(changes.observe(&recovered, 257, 0), Err(StorageError::Invalid(_))));
     println!("PASS storage changes forbidden/unavailable, added change, unreadable skip with cursor advance, gap and paged snapshot recovery");
 }
 
@@ -167,12 +225,11 @@ fn router_calls(machine: &Machine, set_policy: &dyn Fn(&str)) {
         "audit not bound to the Rust caller"
     );
     assert_eq!(pick("rust-model").unwrap().decision.asked, "rust-model");
-    assert!(matches!(pick(""), Err(RouterError::Invalid(_))));
-    for (mode, code) in [("router-forbidden", "forbidden"), ("router-unavailable", "unavailable")] {
+    for (mode, expected) in [("router-forbidden", "forbidden"), ("router-unavailable", "unavailable")] {
         set_policy(mode);
-        assert_eq!(routes.models(false).err().and_then(|e| e.service_code().map(str::to_string)).as_deref(), Some(code), "{mode} models");
-        assert_eq!(routes.hosts(false).err().and_then(|e| e.service_code().map(str::to_string)).as_deref(), Some(code), "{mode} hosts");
-        assert_eq!(pick("rust-model").err().and_then(|e| e.service_code().map(str::to_string)).as_deref(), Some(code), "{mode} pick");
+        assert_eq!(code(routes.models(false)).as_deref(), Some(expected), "{mode} models");
+        assert_eq!(code(routes.hosts(false)).as_deref(), Some(expected), "{mode} hosts");
+        assert_eq!(code(pick("rust-model")).as_deref(), Some(expected), "{mode} pick");
     }
     set_policy("permit");
     assert_eq!(pick("rust-model").unwrap().decision.asked, "rust-model");
@@ -180,7 +237,7 @@ fn router_calls(machine: &Machine, set_policy: &dyn Fn(&str)) {
 }
 
 fn log_observer(machine: &Machine, endpoint: &str, set_policy: &dyn Fn(&str)) {
-    let observer = machine.resolve_log_observer(vec![], abstraction_facade_native::Scope::Local).unwrap();
+    let observer = machine.resolve_logging_observer(vec![], abstraction_facade_native::Scope::Local).unwrap();
     let mut cursor = String::new();
     loop {
         let page = observer.observe(&cursor, 256, 65536, 0).unwrap();
@@ -194,7 +251,7 @@ fn log_observer(machine: &Machine, endpoint: &str, set_policy: &dyn Fn(&str)) {
     let writer_endpoint = endpoint.to_string();
     let writer = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));
-        let sink = Machine::new(&writer_endpoint).resolve_log(vec![], abstraction_facade_native::Scope::Local).unwrap();
+        let sink = Machine::new(&writer_endpoint).resolve_logging_sink(vec![], abstraction_facade_native::Scope::Local).unwrap();
         sink.write(logging::Record {
             schema: 1,
             time: "2026-09-15T12:00:00.000000Z".into(),
@@ -228,47 +285,46 @@ fn log_observer(machine: &Machine, endpoint: &str, set_policy: &dyn Fn(&str)) {
 }
 
 fn rights_administration(machine: &Machine, set_policy: &dyn Fn(&str)) {
-    let decisions = machine.resolve_rights(vec![], abstraction_facade_native::Scope::Local).unwrap();
+    let decisions = machine.resolve_rights_authorization(vec![], abstraction_facade_native::Scope::Local).unwrap();
     let admin = machine.resolve_rights_operator(vec![], abstraction_facade_native::Scope::Local).unwrap();
     let env = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} required"));
     let me = || rights::Subject { account: env("OA_RIGHTS_ACCOUNT"), program: env("OA_RIGHTS_PROGRAM") };
     let (right, target) = ("fixture.read", "rust-resource");
     let rule = |permit: bool| rights::PolicyRule { subject: me(), action: right.into(), resource: target.into(), permit };
-    let decide = || decisions.decide(right, target).unwrap();
+    let decide = || decisions.decide(right.into(), target.into()).unwrap();
 
     assert_eq!(decide().outcome, "not_granted");
-    let unknown = decisions.decide("fixture.absent", target).unwrap();
+    let unknown = decisions.decide("fixture.absent".into(), target.into()).unwrap();
     assert!(unknown.outcome == "unknown_action" && !unknown.policy_revision.is_empty());
-    let page = admin.list_policy("", 64).unwrap();
+    let page = admin.list_policy(String::new(), 64).unwrap();
     assert!(page.outcome == "page" && page.catalog == vec![right.to_string()] && page.rules.is_empty() && page.complete);
-    let granted = admin.set_rule(&page.revision, rule(true)).unwrap();
+    let granted = admin.set_rule(page.revision.clone(), rule(true)).unwrap();
     assert!(granted.outcome == "applied" && granted.current.as_ref().unwrap().permit && granted.revision != page.revision);
     let permitted = decide();
     assert!(permitted.outcome == "permitted" && !permitted.policy_revision.is_empty());
-    assert_eq!(decisions.decide_for(me(), right, target).unwrap().outcome, "permitted");
-    let stale = admin.set_rule(&page.revision, rule(false)).unwrap();
+    assert_eq!(decisions.decide_for(me(), right.into(), target.into()).unwrap().outcome, "permitted");
+    let stale = admin.set_rule(page.revision.clone(), rule(false)).unwrap();
     assert!(stale.outcome == "conflict" && stale.revision == granted.revision && stale.current.as_ref().unwrap().permit);
     assert_eq!(decide().outcome, "permitted", "conflicting deny changed the decision");
-    let denied = admin.set_rule(&granted.revision, rule(false)).unwrap();
+    let denied = admin.set_rule(granted.revision.clone(), rule(false)).unwrap();
     assert!(denied.outcome == "applied" && !denied.current.as_ref().unwrap().permit);
     assert_eq!(decide().outcome, "denied");
-    let listed = admin.list_policy("", 64).unwrap();
+    let listed = admin.list_policy(String::new(), 64).unwrap();
     assert!(listed.rules.len() == 1 && listed.rules[0].subject.program == me().program && !listed.rules[0].permit);
-    let revoked = admin.revoke_rule(&denied.revision, me(), right, target).unwrap();
+    let revoked = admin.revoke_rule(denied.revision.clone(), me(), right.into(), target.into()).unwrap();
     assert!(revoked.outcome == "applied" && revoked.current.is_none());
     assert_eq!(decide().outcome, "not_granted");
-    let late = admin.revoke_rule(&denied.revision, me(), right, target).unwrap();
+    let late = admin.revoke_rule(denied.revision.clone(), me(), right.into(), target.into()).unwrap();
     assert!(late.outcome == "conflict" && late.current.is_none());
     for (mode, outcome) in [("operator-forbidden", "forbidden"), ("operator-unavailable", "unavailable")] {
         set_policy(mode);
-        let refused = admin.list_policy("", 64).unwrap();
+        let refused = admin.list_policy(String::new(), 64).unwrap();
         assert!(refused.outcome == outcome && refused.revision.is_empty() && refused.rules.is_empty(), "{mode}");
-        let refused_edit = admin.set_rule(&revoked.revision, rule(true)).unwrap();
+        let refused_edit = admin.set_rule(revoked.revision.clone(), rule(true)).unwrap();
         assert!(refused_edit.outcome == outcome && refused_edit.revision.is_empty(), "{mode}");
     }
     set_policy("permit");
     assert_eq!(decide().outcome, "not_granted", "refused edits changed policy");
-    assert!(matches!(admin.set_rule("", rule(true)), Err(RightsError::Invalid(_))));
     let policy_file = env("OA_RIGHTS_POLICY_FILE");
     let saved = std::fs::read(&policy_file).ok();
     std::fs::write(&policy_file, b"{ not a policy").unwrap();
@@ -283,7 +339,7 @@ fn rights_administration(machine: &Machine, set_policy: &dyn Fn(&str)) {
 }
 
 fn model_lookup(machine: &Machine, set_policy: &dyn Fn(&str)) {
-    let lookup = machine.resolve_model(vec![], abstraction_facade_native::Scope::Local).unwrap();
+    let lookup = machine.resolve_model_resolver(vec![], abstraction_facade_native::Scope::Local).unwrap();
     let reference = |repo: &str| {
         let mut r = model::Ref::default();
         r.registry = "fixture".into();

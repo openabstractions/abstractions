@@ -1,0 +1,49 @@
+inline constexpr std::string_view kGapMessage
+struct HandlerCounts
+  std::uint64_t accepted
+  std::uint64_t dropped
+  std::uint64_t written
+  std::uint64_t failed
+  std::uint64_t abandoned
+  std::size_t queued
+  bool failing
+  std::string last_error
+struct AsyncOptions
+  std::size_t capacity
+  std::chrono::milliseconds write_timeout
+  std::chrono::milliseconds initial_backoff
+  std::chrono::milliseconds max_backoff
+  std::string program
+  std::function<void(std::exception_ptr, const HandlerCounts&)> on_failure
+  std::function<void(const HandlerCounts&)> on_recovery
+  std::function<void(const HandlerCounts&)> on_overflow
+class WriteTimeout : public std::runtime_error
+inline constexpr double kBackoffJitter
+inline void normalize_options(AsyncOptions& options)
+inline std::string message_of(const std::exception_ptr& error)
+inline std::string failure_class(const std::exception_ptr& error)
+inline bool undeliverable(const std::exception_ptr& error)
+inline void cut_message(Record& record)
+inline std::string instant(std::chrono::system_clock::time_point at)
+inline Attestation claim(const std::string& program)
+inline void report(const std::string& line)
+struct Attempt
+  std::function<void(const Record&)> writer
+  Record record
+  std::mutex mutex
+  std::condition_variable done_signal
+  bool done
+  std::exception_ptr error
+struct BoundedWriter
+  std::mutex mutex
+  std::condition_variable ready
+  std::deque<std::shared_ptr<Attempt>> requests
+  bool stopping
+  static void run(std::shared_ptr<BoundedWriter> self)
+class AsyncHandler
+  bool write(Record record)
+  bool log(std::int64_t level, std::string message, std::map<std::string, std::string> attributes = { })
+  HandlerCounts counts() const
+  void flush(std::chrono::milliseconds timeout)
+  HandlerCounts close(std::chrono::milliseconds timeout)
+inline std::unique_ptr<AsyncHandler> make_async_handler(Logger bound, std::function<Logger()> resolve = { }, AsyncOptions options = { })

@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 )
@@ -76,7 +78,11 @@ func (o *OA) APIRead(ctx context.Context, in APIReadInput) (APIReadResult, error
 	if err != nil {
 		return APIReadResult{}, err
 	}
-	raw, err := entry.invoke(binding.Transport().WithContext(ctx), in.Contract, in.Method, in.Arguments)
+	return entry.read(binding.Transport().WithContext(ctx), in)
+}
+
+func (entry apiMethod) read(transport apiTransport, in APIReadInput) (APIReadResult, error) {
+	raw, err := entry.invoke(transport, in.Contract, in.Method, in.Arguments)
 	if err != nil {
 		if refusal, ok := entry.serviceError(err); ok {
 			return APIReadResult{JSON: refusal, IsError: true}, nil
@@ -100,6 +106,16 @@ func apiResult(out APIReadResult) (*mcp.CallToolResult, error) {
 		word := ""
 		if out.IsError {
 			word, _ = record["code"].(string)
+			if word != "" {
+				code, known := apiServiceErrorCodes[word]
+				if !known {
+					log.Print("gateway: unrecognized native API service error")
+					code = apiServiceErrorCodes["internal"]
+				}
+				if code != 0 {
+					return nil, &jsonrpc.Error{Code: code, Message: "OpenAbstractions could not complete the native read"}
+				}
+			}
 		}
 		if value, ok := record["value"].(map[string]any); ok {
 			if outcome, ok := value["outcome"].(string); ok && apiRefusalOutcomes[outcome] {
@@ -112,14 +128,6 @@ func apiResult(out APIReadResult) (*mcp.CallToolResult, error) {
 		}
 	}
 	return &mcp.CallToolResult{IsError: out.IsError, StructuredContent: structured, Content: []mcp.Content{&mcp.TextContent{Text: string(out.JSON), Meta: mcp.Meta{"org.openabstractions/untrusted": true}, Annotations: &mcp.Annotations{Audience: []mcp.Role{"assistant"}}}}}, nil
-}
-
-// The explicit tool-result refusal rows of abstraction-ipc CONTRACT IPC-E2.
-// Native payloads and words outside this table retain their own meaning.
-var apiRefusalOutcomes = map[string]bool{
-	"invalid": true, "forbidden": true, "not_permitted": true, "needs_person": true,
-	"unknown_action": true, "unavailable": true, "unsupported": true, "conflict": true,
-	"exhausted": true, "not_found": true, "unknown": true, "expired": true, "gap": true,
 }
 
 type apiDescribeInput struct {

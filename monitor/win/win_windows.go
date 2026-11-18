@@ -259,6 +259,8 @@ type Window struct {
 	// WatchSessionChanges. The presenter uses it to close an open permission dialog
 	// when Windows moves away from the interactive desktop.
 	sessionChange func(locked bool)
+	// desktopHooks are the WatchDesktopSwitch hooks, ended on destroy.
+	desktopHooks []uintptr
 
 	mu     sync.Mutex
 	queued []func()
@@ -591,6 +593,7 @@ func dispatch(hwnd, msg, wparam, lparam uintptr) uintptr {
 		}
 		return 0
 	case wmDestroy:
+		w.unhookDesktopSwitches()
 		if w.sessionChange != nil {
 			wtsUnregisterSessionNotification.Call(uintptr(w.h))
 			w.sessionChange = nil

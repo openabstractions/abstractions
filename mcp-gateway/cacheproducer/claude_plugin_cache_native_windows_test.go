@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,7 +105,7 @@ func TestClaudePluginCacheNativeManifest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("native generation validation: %v %s", err, raw)
 	}
-	if !claudeNativeManifestHasHooks(raw) {
+	if !claudeNativeManifestHasReceivingHooks(raw) {
 		t.Fatalf("native generation refused: %s", raw)
 	}
 	if err := cli.Check(ctx); err != nil {
@@ -117,7 +118,7 @@ func TestClaudePluginCacheNativeManifest(t *testing.T) {
 	exerciseClaudePluginNativeCacheUpdate(t, ctx, cli.Program(), root, files, generation)
 }
 
-func claudeNativeManifestHasHooks(raw []byte) bool {
+func claudeNativeManifestHasReceivingHooks(raw []byte) bool {
 	var result struct {
 		Success  bool `json:"success"`
 		Contents []struct {
@@ -130,26 +131,33 @@ func claudeNativeManifestHasHooks(raw []byte) bool {
 	if json.Unmarshal(raw, &result) != nil || !result.Success {
 		return false
 	}
+	patterns := make(map[string]bool)
 	for _, content := range result.Contents {
 		if content.Type == "hooks" {
 			for _, hook := range content.GatingHooks {
-				if hook.Pattern != "" {
-					return true
-				}
+				patterns[hook.Pattern] = true
 			}
 		}
 	}
-	return false
+	return patterns["classic.SessionStart"] && patterns["classic.UserPromptSubmit"] &&
+		patterns["tool.call"] && patterns["prompt.submit"]
 }
 
-func TestClaudeNativeManifestRequiresReportedHooks(t *testing.T) {
-	for _, raw := range []string{`{"success":true}`, `{"success":true,"contents":[{"type":"hooks","gatingHooks":[]}]}`, `{"success":false,"contents":[{"type":"hooks","gatingHooks":[{"pattern":"prompt.submit"}]}]}`} {
-		if claudeNativeManifestHasHooks([]byte(raw)) {
-			t.Fatal("empty or failed hook validation accepted", raw)
+func TestClaudeNativeManifestRequiresReceivingAndGuardHooks(t *testing.T) {
+	const accepted = `{"success":true,"contents":[{"type":"hooks","gatingHooks":[{"pattern":"classic.SessionStart"},{"pattern":"classic.UserPromptSubmit"},{"pattern":"tool.call"},{"pattern":"prompt.submit"}]}]}`
+	for _, raw := range []string{
+		`{"success":true}`,
+		`{"success":true,"contents":[{"type":"hooks","gatingHooks":[]}]}`,
+		`{"success":true,"contents":[{"type":"hooks","gatingHooks":[{"pattern":"prompt.submit"}]}]}`,
+		strings.Replace(accepted, `"success":true`, `"success":false`, 1),
+		strings.Replace(accepted, "tool.call", "tool.offer", 1),
+	} {
+		if claudeNativeManifestHasReceivingHooks([]byte(raw)) {
+			t.Fatal("missing or failed native hook validation accepted", raw)
 		}
 	}
-	if !claudeNativeManifestHasHooks([]byte(`{"success":true,"contents":[{"type":"hooks","gatingHooks":[{"pattern":"prompt.submit"}]}]}`)) {
-		t.Fatal("reported native hook refused")
+	if !claudeNativeManifestHasReceivingHooks([]byte(accepted)) {
+		t.Fatal("receiving hooks and guards reported by the native validator were refused")
 	}
 }
 

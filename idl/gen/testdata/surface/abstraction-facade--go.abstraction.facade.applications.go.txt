@@ -52,6 +52,13 @@ func (HostActivationOutcome) UnmarshalJSON(data []byte) error
 func HostActivationOutcomeValues() []HostActivationOutcome
 func (HostActivationOutcome) IsKnown() bool
 func (HostActivationOutcome) Known() bool
+type BoxSource string
+const BoxSourceNone
+const BoxSourceDeclaration
+const BoxSourcePerson
+func BoxSourceValues() []BoxSource
+func (BoxSource) IsKnown() bool
+func (BoxSource) Known() bool
 type AgentEnrollmentState uint32
 const AgentEnrollmentStateNone
 const AgentEnrollmentStatePending
@@ -110,6 +117,20 @@ func (SetupReceiptOutcome) UnmarshalJSON(data []byte) error
 func SetupReceiptOutcomeValues() []SetupReceiptOutcome
 func (SetupReceiptOutcome) IsKnown() bool
 func (SetupReceiptOutcome) Known() bool
+type OwnRegistrationState uint32
+const OwnRegistrationStatePending
+const OwnRegistrationStateKept
+const OwnRegistrationStateDisabled
+func (OwnRegistrationState) String() string
+func (OwnRegistrationState) WireName() (string, bool)
+func ParseOwnRegistrationState(word string) (OwnRegistrationState, bool)
+func (OwnRegistrationState) MarshalText() ([]byte, error)
+func (OwnRegistrationState) UnmarshalText(text []byte) error
+func (OwnRegistrationState) MarshalJSON() ([]byte, error)
+func (OwnRegistrationState) UnmarshalJSON(data []byte) error
+func OwnRegistrationStateValues() []OwnRegistrationState
+func (OwnRegistrationState) IsKnown() bool
+func (OwnRegistrationState) Known() bool
 type ServiceErrorCode string
 const ServiceErrorCodeHandlerError
 const ServiceErrorCodeInvalidResult
@@ -117,6 +138,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode
 func (ServiceErrorCode) IsKnown() bool
 func (ServiceErrorCode) Known() bool
@@ -223,6 +245,31 @@ type ConnectExpectation struct
   Application string
   Program string
   SHA256 string
+type ApplicationBox struct
+  Outcome Outcome
+  Application string
+  Boxed bool
+  Source BoxSource
+  Reason string
+type BoxGrant struct
+  Folder string
+  Read bool
+  Picked bool
+type BoxWorkspace struct
+  Workspace string
+  Grants []BoxGrant
+type BoxGrants struct
+  Outcome Outcome
+  Application string
+  Workspaces []BoxWorkspace
+  Omitted int64
+  Reason string
+type PanelReading struct
+  Outcome Outcome
+  Application string
+  Manifest *oaImported0
+  Digest string
+  Reason string
 type ChangeRequest struct
   Application string
   ExpectedRevision string
@@ -309,7 +356,21 @@ type Change struct
 type Page struct
   Outcome Outcome
   Cursor string
-  Registrations []oaImported0
+  Registrations []oaImported1
+  Reason string
+type OwnRegistrationKeep struct
+  Question string
+  RequestedRevision string
+  CommittedRevision string
+type OwnRegistration struct
+  Name string
+  Revision string
+  State OwnRegistrationState
+  Keep *OwnRegistrationKeep
+type OwnRegistrationPage struct
+  Outcome Outcome
+  Cursor string
+  Registrations []OwnRegistration
   Reason string
 type ActivationResult struct
   Outcome ActivationOutcome
@@ -326,19 +387,48 @@ type OpenResult struct
   Handle string
 type DescribeResult struct
   Outcome Outcome
-  Answer *oaImported1
+  Answer *oaImported2
   Reason string
 type CommandsResult struct
   Outcome Outcome
-  Answer *oaImported2
+  Answer *oaImported3
   Reason string
 type CallResult struct
   Outcome Outcome
-  Answer *oaImported3
+  Answer *oaImported4
   Reason string
+type CallWithDetailResult struct
+  Outcome Outcome
+  Answer *oaImported4
+  Reason string
+  Detail string
 type ActivationConfiguration struct
-  Expected oaImported4
-  Activation *oaImported5
+  Expected oaImported5
+  Activation *oaImported6
+type LocalHostDeclaration struct
+  Base string
+  Profiles []string
+  Job *int64
+type DeclareLocalHostResult struct
+  Outcome Outcome
+  Reason string
+type ModelOfferDownloadPlan struct
+  Outcome Outcome
+  Reason string
+  Offer *oaImported7
+  TotalSize *int64
+  Token string
+type ModelOfferRow struct
+  Provider string
+  Model string
+  Engine string
+  Title string
+  TotalSize int64
+type ModelOfferPage struct
+  Outcome Outcome
+  Reason string
+  Cursor string
+  Rows []ModelOfferRow
 type EndpointRefusalDetail struct
   Source EndpointRefusalSource
   Decision EndpointRefusalDecision
@@ -384,6 +474,8 @@ type FrameWriter interface
   WriteFrame(frame []byte) error
 type DispatchError string
 func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 func ServiceName(frame []byte) (string, error)
 func ServiceMethod(frame []byte) (service string, method string, err error)
 type FrameExchanger interface
@@ -403,86 +495,126 @@ type ServedService interface
   ServiceContract() string
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
+type ApplicationsSessionTransport interface
+  ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+  ExchangeFrameParkedContext(ctx context.Context, frame []byte, timed func(int64) ([]byte, error), parked func(*int64) ([]byte, error)) ([]byte, bool, error)
+func NewApplicationsSessionClient(ctx context.Context, t ApplicationsSessionTransport) *ApplicationsClient
 type Applications interface
   FindAgentUpdate(request AgentUpdateRequest) (AgentUpdateResult, error)
   PrepareAgentUpdate(request AgentUpdateRequest) (AgentUpdateResult, error)
   CommitAgentUpdate(intent string) (AgentUpdateResult, error)
-  SetActivation(request ActivationConfiguration) (oaImported6, error)
-  ReconcileActivation(expected oaImported4) (oaImported6, error)
-  ConfirmReceiverStart(recipeDigest string) (oaImported6, error)
+  SetActivation(request ActivationConfiguration) (oaImported8, error)
+  ReconcileActivation(expected oaImported5) (oaImported8, error)
+  ConfirmReceiverStart(recipeDigest string) (oaImported8, error)
   ReadAgentEnrollment(application string) (AgentEnrollmentResult, error)
   SetAgentEnrollment(request AgentEnrollmentRequest) (AgentEnrollmentResult, error)
   Register(request RegisterRequest) (Change, error)
-  AskConfirmation(application string) (oaImported6, error)
+  AskConfirmation(application string) (oaImported8, error)
   Remove(request ChangeRequest) (Change, error)
-  Announce(key string, presence oaImported7) (oaImported6, error)
-  Withdraw(application, instance string) (oaImported6, error)
+  Announce(key string, presence oaImported9) (oaImported8, error)
+  Withdraw(application, instance string) (oaImported8, error)
+  Hold(application, instance string, waitMs int64) (oaImported8, error)
   Observe(query Query) (Page, error)
+  ObserveOwn(cursor string, waitMs int64) (OwnRegistrationPage, error)
   Activate(key string, request ActivateRequest) (ActivationResult, error)
-  Describe(query oaImported8) (DescribeResult, error)
+  Describe(query oaImported10) (DescribeResult, error)
   Open(key string, request OpenRequest) (OpenResult, error)
-  DescribeOpen(query oaImported9) (DescribeResult, error)
-  Commands(query oaImported10) (CommandsResult, error)
-  Call(key string, call oaImported11) (CallResult, error)
+  DescribeOpen(query oaImported11) (DescribeResult, error)
+  Commands(query oaImported12) (CommandsResult, error)
+  Call(key string, call oaImported13) (CallResult, error)
+  CallWithDetail(key string, call oaImported13) (CallWithDetailResult, error)
   ReadSignInStart() (SignInStartResult, error)
   RequestSetup(use string) (SetupResult, error)
   ReceiveSetupRequest(after string) (SetupRequestRead, error)
   ReportSetupStep(receipt SetupPresenterReceipt) (SetupStepReport, error)
+  DeclareLocalHost(host LocalHostDeclaration) (DeclareLocalHostResult, error)
 type ApplicationsTransport interface
   FrameExchanger
 type ApplicationsClient struct
 func NewApplicationsClient(t ApplicationsTransport) *ApplicationsClient
 type ApplicationsDispatcher struct
   Handler Applications
+  HandlerFor func(ctx context.Context) Applications
+func (ApplicationsClient) WithContext(ctx context.Context) *ApplicationsClient
 func (ApplicationsDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ApplicationsClient) FindAgentUpdate(request AgentUpdateRequest) (result AgentUpdateResult, err error)
 func (ApplicationsClient) PrepareAgentUpdate(request AgentUpdateRequest) (result AgentUpdateResult, err error)
 func (ApplicationsClient) CommitAgentUpdate(intent string) (result AgentUpdateResult, err error)
-func (ApplicationsClient) SetActivation(request ActivationConfiguration) (result oaImported6, err error)
-func (ApplicationsClient) ReconcileActivation(expected oaImported4) (result oaImported6, err error)
-func (ApplicationsClient) ConfirmReceiverStart(recipeDigest string) (result oaImported6, err error)
+func (ApplicationsClient) SetActivation(request ActivationConfiguration) (result oaImported8, err error)
+func (ApplicationsClient) ReconcileActivation(expected oaImported5) (result oaImported8, err error)
+func (ApplicationsClient) ConfirmReceiverStart(recipeDigest string) (result oaImported8, err error)
 func (ApplicationsClient) ReadAgentEnrollment(application string) (result AgentEnrollmentResult, err error)
 func (ApplicationsClient) SetAgentEnrollment(request AgentEnrollmentRequest) (result AgentEnrollmentResult, err error)
 func (ApplicationsClient) Register(request RegisterRequest) (result Change, err error)
-func (ApplicationsClient) AskConfirmation(application string) (result oaImported6, err error)
+func (ApplicationsClient) AskConfirmation(application string) (result oaImported8, err error)
 func (ApplicationsClient) Remove(request ChangeRequest) (result Change, err error)
-func (ApplicationsClient) Announce(key string, presence oaImported7) (result oaImported6, err error)
-func (ApplicationsClient) Withdraw(application, instance string) (result oaImported6, err error)
+func (ApplicationsClient) Announce(key string, presence oaImported9) (result oaImported8, err error)
+func (ApplicationsClient) Withdraw(application, instance string) (result oaImported8, err error)
+func (ApplicationsClient) Hold(application, instance string, waitMs int64) (result oaImported8, err error)
+func (ApplicationsClient) ObserveWithPrevious(query Query, previous Page) (Page, error)
 func (ApplicationsClient) Observe(query Query) (result Page, err error)
+func (ApplicationsClient) ObserveOwnWithPrevious(previous OwnRegistrationPage) (OwnRegistrationPage, error)
+func (ApplicationsClient) ObserveOwn(cursor string, waitMs int64) (result OwnRegistrationPage, err error)
 func (ApplicationsClient) Activate(key string, request ActivateRequest) (result ActivationResult, err error)
-func (ApplicationsClient) Describe(query oaImported8) (result DescribeResult, err error)
+func (ApplicationsClient) Describe(query oaImported10) (result DescribeResult, err error)
 func (ApplicationsClient) Open(key string, request OpenRequest) (result OpenResult, err error)
-func (ApplicationsClient) DescribeOpen(query oaImported9) (result DescribeResult, err error)
-func (ApplicationsClient) Commands(query oaImported10) (result CommandsResult, err error)
-func (ApplicationsClient) Call(key string, call oaImported11) (result CallResult, err error)
+func (ApplicationsClient) DescribeOpen(query oaImported11) (result DescribeResult, err error)
+func (ApplicationsClient) Commands(query oaImported12) (result CommandsResult, err error)
+func (ApplicationsClient) Call(key string, call oaImported13) (result CallResult, err error)
+func (ApplicationsClient) CallWithDetail(key string, call oaImported13) (result CallWithDetailResult, err error)
 func (ApplicationsClient) ReadSignInStart() (result SignInStartResult, err error)
 func (ApplicationsClient) RequestSetup(use string) (result SetupResult, err error)
 func (ApplicationsClient) ReceiveSetupRequest(after string) (result SetupRequestRead, err error)
 func (ApplicationsClient) ReportSetupStep(receipt SetupPresenterReceipt) (result SetupStepReport, err error)
+func (ApplicationsClient) DeclareLocalHost(host LocalHostDeclaration) (result DeclareLocalHostResult, err error)
 func (ApplicationsDispatcher) DescribeService() (contract string, ready bool, why string)
 func (ApplicationsDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (ApplicationsDispatcher) ServiceContract() string
 func (ApplicationsDispatcher) DescribeServiceDefinitionHash() string
 func (ApplicationsDispatcher) WriteFrame(frame []byte) error
 func (ApplicationsDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ApplicationsDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+func (ApplicationsDispatcher) PreflightParkedFrame(frame []byte) error
+func (ApplicationsDispatcher) ExchangeParkedFrame(frame []byte, admit func(*int64) (context.Context, context.CancelFunc, error)) ([]byte, error)
 type ApplicationsOperator interface
-  ExpectConnect(expectation ConnectExpectation) (oaImported6, error)
+  ListModelOffers(cursor string) (ModelOfferPage, error)
+  ReadModelOffer(provider, model, engine string) (ModelOfferDownloadPlan, error)
+  ReserveOfferDownload(plan, key string) (oaImported14, error)
+  ExpectConnect(expectation ConnectExpectation) (oaImported8, error)
+  ReadBox(application string) (ApplicationBox, error)
+  SetBox(application string, boxed bool) (ApplicationBox, error)
+  ReadPanel(application string) (PanelReading, error)
+  ReadBoxGrants(application string) (BoxGrants, error)
+  GrantBoxFolder(application, workspace, folder string, read bool) (BoxGrants, error)
 type ApplicationsOperatorTransport interface
   FrameExchanger
 type ApplicationsOperatorClient struct
 func NewApplicationsOperatorClient(t ApplicationsOperatorTransport) *ApplicationsOperatorClient
 type ApplicationsOperatorDispatcher struct
   Handler ApplicationsOperator
+  HandlerFor func(ctx context.Context) ApplicationsOperator
+func (ApplicationsOperatorClient) WithContext(ctx context.Context) *ApplicationsOperatorClient
 func (ApplicationsOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
-func (ApplicationsOperatorClient) ExpectConnect(expectation ConnectExpectation) (result oaImported6, err error)
+func (ApplicationsOperatorClient) ListModelOffers(cursor string) (result ModelOfferPage, err error)
+func (ApplicationsOperatorClient) ReadModelOffer(provider, model, engine string) (result ModelOfferDownloadPlan, err error)
+func (ApplicationsOperatorClient) ReserveOfferDownload(plan, key string) (result oaImported14, err error)
+func (ApplicationsOperatorClient) ExpectConnect(expectation ConnectExpectation) (result oaImported8, err error)
+func (ApplicationsOperatorClient) ReadBox(application string) (result ApplicationBox, err error)
+func (ApplicationsOperatorClient) SetBox(application string, boxed bool) (result ApplicationBox, err error)
+func (ApplicationsOperatorClient) ReadPanel(application string) (result PanelReading, err error)
+func (ApplicationsOperatorClient) ReadBoxGrants(application string) (result BoxGrants, err error)
+func (ApplicationsOperatorClient) GrantBoxFolder(application, workspace, folder string, read bool) (result BoxGrants, err error)
 func (ApplicationsOperatorDispatcher) DescribeService() (contract string, ready bool, why string)
 func (ApplicationsOperatorDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (ApplicationsOperatorDispatcher) ServiceContract() string
 func (ApplicationsOperatorDispatcher) DescribeServiceDefinitionHash() string
 func (ApplicationsOperatorDispatcher) WriteFrame(frame []byte) error
 func (ApplicationsOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ApplicationsOperatorDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+func NewIdempotencyKey() (string, error)
 func DecodeNamedApplicationTargetAt(in []byte, depth, limit int) (*NamedApplicationTarget, int, error)
 func EncodeNamedApplicationTargetAt(v *NamedApplicationTarget, depth int) []byte
 func EncodeNamedApplicationTarget(v *NamedApplicationTarget) []byte
@@ -507,6 +639,26 @@ func DecodeConnectExpectationAt(in []byte, depth, limit int) (*ConnectExpectatio
 func EncodeConnectExpectationAt(v *ConnectExpectation, depth int) []byte
 func EncodeConnectExpectation(v *ConnectExpectation) []byte
 func DecodeConnectExpectation(in []byte) (*ConnectExpectation, error)
+func DecodeApplicationBoxAt(in []byte, depth, limit int) (*ApplicationBox, int, error)
+func EncodeApplicationBoxAt(v *ApplicationBox, depth int) []byte
+func EncodeApplicationBox(v *ApplicationBox) []byte
+func DecodeApplicationBox(in []byte) (*ApplicationBox, error)
+func DecodeBoxGrantAt(in []byte, depth, limit int) (*BoxGrant, int, error)
+func EncodeBoxGrantAt(v *BoxGrant, depth int) []byte
+func EncodeBoxGrant(v *BoxGrant) []byte
+func DecodeBoxGrant(in []byte) (*BoxGrant, error)
+func DecodeBoxWorkspaceAt(in []byte, depth, limit int) (*BoxWorkspace, int, error)
+func EncodeBoxWorkspaceAt(v *BoxWorkspace, depth int) []byte
+func EncodeBoxWorkspace(v *BoxWorkspace) []byte
+func DecodeBoxWorkspace(in []byte) (*BoxWorkspace, error)
+func DecodeBoxGrantsAt(in []byte, depth, limit int) (*BoxGrants, int, error)
+func EncodeBoxGrantsAt(v *BoxGrants, depth int) []byte
+func EncodeBoxGrants(v *BoxGrants) []byte
+func DecodeBoxGrants(in []byte) (*BoxGrants, error)
+func DecodePanelReadingAt(in []byte, depth, limit int) (*PanelReading, int, error)
+func EncodePanelReadingAt(v *PanelReading, depth int) []byte
+func EncodePanelReading(v *PanelReading) []byte
+func DecodePanelReading(in []byte) (*PanelReading, error)
 func DecodeChangeRequestAt(in []byte, depth, limit int) (*ChangeRequest, int, error)
 func EncodeChangeRequestAt(v *ChangeRequest, depth int) []byte
 func EncodeChangeRequest(v *ChangeRequest) []byte
@@ -583,6 +735,18 @@ func DecodePageAt(in []byte, depth, limit int) (*Page, int, error)
 func EncodePageAt(v *Page, depth int) []byte
 func EncodePage(v *Page) []byte
 func DecodePage(in []byte) (*Page, error)
+func DecodeOwnRegistrationKeepAt(in []byte, depth, limit int) (*OwnRegistrationKeep, int, error)
+func EncodeOwnRegistrationKeepAt(v *OwnRegistrationKeep, depth int) []byte
+func EncodeOwnRegistrationKeep(v *OwnRegistrationKeep) []byte
+func DecodeOwnRegistrationKeep(in []byte) (*OwnRegistrationKeep, error)
+func DecodeOwnRegistrationAt(in []byte, depth, limit int) (*OwnRegistration, int, error)
+func EncodeOwnRegistrationAt(v *OwnRegistration, depth int) []byte
+func EncodeOwnRegistration(v *OwnRegistration) []byte
+func DecodeOwnRegistration(in []byte) (*OwnRegistration, error)
+func DecodeOwnRegistrationPageAt(in []byte, depth, limit int) (*OwnRegistrationPage, int, error)
+func EncodeOwnRegistrationPageAt(v *OwnRegistrationPage, depth int) []byte
+func EncodeOwnRegistrationPage(v *OwnRegistrationPage) []byte
+func DecodeOwnRegistrationPage(in []byte) (*OwnRegistrationPage, error)
 func DecodeActivationResultAt(in []byte, depth, limit int) (*ActivationResult, int, error)
 func EncodeActivationResultAt(v *ActivationResult, depth int) []byte
 func EncodeActivationResult(v *ActivationResult) []byte
@@ -607,7 +771,31 @@ func DecodeCallResultAt(in []byte, depth, limit int) (*CallResult, int, error)
 func EncodeCallResultAt(v *CallResult, depth int) []byte
 func EncodeCallResult(v *CallResult) []byte
 func DecodeCallResult(in []byte) (*CallResult, error)
+func DecodeCallWithDetailResultAt(in []byte, depth, limit int) (*CallWithDetailResult, int, error)
+func EncodeCallWithDetailResultAt(v *CallWithDetailResult, depth int) []byte
+func EncodeCallWithDetailResult(v *CallWithDetailResult) []byte
+func DecodeCallWithDetailResult(in []byte) (*CallWithDetailResult, error)
 func DecodeActivationConfigurationAt(in []byte, depth, limit int) (*ActivationConfiguration, int, error)
 func EncodeActivationConfigurationAt(v *ActivationConfiguration, depth int) []byte
 func EncodeActivationConfiguration(v *ActivationConfiguration) []byte
 func DecodeActivationConfiguration(in []byte) (*ActivationConfiguration, error)
+func DecodeLocalHostDeclarationAt(in []byte, depth, limit int) (*LocalHostDeclaration, int, error)
+func EncodeLocalHostDeclarationAt(v *LocalHostDeclaration, depth int) []byte
+func EncodeLocalHostDeclaration(v *LocalHostDeclaration) []byte
+func DecodeLocalHostDeclaration(in []byte) (*LocalHostDeclaration, error)
+func DecodeDeclareLocalHostResultAt(in []byte, depth, limit int) (*DeclareLocalHostResult, int, error)
+func EncodeDeclareLocalHostResultAt(v *DeclareLocalHostResult, depth int) []byte
+func EncodeDeclareLocalHostResult(v *DeclareLocalHostResult) []byte
+func DecodeDeclareLocalHostResult(in []byte) (*DeclareLocalHostResult, error)
+func DecodeModelOfferDownloadPlanAt(in []byte, depth, limit int) (*ModelOfferDownloadPlan, int, error)
+func EncodeModelOfferDownloadPlanAt(v *ModelOfferDownloadPlan, depth int) []byte
+func EncodeModelOfferDownloadPlan(v *ModelOfferDownloadPlan) []byte
+func DecodeModelOfferDownloadPlan(in []byte) (*ModelOfferDownloadPlan, error)
+func DecodeModelOfferRowAt(in []byte, depth, limit int) (*ModelOfferRow, int, error)
+func EncodeModelOfferRowAt(v *ModelOfferRow, depth int) []byte
+func EncodeModelOfferRow(v *ModelOfferRow) []byte
+func DecodeModelOfferRow(in []byte) (*ModelOfferRow, error)
+func DecodeModelOfferPageAt(in []byte, depth, limit int) (*ModelOfferPage, int, error)
+func EncodeModelOfferPageAt(v *ModelOfferPage, depth int) []byte
+func EncodeModelOfferPage(v *ModelOfferPage) []byte
+func DecodeModelOfferPage(in []byte) (*ModelOfferPage, error)

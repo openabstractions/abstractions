@@ -17,6 +17,43 @@ enum DeliveryObservationOutcome
   Forbidden
   Unavailable
 class DispatchError
+enum EndpointDescriptionOutcome
+  Described
+  Forbidden
+  Unavailable
+  Invalid
+  Unsupported
+enum EndpointProducerCheckState
+  Current
+  Repaired
+  Stale
+  Refused
+  Unverified
+enum EndpointRefusalAsk
+  Available
+  None
+enum EndpointRefusalDecision
+  Denied
+  NotGranted
+  PersonOnly
+enum EndpointRefusalSource
+  Rights
+  Credentials
+  License
+  Terms
+  Identity
+  Os
+enum EndpointServiceReadiness
+  Ready
+  NotReady
+  Unknown
+enum FullToolsOutcome
+  Allowed
+  Pending
+  NotAllowed
+  Forbidden
+  Invalid
+  Unavailable
 enum InboxReach
   Open
   Queued
@@ -26,9 +63,15 @@ enum Kind
   Question
   Reply
 class MessagesClient
+  withDescription(description)
   observeDelivery(reference, pairingEpoch)
   inboxesForPerson(cursor)
+  loopsForPerson()
+  loopsForPersonWithCursor(cursor)
+  setLoopRepliesForPerson(edit)
+  continueLoopForPerson(conversation, stop)
   inboxOpenChat(instance, sourceContext, status, binding)
+  inboxOpenChatWithPredecessor(instance, sourceContext, status, binding, predecessor)
   sendChat(instance, sourceContext, request)
   prepare(instance, sourceContext, request)
   reply(instance, sourceContext, messageId, body)
@@ -38,7 +81,9 @@ class MessagesClient
   wait(instance, context, view, after, revision, waitMs)
   readForPerson(messageId)
   stopForPerson(messageId)
+  requestFullTools(instance, sourceContext, request)
   turnWake(instance, sourceContext, wake)
+  personTurn(instance, sourceContext)
 object MessagesService {wireName, Client}
 enum Outcome
   Sent
@@ -62,6 +107,7 @@ enum ServiceErrorCode
   UnknownService
   UnknownMethod
   WrongMode
+  Internal
 enum TaskState
   Submitted
   Completed
@@ -77,6 +123,7 @@ enum UndeliveredReason
   PeerRemoved
   Lost
   Unconfirmed
+  ReceiverGone
 enum View
   Body
   Headers
@@ -86,11 +133,18 @@ function decodeChatBinding(data)
 function decodeChatInboxChange(data)
 function decodeChatLaunch(data)
 function decodeChatSendRequest(data)
+function decodeFullToolsRequest(data)
+function decodeFullToolsResult(data)
 function decodeHeader(data)
 function decodeInbox(data)
 function decodeInboxChange(data)
 function decodeInboxPage(data)
 function decodeInboxQuery(data)
+function decodeLoopEditResult(data)
+function decodeLoopPage(data)
+function decodeLoopPair(data)
+function decodeLoopRepliesEdit(data)
+function decodeLoopStop(data)
 function decodeMessage(data)
 function decodeMessageRef(data)
 function decodeObserveDeliveryResult(data)
@@ -110,11 +164,18 @@ function encodeChatBinding(v)
 function encodeChatInboxChange(v)
 function encodeChatLaunch(v)
 function encodeChatSendRequest(v)
+function encodeFullToolsRequest(v)
+function encodeFullToolsResult(v)
 function encodeHeader(v)
 function encodeInbox(v)
 function encodeInboxChange(v)
 function encodeInboxPage(v)
 function encodeInboxQuery(v)
+function encodeLoopEditResult(v)
+function encodeLoopPage(v)
+function encodeLoopPair(v)
+function encodeLoopRepliesEdit(v)
+function encodeLoopStop(v)
 function encodeMessage(v)
 function encodeMessageRef(v)
 function encodeObserveDeliveryResult(v)
@@ -129,6 +190,7 @@ function encodeSendResult(v)
 function encodeStopResult(v)
 function encodeTurnWakeResult(v)
 function fromJson(kind, data)
+string messagesContract
 function newAgentApplication()
   program
   title
@@ -151,6 +213,45 @@ function newChatLaunch()
 function newChatSendRequest()
   request
   returnContext
+function newEndpointDescription()
+  outcome
+  program
+  version
+  services
+  refusal
+  reason
+  checks
+function newEndpointDescriptionResult()
+  value
+function newEndpointProducerCheck()
+  kind
+  copy
+  state
+  reason
+  checked
+function newEndpointRefusalDetail()
+  source
+  decision
+  ask
+  action
+  question
+  credential
+  retryAfterMs
+function newEndpointServiceState()
+  service
+  readiness
+  reason
+  guarantees
+  capabilities
+  definitionHash
+function newFullToolsRequest()
+  sender
+  senderContext
+  ask
+function newFullToolsResult()
+  outcome
+  untilUnixMs
+  question
 function newHeader()
   messageId
   from
@@ -171,6 +272,7 @@ function newHeader()
   delivery
   undelivered
   count
+function newIdempotencyKey()
 function newInbox()
   program
   context
@@ -199,6 +301,28 @@ function newInboxQuery()
   peerKey
   pairingEpoch
   receiver
+function newLoopEditResult()
+  outcome
+function newLoopPage()
+  outcome
+  revision
+  replies
+  pairs
+  cursor
+function newLoopPair()
+  id
+  firstApplication
+  secondApplication
+  replies
+  stops
+function newLoopRepliesEdit()
+  revision
+  pair
+  replies
+function newLoopStop()
+  conversation
+  id
+  stoppedAtUnixMs
 function newMessage()
   header
   idempotencyKey
@@ -281,10 +405,12 @@ function newSendResult()
   refusal
   context
   chatTitle
+  loopReplies
 function newStopResult()
   outcome
   reason
 function newTurnWakeResult()
   outcome
   reason
+function resolveMessages(machine, options)
 function toJson(kind, value)

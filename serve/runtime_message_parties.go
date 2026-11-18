@@ -14,7 +14,7 @@ import (
 	applications "github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 type messagePartyAgent struct{ name, program string }
@@ -46,6 +46,11 @@ func (f *messagePartyFacts) same(other *messagePartyFacts) bool {
 	return true
 }
 
+// Only a successfully read input that differs from the prepared fact can
+// permit a pinned edit to prepare again. Read and identity errors keep their
+// own result.
+const errOldMessageFacts = closedError("asks: messaging facts changed")
+
 func (f *messagePartyFacts) current(ctx context.Context) error {
 	if f == nil || len(f.inputs) < 3 || len(f.inputs) > 67 || len(f.agents) > 64 {
 		return closedError("asks: messaging facts unavailable")
@@ -56,7 +61,7 @@ func (f *messagePartyFacts) current(ctx context.Context) error {
 			return err
 		}
 		if (raw == nil) != (input.raw == nil) || !bytes.Equal(raw, input.raw) {
-			return closedError("asks: messaging facts changed")
+			return errOldMessageFacts
 		}
 	}
 	return ctx.Err()
@@ -129,8 +134,10 @@ func (d *applicationDirectory) refreshMessagePartyFacts(ctx context.Context) (pu
 		for name := range legacy {
 			names = append(names, name)
 		}
-		for name := range d.v3.entries {
-			names = append(names, name)
+		for name, entry := range d.v3.entries {
+			if _, alreadyIncluded := legacy[name]; !alreadyIncluded && entry.servesApplication(name) {
+				names = append(names, name)
+			}
 		}
 		sort.Strings(names)
 		paths := []messagePartyInput{
@@ -139,7 +146,7 @@ func (d *applicationDirectory) refreshMessagePartyFacts(ctx context.Context) (pu
 			{path: filepath.Join(d.v3.dir, "index.json"), limit: applicationV3IndexLimit},
 		}
 		for _, name := range names {
-			if entry, ok := d.v3.entries[name]; ok {
+			if entry, ok := d.v3.entries[name]; ok && entry.servesApplication(name) {
 				paths = append(paths, messagePartyInput{path: d.v3.filePath(entry.FileRevision), limit: applicationV3ManifestFileLimit})
 			}
 		}
@@ -188,8 +195,14 @@ func (d *applicationDirectory) refreshMessagePartyFacts(ctx context.Context) (pu
 }
 
 func (a *runtimeAsks) checkAnswerParties(ctx context.Context, who answerer, p asks.Parties) error {
+	if err := refuseConnectorAnswerer(who); err != nil {
+		return err
+	}
 	if a.rights == nil || a.rights.applications == nil {
 		return errors.New("asks: answerer facts unavailable")
+	}
+	if err := a.connectorTarget(p); err != nil {
+		return err
 	}
 	d := a.rights.applications
 	roles := d.roles.Load()
@@ -203,41 +216,47 @@ func (a *runtimeAsks) checkAnswerParties(ctx context.Context, who answerer, p as
 	if err := check.Party(p); err != nil {
 		return err
 	}
-	related, err := a.rights.messageRelatedParties(ctx, p.Target)
+	permittedPair, err := a.rights.messagingPairAllowed(ctx)
 	if err != nil {
 		return err
 	}
 	if d.roles.Load() != roles {
 		return errors.New("asks: answerer roles changed")
 	}
-	return check.PartyWithRelated(p, related)
+	if permittedPair {
+		return asks.ErrAnswererForbidden
+	}
+	return nil
 }
 
+// messagingPairAllowed checks for any two enrolled agent programs with a
+// current message permit in either direction. A direct answerer is held while
+// such a pair exists, irrespective of the question's target (Q32, §12A).
 // Locked answer callbacks read immutable facts and bounded CAS inputs only.
 // Exact application.message decisions are non-meta reads; they do not refresh,
 // acquire a policy edit lock, or enter Book/directory/native inventory owners.
-func (r *runtimeRights) messageRelatedParties(ctx context.Context, target string) ([]asks.Parties, error) {
+func (r *runtimeRights) messagingPairAllowed(ctx context.Context) (bool, error) {
 	if r == nil || r.applications == nil || r.policy == nil {
-		return nil, errors.New("asks: messaging relationship metadata unavailable")
+		return false, errors.New("asks: messaging relationship metadata unavailable")
 	}
 	d := r.applications
 	roles := d.roles.Load()
 	if roles == nil || roles.messaging == nil || roles.messaging.owner != r.owner {
-		return nil, errors.New("asks: messaging eligibility preparation unavailable")
+		return false, errors.New("asks: messaging eligibility preparation unavailable")
 	}
 	facts := roles.messaging
 	if err := facts.current(ctx); err != nil {
 		d.roles.CompareAndSwap(roles, nil)
-		return nil, err
+		return false, err
 	}
-	var related []asks.Parties
-	seen := map[string]bool{}
+	permitted := false
 	revision := ""
-	for _, source := range facts.agents {
-		if !identity.SameSubjectProgram(source.program, target) {
-			continue
-		}
-		for _, other := range facts.agents {
+pairs:
+	for i, source := range facts.agents {
+		for _, other := range facts.agents[i+1:] {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
 			if identity.SameSubjectProgram(source.program, other.program) {
 				continue
 			}
@@ -245,39 +264,39 @@ func (r *runtimeRights) messageRelatedParties(ctx context.Context, target string
 			reverse := r.decide(ctx, rights.Subject{Account: r.owner, Program: other.program}, ActionApplicationMessage, "app:"+source.name)
 			for _, decision := range []rights.Decision{forward, reverse} {
 				if decision.PolicyRevision == "" || revision != "" && revision != decision.PolicyRevision {
-					return nil, errors.New("asks: messaging policy changed")
+					return false, errors.New("asks: messaging policy changed")
 				}
 				revision = decision.PolicyRevision
 			}
 			fp, err := messagePartyPermit(forward.Outcome)
 			if err != nil {
-				return nil, err
+				return false, err
 			}
 			rp, err := messagePartyPermit(reverse.Outcome)
 			if err != nil {
-				return nil, err
+				return false, err
 			}
-			if (fp || rp) && !seen[other.program] {
-				seen[other.program] = true
-				related = append(related, asks.Parties{Target: other.program})
+			if fp || rp {
+				permitted = true
+				break pairs
 			}
 		}
 	}
 	if err := facts.current(ctx); err != nil {
 		d.roles.CompareAndSwap(roles, nil)
-		return nil, err
+		return false, err
 	}
 	if d.roles.Load() != roles {
-		return nil, errors.New("asks: messaging roles changed")
+		return false, errors.New("asks: messaging roles changed")
 	}
-	return related, ctx.Err()
+	return permitted, ctx.Err()
 }
 
 func messagePartyPermit(outcome rights.DecisionOutcome) (bool, error) {
 	switch {
 	case outcome == rights.DecisionOutcomePermitted:
 		return true, nil
-	case rightsclient.Evaluated(outcome) && outcome != rights.DecisionOutcomeUnknownAction:
+	case enforce.Evaluated(outcome) && outcome != rights.DecisionOutcomeUnknownAction:
 		return false, nil
 	default:
 		// An evaluated UnknownAction supplies no trusted relationship metadata.

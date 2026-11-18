@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstraction-asks/go/typedpermission"
 	"net/http"
 	"slices"
 	"time"
@@ -18,7 +19,7 @@ import (
 const delegatedQuestionAnswerTTL = 5 * time.Minute
 
 type delegationQuestionReader interface {
-	askclient.DetailsReader
+	typedpermission.DetailsReader
 	ListQuestionsContext(context.Context, string, int64) (askclient.OperatorPage, error)
 }
 

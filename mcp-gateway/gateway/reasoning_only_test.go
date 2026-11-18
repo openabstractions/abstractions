@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	facade "github.com/openabstractions/abstraction-facade/go/client"
+	router "github.com/openabstractions/abstraction-router/go"
 	"github.com/openabstractions/abstractions/mcp-gateway/fixture"
 )
 
@@ -89,7 +91,14 @@ func TestReasoningOnlyReplyIsAskedAgainWithoutReasoning(t *testing.T) {
 	cfg := fixture.NewConfig("reasoning-only")
 	cfg.JobRoot = filepath.Join(t.TempDir(), "jobs")
 	cfg.Allowed = []string{exe}
-	cfg.Upstream, cfg.LocalUpstream = upstream.server.URL, true
+	host := router.Ollama(upstream.server.URL)
+	cfg.Upstream, cfg.UpstreamHost = upstream.server.URL, host
+	cfg.LocalHTTP = func(_ context.Context, selected *router.Host) (*http.Client, error) {
+		if selected.Name != host.Name || selected.Base != host.Base {
+			return nil, fmt.Errorf("unexpected reasoning fixture host %q", selected.Name)
+		}
+		return upstream.server.Client(), nil
+	}
 	run := fixture.Start(t, cfg)
 	t.Cleanup(func() { run.Stop(t) })
 	oa, err := NewOA(facade.New(cfg.RuntimeEndpoint), t.TempDir())

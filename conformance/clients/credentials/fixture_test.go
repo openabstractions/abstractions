@@ -24,7 +24,7 @@ import (
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rightsservice "github.com/openabstractions/abstraction-rights/go/authorization"
 	rc "github.com/openabstractions/abstraction-rights/go/client"
@@ -145,7 +145,7 @@ func TestResolvedCredentials(t *testing.T) {
 	// of a real installation, and revocation below removes what it wrote.
 	namespace := fmt.Sprintf("oa-test-fixture-%d", time.Now().UnixNano())
 	holder := must(credentials.Open(credentials.Config{Backend: store, Namespace: namespace, StatePath: filepath.Join(dir, "credentials", "state.json"), OnError: onError}))
-	d := &decider{client: rc.New(rightsEndpoint)}
+	d := &decider{client: rc.NewWithTransport(listen.FrameClient{Endpoint: rightsEndpoint})}
 	credentialsEndpoint := endpoint("credentials")
 	// The designated consuming service is this process, standing in for the download executor.
 	service := must(cservice.Listen(credentialsEndpoint, holder, d.decide, func(ctx context.Context, p *identity.Peer, consumer, name string) bool {
@@ -154,7 +154,7 @@ func TestResolvedCredentials(t *testing.T) {
 	}))
 	service.OnError = onError
 	sinkPath := filepath.Join(dir, "runtime-log.jsonl")
-	sink := must(logging.OpenFileSink(sinkPath))
+	sink := must(logstore.OpenFileSink(sinkPath))
 	defer sink.Close()
 	o := host.Options{Endpoint: endpoint("resolver"), LogEndpoint: endpoint("log"), ConfigEndpoint: endpoint("config"), Sink: sink, OnError: onError,
 		RightsPolicy: policy, RightsActions: cwire.ResourceActions, RightsEndpoint: endpoint("runtime-rights"),
@@ -175,7 +175,7 @@ func TestResolvedCredentials(t *testing.T) {
 	holderClient := cclient.NewHolderWithTransport(resolve(ctx, t, o.Endpoint, credentials.HolderContract))
 	applier := cclient.NewApplierWithTransport(resolve(ctx, t, o.Endpoint, credentials.ApplierContract))
 	registration := cwire.Registration{Name: "hf", Kind: "bearer", Secret: []byte(secret),
-		Scope: cwire.Scope{Targets: []string{"huggingface.co"}, Consumers: []string{executor}}}
+		Scope: cwire.Scope{Targets: []string{"huggingface.co", "cdn-lfs.huggingface.co"}, Consumers: []string{executor}}}
 
 	// 1. No holder.manage rule: forbidden, and the store holds nothing.
 	if r := must(holderClient.Store(ctx, "", registration)); r.Outcome != "forbidden" {
@@ -352,7 +352,7 @@ func TestResolvedCredentials(t *testing.T) {
 	machineHost := must(cservice.Listen(machineEndpoint, machine, d.decide, nil))
 	machineDone := make(chan error, 1)
 	go func() { machineDone <- machineHost.Serve(ctx) }()
-	if r := must(cclient.NewHolder(machineEndpoint).Store(ctx, "", registration)); r.Outcome != "no_secure_store" {
+	if r := must(cclient.NewHolderWithTransport(listen.FrameClient{Endpoint: machineEndpoint}).Store(ctx, "", registration)); r.Outcome != "no_secure_store" {
 		t.Fatalf("machine scope: %+v", r)
 	}
 	machineHost.Close()

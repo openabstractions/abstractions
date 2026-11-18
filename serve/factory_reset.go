@@ -16,6 +16,7 @@ import (
 	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-facade/go-core/powershell"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/go/recordfile"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
@@ -49,6 +50,17 @@ type resetManifest struct {
 }
 type resetRoots struct{ Local, Roaming string }
 
+func fixedSettingsPaths(state, roaming string) []string {
+	var paths []string
+	if roaming != "" {
+		paths = append(paths, filepath.Join(roaming, "abstraction", "config.json"), filepath.Join(roaming, "Abstraction Panel"))
+	}
+	for _, name := range []string{"config/config.json", "rights/decisions.json", "rights/defaults-applied", "asks/application.json", "asks/first-use-effects.json", "applications/descriptors.json", "applications/self-registered.json", "applications/" + applicationMessageStartsFile, "applications/" + applicationMessageStartsSchemaFile, "messages/" + messageLoopSettingsFile, "declarations-disabled.json", installedHashesFile, "inference/hosts.json", "inference/selection.json", "inference/gateway.json", pairingStateFile} {
+		paths = append(paths, filepath.Join(state, filepath.FromSlash(name)))
+	}
+	return paths
+}
+
 // settingsPaths is the sole reset inventory. Provider JSON declarations live
 // under runtime-v1/providers; provider content caches outside it are preserved.
 func settingsPaths(r resetRoots) ([]string, error) {
@@ -61,10 +73,7 @@ func settingsPaths(r resetRoots) ([]string, error) {
 		}
 	}
 	state := filepath.Join(r.Local, layout.Name, "runtime-v1")
-	paths := []string{filepath.Join(r.Roaming, "abstraction", "config.json"), filepath.Join(r.Roaming, "Abstraction Panel")}
-	for _, name := range []string{"config/config.json", "rights/decisions.json", "rights/defaults-applied", "asks/application.json", "asks/first-use-effects.json", "applications/descriptors.json", "applications/self-registered.json", "applications/" + applicationMessageStartsFile, "applications/" + applicationMessageStartsSchemaFile, "declarations-disabled.json", installedHashesFile, "inference/hosts.json", "inference/selection.json", "inference/gateway.json", pairingStateFile} {
-		paths = append(paths, filepath.Join(state, filepath.FromSlash(name)))
-	}
+	paths := fixedSettingsPaths(state, r.Roaming)
 	if err := resetSafePath(context.Background(), filepath.Join(state, "providers")); err != nil {
 		return nil, err
 	}
@@ -311,7 +320,8 @@ func moveSettings(ctx context.Context, paths []string, stamp string, move func(s
 		if err := resetSafePath(ctx, entry.Path); err != nil {
 			return rollback(err)
 		}
-		if err := move(entry.Path, entry.Backup); err != nil {
+		// A scanner may still hold a file just written under the item.
+		if err := recordfile.RetryHeld(ctx, entry.Path, func() error { return move(entry.Path, entry.Backup) }); err != nil {
 			return rollback(err)
 		}
 		moved = append(moved, entry)

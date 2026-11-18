@@ -1,6 +1,11 @@
 dataclass AgentApplication
   program: str
   title: str
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
 dataclass ChatBinding
   chat_id: str
   chat_title: str
@@ -40,6 +45,82 @@ enum DeliveryObservationOutcome
   UNAVAILABLE = 'unavailable'
 class DispatchError(ValueError)
   __init__(code)
+dataclass EndpointDescription
+  outcome: EndpointDescriptionOutcome | None
+  program: str
+  version: str
+  services: list[EndpointServiceState]
+  refusal: EndpointRefusalDetail | None
+  reason: str
+  checks: list[EndpointProducerCheck]
+enum EndpointDescriptionOutcome
+  DESCRIBED = 'described'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
+  UNSUPPORTED = 'unsupported'
+dataclass EndpointDescriptionResult
+  value: EndpointDescription
+dataclass EndpointProducerCheck
+  kind: str
+  copy: str
+  state: EndpointProducerCheckState | None
+  reason: str
+  checked: str
+enum EndpointProducerCheckState
+  CURRENT = 'current'
+  REPAIRED = 'repaired'
+  STALE = 'stale'
+  REFUSED = 'refused'
+  UNVERIFIED = 'unverified'
+enum EndpointRefusalAsk
+  AVAILABLE = 'available'
+  NONE = 'none'
+enum EndpointRefusalDecision
+  DENIED = 'denied'
+  NOT_GRANTED = 'not_granted'
+  PERSON_ONLY = 'person_only'
+dataclass EndpointRefusalDetail
+  source: EndpointRefusalSource | str
+  decision: EndpointRefusalDecision | None
+  ask: EndpointRefusalAsk | None
+  action: str
+  question: str
+  credential: str
+  retry_after_ms: int
+enum EndpointRefusalSource
+  RIGHTS = 'rights'
+  CREDENTIALS = 'credentials'
+  LICENSE = 'license'
+  TERMS = 'terms'
+  IDENTITY = 'identity'
+  OS = 'os'
+enum EndpointServiceReadiness
+  READY = 'ready'
+  NOT_READY = 'not_ready'
+  UNKNOWN = 'unknown'
+dataclass EndpointServiceState
+  service: str
+  readiness: EndpointServiceReadiness | None
+  reason: str
+  guarantees: list[str]
+  capabilities: dict[str, str]
+  definition_hash: str
+enum FullToolsOutcome
+  ALLOWED = 'allowed'
+  PENDING = 'pending'
+  NOT_ALLOWED = 'not_allowed'
+  FORBIDDEN = 'forbidden'
+  INVALID = 'invalid'
+  UNAVAILABLE = 'unavailable'
+dataclass FullToolsRequest
+  sender: str
+  sender_context: str
+  ask: bool
+dataclass FullToolsResult
+  outcome: FullToolsOutcome | None
+  until_unix_ms: int
+  question: str
 dataclass Header
   message_id: str
   from_: str
@@ -96,6 +177,28 @@ enum Kind
   NOTE = 'note'
   QUESTION = 'question'
   REPLY = 'reply'
+dataclass LoopEditResult
+  outcome: Outcome | None
+dataclass LoopPage
+  outcome: Outcome | None
+  revision: str
+  replies: int
+  pairs: list[LoopPair]
+  cursor: str
+dataclass LoopPair
+  id: str
+  first_application: str
+  second_application: str
+  replies: int | None
+  stops: list[LoopStop]
+dataclass LoopRepliesEdit
+  revision: str
+  pair: str
+  replies: int | None
+dataclass LoopStop
+  conversation: str
+  id: str
+  stopped_at_unix_ms: int
 dataclass Message
   header: Header
   idempotency_key: str
@@ -106,6 +209,9 @@ dataclass MessageRef
 class Messages
   observe_delivery(reference: MessageRef, pairing_epoch: str) -> ObserveDeliveryResult
   inboxes_for_person(cursor: str) -> InboxPage
+  loops_for_person() -> LoopPage
+  set_loop_replies_for_person(edit: LoopRepliesEdit) -> LoopEditResult
+  continue_loop_for_person(conversation: str, stop: str) -> LoopEditResult
   inbox_open_chat(instance: str, source_context: str, status: str, binding: ChatBinding) -> ChatInboxChange
   send_chat(instance: str, source_context: str, request: ChatSendRequest) -> SendResult
   prepare(instance: str, source_context: str, request: PrepareRequest) -> PrepareResult
@@ -116,12 +222,20 @@ class Messages
   wait(instance: str, context: str, view: View | None, after: str, revision: str, wait_ms: int) -> Page
   read_for_person(message_id: str) -> Page
   stop_for_person(message_id: str) -> StopResult
+  request_full_tools(instance: str, source_context: str, request: FullToolsRequest) -> FullToolsResult
   turn_wake(instance: str, source_context: str, wake: str) -> TurnWakeResult
+  person_turn(instance: str, source_context: str) -> TurnWakeResult
 class MessagesClient(Messages)
   __init__(transport)
+  with_description(description: EndpointDescription)
   observe_delivery(reference: MessageRef, pairing_epoch: str) -> ObserveDeliveryResult
   inboxes_for_person(cursor: str) -> InboxPage
+  loops_for_person() -> LoopPage
+  loops_for_person_with_cursor(cursor: str | None) -> LoopPage
+  set_loop_replies_for_person(edit: LoopRepliesEdit) -> LoopEditResult
+  continue_loop_for_person(conversation: str, stop: str) -> LoopEditResult
   inbox_open_chat(instance: str, source_context: str, status: str, binding: ChatBinding) -> ChatInboxChange
+  inbox_open_chat_with_predecessor(instance: str, source_context: str, status: str, binding: ChatBinding, predecessor: str | None) -> ChatInboxChange
   send_chat(instance: str, source_context: str, request: ChatSendRequest) -> SendResult
   prepare(instance: str, source_context: str, request: PrepareRequest) -> PrepareResult
   reply(instance: str, source_context: str, message_id: str, body: str) -> SendResult
@@ -131,7 +245,16 @@ class MessagesClient(Messages)
   wait(instance: str, context: str, view: View | None, after: str, revision: str, wait_ms: int) -> Page
   read_for_person(message_id: str) -> Page
   stop_for_person(message_id: str) -> StopResult
+  request_full_tools(instance: str, source_context: str, request: FullToolsRequest) -> FullToolsResult
   turn_wake(instance: str, source_context: str, wake: str) -> TurnWakeResult
+  person_turn(instance: str, source_context: str) -> TurnWakeResult
+class MessagesDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass ObserveDeliveryResult
   outcome: DeliveryObservationOutcome | None
   delivery: Delivery | None
@@ -222,6 +345,7 @@ dataclass SendResult
   refusal: _dependency_rights.RefusalDetail | None
   context: str
   chat_title: str
+  loop_replies: int
 class ServiceError(Exception)
   __init__(code, message)
 enum ServiceErrorCode
@@ -231,6 +355,7 @@ enum ServiceErrorCode
   UNKNOWN_SERVICE = 'unknown_service'
   UNKNOWN_METHOD = 'unknown_method'
   WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
 dataclass StopResult
   outcome: Outcome | None
   reason: str
@@ -252,20 +377,29 @@ enum UndeliveredReason
   PEER_REMOVED = 'peer_removed'
   LOST = 'lost'
   UNCONFIRMED = 'unconfirmed'
+  RECEIVER_GONE = 'receiver_gone'
 enum View
   BODY = 'body'
   HEADERS = 'headers'
+def call_context()
 def decode(data)
 def decode_agent_application(data)
 def decode_chat_binding(data)
 def decode_chat_inbox_change(data)
 def decode_chat_launch(data)
 def decode_chat_send_request(data)
+def decode_full_tools_request(data)
+def decode_full_tools_result(data)
 def decode_header(data)
 def decode_inbox(data)
 def decode_inbox_change(data)
 def decode_inbox_page(data)
 def decode_inbox_query(data)
+def decode_loop_edit_result(data)
+def decode_loop_page(data)
+def decode_loop_pair(data)
+def decode_loop_replies_edit(data)
+def decode_loop_stop(data)
 def decode_message(data)
 def decode_message_ref(data)
 def decode_observe_delivery_result(data)
@@ -285,11 +419,18 @@ def encode_chat_binding(v)
 def encode_chat_inbox_change(v)
 def encode_chat_launch(v)
 def encode_chat_send_request(v)
+def encode_full_tools_request(v)
+def encode_full_tools_result(v)
 def encode_header(v)
 def encode_inbox(v)
 def encode_inbox_change(v)
 def encode_inbox_page(v)
 def encode_inbox_query(v)
+def encode_loop_edit_result(v)
+def encode_loop_page(v)
+def encode_loop_pair(v)
+def encode_loop_replies_edit(v)
+def encode_loop_stop(v)
 def encode_message(v)
 def encode_message_ref(v)
 def encode_observe_delivery_result(v)
@@ -304,4 +445,6 @@ def encode_send_result(v)
 def encode_stop_result(v)
 def encode_turn_wake_result(v)
 def from_json(kind, data)
+def new_idempotency_key()
+def serve_endpoint(frame, program, version, *services, closed)
 def to_json(value)

@@ -36,11 +36,11 @@ func pairingLoopbackAddress(t *testing.T) string {
 	return address
 }
 
-func waitMachineOperationFinished(t *testing.T, ctx context.Context, control *client.MachineControl, id string) *mwire.MachineOperation {
+func waitMachineOperationFinished(t *testing.T, ctx context.Context, control *mwire.MachineControlClient, id string) *mwire.MachineOperation {
 	t.Helper()
 	after := ""
 	for {
-		view, err := control.Observe(ctx, id, after, time.Second)
+		view, err := control.WithContext(ctx).Observe(id, after, time.Second.Milliseconds())
 		if err != nil || view.Operation == nil {
 			t.Fatalf("operation completion: %+v %v", view, err)
 		}
@@ -138,11 +138,11 @@ func TestMachineControlDomainEffectReplay(t *testing.T) {
 	options, _ := isolatedRuntime(t)
 	stop := startInferenceRuntime(t, options)
 	defer stop()
-	control, err := client.NewVerified(options.endpoint, runtimeExpectation(t)).ResolveMachineControl(ctx, local)
+	control, err := client.NewVerified(options.endpoint, runtimeExpectation(t)).ResolveMachines(ctx, local)
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := control.List(ctx, "", 64)
+	page, err := control.WithContext(ctx).List("", 64)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,38 +157,38 @@ func TestMachineControlDomainEffectReplay(t *testing.T) {
 	preparation := mwire.MachinePreparation{Request: mwire.MachineScopeKindNone, Offer: mwire.MachineScopeKindNone, BindingName: "replay-peer"}
 	request := identity()
 	for _, bad := range []string{"", strings.Repeat("x", 65), "127.0.0.1:1\n"} {
-		if _, e := control.StartOffer(ctx, request, bad, preparation); e == nil {
+		if _, e := control.WithContext(ctx).StartOffer(request, bad, preparation); e == nil {
 			t.Fatalf("unbounded/control invitation address accepted: %q", bad)
 		}
 	}
 	for _, bad := range []string{"", strings.Repeat("x", 75), "oa2:\n"} {
-		if _, e := control.Enter(ctx, request, bad, preparation); e == nil {
+		if _, e := control.WithContext(ctx).Enter(request, bad, preparation); e == nil {
 			t.Fatal("invalid code structure reached native operation")
 		}
 	}
 	for _, bad := range []string{"", strings.Repeat("x", 81), "op\n"} {
-		if _, e := control.Observe(ctx, bad, "", 0); e == nil {
+		if _, e := control.WithContext(ctx).Observe(bad, "", 0); e == nil {
 			t.Fatal("invalid Observe identity structure accepted")
 		}
-		if _, e := control.Cancel(ctx, bad); e == nil {
+		if _, e := control.WithContext(ctx).Cancel(bad); e == nil {
 			t.Fatal("invalid Cancel identity structure accepted")
 		}
 	}
 	for _, bad := range []string{strings.Repeat("x", 161), "cursor\n"} {
-		if _, e := control.Observe(ctx, "unknown", bad, 0); e == nil {
+		if _, e := control.WithContext(ctx).Observe("unknown", bad, 0); e == nil {
 			t.Fatal("invalid O1 cursor structure accepted")
 		}
-		if _, e := control.List(ctx, bad, 64); e == nil {
+		if _, e := control.WithContext(ctx).List(bad, 64); e == nil {
 			t.Fatal("invalid L1 cursor structure accepted")
 		}
 	}
 	for _, bad := range []string{"", strings.Repeat("1", 33), "1\n"} {
-		if _, e := control.Remove(ctx, bad, strings.Repeat("a", 64)); e == nil {
+		if _, e := control.WithContext(ctx).Remove(bad, strings.Repeat("a", 64)); e == nil {
 			t.Fatal("invalid removal revision structure accepted")
 		}
 	}
 	for _, bad := range []string{"", strings.Repeat("a", 65), strings.Repeat("a", 63) + "\n"} {
-		if _, e := control.Remove(ctx, "1", bad); e == nil {
+		if _, e := control.WithContext(ctx).Remove("1", bad); e == nil {
 			t.Fatal("invalid removal key structure accepted")
 		}
 	}
@@ -197,16 +197,16 @@ func TestMachineControlDomainEffectReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := control.StartOffer(ctx, request, address, preparation)
+	first, err := control.WithContext(ctx).StartOffer(request, address, preparation)
 	if err != nil || first.Outcome != mwire.MachineStartOutcomeStarted || first.Operation == nil {
 		t.Fatalf("offer: %+v %v", first, err)
 	}
 	for n := 0; n < 2; n++ {
-		repeated, e := control.StartOffer(ctx, request, address, preparation)
+		repeated, e := control.WithContext(ctx).StartOffer(request, address, preparation)
 		if e != nil || repeated.Outcome != mwire.MachineStartOutcomeExisting || repeated.Operation.ID != first.Operation.ID {
 			t.Fatalf("offer replay: %+v %v", repeated, e)
 		}
-		abandoned, e := control.Cancel(ctx, first.Operation.ID)
+		abandoned, e := control.WithContext(ctx).Cancel(first.Operation.ID)
 		if e != nil || abandoned.Outcome != mwire.MachineCancelOutcomeUpdated {
 			t.Fatalf("cancel replay: %+v %v", abandoned, e)
 		}
@@ -221,7 +221,7 @@ func TestMachineControlDomainEffectReplay(t *testing.T) {
 	if err = held.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if repeated, e := control.StartOffer(ctx, request, address, preparation); e != nil || repeated.Outcome != mwire.MachineStartOutcomeExisting {
+	if repeated, e := control.WithContext(ctx).StartOffer(request, address, preparation); e != nil || repeated.Outcome != mwire.MachineStartOutcomeExisting {
 		t.Fatalf("ended offer replay: %+v %v", repeated, e)
 	}
 	held, err = net.Listen("tcp4", net.JoinHostPort("127.0.0.1", port))
@@ -231,7 +231,7 @@ func TestMachineControlDomainEffectReplay(t *testing.T) {
 	held.Close()
 	changed := preparation
 	changed.BindingName = "changed-peer"
-	if result, e := control.StartOffer(ctx, request, address, changed); e != nil || result.Outcome != mwire.MachineStartOutcomeConflict {
+	if result, e := control.WithContext(ctx).StartOffer(request, address, changed); e != nil || result.Outcome != mwire.MachineStartOutcomeConflict {
 		t.Fatalf("changed offer: %+v %v", result, e)
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -254,7 +254,7 @@ func TestMachineControlDomainEffectReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	request = identity()
-	entered, err := control.Enter(ctx, request, code, preparation)
+	entered, err := control.WithContext(ctx).Enter(request, code, preparation)
 	if err != nil || entered.Outcome != mwire.MachineStartOutcomeStarted || entered.Operation == nil {
 		t.Fatalf("enter: %+v %v", entered, err)
 	}
@@ -268,12 +268,12 @@ func TestMachineControlDomainEffectReplay(t *testing.T) {
 	}
 	// The same live fixture listener observes any accidental replay dial.
 	for n := 0; n < 2; n++ {
-		repeated, e := control.Enter(ctx, request, code, preparation)
+		repeated, e := control.WithContext(ctx).Enter(request, code, preparation)
 		if e != nil || repeated.Outcome != mwire.MachineStartOutcomeExisting || repeated.Operation.ID != entered.Operation.ID {
 			t.Fatalf("enter replay: %+v %v", repeated, e)
 		}
 	}
-	if result, e := control.Enter(ctx, request, code, changed); e != nil || result.Outcome != mwire.MachineStartOutcomeConflict {
+	if result, e := control.WithContext(ctx).Enter(request, code, changed); e != nil || result.Outcome != mwire.MachineStartOutcomeConflict {
 		t.Fatalf("changed enter: %+v %v", result, e)
 	}
 	if err = listener.(*net.TCPListener).SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
@@ -297,11 +297,11 @@ func TestMachineControlAdmissionReplayAndCursorRefusals(t *testing.T) {
 	stop := startInferenceRuntime(t, options)
 	defer stop()
 	machine := client.NewVerified(options.endpoint, runtimeExpectation(t))
-	control, err := machine.ResolveMachineControl(ctx, local)
+	control, err := machine.ResolveMachines(ctx, local)
 	if err != nil {
 		t.Fatal(err)
 	}
-	application, err := machine.ResolveAsks(ctx, local)
+	application, err := machine.ResolveAsksApplication(ctx, local)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ func TestMachineControlAdmissionReplayAndCursorRefusals(t *testing.T) {
 	if answer, e := application.AskContext(ctx, forged); e != nil || answer.Outcome.String() != "forbidden" {
 		t.Fatalf("external caller forged runtime pairing occurrence: %v %v", answer.Outcome, e)
 	}
-	page, err := control.List(ctx, "", 64)
+	page, err := control.WithContext(ctx).List("", 64)
 	if err != nil || page.Outcome != mwire.MachineListOutcomePage {
 		t.Fatal("initial list unavailable")
 	}
@@ -335,37 +335,37 @@ func TestMachineControlAdmissionReplayAndCursorRefusals(t *testing.T) {
 		case "future":
 			bad.ExpiresMs += 120001
 		}
-		result, e := control.StartOffer(ctx, bad, address, prepared)
+		result, e := control.WithContext(ctx).StartOffer(bad, address, prepared)
 		if e != nil || result.Outcome != mwire.MachineStartOutcomeExpired {
 			t.Fatalf("%s before any bind: %v %v", kind, result.Outcome, e)
 		}
 	}
-	first, err := control.StartOffer(ctx, request, address, prepared)
+	first, err := control.WithContext(ctx).StartOffer(request, address, prepared)
 	if err != nil || first.Outcome != mwire.MachineStartOutcomeUnavailable || first.Operation == nil {
 		t.Fatalf("occupied fixture refusal: %v %v", first.Outcome, err)
 	}
 	if err = occupied.Close(); err != nil {
 		t.Fatal(err)
 	}
-	replay, err := control.StartOffer(ctx, request, address, prepared)
+	replay, err := control.WithContext(ctx).StartOffer(request, address, prepared)
 	if err != nil || replay.Outcome != mwire.MachineStartOutcomeExisting || replay.Operation.ID != first.Operation.ID || replay.Code != "" {
 		t.Fatalf("exact failed operation replay retried: %v %v", replay.Outcome, err)
 	}
 	changed := prepared
 	changed.BindingName = "other"
-	conflict, err := control.StartOffer(ctx, request, address, changed)
+	conflict, err := control.WithContext(ctx).StartOffer(request, address, changed)
 	if err != nil || conflict.Outcome != mwire.MachineStartOutcomeConflict {
 		t.Fatal("same operation arguments were replaced")
 	}
-	gap, err := control.Observe(ctx, first.Operation.ID, "another-epoch:cursor", 0)
+	gap, err := control.WithContext(ctx).Observe(first.Operation.ID, "another-epoch:cursor", 0)
 	if err != nil || gap.Outcome != mwire.MachineObserveOutcomeGap {
 		t.Fatal("foreign observation cursor accepted")
 	}
-	unknown, err := control.Observe(ctx, page.Epoch+".11111111111111111111111111111111", "", 0)
+	unknown, err := control.WithContext(ctx).Observe(page.Epoch+".11111111111111111111111111111111", "", 0)
 	if err != nil || unknown.Outcome != mwire.MachineObserveOutcomeUnknown {
 		t.Fatal("unknown operation fabricated")
 	}
-	badPage, err := control.List(ctx, "another-epoch:cursor", 64)
+	badPage, err := control.WithContext(ctx).List("another-epoch:cursor", 64)
 	if err != nil || badPage.Outcome != mwire.MachineListOutcomeGap {
 		t.Fatal("foreign list cursor accepted")
 	}
@@ -384,7 +384,7 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 	for _, mode := range []string{"identity_only", "one_direction", "native_no", "request_mismatch"} {
 		t.Run(mode, func(t *testing.T) {
 			offered := mode != "identity_only" && mode != "request_mismatch"
-			ctx, cancel := context.WithTimeout(context.Background(), 80*time.Second)
+			ctx, cancel := testWaitContext(t, context.Background())
 			defer cancel()
 			a, _ := isolatedRuntime(t)
 			b, _ := isolatedRuntime(t)
@@ -393,27 +393,54 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 			stopB := startInferenceRuntime(t, b)
 			defer func() { stopB() }()
 			machines := []*client.Machine{client.NewVerified(a.endpoint, runtimeExpectation(t)), client.NewVerified(b.endpoint, runtimeExpectation(t))}
-			controls := make([]*client.MachineControl, 2)
+			controls := make([]*mwire.MachineControlClient, 2)
 			requests := make([]mwire.MachineRequestIdentity, 2)
+			listPage := func(control *mwire.MachineControlClient) mwire.MachinePage {
+				t.Helper()
+				const pairingListRetryCadence = 10 * time.Millisecond
+				for {
+					page, err := control.WithContext(ctx).List("", 64)
+					if err != nil {
+						t.Fatalf("local list: %v", err)
+					}
+					if page.Outcome == mwire.MachineListOutcomePage && page.Revision != "" {
+						return page
+					}
+					if page.Outcome != mwire.MachineListOutcomeUnavailable {
+						t.Fatalf("local list: %v, revision %q", page.Outcome, page.Revision)
+					}
+					// Startup reconciliation may be holding pairing state.
+					select {
+					case <-ctx.Done():
+						t.Fatalf("local list still unavailable: %v", ctx.Err())
+					case <-time.After(pairingListRetryCadence):
+					}
+				}
+			}
+			// removeMachine retries the same nonwaiting read as listPage: a
+			// restarted runtime's reconciliation may still hold pairing state.
+			removeMachine := func(control *mwire.MachineControlClient, revision, key string) (mwire.MachineRemoval, error) {
+				t.Helper()
+				const pairingRemoveRetryCadence = 10 * time.Millisecond
+				for {
+					removed, err := control.WithContext(ctx).Remove(revision, key)
+					if err != nil || removed.Outcome != mwire.MachineRemoveOutcomeUnavailable {
+						return removed, err
+					}
+					select {
+					case <-ctx.Done():
+						return removed, ctx.Err()
+					case <-time.After(pairingRemoveRetryCadence):
+					}
+				}
+			}
 			for i, m := range machines {
 				var err error
-				controls[i], err = m.ResolveMachineControl(ctx, local)
+				controls[i], err = m.ResolveMachines(ctx, local)
 				if err != nil {
 					t.Fatal(err)
 				}
-				page, err := controls[i].List(ctx, "", 64)
-				// Native admission may observe the provider owner's startup
-				// reconciliation holding pairing state. Wait for the first page.
-				for err == nil && page.Outcome == mwire.MachineListOutcomeUnavailable && ctx.Err() == nil {
-					select {
-					case <-ctx.Done():
-					case <-time.After(10 * time.Millisecond):
-					}
-					page, err = controls[i].List(ctx, "", 64)
-				}
-				if err != nil || page.Outcome != mwire.MachineListOutcomePage {
-					t.Fatalf("initial local list: %v %v", page.Outcome, err)
-				}
+				page := listPage(controls[i])
 				nonce, err := randomPairingHex()
 				if err != nil {
 					t.Fatal(err)
@@ -434,11 +461,11 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 			if mode == "request_mismatch" {
 				preparations[0].Request = mwire.MachineScopeKindOneHostInference
 			}
-			offer, err := controls[1].StartOffer(ctx, requests[1], pairingLoopbackAddress(t), preparations[1])
+			offer, err := controls[1].WithContext(ctx).StartOffer(requests[1], pairingLoopbackAddress(t), preparations[1])
 			if err != nil || offer.Outcome != mwire.MachineStartOutcomeStarted || offer.Code == "" {
 				t.Fatalf("start offer: %v %v", offer.Outcome, err)
 			}
-			entered, err := controls[0].Enter(ctx, requests[0], offer.Code, preparations[0])
+			entered, err := controls[0].WithContext(ctx).Enter(requests[0], offer.Code, preparations[0])
 			if err != nil || entered.Outcome != mwire.MachineStartOutcomeStarted {
 				t.Fatalf("enter: %v %v", entered.Outcome, err)
 			}
@@ -446,7 +473,7 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 			if mode == "request_mismatch" {
 				for i := range controls {
 					for {
-						v, e := controls[i].Observe(ctx, ids[i], "", 0)
+						v, e := controls[i].WithContext(ctx).Observe(ids[i], "", 0)
 						if e != nil {
 							t.Fatal(e)
 						}
@@ -462,7 +489,7 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 						case <-time.After(10 * time.Millisecond):
 						}
 					}
-					page, e := controls[i].List(ctx, "", 64)
+					page, e := controls[i].WithContext(ctx).List("", 64)
 					if e != nil || len(page.Machines) != 0 {
 						t.Fatal("mismatched directions produced a pin")
 					}
@@ -472,7 +499,7 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 			views := make([]mwire.MachineObservation, 2)
 			for i := range controls {
 				for {
-					views[i], err = controls[i].Observe(ctx, ids[i], "", 0)
+					views[i], err = controls[i].WithContext(ctx).Observe(ids[i], "", 0)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -513,7 +540,7 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 			if mode == "native_no" {
 				for i := range controls {
 					for {
-						v, e := controls[i].Observe(ctx, ids[i], "", 0)
+						v, e := controls[i].WithContext(ctx).Observe(ids[i], "", 0)
 						if e != nil {
 							t.Fatal(e)
 						}
@@ -526,7 +553,7 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 						case <-time.After(10 * time.Millisecond):
 						}
 					}
-					page, e := controls[i].List(ctx, "", 64)
+					page, e := controls[i].WithContext(ctx).List("", 64)
 					if e != nil {
 						t.Fatal(e)
 					}
@@ -536,11 +563,11 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 						}
 					}
 				}
-				page, e := controls[0].List(ctx, "", 64)
+				page, e := controls[0].WithContext(ctx).List("", 64)
 				if e != nil || len(page.Machines) != 1 || page.Machines[0].State != "uncertain" {
 					t.Fatalf("lost local Yes not retained: %+v %v", page, e)
 				}
-				removed, e := controls[0].Remove(ctx, page.Revision, page.Machines[0].PeerKey)
+				removed, e := controls[0].WithContext(ctx).Remove(page.Revision, page.Machines[0].PeerKey)
 				if e != nil || removed.Outcome != mwire.MachineRemoveOutcomeRemoved {
 					t.Fatalf("explicit uncertain cleanup: %v %v", removed.Outcome, e)
 				}
@@ -551,7 +578,7 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 			}
 			for i := range controls {
 				for {
-					v, err := controls[i].Observe(ctx, ids[i], "", 0)
+					v, err := controls[i].WithContext(ctx).Observe(ids[i], "", 0)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -632,7 +659,7 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 					t.Fatal("missing machine fell back")
 				}
 				for i, control := range controls {
-					page, e := control.List(ctx, "", 64)
+					page, e := control.WithContext(ctx).List("", 64)
 					if e != nil || len(page.Machines) != 1 || page.Machines[0].BindingName != preparations[i].BindingName {
 						t.Fatalf("public peer-book name: %+v %v", page, e)
 					}
@@ -686,7 +713,7 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 				stopB = startInferenceRuntime(t, b)
 				stopA = startInferenceRuntime(t, a)
 				for i, m := range machines {
-					controls[i], err = m.ResolveMachineControl(ctx, local)
+					controls[i], err = m.ResolveMachines(ctx, local)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -732,7 +759,7 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				page, e := registry.Registrations(ctx, "", 64)
+				page, e := registry.WithContext(ctx).Registrations("", 64)
 				if e != nil || page.Outcome.String() != "page" {
 					t.Fatalf("registered collision source: %+v %v", page, e)
 				}
@@ -770,7 +797,7 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				registered, e := localRegistry.Registrations(ctx, "", 64)
+				registered, e := localRegistry.WithContext(ctx).Registrations("", 64)
 				if e != nil || registered.Outcome != registration.OutcomePage {
 					t.Fatalf("restored collision registration: %+v %v", registered, e)
 				}
@@ -785,26 +812,23 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 				if collisionRevision == "" {
 					t.Fatal("registry lost the restored collision")
 				}
-				cleared, e := localRegistry.Remove(ctx, collisionRevision, registration.FacetReference{Kind: registration.FacetKindHost, Name: "machine-b"})
+				cleared, e := localRegistry.WithContext(ctx).Remove(collisionRevision, registration.FacetReference{Kind: registration.FacetKindHost, Name: "machine-b"})
 				if e != nil || cleared.Outcome != registration.OutcomeApplied {
 					t.Fatalf("remove restored collision: %+v %v", cleared, e)
 				}
 				stopA()
-				if e = os.Remove(collision); e != nil {
+				if e = removeAroundScanners(t, collision); e != nil {
 					t.Fatal(e)
 				}
 				stopA = startInferenceRuntime(t, a)
 				assertHosts(true)
-				controls[0], err = machines[0].ResolveMachineControl(ctx, local)
+				controls[0], err = machines[0].ResolveMachines(ctx, local)
 				if err != nil {
 					t.Fatal(err)
 				}
 			}
-			page, err := controls[0].List(ctx, "", 64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			removed, err := controls[0].Remove(ctx, page.Revision, peerKey)
+			page := listPage(controls[0])
+			removed, err := removeMachine(controls[0], page.Revision, peerKey)
 			if err != nil || removed.Outcome != mwire.MachineRemoveOutcomeRemoved {
 				t.Fatalf("Remove: %v %v", removed.Outcome, err)
 			}
@@ -816,10 +840,7 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 					t.Fatal("removed machine fell back")
 				}
 			}
-			afterRemove, err := controls[0].List(ctx, "", 64)
-			if err != nil {
-				t.Fatal(err)
-			}
+			afterRemove := listPage(controls[0])
 			beforeState, err := os.ReadFile(state.path)
 			if err != nil {
 				t.Fatal(err)
@@ -833,7 +854,7 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 				t.Fatal(err)
 			}
 			for n := 0; n < 2; n++ {
-				replayed, e := controls[0].Remove(ctx, page.Revision, peerKey)
+				replayed, e := controls[0].WithContext(ctx).Remove(page.Revision, peerKey)
 				if e != nil || replayed.Outcome != mwire.MachineRemoveOutcomeConflict || replayed.Revision != afterRemove.Revision {
 					t.Fatalf("old removal replay: %+v %v", replayed, e)
 				}
@@ -849,7 +870,7 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 			if _, _, err = state.outgoingTLS(ctx, peerKey); err == nil {
 				t.Fatal("removed pin retained outgoing access")
 			}
-			replay, e := controls[0].Enter(ctx, requests[0], offer.Code, preparations[0])
+			replay, e := controls[0].WithContext(ctx).Enter(requests[0], offer.Code, preparations[0])
 			wantReplay := mwire.MachineStartOutcomeExisting
 			if mode == "one_direction" {
 				wantReplay = mwire.MachineStartOutcomeExpired
@@ -860,16 +881,16 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 			// The runtime owns subsequent CAS replacements. The independently
 			// loaded pre-removal handle must reject its changed anchor; observe
 			// current membership through the actual local service owner.
-			remaining, e := controls[0].List(ctx, "", 64)
+			remaining, e := controls[0].WithContext(ctx).List("", 64)
 			if e != nil || remaining.Outcome != mwire.MachineListOutcomePage || len(remaining.Machines) != 0 {
 				t.Fatal("completed occurrence regranted a removed pin")
 			}
-			other, e := controls[1].List(ctx, "", 64)
+			other, e := controls[1].WithContext(ctx).List("", 64)
 			if e != nil || len(other.Machines) != 1 || other.Machines[0].State != "active" {
 				t.Fatal("local Remove implied reciprocal removal")
 			}
 			keyA := other.Machines[0].PeerKey
-			removed, e = controls[1].Remove(ctx, other.Revision, keyA)
+			removed, e = controls[1].WithContext(ctx).Remove(other.Revision, keyA)
 			if e != nil || removed.Outcome != mwire.MachineRemoveOutcomeRemoved {
 				t.Fatalf("receiving Remove: %v %v", removed.Outcome, e)
 			}
@@ -882,7 +903,7 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 				t.Fatal(e)
 			}
 			for n := 0; n < 2; n++ {
-				replayed, e := controls[1].Remove(ctx, other.Revision, keyA)
+				replayed, e := controls[1].WithContext(ctx).Remove(other.Revision, keyA)
 				if e != nil || replayed.Outcome != mwire.MachineRemoveOutcomeConflict || replayed.Revision != removed.Revision {
 					t.Fatalf("receiving removal replay: %+v %v", replayed, e)
 				}

@@ -14,7 +14,8 @@ refusal {
  10: missing_field(stage="structure")
  11: bad_binary(stage="structure")
  12: bad_enum(stage="structure")
- 13: trailing_bytes(stage="document")
+ 13: bad_value(stage="structure")
+ 14: trailing_bytes(stage="document")
 }
 typedef string timestamp(write="rfc3339-micros",read="rfc3339-wide")
 const i32 max_append_bytes = 65536
@@ -44,10 +45,17 @@ struct ReadResult {
  2: optional Chunk chunk(omit="absent")
 }(unknown_fields="refuse",doc="Chunk present exactly for data. changed reports observed mutation and invalidates resource; discard assembly and explicitly reopen. Mutation detection is advisory; verify completed bytes.")
 struct CloseResult { 1: required CloseOutcome outcome }(unknown_fields="refuse")
+typedef string ContentDigest(length="1..128",pattern="no_control")
+enum MissingOutcome { 1: answered 2: forbidden 3: invalid 4: unavailable }(unknown="refuse",reader="act")
+struct MissingResult {
+ 1: required MissingOutcome outcome
+ 2: required list<ContentDigest> missing(length="0..256")
+}(unknown_fields="grant",doc="missing lists, in the order asked with repeats removed, every asked digest the store lacks and every asked digest the caller may not read; it is empty for every outcome except answered.")
 service ContentReader {
  OpenResult Open(1:string digest)(result_present="resource",result_when="outcome",result_is="opened",doc="Canonical sha256: plus 64 lowercase hexadecimal digits. Explicit content policy required; same-account identity alone grants no content permission. At most 32 resources globally and 8 per scope; 30 seconds idle expires.")
  ReadResult Read(1:string handle,2:i64 offset,3:i64 max_bytes)(readonly="true",result_present="chunk",result_when="outcome",result_is="data",doc="offset>=0; max_bytes is 1..65536. Authority rechecked before bytes. Unknown/expired/closed/restarted resources give gap; another scope's known resource gives forbidden.")
  CloseResult Close(1:string handle)(idempotent="true",doc="Release own scoped resource even after content authorization revocation. Provider shutdown closes all owned resources.")
+ MissingResult Missing(1:list<ContentDigest> digests(length="1..256"))(readonly="true",doc="Which of up to 256 canonical digests the store lacks. Each digest is decided under the read policy Open uses, before any lookup; a digest the caller may not read is reported missing, so the answer reveals nothing the caller cannot read. forbidden when the caller may read none of them; unavailable when a decision cannot be made; invalid when a digest is not canonical. Opens no resource and takes no resource slot. An earlier content-reader@1 returns unknown_method.")
 }(wire_name="abstraction.storage/content-reader@1",doc="[ContentReader](https://openabstractions.github.io/reference.html#concept-storage.content-reader-service). Read-only bounded access through configured native Store+Local adapters. Naming lookup is unverified; unsupported providers refuse. Writes use the separate content-writer profile. Callbacks are trusted provider code required to honor bounded execution/context.")
 
 enum BeginOutcome { 1: started 2: committed 3: present 4: forbidden 5: invalid 6: conflict 7: too_large 8: busy 9: unsupported 10: unavailable 11: exhausted }(unknown="refuse")
@@ -85,11 +93,20 @@ struct CommitResult {
  3: required i64 received
 }(unknown_fields="refuse",doc="stored present exactly for committed with hashed evidence. For incomplete, received is the next accepted offset. Other outcomes carry zero.")
 struct AbortResult { 1: required AbortOutcome outcome }(unknown_fields="refuse")
+enum WriterUsageOutcome { 1: available 2: forbidden 3: invalid 4: unavailable }(unknown="refuse",reader="act")
+struct WriterUsage {
+ 1: required i64 free(range="0..9223372036854775807")
+ 2: required i64 floor(range="0..9223372036854775807")
+ 3: required i64 used(range="0..9223372036854775807")
+ 4: optional i64 budget(omit="absent",range="1..9223372036854775807")
+}(unknown_fields="grant",doc="free is the bytes the store's volume has free now, less the declared bytes live uploads still need. floor is the free space Begin keeps on that volume (STO-W14). used is the bytes of present objects the calling program committed or names with an active declared hold, each object counted once (STO-W15). budget is present exactly when the person set a per-app budget; it then bounds used, the remaining bytes of the program's live uploads and a new declared size.")
+struct WriterUsageResult { 1: required WriterUsageOutcome outcome 2: optional WriterUsage usage(omit="absent") }(unknown_fields="grant",doc="usage present exactly for available.")
 service ContentWriter {
  BeginResult Begin(1:string request,2:string digest,3:i64 size)(idempotency_key="request",result_present="upload",result_when="outcome",result_is="started",doc="request is a caller-retained identity of 16..128 characters from A-Z a-z 0-9 _ -, scoped to the receiving account/program. digest is canonical sha256; size is the declared total, 0..limit. Write authorization precedes every lookup and provider effect. The same request with the same digest and size returns its live upload or committed result; different digest or size is conflict. present reports an existing naming match. busy reports another live upload of the same digest. At most 16 uploads globally, 4 per scope and 256 request records.")
  AppendResult Append(1:string handle,2:i64 offset,3:binary data)(doc="data is 1..65536 bytes at offset equal to received. Authority rechecked before bytes are staged. A different offset stages nothing and returns out_of_order with received. Bytes beyond the declared size stage nothing and return too_large. Unknown/expired/aborted/restarted uploads give gap; another scope's upload gives forbidden.")
  CommitResult Commit(1:string handle)(result_present="stored",result_when="outcome",result_is="committed",doc="Authority rechecked before visibility. Requires received equal to size and the staged bytes to hash to digest; mismatch discards the upload. Visibility changes in one provider commit step; readers observe no partial content.")
  AbortResult Abort(1:string handle)(doc="Discard own staged upload and its request record, including after write authorization revocation.")
+ WriterUsageResult Usage()(readonly="true",result_present="usage",result_when="outcome",result_is="available",doc="The bound calling program's own room: the volume's free bytes and floor, its used bytes and its budget. A Begin refused exhausted for space or budget is explained here (STO-W14, STO-W15). An earlier content-writer@1 returns unknown_method.")
 }(wire_name="abstraction.storage/content-writer@1",doc="[ContentWriter](https://openabstractions.github.io/reference.html#concept-storage.content-writer-service): Bounded authorized writes through configured native Store+Local+Writable adapters. Uploads idle for 30 seconds expire and are discarded. Committed request records are retained for 10 minutes within one provider lifetime. Provider shutdown discards staged uploads.")
 
 enum ChangeKind { 1: added 2: removed }(unknown="refuse")
@@ -260,8 +277,23 @@ service Inventory {
 
 enum RemoveOutcome { 1: removed 2: not_found 3: held 4: busy 5: unsupported 6: forbidden 7: invalid 8: unavailable }(unknown="refuse",reader="act")
 struct RemoveResult { 1: required RemoveOutcome outcome 2: required list<Holder> holders }(unknown_fields="refuse",doc="held carries the holders whose declared or verified holds prevented removal; other outcomes carry none.")
+enum StoreUsageOutcome { 1: available 2: forbidden 3: invalid 4: unavailable }(unknown="refuse",reader="act")
+struct ApplicationUsage {
+ 1: required Holder holder
+ 2: required i64 bytes(range="0..9223372036854775807")
+ 3: required i64 count(range="0..9223372036854775807")
+}(unknown_fields="grant",doc="One program's share of the store: bytes and count measure the present objects it committed or names with an active declared hold, each counted once for that program. An object two programs share counts for both.")
+struct StoreUsage {
+ 1: required i64 free(range="0..9223372036854775807")
+ 2: required i64 floor(range="0..9223372036854775807")
+ 3: required list<ApplicationUsage> applications(length="0..256")
+ 4: required i64 unattributed(range="0..9223372036854775807")
+ 5: optional i64 budget(omit="absent",range="1..9223372036854775807")
+}(unknown_fields="grant",doc="free and floor as WriterUsage. applications lists at most 256 programs, largest first. unattributed is the bytes of present objects no program committed or holds. budget is the person's per-app budget, absent when off.")
+struct StoreUsageResult { 1: required StoreUsageOutcome outcome 2: optional StoreUsage usage(omit="absent") }(unknown_fields="grant",doc="usage present exactly for available.")
 service ContentRemover {
  RemoveResult Remove(1:string target)(doc="Remove an unheld manifest or object from a Removable store, journaled as removed. Gated by abstraction.storage/content.remove on resource store:<name>. A target only observed holds ever named is removable after a recorded asks answer. A target in a store whose source does not list remove among its capabilities is unsupported.")
+ StoreUsageResult Usage()(readonly="true",result_present="usage",result_when="outcome",result_is="available",doc="Per-program usage of the service's own store, under the operator admission that lists removal candidates (STO-W16). Reading usage removes nothing and asks nothing. An earlier content-remover@1 returns unknown_method.")
 }(wire_name="abstraction.storage/content-remover@1")
 
 // Provider side, served by inventoryd and by any third-party source, read by the runtime.

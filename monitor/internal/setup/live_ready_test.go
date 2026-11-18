@@ -12,20 +12,21 @@ import (
 
 // The owner's 2026-11-09 report: Setup said pictures were ready while every
 // picture failed. A picture model the engine does not serve stops the part
-// before its permissions and Ready; a rerun says nothing is set up.
-func TestStepPicturesNotServedStopBeforeGrantAndReady(t *testing.T) {
+// before the picture default and Ready; a rerun says nothing is set up.
+func TestStepPicturesNotServedStopBeforeDefaultAndReady(t *testing.T) {
 	w := newStepWorld(t)
-	w.apps = bothApps()[1:]
 	f := newPictureFake(w)
 	notServed := errors.New("the picture engine does not serve FLUX.2 Klein 4B; its own check did not pass")
 	bind := func() SetupStep {
 		s := f.with(w, w.step())
+		s.AccountDefaults, s.JournalPath = true, filepath.Join(w.root, "step-account-image.json")
+		s.Requester = &StepRequester{App: "Easel Studio", Use: UseImage}
 		s.Owners.Pictures.Configure = func(context.Context) error { f.configures++; return notServed }
 		// The offer reads the runtime: an engine that does not serve the
 		// model is unprepared, whatever the journal recorded.
 		offer := s.Owners.Pictures.Offer
-		s.Owners.Pictures.Offer = func(ctx context.Context, app StepApp) (StepPictureOffer, error) {
-			o, err := offer(ctx, app)
+		s.Owners.Pictures.Offer = func(ctx context.Context) (StepPictureOffer, error) {
+			o, err := offer(ctx)
 			o.Configured = false
 			return o, err
 		}
@@ -34,11 +35,11 @@ func TestStepPicturesNotServedStopBeforeGrantAndReady(t *testing.T) {
 	if outcome, err := bind().RunAndReport(context.Background()); err == nil {
 		t.Fatalf("an engine that does not serve the model set up: %q", outcome)
 	}
-	if len(f.grants) != 0 || f.configures != 1 {
-		t.Fatalf("grants %d configures %d", len(f.grants), f.configures)
+	if f.selects != 0 || f.configures != 1 {
+		t.Fatalf("picture defaults %d configures %d", f.selects, f.configures)
 	}
-	state, _ := w.step().Load(context.Background())
-	if state.Granted || state.Progress == stepReady {
+	state, _ := bind().Load(context.Background())
+	if state.Progress == stepReady {
 		t.Fatalf("journal = %+v", state)
 	}
 	for _, n := range w.notices {

@@ -16,6 +16,15 @@ import (
 // An ordinary development build carries no maintenance authority.
 var shippedProviderImages string
 
+// shippedImageAdmission separates installer custody from the ordinary signer
+// continuity check. Either check can pass without the other.
+type shippedImageAdmission struct {
+	cause          string
+	ordinary       bool
+	machineDigest  string
+	recheckMachine func() error
+}
+
 type shippedImageReviewCandidate struct{ Key, Revision, Cause string }
 
 func parseShippedProviderImages(encoded string) (map[string]string, error) {

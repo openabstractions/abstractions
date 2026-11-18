@@ -4,6 +4,7 @@ package win
 
 import (
 	"fmt"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -17,7 +18,13 @@ var (
 	openInputDesktop                 = user32.NewProc("OpenInputDesktop")
 	getUserObjectInformation         = user32.NewProc("GetUserObjectInformationW")
 	closeDesktop                     = user32.NewProc("CloseDesktop")
+	setWinEventHook                  = user32.NewProc("SetWinEventHook")
+	unhookWinEvent                   = user32.NewProc("UnhookWinEvent")
+	desktopSwitchCallback            = syscall.NewCallback(desktopSwitched)
 )
+
+// desktopSwitchHooks maps each desktop-switch hook to its window's callback.
+var desktopSwitchHooks sync.Map
 
 const (
 	wmWtsSessionChange   = 0x02B1
@@ -26,6 +33,10 @@ const (
 	wtsSessionUnlock     = 0x8
 	desktopReadObjects   = 0x0001
 	uoiName              = 2
+	// eventSystemDesktopSwitch is EVENT_SYSTEM_DESKTOPSWITCH. The hook is
+	// out of context: Windows queues it to the hooking thread's messages.
+	eventSystemDesktopSwitch = 0x0020
+	winEventOutOfContext     = 0x0000
 )
 
 // WatchSessionChanges registers this window for this session's lock and
@@ -40,6 +51,41 @@ func (w *Window) WatchSessionChanges(onChange func(locked bool)) error {
 	}
 	w.sessionChange = onChange
 	return nil
+}
+
+// WatchDesktopSwitch calls onSwitch on the window's thread each time the
+// input desktop changes: to and from the secure desktop of an elevation
+// prompt, the screen saver and the lock screen. InteractiveDesktop reads the
+// desktop that is current after the switch. Call it on the window's thread;
+// the hook ends with the window.
+func (w *Window) WatchDesktopSwitch(onSwitch func()) error {
+	if onSwitch == nil {
+		return fmt.Errorf("desktop switch callback is required")
+	}
+	hook, _, err := setWinEventHook.Call(eventSystemDesktopSwitch, eventSystemDesktopSwitch, 0, desktopSwitchCallback, 0, 0, winEventOutOfContext)
+	if hook == 0 {
+		return fmt.Errorf("watch desktop switches: %w", err)
+	}
+	desktopSwitchHooks.Store(hook, onSwitch)
+	w.desktopHooks = append(w.desktopHooks, hook)
+	return nil
+}
+
+// desktopSwitched is the WinEventProc of every desktop-switch hook.
+func desktopSwitched(hook, event, hwnd, object, child, thread, at uintptr) uintptr {
+	if onSwitch, ok := desktopSwitchHooks.Load(hook); ok {
+		onSwitch.(func())()
+	}
+	return 0
+}
+
+// unhookDesktopSwitches ends the window's desktop-switch hooks on its thread.
+func (w *Window) unhookDesktopSwitches() {
+	for _, hook := range w.desktopHooks {
+		unhookWinEvent.Call(hook)
+		desktopSwitchHooks.Delete(hook)
+	}
+	w.desktopHooks = nil
 }
 
 // InteractiveDesktop reports whether the input desktop is the user's normal

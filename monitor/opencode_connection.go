@@ -58,7 +58,6 @@ type installedAgentConnectionOwner struct {
 	native       claudeEnrollmentClient
 	readHost     func(context.Context) (*fwire.ApplicationDescriptor, error)
 	register     func(context.Context, fwire.ApplicationDescriptor) (fwire.ApplicationChange, error)
-	registerHost func(context.Context, fwire.ApplicationDescriptor, string) error
 	admit        func(context.Context, claudePanelImage) (claudePanelImage, error)
 	currency     func(context.Context) agentHelperReading
 }
@@ -142,7 +141,7 @@ func (o *installedAgentConnectionOwner) read(ctx context.Context) (installedAgen
 	return v, nil
 }
 
-func (o *installedAgentConnectionOwner) connect(ctx context.Context, expected string) (installedAgentConnectionView, error) {
+func (o *installedAgentConnectionOwner) connect(ctx context.Context, expected string, registerHost func(context.Context, fwire.ApplicationDescriptor, string) error) (installedAgentConnectionView, error) {
 	v, err := o.read(ctx)
 	if err != nil {
 		return v, err
@@ -172,10 +171,10 @@ func (o *installedAgentConnectionOwner) connect(ctx context.Context, expected st
 	if err := o.host.Check(ctx); err != nil {
 		return v, err
 	}
-	// Keep precedes stock metadata creation or the person's explicit replacement
-	// of the shown entry. Registration grants no stock or messaging rights.
+	// Keep precedes stock registration. The caller supplies the registration
+	// appropriate to first use or the person's review of the shown entry.
 	if v.HostRegistration != "registered" {
-		if err := o.registerHost(ctx, o.descriptor, v.hostDigest); err != nil {
+		if err := registerHost(ctx, o.descriptor, v.hostDigest); err != nil {
 			var unknown applicationUnknown
 			if errors.As(err, &unknown) {
 				v.Outcome = "unknown"
@@ -186,7 +185,43 @@ func (o *installedAgentConnectionOwner) connect(ctx context.Context, expected st
 	return o.read(ctx)
 }
 
-func installedAgentConnectionOwnerFor(ctx context.Context, prepare bool) (*installedAgentConnectionOwner, error) {
+func (o *installedAgentConnectionOwner) connectFirstUse(ctx context.Context, panel *servicePanel) (installedAgentConnectionView, error) {
+	return o.connect(ctx, "", func(ctx context.Context, descriptor fwire.ApplicationDescriptor, shown string) error {
+		apps, err := panel.setupApplicationsForPanel(ctx)
+		if err != nil {
+			return err
+		}
+		current, readable := registeredApplication(ctx, apps, descriptor.Name)
+		if !readable {
+			return applicationUnknown("the registered entry could not be read; check Apps")
+		}
+		if applicationDigest(current) != shown {
+			return applicationChanged
+		}
+		_, err = panel.connectApplication(ctx, descriptor)
+		if err == nil {
+			return nil
+		}
+		var refused applicationConflict
+		if errors.As(err, &refused) || errors.Is(err, errNativeOwned) {
+			return err
+		}
+		// A failed Register reply can leave the exact entry applied. Read it
+		// once through the same directory without issuing another change.
+		// A saved read Block can hide a committed entry.
+		current, readable = registeredApplication(ctx, apps, descriptor.Name)
+		if !readable || current == nil {
+			return applicationUnknown("the registration outcome is unknown; check Apps: " + err.Error())
+		}
+		if applicationDigest(current) == applicationDigest(&descriptor) {
+			panel.removeApplicationRequest(descriptor.Name)
+			return nil
+		}
+		return applicationConflict("the entry changed by another program; review Apps")
+	})
+}
+
+func installedAgentConnectionOwnerFor(ctx context.Context, prepare bool, p *servicePanel) (*installedAgentConnectionOwner, error) {
 	connection := installedConnection()
 	descriptor, host, err := holdInstalledConnectionHost(ctx, connection)
 	if err != nil {
@@ -213,7 +248,6 @@ func installedAgentConnectionOwnerFor(ctx context.Context, prepare bool) (*insta
 		read: func(ctx context.Context, name string) (applications.AgentEnrollmentResult, error) {
 			return applications.NewApplicationsClient(binding.Transport().WithContext(ctx)).ReadAgentEnrollment(name)
 		}, set: applications.NewApplicationsClient(binding.Transport().WithContext(ctx)).SetAgentEnrollment}
-	p := &servicePanel{}
 	o.readHost = func(ctx context.Context) (*fwire.ApplicationDescriptor, error) {
 		apps, err := p.setupApplicationsForPanel(ctx)
 		if err != nil {
@@ -226,15 +260,11 @@ func installedAgentConnectionOwnerFor(ctx context.Context, prepare bool) (*insta
 		return entry, nil
 	}
 	o.register = func(ctx context.Context, d fwire.ApplicationDescriptor) (fwire.ApplicationChange, error) {
-		directory, err := panelMachine().ResolveApplications(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+		directory, err := panelMachine().ResolveApplicationsV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 		if err != nil {
 			return fwire.ApplicationChange{}, err
 		}
-		return directory.Register(ctx, d)
-	}
-	o.registerHost = func(ctx context.Context, d fwire.ApplicationDescriptor, shown string) error {
-		_, err := p.registerApplication(ctx, d, shown)
-		return err
+		return directory.WithContext(ctx).Register(d)
 	}
 	o.admit = func(ctx context.Context, image claudePanelImage) (claudePanelImage, error) {
 		return admitAgentImageForConnection(ctx, image, connection.party)
@@ -249,7 +279,7 @@ func installedAgentConnectionOwnerFor(ctx context.Context, prepare bool) (*insta
 }
 
 func readInstalledAgentConnection(ctx context.Context) (view installedAgentConnectionView, err error) {
-	o, err := installedAgentConnectionOwnerFor(ctx, false)
+	o, err := installedAgentConnectionOwnerFor(ctx, false, &servicePanel{})
 	if err != nil {
 		return installedAgentConnectionView{Outcome: "unavailable"}, err
 	}
@@ -268,10 +298,14 @@ func connectInstalledAgentConnection(ctx context.Context, expectedRevision strin
 			return current, fmt.Errorf("%s connection changed; check it again", installedConnection().title)
 		}
 	}
-	o, err := installedAgentConnectionOwnerFor(ctx, true)
+	p := &servicePanel{}
+	o, err := installedAgentConnectionOwnerFor(ctx, true, p)
 	if err != nil {
 		return installedAgentConnectionView{Outcome: "unavailable"}, err
 	}
 	defer func() { err = errors.Join(err, o.close()) }()
-	return o.connect(ctx, expectedRevision)
+	return o.connect(ctx, expectedRevision, func(ctx context.Context, descriptor fwire.ApplicationDescriptor, shown string) error {
+		_, err := p.registerApplication(ctx, descriptor, shown)
+		return err
+	})
 }

@@ -12,8 +12,8 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
-	"time"
 
+	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	"github.com/openabstractions/abstraction-facade/go/probe"
 )
 
@@ -26,7 +26,7 @@ func runNativeAsks() error {
 	defer stop()
 	bridge := newNativeAsksBridge(ctx, os.Stdout)
 	if startPermissionReview != (permissionReviewContext{}) {
-		run, err := newPanelRun("permission-review")
+		run, err := newPanelRun(ctx, "permission-review")
 		if err != nil {
 			return err
 		}
@@ -57,7 +57,7 @@ func runNativeAsks() error {
 		if panelURL == "" {
 			// Retain an overview base URL. The existing Swift fragment navigation
 			// selects Questions without making a first review request permanent.
-			run, err := newPanelRun("overview")
+			run, err := newPanelRun(ctx, "overview")
 			if err != nil {
 				return err
 			}
@@ -92,7 +92,7 @@ func runNativeAsks() error {
 			log.Printf("notification %s close: %v", id, err)
 		}
 	}
-	go pollNotifications(ctx, newNotificationPresenter(surface), bridge.Unlocked)
+	go observeNotifications(ctx, newNotificationPresenter(ctx, surface), bridge)
 	readDone := make(chan error, 1)
 	go func() {
 		err := bridge.read(os.Stdin, openPanel)
@@ -101,32 +101,12 @@ func runNativeAsks() error {
 		stop()
 	}()
 	presenter := &questionPresenter{session: bridge, surface: bridge, operator: defaultPresenterOperator, spend: presenterSpend, providerForms: nativeProviderForm, providerComplete: completeProviderConnection,
-		account: probe.Self().Account, watchEvery: trayPollInterval}
-	announcer := newTrayAnnouncer()
-	ticker := time.NewTicker(trayPollInterval)
-	defer ticker.Stop()
-	degraded := false
-	for ctx.Err() == nil {
-		if bridge.Unlocked() {
-			fresh, _, unavailable := pollTray(ctx, panelMachine(), announcer)
-			if unavailable != degraded {
-				degraded = unavailable
-				log.Printf("native question prompts: runtime unavailable=%t", unavailable)
-			}
-			if !presentFresh(ctx, fresh, presenter.present, announcer,
-				func() {
-					if err := bridge.write(nativeAsksFrame{Kind: "open-panel", Content: "questions"}); err != nil {
-						log.Printf("open Questions: %v", err)
-					}
-				}) {
-				break
-			}
+		account: probe.Self().Account}
+	observeNativeQuestions(ctx, presenter, bridge, func() {
+		if err := bridge.write(nativeAsksFrame{Kind: "open-panel", Content: "questions"}); err != nil {
+			log.Printf("open Questions: %v", err)
 		}
-		select {
-		case <-ctx.Done():
-		case <-ticker.C:
-		}
-	}
+	})
 	select {
 	case err := <-readDone:
 		if !errors.Is(err, io.EOF) {
@@ -135,4 +115,66 @@ func runNativeAsks() error {
 	default:
 	}
 	return nil
+}
+
+// observeNativeQuestions presents each automatic question once as operator
+// Observe (ASK-O18) reports it pending. A question deferred by a lock is
+// presented again after the unlock: every session change restarts the
+// observation from the present, and the announcer forgot the deferred ones.
+func observeNativeQuestions(ctx context.Context, presenter *questionPresenter, bridge *nativeAsksBridge, openQuestions func()) {
+	announcer := newTrayAnnouncer()
+	var operator *askclient.Operator
+	cursor := ""
+	degraded := false
+	for ctx.Err() == nil {
+		changed := bridge.Changed()
+		if !bridge.Unlocked() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+				cursor = ""
+			}
+			continue
+		}
+		var err error
+		if operator == nil {
+			read, cancel := context.WithTimeout(ctx, trayCallBudget)
+			operator, err = resolveTrayOperator(read, panelMachine())
+			cancel()
+		}
+		var observed trayChanges
+		sessionMoved := false
+		if err == nil {
+			wait, cancel := untilSessionChange(ctx, changed)
+			observed, err = observeTray(wait, operator, presenter.permissionOperator, cursor, observeWaitMS(wait), announcer)
+			sessionMoved = wait.Err() != nil
+			cancel()
+		}
+		switch {
+		case ctx.Err() != nil:
+			return
+		case sessionMoved:
+			cursor = ""
+			continue
+		case err != nil:
+			operator = nil
+			if !degraded {
+				degraded = true
+				log.Printf("native question prompts: runtime unavailable; waiting for it: %v", err)
+			}
+			if waitForRuntime(ctx, changed) != nil {
+				return
+			}
+			continue
+		}
+		if degraded {
+			degraded = false
+			log.Print("native question prompts: runtime available")
+		}
+		cursor = observed.next
+		if !presentFresh(ctx, observed.fresh, presenter.present, announcer, openQuestions) {
+			return
+		}
+	}
 }

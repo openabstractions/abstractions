@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/openabstractions/abstraction-facade/go-core/childproc"
+	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/fileid"
 	providerSetup "github.com/openabstractions/abstraction-provider-lemonade/go/setup"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
@@ -301,7 +303,43 @@ func portablePictureRuntime() starterPictureRecipe {
 	return starterPictureRecipe{
 		engine: Lemonade, plan: ApprovedBF16Plan, fixedController: panelPictureController,
 		starterJournal: portableStarterModelJournal, providerChoices: PictureModelChoices, recordInstalled: RecordInstalledLemonade,
+		catalog: catalogPictureRecipe{packageProof: portablePicturePackageProof, installedDeclaration: true},
 	}
+}
+
+func portablePicturePackageProof(ctx context.Context, journal Journal, state State, _ fwire.DeclarationWithExtensions, plan ModelPlan) (catalogPicturePackage, error) {
+	component := firstPortableEngine.Component
+	artifact, err := journal.cataloguedActiveArtifact(state, component)
+	if err != nil || state.Effects[component].Removing {
+		return catalogPicturePackage{}, fmt.Errorf("The current %s package is unavailable in the approved Setup record.", portableProviderTitle)
+	}
+	destination, err := installPath(artifact)
+	if err != nil {
+		return catalogPicturePackage{}, fmt.Errorf("The current %s package path could not be checked.", portableProviderTitle)
+	}
+	receipt, err := ArchiveReceiptMatches(artifact, destination)
+	if err != nil || !receipt {
+		return catalogPicturePackage{}, fmt.Errorf("The current %s package receipt could not be checked.", portableProviderTitle)
+	}
+	installed, err := fileid.Resolve(ctx, fileid.Self, destination, fileid.Options{Links: fileid.RefuseLinks})
+	if err != nil || !installed.IsDir() {
+		return catalogPicturePackage{}, fmt.Errorf("The current %s package folder could not be checked.", portableProviderTitle)
+	}
+	if err := providerHomeAllowed(); err != nil {
+		return catalogPicturePackage{}, fmt.Errorf("The account's %s selection could not be read.", portableProviderTitle)
+	}
+	root, err := providerSetup.DefaultRoot()
+	if err != nil {
+		return catalogPicturePackage{}, fmt.Errorf("The account's %s selection could not be read.", portableProviderTitle)
+	}
+	selected, err := providerSetup.Read(providerSetup.SelectionPath(root))
+	if err != nil {
+		return catalogPicturePackage{}, fmt.Errorf("The account's %s selection could not be read.", portableProviderTitle)
+	}
+	if !reviewedPortablePicturePackage(selected.Package, artifact) || !slices.Contains(selected.Models, plan.Model) {
+		return catalogPicturePackage{}, fmt.Errorf("The exact model and released package do not match the account's %s selection.", portableProviderTitle)
+	}
+	return catalogPicturePackage{artifact: artifact, rootKey: installed.Key(), selection: selected}, nil
 }
 
 // One successful setup-info settles the backfill for this process.
@@ -530,8 +568,8 @@ func samePrivatePath(first, second string) bool {
 	return filepath.Clean(first) == filepath.Clean(second)
 }
 
-// insidePath reports whether child lies inside root (withinPath).
-func insidePath(root, child string) bool { return withinPath(root, child) }
+// insidePath reports whether child lies inside root.
+func insidePath(root, child string) bool { return identity.Inside(child, root) }
 
 var portableProviderTitle, _ = product.EngineTitle(lemonadeProviderID)
 
@@ -541,7 +579,6 @@ var lemonadePackageLifecycle = packageLifecycle{
 	health:        checkPortablePicturePackage,
 	activate:      activatePortablePicturePackage,
 	afterActivate: "lemonade-activate",
-	retire:        retirePortablePicturePackage,
 }
 
 func checkPortablePicturePackage(ctx context.Context, a Artifact, root string) error {
@@ -582,34 +619,19 @@ func selectPortablePicturePackage(ctx context.Context, r Runner, a Artifact) err
 	return nil
 }
 
-func activatePortablePicturePackage(ctx context.Context, r Runner, a Artifact, effect Effect) error {
+func activatePortablePicturePackage(ctx context.Context, r Runner, a Artifact, _ Effect) error {
 	err := selectPortablePicturePackage(ctx, r, a)
 	if providerExitCode(err) == providerSetup.SetupCLIWords().RefusedExit {
-		return unhealthy("the %s refused to activate %s, which is removed; %s: %v", portableProviderTitle, a.Version, keptVersion(effect), err)
+		return unhealthy("the %s refused to activate %s: %v", portableProviderTitle, a.Version, err)
 	}
 	if err != nil {
-		return fmt.Errorf("the %s did not activate %s; the earlier version stays active: %w", portableProviderTitle, a.Version, err)
+		return fmt.Errorf("the %s did not confirm activation of %s: %w", portableProviderTitle, a.Version, err)
 	}
-	// Retirement can reselect the retained version without invalidating its
-	// model records. Only activation marks them for a fresh provider check.
+	// Activation marks its model records for a fresh provider check.
 	if err := clearPortableModelRecords(ctx, filepath.Dir(r.Journal.Path)); err != nil {
 		return fmt.Errorf("the %s activated %s; its picture model record could not be updated: %w", portableProviderTitle, a.Version, err)
 	}
 	return nil
-}
-
-func retirePortablePicturePackage(ctx context.Context, r Runner, retired Artifact, reselect *Artifact) error {
-	if reselect != nil {
-		if err := selectPortablePicturePackage(ctx, r, *reselect); err != nil {
-			return fmt.Errorf("Setup stopped: the %s cannot select %s again, so %s stays on disk; if the private model was replaced, install a %s version tested with it, then retry: %w",
-				portableProviderTitle, reselect.Version, retired.Version, portableProviderTitle, err)
-		}
-	}
-	_, err := providerSetup.SetupCLI(lemonadeCLI).RetirePackage(ctx, retired.Version)
-	if providerExitCode(err) == providerSetup.SetupCLIWords().HeldExit {
-		return fmt.Errorf("the earlier %s version is in use; it is removed once the image engine stops: %w", portableProviderTitle, err)
-	}
-	return err
 }
 
 func stagedPortableBackendArchive(ctx context.Context, journal string) string {

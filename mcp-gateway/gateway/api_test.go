@@ -1,9 +1,11 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -13,13 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	casapi "github.com/openabstractions/abstraction-cas/go/api"
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	facaderuntime "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	authorization "github.com/openabstractions/abstraction-rights/go/authorization"
@@ -114,6 +117,97 @@ func TestAPIRefusalMappingUsesIPCOutcomeTable(t *testing.T) {
 	}
 }
 
+func TestAPIResultKeepsUnlistedOutcomesAndParserErrors(t *testing.T) {
+	raw := []byte(`{"value":{"outcome":"unlisted_fixture_word"}}`)
+	result, err := apiResult(APIReadResult{JSON: raw})
+	if err != nil || result.IsError || result.Content[0].(*mcp.TextContent).Text != string(raw) {
+		t.Fatal(result, err)
+	}
+	record := result.StructuredContent.(map[string]any)
+	if _, promoted := record["outcome"]; promoted || record["value"].(map[string]any)["outcome"] != "unlisted_fixture_word" {
+		t.Fatal(record)
+	}
+	if result, err := apiResult(APIReadResult{JSON: []byte(`{"value":`)}); err == nil || result != nil {
+		t.Fatal(result, err)
+	}
+}
+
+type apiServiceErrorFixture struct {
+	fixtureBackend
+	wire.Authorization
+	code  wire.ServiceErrorCode
+	calls atomic.Int32
+}
+
+func (b *apiServiceErrorFixture) Decide(string, string) (wire.Decision, error) {
+	b.calls.Add(1)
+	return wire.Decision{}, &wire.ServiceError{Code: b.code, Message: "fixture native diagnostic"}
+}
+
+func (b *apiServiceErrorFixture) APIRead(_ context.Context, in APIReadInput) (APIReadResult, error) {
+	entry, ok := findAPIRead(in.Contract, in.Method)
+	if !ok {
+		return APIReadResult{}, errors.New("fixture has no selected native method")
+	}
+	return entry.read(&wire.AuthorizationDispatcher{Handler: b}, in)
+}
+
+func TestAPIReadTranslatesOnlyDecodedNativeServiceErrors(t *testing.T) {
+	logs := new(bytes.Buffer)
+	previous := log.Writer()
+	log.SetOutput(logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	backend := new(apiServiceErrorFixture)
+	_, session := connected(t, backend, "native-error-fixture", "2026-07-28")
+	read := func(arguments map[string]any) (*mcp.CallToolResult, error) {
+		return session.CallTool(t.Context(), &mcp.CallToolParams{Name: ToolAPIRead, Arguments: map[string]any{
+			"contract": "abstraction.rights/authorization@1", "method": "Decide", "arguments": arguments,
+		}})
+	}
+	for _, test := range []struct {
+		word wire.ServiceErrorCode
+		code int64
+	}{
+		{"internal", jsonrpc.CodeInternalError},
+		{"unknown_method", jsonrpc.CodeMethodNotFound},
+		{"unknown_field", jsonrpc.CodeInvalidParams},
+		{"fixture_future_service_error", jsonrpc.CodeInternalError},
+	} {
+		t.Run(string(test.word), func(t *testing.T) {
+			backend.code = test.word
+			result, err := read(map[string]any{"action": "test/read", "resource": "record"})
+			var rpc *jsonrpc.Error
+			if result != nil || !errors.As(err, &rpc) || rpc.Code != test.code || len(rpc.Data) != 0 {
+				t.Fatalf("result %v, error %v, want JSON-RPC code %d without data", result, err, test.code)
+			}
+			// The MCP SDK can supply its standard method-not-found message for that code.
+			if rpc.Message != "OpenAbstractions could not complete the native read" &&
+				!(rpc.Code == jsonrpc.CodeMethodNotFound && rpc.Message == `method not found: "tools/call"`) {
+				t.Fatalf("expected a neutral JSON-RPC message, got %q", rpc.Message)
+			}
+		})
+	}
+	backend.code = "forbidden"
+	result, err := read(map[string]any{"action": "test/read", "resource": "record"})
+	if err != nil || !result.IsError || result.StructuredContent.(map[string]any)["outcome"] != "forbidden" {
+		t.Fatal("existing typed refusal changed", result, err)
+	}
+	if backend.calls.Load() != 5 {
+		t.Fatal("expected the generated native dispatcher to handle each error once", backend.calls.Load())
+	}
+	result, err = read(map[string]any{"action": 1, "resource": "record"})
+	if err != nil || result == nil || !result.IsError || backend.calls.Load() != 5 {
+		t.Fatal("foreign argument validation changed or reached the dispatcher", result, err)
+	}
+	result, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: ToolModels, Arguments: map[string]any{}})
+	if err != nil || result == nil || result.IsError || backend.calls.Load() != 5 {
+		t.Fatal("ergonomic Models result changed", result, err)
+	}
+	if lines := strings.Split(strings.TrimSpace(logs.String()), "\n"); len(lines) != 1 || !strings.HasSuffix(lines[0], "gateway: unrecognized native API service error") {
+		t.Fatalf("expected one neutral diagnostic for the future word, got %q", logs.String())
+	}
+}
+
 type apiFixture struct {
 	fixtureBackend
 	admitted bool
@@ -187,7 +281,7 @@ func TestAPIPublicReadsUseNativeSubjectAndOperatorRefusals(t *testing.T) {
 	if err := p.Set(subject, "test/read", "record", true); err != nil {
 		t.Fatal(err)
 	}
-	sink, err := logging.OpenRetainedFileSink(filepath.Join(dir, "logs"), logging.LogsRetention{MaxUse: 4096})
+	sink, err := logstore.OpenRetainedFileSink(filepath.Join(dir, "logs"), logstore.LogsRetention{MaxUse: 4096})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,9 +339,11 @@ func TestAPIPublicReadsUseNativeSubjectAndOperatorRefusals(t *testing.T) {
 	if result.IsError || !observed.Load() {
 		t.Fatal(result, observed.Load())
 	}
-	result = read("abstraction.rights/operator@1", "ListDefaults", map[string]any{})
-	if !result.IsError || result.StructuredContent.(map[string]any)["outcome"] != "forbidden" || !strings.Contains(result.Content[0].(*mcp.TextContent).Text, "forbidden") {
-		t.Fatal(result)
+	for _, method := range []string{"ListDefaults", "ListCompiledDefaults"} {
+		result = read("abstraction.rights/operator@1", method, map[string]any{})
+		if !result.IsError || result.StructuredContent.(map[string]any)["outcome"] != "forbidden" || !strings.Contains(result.Content[0].(*mcp.TextContent).Text, "forbidden") {
+			t.Fatal(method, result)
+		}
 	}
 	binding, err := oa.machine.ResolveService(t.Context(), "abstraction.rights/operator@1", facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
@@ -259,5 +355,22 @@ func TestAPIPublicReadsUseNativeSubjectAndOperatorRefusals(t *testing.T) {
 	}
 	if _, ok := findAPIRead("abstraction.rights/operator@1", "SetDefault"); ok {
 		t.Fatal("slice 1 exposed an effect")
+	}
+}
+
+// An agent reads its own storage room under its native caller; the
+// store-wide usage stays with the person's Storage page.
+func TestAPIReadStorageUsageScope(t *testing.T) {
+	entry, ok := findAPIRead("abstraction.storage/content-writer@1", "Usage")
+	if !ok || !json.Valid(entry.ArgumentsSchema) || !json.Valid(entry.ResultSchema) {
+		t.Fatal("content-writer@1 Usage is not projected")
+	}
+	for _, method := range []string{"Begin", "Append", "Commit", "Abort"} {
+		if _, ok := findAPIRead("abstraction.storage/content-writer@1", method); ok {
+			t.Fatal("writer effect exposed", method)
+		}
+	}
+	if _, ok := findAPIRead("abstraction.storage/content-remover@1", "Usage"); ok {
+		t.Fatal("store-wide usage exposed")
 	}
 }

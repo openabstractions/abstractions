@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -24,8 +27,8 @@ import (
 
 // applicationReadFake records the read rules the confirm handlers write.
 type applicationReadFake struct {
-	allowed, cleared []string
-	err              error
+	allowed []string
+	err     error
 }
 
 func (f *applicationReadFake) allowPanelRead(_ context.Context, name string) error {
@@ -33,12 +36,7 @@ func (f *applicationReadFake) allowPanelRead(_ context.Context, name string) err
 	return f.err
 }
 
-func (f *applicationReadFake) clearPanelRead(_ context.Context, name string) error {
-	f.cleared = append(f.cleared, name)
-	return f.err
-}
-
-func TestAConfirmedRegistrationAllowsThePanelReadAndRemoveClearsIt(t *testing.T) {
+func TestAConfirmedRegistrationAllowsThePanelRead(t *testing.T) {
 	apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}}
 	p, h := applicationPanel(t, apps, manifestText(applicationTestProgram(t), "Example"))
 	reads := p.appReadRules.(*applicationReadFake)
@@ -49,16 +47,16 @@ func TestAConfirmedRegistrationAllowsThePanelReadAndRemoveClearsIt(t *testing.T)
 	if rec := connectRow(t, h, row); rec.Code != 200 {
 		t.Fatalf("allow %d: %s", rec.Code, rec.Body.String())
 	}
-	if !slices.Equal(reads.allowed, []string{"example"}) || len(reads.cleared) != 0 {
-		t.Fatalf("the confirmed registration wrote %v, cleared %v", reads.allowed, reads.cleared)
+	if !slices.Equal(reads.allowed, []string{"example"}) {
+		t.Fatalf("the confirmed registration wrote %v", reads.allowed)
 	}
 	p.appRequests.appFolder = func(string) string { return applicationTestDir(t) }
 	p.appActivity = applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}
 	if err := p.applyApplicationRequest(context.Background(), applicationStart{remove: "example"}); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
-	if !slices.Equal(reads.cleared, []string{"example"}) || len(reads.allowed) != 1 {
-		t.Fatalf("the confirmed removal cleared %v, allowed %v", reads.cleared, reads.allowed)
+	if !slices.Equal(reads.allowed, []string{"example"}) {
+		t.Fatalf("the removal requested another permission write: %v", reads.allowed)
 	}
 }
 
@@ -70,14 +68,14 @@ func TestANotConnectedRequestWritesNoReadRule(t *testing.T) {
 	if rec := applicationCall(t, h, "POST", "/apps/pending/connect", `{"name":"example","digest":""}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("a Connect without the shown request: %d", rec.Code)
 	}
-	if len(reads.allowed) != 0 || len(reads.cleared) != 0 || len(apps.entries) != 0 {
-		t.Fatalf("without the click: allowed %v cleared %v entries %v", reads.allowed, reads.cleared, apps.entries)
+	if len(reads.allowed) != 0 || len(apps.entries) != 0 {
+		t.Fatalf("without the click: allowed %v entries %v", reads.allowed, apps.entries)
 	}
 	// A removal of another program's entry clears nothing either.
 	apps.entries["example"] = fwire.ApplicationDescriptor{Name: "example", Program: filepath.Join(t.TempDir(), "other.exe"), Title: "Other"}
 	p.appActivity = applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}
-	if err := p.applyApplicationRequest(context.Background(), applicationStart{remove: "example"}); !errors.Is(err, errApplicationNotChanged) || len(reads.cleared) != 0 {
-		t.Fatalf("a refused removal cleared %v: %v", reads.cleared, err)
+	if err := p.applyApplicationRequest(context.Background(), applicationStart{remove: "example"}); !errors.Is(err, errApplicationNotChanged) || len(reads.allowed) != 0 {
+		t.Fatalf("a refused removal made a permission request %v: %v", reads.allowed, err)
 	}
 }
 
@@ -133,9 +131,7 @@ func (d *readFilteredDirectory) listed(t *testing.T) []string {
 // the Panel is the installed runtime's.
 func panelApplicationRuntime(t *testing.T) *rights.DecisionPolicy {
 	t.Helper()
-	if runtime.GOOS == "darwin" {
-		t.Skip("Program proof unavailable")
-	}
+	skipWithoutProgramProof(t, "Program proof on macOS needs XPC (ruling 11)")
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), []string{applicationReadAction, applicationActivateAction})
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +161,7 @@ func TestTheConfirmedRegistrationListsTheAppForThePanelUntilRevoked(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &servicePanel{comfyApps: apps, appRequests: applicationRequestsFor(t, nil), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
+	p := &servicePanel{setupApps: apps, appRequests: applicationRequestsFor(t, nil), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
 	p.recordApplicationRequest(request)
 	h := p.handler(applicationTestKey)
 
@@ -202,28 +198,107 @@ func TestTheConfirmedRegistrationListsTheAppForThePanelUntilRevoked(t *testing.T
 		t.Fatalf("Apps lists %v after the revoke", got)
 	}
 
-	// The installer asks again (a reinstall): the same program's request
-	// updates its entry silently, and the Panel may list it again.
+	// The installer updates the same program's entry. The person's removal
+	// of the read rule still applies.
 	if err := p.applyApplicationRequest(ctx, request); err != nil {
 		t.Fatalf("reinstall: %v", err)
 	}
-	if got := apps.listed(t); !slices.Equal(got, []string{"example"}) || len(apps.entries) != 1 {
+	if got := apps.listed(t); len(got) != 0 || len(apps.entries) != 1 {
 		t.Fatalf("Apps lists %v after the reinstall", got)
 	}
 
-	// Its uninstaller removes it and clears the rule.
+	// The person can allow the read again and Block activation. The
+	// uninstaller then removes the actual entry, keeping both choices.
+	resource := "app:example"
+	revision := policy.ReadRule(reader, applicationReadAction, resource).Revision
+	if edit, err := operator.SetRulesForContext(ctx, revision, []rightsclient.PolicyRule{{
+		Subject: rightsclient.Subject(reader), Action: applicationReadAction, Resource: resource, Permit: true,
+	}}, 0, "person allowed read"); err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
+		t.Fatalf("allow %+v %v", edit, err)
+	}
+	revision = policy.ReadRule(reader, applicationActivateAction, resource).Revision
+	if edit, err := operator.SetRulesForContext(ctx, revision, []rightsclient.PolicyRule{{
+		Subject: rightsclient.Subject(reader), Action: applicationActivateAction, Resource: resource, Permit: false,
+	}}, 0, "person blocked opening"); err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
+		t.Fatalf("block %+v %v", edit, err)
+	}
+	want := make([]rwire.RuleRead, len(panelEntryActions))
+	for i, action := range panelEntryActions {
+		want[i] = policy.ReadRule(reader, action, resource)
+	}
 	p.appRequests.appFolder = func(string) string { return applicationTestDir(t) }
 	if err := p.applyApplicationRequest(ctx, applicationStart{remove: "example"}); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
-	for _, action := range panelEntryActions {
-		if read := policy.ReadRule(reader, action, "app:example"); read.Outcome != rwire.RuleReadOutcomeUnknown {
-			t.Fatalf("the %s rule outlived the confirmed removal: %+v", action, read)
+	if len(apps.entries) != 0 {
+		t.Fatalf("the uninstaller kept the entry: %+v", apps.entries)
+	}
+	for i, action := range panelEntryActions {
+		if got := policy.ReadRule(reader, action, resource); !reflect.DeepEqual(got, want[i]) {
+			t.Fatalf("removing the entry changed %s: got %+v, want %+v", action, got, want[i])
 		}
 	}
-	// Clearing a name without a rule is already done.
-	if err := (panelApplicationReads{}).clearPanelRead(ctx, "example"); err != nil {
+}
+
+func TestOnlyPersonActionsCallAllowPanelRead(t *testing.T) {
+	paths, err := filepath.Glob("*.go")
+	if err != nil {
 		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"allowPanelRead": {
+			"application_register.go:registerApplication",
+			"application_register.go:registerApplication",
+		},
+		"registerApplication": {
+			"application_pending.go:appsPendingConnect",
+			"opencode_connection.go:connectInstalledAgentConnection",
+		},
+		"appsPendingConnect":              {"application_register.go:applicationRoutes"},
+		"connectInstalledAgentConnection": {"opencode_connection_panel.go:installedAgentConnectionRoutes"},
+		"installedAgentConnectionRoutesWith": {
+			"opencode_connection_panel.go:installedAgentConnectionRoutes",
+		},
+	}
+	callers := make(map[string][]string, len(want))
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, declaration := range file.Decls {
+			scope := "package initializer"
+			var source ast.Node = declaration
+			if fn, ok := declaration.(*ast.FuncDecl); ok {
+				if fn.Body == nil {
+					continue
+				}
+				source, scope = fn.Body, fn.Name.Name
+			}
+			ast.Inspect(source, func(node ast.Node) bool {
+				switch ref := node.(type) {
+				case *ast.SelectorExpr:
+					if _, tracked := want[ref.Sel.Name]; tracked {
+						callers[ref.Sel.Name] = append(callers[ref.Sel.Name], path+":"+scope)
+					}
+				case *ast.Ident:
+					if ref.Name == "connectInstalledAgentConnection" {
+						callers[ref.Name] = append(callers[ref.Name], path+":"+scope)
+					}
+				}
+				return true
+			})
+		}
+	}
+	for name, expected := range want {
+		got := callers[name]
+		slices.Sort(got)
+		if !slices.Equal(got, expected) {
+			t.Errorf("%s callers %v, want %v", name, got, expected)
+		}
 	}
 }
 
@@ -237,12 +312,91 @@ func TestANotConnectedRequestWritesNoRuleOnTheRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &servicePanel{comfyApps: apps, appRequests: applicationRequestsFor(t, nil)}
+	p := &servicePanel{setupApps: apps, appRequests: applicationRequestsFor(t, nil)}
 	p.recordApplicationRequest(request)
 	h := p.handler(applicationTestKey)
 	pendingRows(t, h)
 	applicationCall(t, h, "POST", "/apps/pending/connect", `{"name":"example","digest":""}`)
 	if read := policy.ReadRule(reader, applicationReadAction, "app:example"); read.Outcome != rwire.RuleReadOutcomeUnknown || len(apps.entries) != 0 {
 		t.Fatalf("an unconfirmed registration wrote %+v, entries %v", read, apps.entries)
+	}
+}
+
+func TestInstallerRegistrationKeepsSavedPanelPermissions(t *testing.T) {
+	// Each case seeds six audited rules and compares both policy snapshots around registration.
+	const registrationFixtureBudget = 30 * time.Second
+	own(t)
+	policy := panelApplicationRuntime(t)
+	self := exploreSelf()
+	panel := rwire.Subject{Account: self.Account, Program: self.Program}
+	other := rwire.Subject{Account: self.Account, Program: filepath.Join(t.TempDir(), "other.exe")}
+	const name = "example"
+	resource := applicationResource(name)
+	for _, test := range []struct {
+		name       string
+		priorTitle string
+		block      string
+		foreign    bool
+	}{
+		{name: "new", block: applicationReadAction},
+		{name: "existing", priorTitle: "Example", block: applicationActivateAction},
+		{name: "conflict", priorTitle: "Other program", block: applicationReadAction, foreign: true},
+		{name: "update", priorTitle: "Earlier example", block: applicationActivateAction},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), registrationFixtureBudget)
+			defer cancel()
+			for _, action := range []string{applicationReadAction, applicationActivateAction} {
+				permit := action != test.block
+				var ttl time.Duration
+				if permit {
+					ttl = time.Hour
+				}
+				edit, err := policy.ChangeRuleContext(ctx, revisionOf(t, policy), panel, action, resource,
+					rights.RuleEdit{Permit: &permit, By: panel, TTL: ttl, Why: "saved person choice", Exact: true}, func() error { return nil })
+				if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
+					t.Fatalf("seed %s: %+v %v", action, edit, err)
+				}
+				saved := policy.ReadRule(panel, action, resource)
+				if saved.Outcome != rwire.RuleReadOutcomeFound || saved.Record == nil || saved.Record.Rule.Permit != permit || (saved.Record.Expires != "") != permit {
+					t.Fatalf("saved Panel rule %s: %+v", action, saved)
+				}
+				if err := policy.Set(other, action, resource, !permit); err != nil {
+					t.Fatal(err)
+				}
+				if err := policy.Set(panel, action, applicationResource("unrelated"), permit); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := policy.OperatorSnapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}}
+			p, request := intakePanel(t, apps, manifestText(applicationTestProgram(t), "Example"))
+			p.appReadRules = nil
+			want := *request.register
+			if test.priorTitle != "" {
+				prior := *request.register
+				prior.Title = test.priorTitle
+				if test.foreign {
+					prior.Program = other.Program
+					want = prior
+				}
+				apps.entries[name] = prior
+			}
+			err = p.applyApplicationRequest(ctx, request)
+			if (test.foreign && !errors.Is(err, errApplicationNotChanged)) || (!test.foreign && err != nil) {
+				t.Fatalf("registration: %v", err)
+			}
+			if got, ok := apps.entries[name]; !ok || applicationDigest(&got) != applicationDigest(&want) || apps.registers != 1 || apps.removes != 0 {
+				t.Fatalf("registration entry %+v, registers %d, removes %d", got, apps.registers, apps.removes)
+			}
+			after, err := policy.OperatorSnapshot()
+			if err != nil || !reflect.DeepEqual(before, after) {
+				t.Fatalf("installer registration changed the saved policy: revision %q became %q: %v", before.Revision, after.Revision, err)
+			}
+		})
 	}
 }

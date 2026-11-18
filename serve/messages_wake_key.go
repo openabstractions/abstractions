@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -244,4 +246,157 @@ func (s *messageStore) wakeKey(binding string, order uint64, key string, r *mess
 	wake := fmt.Sprintf("%s-%020d", binding, order)
 	s.indexWake(wake, messageWakeTarget{key: key, token: r.Token, expires: r.ExpiresUnixMs})
 	return wake
+}
+
+// An outgoing undelivered report wakes its sender (architect ruling
+// 2026-11-28, 2; MSG-NOTE-EXPIRES-UNREAD). The token-bound notice sidecar
+// holds the chain the woken turn carries, written with the report, and the
+// order the sender's binding got when its headers first projected the
+// report. A notice is one woken hop: its chain is the original's Origin plus
+// "notice:<message id>". An original whose chain reached the hop limit gives
+// a quiet notice that projects no key. A person-started original gets one
+// waking resend and one more notice; what that turn sends wakes nobody.
+// Report acknowledgement and tombstone retention remove the sidecar.
+type messageNoticeWake struct {
+	Binding string   `json:",omitempty"`
+	Order   uint64   `json:",omitempty"`
+	Chain   []string `json:",omitempty"`
+	Chained bool     `json:",omitempty"`
+	Quiet   bool     `json:",omitempty"`
+}
+
+const messageNoticeLimit = 8192
+
+func (s *messageStore) noticePath(key, token string) string {
+	return filepath.Join(s.dir, "states", key+"-"+token+"-notice.json")
+}
+
+func readMessageNoticeWake(raw []byte) (messageNoticeWake, error) {
+	var n messageNoticeWake
+	if raw == nil {
+		return n, nil
+	}
+	if err := messageStoredJSON(raw, &n); err != nil || n.Order != 0 && !agentHex(n.Binding, 32) || len(n.Chain) > messageWakeHopLimit+1 {
+		return messageNoticeWake{}, errors.New("messages: invalid notice wake")
+	}
+	return n, nil
+}
+
+// recordNoticeChain keeps the notice's chain, read while the record is still
+// whole. A notice without it wakes a turn that carries the hop-limit chain.
+func (s *messageStore) recordNoticeChain(ctx context.Context, key, token string, r *messageRecord) error {
+	err := cas.ChangeLimitContext(ctx, s.noticePath(key, token), messageNoticeLimit, func(raw []byte) ([]byte, error) {
+		n, err := readMessageNoticeWake(raw)
+		if err != nil || n.Chained {
+			return raw, err
+		}
+		if !messageChainWakes(r) {
+			n.Quiet, n.Chained = true, true
+			return json.Marshal(n)
+		}
+		n.Chain, n.Chained = append(slices.Clone(r.Origin), "notice:"+r.ID), true
+		return json.Marshal(n)
+	})
+	if errors.Is(err, cas.ErrNoValue) {
+		return nil
+	}
+	return err
+}
+
+// wakeForNotice is the wake key an undelivered report projects in its
+// sender's binding. Its order comes once from the store owner's durable
+// sequence, the one message keys use.
+func (s *messageStore) wakeForNotice(ctx context.Context, actor messageActor, ref messageEventRef) (string, error) {
+	binding := messageWakeBinding(actor)
+	raw, err := cas.ReadLimitContext(ctx, s.noticePath(ref.Key, ref.Token), messageNoticeLimit)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	n, err := readMessageNoticeWake(raw)
+	if err != nil {
+		return "", err
+	}
+	if n.Quiet {
+		return "", nil
+	}
+	if n.Order == 0 {
+		// The ordinal is consumed in the owner file first; the sidecar then
+		// takes it. An ordinal a failed sidecar write never used stays
+		// harmless, and no sidecar can hold an order past the sequence.
+		var order uint64
+		err = s.changeOwner(ctx, func(head *messageStoreOwner) error {
+			if head.Pending != nil {
+				p := *head.Pending
+				if !agentHex(p.Key, 32) || !agentHex(p.Token, 24) || !agentHex(p.Binding, 32) || p.Order == 0 || p.Order != *head.Next {
+					return errors.New("messages: invalid pending wake order")
+				}
+				if err := s.publishWakeOrder(ctx, p.Binding, p); err != nil {
+					return err
+				}
+				head.Pending = nil
+			}
+			if *head.Next == ^uint64(0) {
+				return errors.New("messages: wake sequence exhausted")
+			}
+			*head.Next++
+			order = *head.Next
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+		err = cas.ChangeLimitContext(ctx, s.noticePath(ref.Key, ref.Token), messageNoticeLimit, func(raw []byte) ([]byte, error) {
+			current, err := readMessageNoticeWake(raw)
+			if err != nil {
+				return nil, err
+			}
+			if current.Order == 0 {
+				current.Binding, current.Order = binding, order
+			}
+			n = current
+			return json.Marshal(current)
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	if n.Binding != binding {
+		return "", nil // Another inbox's report projects nothing here.
+	}
+	wake := fmt.Sprintf("%s-%020d", binding, n.Order)
+	s.indexWake(wake, messageWakeTarget{key: ref.Key, token: ref.Token, expires: math.MaxInt64, notice: true, chain: n.Chain, chained: n.Chained})
+	return wake, nil
+}
+
+func (s *messageStore) removeNotice(ctx context.Context, key, token string) error {
+	path := s.noticePath(key, token)
+	release, err := cas.LockContext(ctx, path, false)
+	if err != nil {
+		return err
+	}
+	err = os.Remove(path)
+	release()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// noticeOnLivePage reports a report the inbox's live body page holds: its
+// owner read it on that page and no further wake is due.
+func (s *messageStore) noticeOnLivePage(ctx context.Context, actor messageActor, ref messageEventRef) bool {
+	raw, err := cas.ReadLimitContext(ctx, s.deliveryPath(actor.Account, actor.Program, actor.Context), messageDeliveryLimit)
+	if err != nil || raw == nil {
+		return false
+	}
+	d, err := readMessageDelivery(raw)
+	if err != nil {
+		return false
+	}
+	for _, p := range d.Pointers {
+		if p.Key == ref.Key && p.Token == ref.Token && p.DeliveryReport == ref.DeliveryReport {
+			return true
+		}
+	}
+	return false
 }

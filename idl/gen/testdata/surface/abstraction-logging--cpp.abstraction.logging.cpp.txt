@@ -2,6 +2,15 @@ using Raw = std::string
 class Refusal : public std::runtime_error
   const char* word
   std::size_t offset
+inline const std::vector<std::string> kCrashKindNames
+inline constexpr std::string_view kCrashKindPanic
+inline constexpr std::string_view kCrashKindException
+inline constexpr std::string_view kCrashKindFatal
+inline const std::vector<std::string> kCrashOutcomeNames
+inline constexpr std::string_view kCrashOutcomeRecorded
+inline constexpr std::string_view kCrashOutcomeUnavailable
+inline constexpr std::string_view kCrashOutcomeForbidden
+inline constexpr std::string_view kCrashOutcomeInvalid
 enum class PageOutcome {Page, Gap, Unavailable, InvalidRequest, RecordTooLarge, Corrupt, Unsupported}
 inline constexpr std::string_view wire_name(PageOutcome value)
 inline std::optional<PageOutcome> parse_page_outcome(std::string_view name)
@@ -34,6 +43,14 @@ inline constexpr bool operator!=(ApplicationLogSelection value, std::string_view
 inline constexpr bool operator==(std::string_view name, ApplicationLogSelection value)
 inline constexpr bool operator!=(std::string_view name, ApplicationLogSelection value)
 inline const std::vector<std::string> kApplicationLogSelectionNames
+enum class CompleteLogOutcome {Page, Gap, Unavailable, Invalid, RecordTooLarge, Corrupt, Unsupported, Forbidden, NotPermitted, OsAuthorizationRequired, OsAuthorizationPending, Incomplete}
+inline constexpr std::string_view wire_name(CompleteLogOutcome value)
+inline std::optional<CompleteLogOutcome> parse_complete_log_outcome(std::string_view name)
+inline constexpr bool operator==(CompleteLogOutcome value, std::string_view name)
+inline constexpr bool operator!=(CompleteLogOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, CompleteLogOutcome value)
+inline constexpr bool operator!=(std::string_view name, CompleteLogOutcome value)
+inline const std::vector<std::string> kCompleteLogOutcomeNames
 enum class SourceAvailability {Available, PermissionDenied, Unavailable, Unsupported}
 inline constexpr std::string_view wire_name(SourceAvailability value)
 inline std::optional<SourceAvailability> parse_source_availability(std::string_view name)
@@ -56,6 +73,38 @@ inline constexpr bool operator!=(SourceCatalogOutcome value, std::string_view na
 inline constexpr bool operator==(std::string_view name, SourceCatalogOutcome value)
 inline constexpr bool operator!=(std::string_view name, SourceCatalogOutcome value)
 inline const std::vector<std::string> kSourceCatalogOutcomeNames
+inline const std::vector<std::string> kViewTierNames
+inline constexpr std::string_view kViewTierMemory
+inline constexpr std::string_view kViewTierDisk
+inline constexpr std::string_view kViewTierNative
+enum class PackageOutcome {Accepted, Invalid, Busy, Unavailable, Forbidden}
+inline constexpr std::string_view wire_name(PackageOutcome value)
+inline std::optional<PackageOutcome> parse_package_outcome(std::string_view name)
+inline constexpr bool operator==(PackageOutcome value, std::string_view name)
+inline constexpr bool operator!=(PackageOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, PackageOutcome value)
+inline constexpr bool operator!=(std::string_view name, PackageOutcome value)
+inline const std::vector<std::string> kPackageOutcomeNames
+enum class PackageReadOutcome {Data, Preparing, Failed, Unknown, Invalid, Unavailable, Forbidden}
+inline constexpr std::string_view wire_name(PackageReadOutcome value)
+inline std::optional<PackageReadOutcome> parse_package_read_outcome(std::string_view name)
+inline constexpr bool operator==(PackageReadOutcome value, std::string_view name)
+inline constexpr bool operator!=(PackageReadOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, PackageReadOutcome value)
+inline constexpr bool operator!=(std::string_view name, PackageReadOutcome value)
+inline const std::vector<std::string> kPackageReadOutcomeNames
+inline const std::vector<std::string> kPackageItemStateNames
+inline constexpr std::string_view kPackageItemStateIncluded
+inline constexpr std::string_view kPackageItemStateRefused
+inline constexpr std::string_view kPackageItemStateUnavailable
+enum class ViewOutcome {Page, Invalid, Unavailable, Forbidden}
+inline constexpr std::string_view wire_name(ViewOutcome value)
+inline std::optional<ViewOutcome> parse_view_outcome(std::string_view name)
+inline constexpr bool operator==(ViewOutcome value, std::string_view name)
+inline constexpr bool operator!=(ViewOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, ViewOutcome value)
+inline constexpr bool operator!=(std::string_view name, ViewOutcome value)
+inline const std::vector<std::string> kViewOutcomeNames
 inline const std::vector<std::string> kServiceErrorCodeNames
 inline constexpr std::string_view kServiceErrorCodeHandlerError
 inline constexpr std::string_view kServiceErrorCodeInvalidResult
@@ -63,6 +112,7 @@ inline constexpr std::string_view kServiceErrorCodeUnknownVersion
 inline constexpr std::string_view kServiceErrorCodeUnknownService
 inline constexpr std::string_view kServiceErrorCodeUnknownMethod
 inline constexpr std::string_view kServiceErrorCodeWrongMode
+inline constexpr std::string_view kServiceErrorCodeInternal
 inline constexpr std::string_view kServiceErrorCodeCallerUnavailable
 inline constexpr std::string_view kServiceErrorCodeIdentityRequired
 inline constexpr std::string_view kServiceErrorCodeWrongUser
@@ -119,11 +169,30 @@ inline constexpr std::int32_t kDefaultAsyncCapacity
 inline constexpr std::int32_t kDefaultInitialBackoffMs
 inline constexpr std::int32_t kDefaultMaxBackoffMs
 inline constexpr std::int32_t kDefaultWriteTimeoutMs
+inline constexpr std::int32_t kDefaultCloseTimeoutMs
+inline constexpr std::int32_t kMaxMessageBytes
+inline constexpr std::int32_t kNativeRecheckIntervalMs
+inline constexpr std::int64_t kHistoryMaxRecords
+inline constexpr std::int64_t kHistoryMaxBytes
+inline constexpr std::int64_t kHistoryMemoryMaxBytes
+inline constexpr std::int64_t kHistoryMaxWaitMs
 inline constexpr std::int32_t kWriterBackoffJitterPercent
 inline constexpr std::string_view kWriterGapMessage
+inline constexpr std::int64_t kLevelDebug
+inline constexpr std::int64_t kLevelInfo
+inline constexpr std::int64_t kLevelWarn
+inline constexpr std::int64_t kLevelError
+inline constexpr std::int64_t kCrashLevel
+inline constexpr std::int32_t kCrashFlushTimeoutMs
+inline constexpr std::int32_t kCrashReportTimeoutMs
 inline const std::vector<std::string> kHistoryErrorCodes
 inline const std::vector<std::string> kHistoryCursorWords
 inline const std::vector<std::string> kHistoryIdentityErrorCodes
+inline constexpr std::string_view kPackageFormat
+inline constexpr std::int64_t kPackageFormatVersion
+inline constexpr std::int64_t kPackageChunkBytes
+inline constexpr std::int64_t kPackageWindowMs
+inline constexpr std::int64_t kPackageKeptMs
 struct Attestation
   std::string by
   bool verified
@@ -145,6 +214,13 @@ struct Record
   std::vector<Attestation> identity
   std::string job
   std::map<std::string, std::string> attrs
+struct Crash
+  std::string kind
+  std::string stack
+  std::string value
+  std::string thread
+  std::string program
+  std::string time
 struct Page
   PageOutcome outcome
   std::vector<Record> records
@@ -169,6 +245,17 @@ struct ApplicationLogPage
   std::vector<Record> records
   std::string next
   bool at_end
+struct CompleteLogPage
+  CompleteLogOutcome outcome
+  std::vector<Record> records
+  std::string next
+  bool at_end
+struct ApplicationMemoryPage
+  HistoryPageOutcome outcome
+  std::vector<Record> records
+  std::string next
+  bool at_end
+  bool missed
 struct SourceDescriptor
   std::string id
   SourceAvailability availability
@@ -193,6 +280,69 @@ struct SourcePage
   std::vector<SourceRecord> records
   std::string next
   bool at_end
+struct ViewRow
+  std::string source
+  Record record
+  std::optional<ProducerClaim> producer
+  std::string tier
+  std::string program
+struct PackageRequest
+  std::vector<std::string> programs
+  bool all_programs
+  std::string since
+  std::string until
+  std::vector<std::string> sources
+  bool private_values
+struct PackagePreparation
+  PackageOutcome outcome
+  std::string id
+struct PackageChunk
+  PackageReadOutcome outcome
+  std::int64_t offset
+  std::int64_t total
+  std::vector<std::uint8_t> data
+  bool eof
+struct PackageItem
+  std::string name
+  std::string state
+  std::int64_t count
+struct PackageCount
+  std::string kind
+  std::int64_t count
+struct PackageMember
+  std::string name
+  std::int64_t size
+  std::string sha256
+struct PackageManifest
+  std::string format
+  std::int64_t version
+  std::string since
+  std::string until
+  std::string prepared
+  std::string runtime_version
+  std::string os
+  std::vector<PackageItem> programs
+  std::vector<PackageItem> sources
+  std::vector<PackageCount> counts
+  std::vector<std::string> gaps
+  std::vector<PackageCount> redactions
+  std::vector<PackageMember> members
+struct ViewSelection
+  std::vector<std::string> programs
+  std::vector<std::string> sources
+  bool include_oa
+  std::optional<std::int64_t> min_level
+  std::string text
+  std::string since
+  std::string until
+struct ViewPage
+  ViewOutcome outcome
+  std::vector<ViewRow> rows
+  std::string next
+  std::string follow
+  bool at_end
+  std::vector<std::string> gaps
+  std::vector<std::string> refused
 struct EndpointRefusalDetail
   std::string source
   EndpointRefusalDecision decision
@@ -231,6 +381,8 @@ inline std::string to_json(const Attestation& v)
 inline Attestation from_json<Attestation>(std::string_view data)
 inline std::string to_json(const Record& v)
 inline Record from_json<Record>(std::string_view data)
+inline std::string to_json(const Crash& v)
+inline Crash from_json<Crash>(std::string_view data)
 inline std::string to_json(const Page& v)
 inline Page from_json<Page>(std::string_view data)
 inline std::string to_json(const HistoryUsage& v)
@@ -243,6 +395,10 @@ inline std::string to_json(const ApplicationLogResource& v)
 inline ApplicationLogResource from_json<ApplicationLogResource>(std::string_view data)
 inline std::string to_json(const ApplicationLogPage& v)
 inline ApplicationLogPage from_json<ApplicationLogPage>(std::string_view data)
+inline std::string to_json(const CompleteLogPage& v)
+inline CompleteLogPage from_json<CompleteLogPage>(std::string_view data)
+inline std::string to_json(const ApplicationMemoryPage& v)
+inline ApplicationMemoryPage from_json<ApplicationMemoryPage>(std::string_view data)
 inline std::string to_json(const SourceDescriptor& v)
 inline SourceDescriptor from_json<SourceDescriptor>(std::string_view data)
 inline std::string to_json(const SourceCatalog& v)
@@ -253,6 +409,26 @@ inline std::string to_json(const SourceRecord& v)
 inline SourceRecord from_json<SourceRecord>(std::string_view data)
 inline std::string to_json(const SourcePage& v)
 inline SourcePage from_json<SourcePage>(std::string_view data)
+inline std::string to_json(const ViewRow& v)
+inline ViewRow from_json<ViewRow>(std::string_view data)
+inline std::string to_json(const PackageRequest& v)
+inline PackageRequest from_json<PackageRequest>(std::string_view data)
+inline std::string to_json(const PackagePreparation& v)
+inline PackagePreparation from_json<PackagePreparation>(std::string_view data)
+inline std::string to_json(const PackageChunk& v)
+inline PackageChunk from_json<PackageChunk>(std::string_view data)
+inline std::string to_json(const PackageItem& v)
+inline PackageItem from_json<PackageItem>(std::string_view data)
+inline std::string to_json(const PackageCount& v)
+inline PackageCount from_json<PackageCount>(std::string_view data)
+inline std::string to_json(const PackageMember& v)
+inline PackageMember from_json<PackageMember>(std::string_view data)
+inline std::string to_json(const PackageManifest& v)
+inline PackageManifest from_json<PackageManifest>(std::string_view data)
+inline std::string to_json(const ViewSelection& v)
+inline ViewSelection from_json<ViewSelection>(std::string_view data)
+inline std::string to_json(const ViewPage& v)
+inline ViewPage from_json<ViewPage>(std::string_view data)
 inline std::string to_json(const EndpointRefusalDetail& v)
 inline EndpointRefusalDetail from_json<EndpointRefusalDetail>(std::string_view data)
 inline std::string to_json(const EndpointProducerCheck& v)
@@ -271,6 +447,12 @@ struct FrameExchanger
   virtual std::string exchange_frame(std::string_view frame)
 struct ServiceError : std::runtime_error
   std::string code, message
+struct CallContext
+  std::optional<std::chrono::steady_clock::time_point> deadline
+  const std::atomic<bool>* closed
+  std::optional<std::chrono::milliseconds> remaining() const
+  bool done() const
+inline CallContext call_context()
 inline constexpr std::string_view kEndpointContract
 inline constexpr std::string_view kEndpointV2Contract
 struct DescribedService
@@ -293,6 +475,23 @@ struct SinkDispatcher : FrameWriter
   std::string describe_service_definition_hash() const
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
+struct CrashReporter
+  virtual std::string report(const Crash& crash)
+template<class Transport>struct CrashReporterClient : CrashReporter
+  Transport& transport_
+  std::string report(const Crash& crash) override
+inline void install_crash_hook(std::shared_ptr<CrashReporter> reporter, std::string program)
+struct CrashReporterService
+  inline static constexpr std::string_view kWireName
+  inline static constexpr std::string_view kCapability
+struct CrashReporterDispatcher : FrameWriter, FrameExchanger
+  CrashReporter& handler
+  DescribedService describe_service() const
+  std::string describe_service_definition_hash() const
+  std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
+  void write_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct HistoryReader
   virtual HistoryUsageResult usage()
   virtual Page read(const std::string& cursor, const std::int64_t& max_records, const std::int64_t& max_bytes)
@@ -310,6 +509,7 @@ struct HistoryReaderDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct HistoryObserver
   virtual Page observe(const std::string& cursor, const std::int64_t& max_records, const std::int64_t& max_bytes, const std::int64_t& wait_ms)
 template<class Transport>struct HistoryObserverClient : HistoryObserver
@@ -325,13 +525,21 @@ struct HistoryObserverDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct ApplicationHistoryReader
   virtual ApplicationLogPage read(const ApplicationLogTarget& target, const std::string& cursor, const std::int64_t& max_records, const std::int64_t& max_bytes)
+  virtual CompleteLogPage read_complete(const ApplicationLogTarget& target, const std::string& cursor, const std::int64_t& max_records, const std::int64_t& max_bytes)
   virtual ApplicationLogPage read_about_caller(const std::string& since, const std::string& cursor, const std::int64_t& max_records, const std::int64_t& max_bytes)
+  virtual ApplicationLogPage observe_about_caller(const std::string& since, const std::string& cursor, const std::int64_t& max_records, const std::int64_t& max_bytes, const std::int64_t& wait_ms)
+  virtual ApplicationMemoryPage read_memory(const ApplicationLogTarget& target, const std::string& cursor, const std::int64_t& max_records, const std::int64_t& max_bytes, const bool& memory_only, const std::int64_t& wait_ms)
 template<class Transport>struct ApplicationHistoryReaderClient : ApplicationHistoryReader
   Transport& transport_
   ApplicationLogPage read(const ApplicationLogTarget& target, const std::string& cursor, const std::int64_t& max_records, const std::int64_t& max_bytes) override
+  CompleteLogPage read_complete(const ApplicationLogTarget& target, const std::string& cursor, const std::int64_t& max_records, const std::int64_t& max_bytes) override
   ApplicationLogPage read_about_caller(const std::string& since, const std::string& cursor, const std::int64_t& max_records, const std::int64_t& max_bytes) override
+  ApplicationLogPage observe_about_caller(const std::string& since, const std::string& cursor, const std::int64_t& max_records, const std::int64_t& max_bytes, const std::int64_t& wait_ms) override
+  ApplicationMemoryPage read_memory(const ApplicationLogTarget& target, const std::string& cursor, const std::int64_t& max_records, const std::int64_t& max_bytes, const bool& memory_only, const std::int64_t& wait_ms) override
+  auto observe_about_caller_pages(const std::string& since, const std::string& cursor, const std::int64_t& max_records, const std::int64_t& max_bytes, const std::int64_t& wait_ms)
 struct ApplicationHistoryReaderService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -342,6 +550,7 @@ struct ApplicationHistoryReaderDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct ApplicationHistoryObserver
   virtual ApplicationLogPage observe(const ApplicationLogTarget& target, const std::string& cursor, const std::int64_t& max_records, const std::int64_t& max_bytes, const std::int64_t& wait_ms)
 template<class Transport>struct ApplicationHistoryObserverClient : ApplicationHistoryObserver
@@ -357,15 +566,19 @@ struct ApplicationHistoryObserverDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct SourceReader
   virtual SourceCatalog sources()
   virtual SourcePage read(const std::string& source_id, const std::string& cursor, const std::int64_t& max_records, const std::int64_t& max_bytes)
   virtual SourcePage start_at_end(const std::string& source_id)
+  virtual SourcePage follow_source(const std::string& cursor, const std::int64_t& wait_ms)
 template<class Transport>struct SourceReaderClient : SourceReader
   Transport& transport_
   SourceCatalog sources() override
   SourcePage read(const std::string& source_id, const std::string& cursor, const std::int64_t& max_records, const std::int64_t& max_bytes) override
   SourcePage start_at_end(const std::string& source_id) override
+  SourcePage follow_source(const std::string& cursor, const std::int64_t& wait_ms) override
+  auto follow_source_pages(const std::string& cursor, const std::int64_t& wait_ms)
 struct SourceReaderService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -376,10 +589,49 @@ struct SourceReaderDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
+struct Packager
+  virtual PackagePreparation prepare(const PackageRequest& request)
+  virtual PackageChunk read(const std::string& id, const std::int64_t& offset, const std::int64_t& wait_ms)
+template<class Transport>struct PackagerClient : Packager
+  Transport& transport_
+  PackagePreparation prepare(const PackageRequest& request) override
+  PackageChunk read(const std::string& id, const std::int64_t& offset, const std::int64_t& wait_ms) override
+struct PackagerService
+  inline static constexpr std::string_view kWireName
+  inline static constexpr std::string_view kCapability
+struct PackagerDispatcher : FrameWriter, FrameExchanger
+  Packager& handler
+  DescribedService describe_service() const
+  std::string describe_service_definition_hash() const
+  std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
+  void write_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
+struct ViewReader
+  virtual ViewPage read(const ViewSelection& selection, const std::string& cursor, const std::int64_t& max_rows)
+  virtual ViewPage observe(const ViewSelection& selection, const std::string& cursor, const std::int64_t& max_rows, const std::int64_t& wait_ms)
+template<class Transport>struct ViewReaderClient : ViewReader
+  Transport& transport_
+  ViewPage read(const ViewSelection& selection, const std::string& cursor, const std::int64_t& max_rows) override
+  ViewPage observe(const ViewSelection& selection, const std::string& cursor, const std::int64_t& max_rows, const std::int64_t& wait_ms) override
+struct ViewReaderService
+  inline static constexpr std::string_view kWireName
+  inline static constexpr std::string_view kCapability
+struct ViewReaderDispatcher : FrameWriter, FrameExchanger
+  ViewReader& handler
+  DescribedService describe_service() const
+  std::string describe_service_definition_hash() const
+  std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
+  void write_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 inline std::string encode_attestation(const Attestation& v)
 inline Attestation decode_attestation(std::string_view in)
 inline std::string encode_record(const Record& v)
 inline Record decode_record(std::string_view in)
+inline std::string encode_crash(const Crash& v)
+inline Crash decode_crash(std::string_view in)
 inline std::string encode_page(const Page& v)
 inline Page decode_page(std::string_view in)
 inline std::string encode_history_usage(const HistoryUsage& v)
@@ -392,6 +644,10 @@ inline std::string encode_application_log_resource(const ApplicationLogResource&
 inline ApplicationLogResource decode_application_log_resource(std::string_view in)
 inline std::string encode_application_log_page(const ApplicationLogPage& v)
 inline ApplicationLogPage decode_application_log_page(std::string_view in)
+inline std::string encode_complete_log_page(const CompleteLogPage& v)
+inline CompleteLogPage decode_complete_log_page(std::string_view in)
+inline std::string encode_application_memory_page(const ApplicationMemoryPage& v)
+inline ApplicationMemoryPage decode_application_memory_page(std::string_view in)
 inline std::string encode_source_descriptor(const SourceDescriptor& v)
 inline SourceDescriptor decode_source_descriptor(std::string_view in)
 inline std::string encode_source_catalog(const SourceCatalog& v)
@@ -402,3 +658,23 @@ inline std::string encode_source_record(const SourceRecord& v)
 inline SourceRecord decode_source_record(std::string_view in)
 inline std::string encode_source_page(const SourcePage& v)
 inline SourcePage decode_source_page(std::string_view in)
+inline std::string encode_view_row(const ViewRow& v)
+inline ViewRow decode_view_row(std::string_view in)
+inline std::string encode_package_request(const PackageRequest& v)
+inline PackageRequest decode_package_request(std::string_view in)
+inline std::string encode_package_preparation(const PackagePreparation& v)
+inline PackagePreparation decode_package_preparation(std::string_view in)
+inline std::string encode_package_chunk(const PackageChunk& v)
+inline PackageChunk decode_package_chunk(std::string_view in)
+inline std::string encode_package_item(const PackageItem& v)
+inline PackageItem decode_package_item(std::string_view in)
+inline std::string encode_package_count(const PackageCount& v)
+inline PackageCount decode_package_count(std::string_view in)
+inline std::string encode_package_member(const PackageMember& v)
+inline PackageMember decode_package_member(std::string_view in)
+inline std::string encode_package_manifest(const PackageManifest& v)
+inline PackageManifest decode_package_manifest(std::string_view in)
+inline std::string encode_view_selection(const ViewSelection& v)
+inline ViewSelection decode_view_selection(std::string_view in)
+inline std::string encode_view_page(const ViewPage& v)
+inline ViewPage decode_view_page(std::string_view in)

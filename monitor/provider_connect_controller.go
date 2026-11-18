@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"log"
 
 	router "github.com/openabstractions/abstraction-router/go"
 	"github.com/openabstractions/abstraction-router/go/hostedcatalogue"
@@ -132,10 +134,15 @@ func (c *providerConnectController) allow(ctx context.Context, candidate []byte,
 		c.missing = false
 	}
 	if err := c.configure(ctx); err != nil {
-		if _, ok := err.(*providerHostConflict); ok {
+		var conflict *providerHostConflict
+		if errors.As(err, &conflict) {
 			return err
 		}
-		return errProviderHost
+		log.Printf("provider connect: the model server was not set up: %v", err)
+		if errors.Is(err, errProviderHost) {
+			return err
+		}
+		return providerHostFailed("the model server was not set up", err)
 	}
 	if err := c.budget(ctx, amount); err != nil {
 		if err == errProviderCostUnreported {

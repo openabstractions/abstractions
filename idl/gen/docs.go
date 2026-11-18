@@ -486,7 +486,7 @@ func docsServices(b *strings.Builder, s *Definition) {
 			}
 			b.WriteString("<p>Frames carry version, service, method and typed arguments. Transport owns framing, associated exchanges, deadlines and connections. Unknown version/service/method and malformed arguments are rejected before invoking a handler. One-way WriteFrame success means local submission, not remote acceptance or persistence.</p>\n")
 			if svcReplies(svc) {
-				b.WriteString("<p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become handler_error without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>\n")
+				b.WriteString("<p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become internal without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>\n")
 			}
 		}
 		traitCited := false
@@ -508,7 +508,11 @@ func docsServices(b *strings.Builder, s *Definition) {
 			}
 			fmt.Fprintf(b, "<h3>%s</h3><p>%s %s%s</p><ul>\n", mono(m.Name), mono(mode), mono(result), trait)
 			for _, f := range m.Args {
-				fmt.Fprintf(b, "<li>Argument %d: %s %s (%s, including zero/false/empty)</li>\n", f.ID, mono(f.Type), mono(f.Name), presence(f))
+				mode := presence(f)
+				if f.Omit == "never" {
+					mode += ", including zero/false/empty"
+				}
+				fmt.Fprintf(b, "<li>Argument %d: %s %s (%s)</li>\n", f.ID, mono(f.Type), mono(f.Name), mode)
 			}
 			b.WriteString("</ul>\n")
 			if p := m.ResultPostcondition; p != nil {

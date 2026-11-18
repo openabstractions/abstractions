@@ -1,0 +1,52 @@
+class DispatchError
+class DownloadOperatorClient
+  listDownloads(cursor, limit)
+  raiseOperation(operationId)
+object DownloadOperatorService {wireName, Client}
+class Refusal
+class ServiceError
+enum ServiceErrorCode
+  HandlerError
+  InvalidResult
+  UnknownVersion
+  UnknownService
+  UnknownMethod
+  WrongMode
+  Internal
+function decode(data)
+function decodeDownloadPage(data)
+function decodeDownloadRow(data)
+string downloadOperatorContract
+function encode(v)
+function encodeDownloadPage(v)
+function encodeDownloadRow(v)
+function fromJson(kind, data)
+function newDownloadPage()
+  outcome
+  rows
+  next
+  complete
+function newDownloadRow()
+  head
+  group
+  applicationTitle
+  state
+  progress
+  operations
+  complete
+  scheduleClass
+  raised
+  paused
+  cancellationRequested
+  bytesPerSecond
+  secondsLeft
+  waiting
+  reason
+  label
+  failure
+  refusal
+const raiseExtensions
+const refusalRules
+function resolveDownloadOperator(machine, options)
+const resourceActions
+function toJson(kind, value)

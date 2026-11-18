@@ -128,6 +128,10 @@ func TestApplicationMessageStartReservationSurvivesRestartAndHour(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The restarted runtime attaches the Registry before it serves.
+	if err := reopened.attachApplicationV3(context.Background(), registration1459Decoder); err != nil {
+		t.Fatal(err)
+	}
 	reopened.now = d.now
 	r.Attempt, r.Message = "attempt-b", "message-b"
 	if ok, err := reserveStart1871(reopened, r); ok || err == nil {

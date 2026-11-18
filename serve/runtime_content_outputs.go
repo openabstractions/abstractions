@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,7 +14,7 @@ import (
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	service "github.com/openabstractions/abstraction-storage/go/service"
 )
 
@@ -24,7 +25,7 @@ import (
 // and while an upload of it is live. Afterwards tmp_max_retention runs from
 // its last publication. Until the storage collector exists (W2-04), the input
 // retention loop runs this pass at most once an hour
-// (backlog/PICTURES-STORAGE.md ruling 1).
+// (done/PICTURES-STORAGE.md ruling 1).
 
 // outputSweepInterval is the least time between two generated-output passes.
 const outputSweepInterval = time.Hour
@@ -61,12 +62,18 @@ func (c *runtimeContent) noteRead(digest string) {
 // reading reports whether a read of digest was decided within a storage
 // reader's idle lifetime: a handle opened or read since then is still live.
 func (c *runtimeContent) reading(digest string) bool {
+	return !c.readingUntil(digest).IsZero()
+}
+
+func (c *runtimeContent) readingUntil(digest string) time.Time {
 	now := c.clock()
 	c.readsMu.Lock()
 	defer c.readsMu.Unlock()
 	c.forgetReadsLocked(now)
-	_, ok := c.reads[digest]
-	return ok
+	if at, ok := c.reads[digest]; ok {
+		return at.Add(service.IdleLifetime)
+	}
+	return time.Time{}
 }
 
 func (c *runtimeContent) forgetReadsLocked(now time.Time) {
@@ -90,6 +97,7 @@ type outputPass struct {
 	ran                                              bool
 	skipped                                          string
 	examined, stamped, kept, held, removed, failures int
+	plan                                             contentRetentionPlan
 }
 
 // serveOutputRetention runs the generated-output pass when an hour has passed
@@ -102,8 +110,10 @@ func (c *runtimeContent) serveOutputRetention(ctx context.Context) outputPass {
 	if !c.lastOutputPass.IsZero() && now.Sub(c.lastOutputPass) < outputSweepInterval {
 		return outputPass{}
 	}
-	c.lastOutputPass = now
 	pass := c.sweepOutputs(ctx)
+	if pass.ran {
+		c.lastOutputPass = now
+	}
 	c.logOutputPass(pass)
 	return pass
 }
@@ -113,40 +123,24 @@ func (c *runtimeContent) serveOutputRetention(ctx context.Context) outputPass {
 // A record written before generated output was tmp is stamped with the time of
 // this pass and is left alone until a later one.
 func (c *runtimeContent) sweepOutputs(ctx context.Context) outputPass {
-	pass := outputPass{ran: true}
-	if c.readTmp == nil {
-		pass.skipped = "setting:unavailable"
-		return pass
-	}
-	readCtx, cancel := context.WithTimeout(ctx, outputSettingTimeout)
-	tmp, level, err := c.readTmp(readCtx)
-	cancel()
-	if err != nil || tmp <= 0 {
-		if err != nil {
-			c.reportErr(fmt.Errorf("generated output: %w", err))
-		}
-		pass.skipped = "setting:unavailable"
-		return pass
-	}
-	named, ok := c.namedInputs()
-	if !ok {
-		pass.skipped = "holder:unavailable"
-		return pass
-	}
-	uploads, err := c.liveUploads(ctx)
-	if err != nil {
-		c.reportErr(fmt.Errorf("generated output: uploads: %w", err))
-		pass.skipped = "holder:unavailable"
+	var pass outputPass
+	if c.provenance == "" {
 		return pass
 	}
 	shards, err := os.ReadDir(c.provenance)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			c.reportErr(err)
-			pass.skipped = "provenance:unavailable"
+			pass.ran, pass.skipped = true, "provenance:unavailable"
+		} else {
+			c.outputCursor = ""
 		}
 		return pass
 	}
+	var tmp time.Duration
+	var level string
+	var named map[string]bool
+	var uploads map[string]time.Time
 	// A pass that reached its limit continues after the last name it read;
 	// a pass that read to the end starts the next one from the beginning.
 	after, last := c.outputCursor, ""
@@ -159,6 +153,7 @@ func (c *runtimeContent) sweepOutputs(ctx context.Context) outputPass {
 		files, err := os.ReadDir(filepath.Join(c.provenance, shard.Name()))
 		if err != nil {
 			c.reportErr(err)
+			pass.ran = true
 			pass.failures++
 			continue
 		}
@@ -175,16 +170,59 @@ func (c *runtimeContent) sweepOutputs(ctx context.Context) outputPass {
 				c.outputCursor = last
 				return pass
 			}
+			pass.ran = true
+			if pass.examined == 0 {
+				pass.plan.config = true
+				if c.readTmp == nil {
+					pass.skipped = "setting:unavailable"
+					c.outputCursor = after
+					return pass
+				}
+				readCtx, cancel := context.WithTimeout(ctx, outputSettingTimeout)
+				var readErr error
+				tmp, level, readErr = c.readTmp(readCtx)
+				cancel()
+				if readErr != nil || tmp <= 0 {
+					if readErr != nil {
+						c.reportErr(fmt.Errorf("generated output: %w", readErr))
+					}
+					pass.skipped = "setting:unavailable"
+					c.outputCursor = after
+					return pass
+				}
+				named, uploads = c.outputHolders(ctx, &pass)
+				if pass.skipped != "" {
+					c.outputCursor = after
+					return pass
+				}
+			}
 			pass.examined++
 			last = name
-			c.decideOutput(ctx, digest, tmp, level, named[digest] || uploads[digest], &pass)
+			c.decideOutput(ctx, digest, tmp, level, named[digest], uploads[digest], &pass)
 		}
 	}
 	return pass
 }
 
+func (c *runtimeContent) outputHolders(ctx context.Context, pass *outputPass) (named map[string]bool, uploads map[string]time.Time) {
+	var ok bool
+	named, ok = c.namedInputs()
+	if !ok {
+		pass.skipped = "holder:unavailable"
+		return
+	}
+	var err error
+	uploads, err = c.liveUploads(ctx)
+	if err != nil {
+		c.reportErr(fmt.Errorf("generated output: uploads: %w", err))
+		pass.skipped = "holder:unavailable"
+		return
+	}
+	return
+}
+
 // decideOutput stamps, keeps or removes one digest's generated output.
-func (c *runtimeContent) decideOutput(ctx context.Context, digest string, tmp time.Duration, level string, held bool, pass *outputPass) {
+func (c *runtimeContent) decideOutput(ctx context.Context, digest string, tmp time.Duration, level string, named bool, uploadUntil time.Time, pass *outputPass) {
 	index, err := c.readGenerated(ctx, digest)
 	if err != nil || len(index.Outputs) == 0 {
 		if err != nil {
@@ -194,24 +232,30 @@ func (c *runtimeContent) decideOutput(ctx context.Context, digest string, tmp ti
 		return
 	}
 	if !stamped(index) {
-		if err := c.stampGenerated(ctx, digest); err != nil {
+		if due, err := c.stampGenerated(ctx, digest, tmp); err != nil {
 			c.reportErr(fmt.Errorf("generated output %s: %w", digest, err))
 			pass.failures++
 			return
+		} else {
+			pass.plan.include(due)
 		}
 		pass.stamped++
 		return
 	}
 	now := c.clock()
-	if !outputExpired(index, tmp, now) {
+	if due := outputDue(index, tmp); now.Before(due) {
+		pass.plan.include(due)
 		pass.kept++
 		return
 	}
-	if held {
+	if named || !uploadUntil.IsZero() {
+		pass.plan.holder = pass.plan.holder || named
+		pass.plan.uploads = pass.plan.uploads || !uploadUntil.IsZero()
+		pass.plan.include(uploadUntil)
 		pass.held++
 		return
 	}
-	switch removed, err := c.removeOutput(ctx, digest, tmp, level); {
+	switch removed, err := c.removeOutput(ctx, digest, tmp, level, &pass.plan); {
 	case err != nil:
 		c.reportErr(fmt.Errorf("generated output %s: %w", digest, err))
 		pass.failures++
@@ -242,12 +286,13 @@ func stamped(index generatedOutputIndex) bool {
 
 // stampGenerated writes the current time into each entry that has none, so a
 // runtime upgraded with older output starts every clock at the upgrade.
-func (c *runtimeContent) stampGenerated(ctx context.Context, digest string) error {
+func (c *runtimeContent) stampGenerated(ctx context.Context, digest string, tmp time.Duration) (time.Time, error) {
 	ctx, cancel := context.WithTimeout(ctx, outputLockedReadTimeout)
 	defer cancel()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return cas.ChangeLimitContext(ctx, c.generatedPath(digest), generatedProvenanceLimit, func(raw []byte) ([]byte, error) {
+	var due time.Time
+	err := cas.ChangeLimitContext(ctx, c.generatedPath(digest), generatedProvenanceLimit, func(raw []byte) ([]byte, error) {
 		index, err := decodeGeneratedOutputs(raw)
 		if err != nil {
 			return nil, err
@@ -261,28 +306,30 @@ func (c *runtimeContent) stampGenerated(ctx context.Context, digest string) erro
 				index.Outputs[i].RetentionMs = c.outputRetentionMs()
 			}
 		}
+		due = outputDue(index, tmp)
 		return json.Marshal(index)
 	})
+	return due, err
 }
 
-// outputExpired reports whether every entry's result retention and then
-// tmp_max_retention have passed since its publication. An unstamped or
-// unreadable entry is never expired.
-func outputExpired(index generatedOutputIndex, tmp time.Duration, now time.Time) bool {
-	if len(index.Outputs) == 0 || tmp <= 0 {
-		return false
+// outputDue is the latest deadline of any publication of these bytes.
+// An empty or unstamped record has no removal deadline.
+func outputDue(index generatedOutputIndex, tmp time.Duration) time.Time {
+	var latest time.Time
+	if tmp <= 0 {
+		return latest
 	}
 	for _, output := range index.Outputs {
 		at, err := time.Parse(time.RFC3339Nano, output.Published)
-		if output.Published == "" || err != nil || output.RetentionMs < 0 {
-			return false
+		if err != nil || output.RetentionMs < 0 {
+			return time.Time{}
 		}
 		retention := max(time.Duration(output.RetentionMs)*time.Millisecond, defaultOutputRetention)
-		if now.Before(at.Add(retention).Add(tmp)) {
-			return false
+		if due := at.Add(retention).Add(tmp); due.After(latest) {
+			latest = due
 		}
 	}
-	return true
+	return latest
 }
 
 // removeOutput removes one expired generated output. It reads the requests
@@ -294,7 +341,7 @@ func outputExpired(index generatedOutputIndex, tmp time.Duration, now time.Time)
 // chunk again, and without the provenance that decision refuses, on POSIX as
 // on Windows. Bytes a reader still has open on Windows refuse their removal
 // and stay, with their provenance, for a later pass.
-func (c *runtimeContent) removeOutput(ctx context.Context, digest string, tmp time.Duration, level string) (bool, error) {
+func (c *runtimeContent) removeOutput(ctx context.Context, digest string, tmp time.Duration, level string, plan *contentRetentionPlan) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, outputLockedReadTimeout)
 	defer cancel()
 	// The requests and jobs are read again just before the locks: a holder
@@ -304,6 +351,7 @@ func (c *runtimeContent) removeOutput(ctx context.Context, digest string, tmp ti
 		return false, errors.New("request input holder unavailable")
 	}
 	if named[digest] {
+		plan.holder = true
 		return false, nil
 	}
 	c.mu.Lock()
@@ -314,15 +362,23 @@ func (c *runtimeContent) removeOutput(ctx context.Context, digest string, tmp ti
 	if err != nil {
 		return false, err
 	}
-	if !stamped(index) || !outputExpired(index, tmp, c.clock()) {
+	due := outputDue(index, tmp)
+	if due.IsZero() || c.clock().Before(due) {
+		plan.include(due)
 		return false, nil
 	}
-	if c.reading(digest) {
+	if until := c.readingUntil(digest); !until.IsZero() {
+		plan.include(until)
 		return false, nil
 	}
 	// Request input or an exact-digest write recorded these bytes: the input
 	// sweep owns that record, and the bytes stay while it exists.
 	if _, err := os.Lstat(c.inputPath(digest)); err == nil {
+		input, err := c.readInput(ctx, digest)
+		if err != nil {
+			return false, err
+		}
+		plan.inputs = plan.inputs || !input.Kept
 		return false, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
@@ -331,7 +387,9 @@ func (c *runtimeContent) removeOutput(ctx context.Context, digest string, tmp ti
 	if err != nil {
 		return false, err
 	}
-	if uploads[digest] {
+	if until := uploads[digest]; !until.IsZero() {
+		plan.uploads = true
+		plan.include(until)
 		return false, nil
 	}
 	if ref, ok := c.store.Find(digest); ok {
@@ -361,8 +419,8 @@ func (c *runtimeContent) removeOutput(ctx context.Context, digest string, tmp ti
 // liveUploads reads the storage writer's request records and returns every
 // digest an unexpired one names: an upload in progress, or one committed
 // within the writer's identity retention. A missing record file names none.
-func (c *runtimeContent) liveUploads(ctx context.Context) (map[string]bool, error) {
-	live := map[string]bool{}
+func (c *runtimeContent) liveUploads(ctx context.Context) (map[string]time.Time, error) {
+	live := map[string]time.Time{}
 	if c.records == "" {
 		return live, nil
 	}
@@ -385,7 +443,9 @@ func (c *runtimeContent) liveUploads(ctx context.Context) (map[string]bool, erro
 	now := c.clock().UnixMilli()
 	for _, record := range file.Records {
 		if record.Expires > now {
-			live[record.Digest] = true
+			if until := time.UnixMilli(record.Expires); until.After(live[record.Digest]) {
+				live[record.Digest] = until
+			}
 		}
 	}
 	return live, nil
@@ -398,7 +458,7 @@ func (c *runtimeContent) logOutputRemoval(digest, level string) {
 		return
 	}
 	attrs := map[string]string{"class": "tmp", "key": digest, "kind": "generated-output", "level": level}
-	if err := c.sink.Write(logging.Record{Time: logging.At(c.clock()), Level: logging.LevelInfo, Msg: "abstraction.storage/retention.removed", Attrs: attrs}); err != nil {
+	if err := c.sink.Write(logstore.Record{Time: logstore.At(c.clock()), Level: logstore.LevelInfo, Msg: "abstraction.storage/retention.removed", Attrs: attrs}); err != nil {
 		c.reportErr(err)
 	}
 }
@@ -409,15 +469,15 @@ func (c *runtimeContent) logOutputPass(pass outputPass) {
 		return
 	}
 	attrs := map[string]string{"class": "tmp", "kind": "generated-output"}
-	level := logging.LevelInfo
+	level := logstore.LevelInfo
 	if pass.skipped != "" {
 		attrs["skipped"] = pass.skipped
-		level = logging.LevelWarn
+		level = logstore.LevelWarn
 	}
 	for key, count := range map[string]int{"examined": pass.examined, "stamped": pass.stamped, "kept": pass.kept, "held": pass.held, "removed": pass.removed, "failures": pass.failures} {
 		attrs[key] = strconv.Itoa(count)
 	}
-	if err := c.sink.Write(logging.Record{Time: logging.At(c.clock()), Level: level, Msg: "abstraction.storage/retention.pass", Attrs: attrs}); err != nil {
+	if err := c.sink.Write(logstore.Record{Time: logstore.At(c.clock()), Level: level, Msg: "abstraction.storage/retention.pass", Attrs: attrs}); err != nil {
 		c.reportErr(err)
 	}
 }

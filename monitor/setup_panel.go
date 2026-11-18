@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	jobwire "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	"io"
 	"log"
@@ -17,9 +16,6 @@ import (
 
 type setupChoiceRequest struct {
 	Selected []setup.AppID `json:"selected"`
-	// Beside names selected apps the person chose to install although another
-	// copy without the OA mark is installed (setup_other_copies.go).
-	Beside []setup.AppID `json:"beside,omitempty"`
 	// ModelPlanID is the picture-model plan an Install click approves with
 	// the app plan (setup_install.go).
 	ModelPlanID       string `json:"model_plan_id,omitempty"`
@@ -27,14 +23,11 @@ type setupChoiceRequest struct {
 	// PictureModelPlanIDs are the picture model toggles the person ticked
 	// (setupPictureSelection); absent keeps the default, the recommended
 	// model for an engine with none prepared, and [] ticks none.
-	PictureModelPlanIDs []string `json:"picture_model_plan_ids,omitempty"`
-	// PermissionsID is the digest of the permission rules the screen
-	// stated (setupPermission.ID).
-	PermissionsID string      `json:"permissions_id,omitempty"`
-	PlanID        string      `json:"plan_id"`
-	Confirm       bool        `json:"confirm"`
-	ComponentID   string      `json:"component_id"`
-	Engine        setup.AppID `json:"engine,omitempty"`
+	PictureModelPlanIDs []string    `json:"picture_model_plan_ids,omitempty"`
+	PlanID              string      `json:"plan_id"`
+	Confirm             bool        `json:"confirm"`
+	ComponentID         string      `json:"component_id"`
+	Engine              setup.AppID `json:"engine,omitempty"`
 }
 
 type setupPanelStatus struct {
@@ -63,12 +56,6 @@ type setupPlanReview struct {
 	// Replaces names each installed version this plan would update, so the
 	// consent text can say so before approval.
 	Replaces []setupReplacement `json:"replaces,omitempty"`
-	// OtherCopies are installations without the OA mark that Setup leaves
-	// as they are.
-	OtherCopies []setup.OtherCopy `json:"other_copies,omitempty"`
-	// Permissions are the permissions the plan's apps get at Install, as
-	// sentences (setup_install.go).
-	Permissions []setupPermission `json:"permissions,omitempty"`
 	// Included are the companions the plan added to the person's ticks,
 	// such as a picture app's engine; the page shows each dimmed under its
 	// app.
@@ -236,6 +223,38 @@ type setupModelRequest struct {
 	Confirm     bool        `json:"confirm"`
 }
 
+func (reply *setupModelReply) observeCatalog(ctx context.Context, journal setup.Journal) {
+	if !reply.Enabled {
+		return
+	}
+	observation := setup.ReadCatalogPicture(ctx, journal, reply.Engine, reply.Feature)
+	if !observation.Applies() {
+		return
+	}
+	if !reply.Available && observation.State == "" {
+		observation = setup.CatalogPictureObservation{
+			State: "could_not_check", Reason: "The current picture model status could not be read.",
+		}
+	}
+	if reply.Status.Plan.ID == "" {
+		reply.Status.Plan = reply.Plan
+	}
+	reply.Status = observation.ForModel(ctx, reply.Engine, reply.Status)
+	if reply.ChoiceStatus == nil && observation.State != "" && len(reply.Choices) > 0 {
+		reply.ChoiceStatus = make(map[string]setup.ModelStatus)
+	}
+	for _, plan := range reply.Choices {
+		status, exists := reply.ChoiceStatus[plan.ID]
+		if !exists {
+			if observation.State == "" {
+				continue
+			}
+			status.Plan = plan
+		}
+		reply.ChoiceStatus[plan.ID] = observation.ForModel(ctx, reply.Engine, status)
+	}
+}
+
 func (p *servicePanel) setupJournalForPanel() (setup.Journal, error) {
 	if p.setupJournal != nil {
 		return *p.setupJournal, nil
@@ -250,9 +269,8 @@ func (p *servicePanel) setupRunnerForPanel() (setup.Runner, setup.Journal, error
 	}
 	runner := setup.NewRunner(journal, nil)
 	if p.setupTransfer != nil {
-		runner = setup.NewRunner(journal, *p.setupTransfer)
+		runner = setup.NewRunner(journal, p.setupTransfer)
 	}
-	runner.RetireGuard = p.comfyRetireGuard
 	return runner, journal, nil
 }
 
@@ -359,11 +377,8 @@ func (p *servicePanel) setupRemoveEngine(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := remove(runner, ctx); err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		panelFail(w, err, http.StatusConflict)
 		return
-	}
-	if err := setup.SyncRetainedArchiveModelPaths(ctx, journal); err != nil {
-		log.Printf("setup: ComfyUI model folders: %v", err)
 	}
 	state, err = setupStatus(ctx, runner, journal)
 	if err != nil {
@@ -381,19 +396,6 @@ func (p *servicePanel) setupEngineFeatureState(engine setup.AppID) (setup.Featur
 		return p.setupFeatureState()
 	}
 	return setup.EngineFeatureStatus(engine)
-}
-
-func (p *servicePanel) openInstalledComfy(ctx context.Context, journal setup.Journal) (setup.ComfyPaths, error) {
-	p.comfyPathsMu.Lock()
-	defer p.comfyPathsMu.Unlock()
-	// Explicit actions must reopen the pinned receipt. Cached paths are only a
-	// display hint and cannot establish that the files are still intact.
-	paths, err := setup.OpenInstalledComfy(ctx, journal)
-	if err != nil {
-		return setup.ComfyPaths{}, err
-	}
-	p.comfyPaths = &paths
-	return paths, nil
 }
 
 func (p *servicePanel) setupFeatureState() (setup.FeatureStatus, error) {
@@ -468,7 +470,7 @@ func (p *servicePanel) setupPlan(w http.ResponseWriter, r *http.Request) {
 	if len(request.Selected) == 0 {
 		review, err := codingOnlyReview(request.CodingModelPlanID)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
+			panelFail(w, err, http.StatusConflict)
 			return
 		}
 		if volume, free, diskErr := setupInstallDisk(); diskErr == nil {
@@ -485,14 +487,10 @@ func (p *servicePanel) setupPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	plan, err := journal.Catalog().Plan(request.Selected)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		panelFail(w, err, http.StatusBadRequest)
 		return
 	}
-	others := otherCopiesNow()
-	if refuseOtherCopies(w, request, others) {
-		return
-	}
-	reply := setupPlanReview{Plan: plan, OtherCopies: others.Copies}
+	reply := setupPlanReview{Plan: plan}
 	if request.CodingModelPlanID != "" {
 		model := setup.CodingModelPlan()
 		if request.CodingModelPlanID != model.ID {
@@ -521,13 +519,9 @@ func (p *servicePanel) setupPlan(w http.ResponseWriter, r *http.Request) {
 	if volume, free, diskErr := setupInstallDisk(); diskErr == nil {
 		reply.Disk = &setupDisk{Volume: volume, FreeBytes: free}
 	}
-	if reply.Permissions, err = setupPermissions(plan); err != nil {
-		panelError(w, err)
-		return
-	}
 	reply.PictureModel, _, reply.PictureModels, err = setupPictureSelection(ctx, journal, plan, request.PictureModelPlanIDs)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		panelFail(w, err, http.StatusConflict)
 		return
 	}
 	reply.lookInArchive(r)
@@ -560,21 +554,18 @@ func (p *servicePanel) setupIntent(w http.ResponseWriter, r *http.Request) {
 	}
 	plan, err := journal.Catalog().Plan(request.Selected)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		panelFail(w, err, http.StatusBadRequest)
 		return
 	}
 	if request.PlanID == "" || request.PlanID != plan.ID {
 		http.Error(w, "reviewed setup plan changed; review it again", http.StatusConflict)
 		return
 	}
-	if refuseOtherCopies(w, request, otherCopiesNow()) {
-		return
-	}
 	ctx, cancel := panelCall(r)
 	defer cancel()
 	status, err := runner.Start(ctx, request.Selected)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		panelFail(w, err, http.StatusConflict)
 		return
 	}
 	if status.Plan.ID != plan.ID {
@@ -697,7 +688,7 @@ func (p *servicePanel) setupComponentAction(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	phase := effect.Phase
-	if !(retry && setupSameRootRetry(request.ComponentID, effect)) && !setupEffectAllowsAction(effect, retry, recovery) {
+	if !(retry && setupSameRootRetry(request.ComponentID, effect)) && !setupPhaseAllowsAction(phase, retry, recovery) {
 		if retry {
 			http.Error(w, "retry is available only for a failed transfer or an uncertain install", http.StatusConflict)
 		} else if recovery {
@@ -709,12 +700,18 @@ func (p *servicePanel) setupComponentAction(w http.ResponseWriter, r *http.Reque
 	}
 	ctx, cancel := setupActionCall(r, phase, recovery)
 	defer cancel()
-	defer p.beginSetupAction(request.ComponentID, ctx)()
+	action := "advance"
 	if retry {
-		_, err = runner.Retry(ctx, request.ComponentID)
-	} else {
-		_, err = runner.Advance(ctx, request.ComponentID)
+		action = "retry"
+	} else if recovery {
+		action = "recover"
 	}
+	err = p.runSetupAction(ctx, request.ComponentID, action, func() (setup.Status, error) {
+		if retry {
+			return runner.Retry(ctx, request.ComponentID)
+		}
+		return runner.Advance(ctx, request.ComponentID)
+	})
 	if err != nil {
 		setupActionFailed(w, err)
 		return
@@ -742,10 +739,10 @@ func setupPhaseAllowsAction(phase setup.Phase, retry, recovery bool) bool {
 // setupActionFailed answers 503 for downloads unavailable and 409 for any other package step error.
 func setupActionFailed(w http.ResponseWriter, err error) {
 	if errors.Is(err, setup.ErrDownloadsUnavailable) {
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		panelFail(w, err, http.StatusServiceUnavailable)
 		return
 	}
-	http.Error(w, err.Error(), http.StatusConflict)
+	panelFail(w, err, http.StatusConflict)
 }
 
 // setupSameRootRetry is an interrupted PyTorch component setup: it stays
@@ -753,15 +750,6 @@ func setupActionFailed(w http.ResponseWriter, err error) {
 // same-root retry.
 func setupSameRootRetry(componentID string, effect setup.Effect) bool {
 	return componentID == "pytorch-engine" && effect.Phase == setup.Staged && effect.ComponentRootKey != "" && !effect.Removing
-}
-
-// setupEffectAllowsAction also lets Advance remove versions an update
-// retired once the component is installed or its staged version failed.
-func setupEffectAllowsAction(effect setup.Effect, retry, recovery bool) bool {
-	if !retry && !recovery && len(effect.Retired) > 0 && (effect.Phase == setup.Installed || effect.Phase == setup.Failed) {
-		return true
-	}
-	return setupPhaseAllowsAction(effect.Phase, retry, recovery)
 }
 
 // setupReconcilePrior settles one unfinished step of an approved plan from an
@@ -780,7 +768,7 @@ func (p *servicePanel) setupReconcilePrior(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if _, err := runner.ReconcilePrior(ctx, request.ComponentID); err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		panelFail(w, err, http.StatusConflict)
 		return
 	}
 	reply, err := setupStatus(ctx, runner, journal)
@@ -789,50 +777,6 @@ func (p *servicePanel) setupReconcilePrior(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	panelJSON(w, reply)
-}
-
-// comfyRetireGuard checks the current registered program before retirement.
-// Native owned channels remain distinct from ordinary presence.
-func (p *servicePanel) comfyRetireGuard(ctx context.Context, componentID, root string) error {
-	archive := officialPicture.archive
-	component, registration := archive.Component(), archive.Registration()
-	if componentID != component {
-		return nil
-	}
-	apps, err := p.nativeApplicationsForPanel(ctx, registration)
-	if err != nil {
-		return err
-	}
-	page, err := apps.Observe(ctx, "", 0)
-	if err != nil {
-		return err
-	}
-	registered, found, err := officialPicture.findWorkspaceDescriptor(page)
-	if err != nil {
-		return err
-	}
-	if !found {
-		if native, ok := apps.(*nativeApplications); ok {
-			if page.Outcome != fwire.ApplicationOutcomePage || native.owned {
-				return errors.New("native ownership could not be read; package preserved")
-			}
-			return nil
-		}
-		p.comfyAppsMu.Lock()
-		mine := p.comfyRegisteredDescriptor
-		p.comfyAppsMu.Unlock()
-		if mine == nil {
-			return errors.New("the earlier ComfyUI version is kept until the Panel can read which program the comfyui entry starts")
-		}
-		registered = *mine
-	}
-	if setup.ProgramWithin(root, registered.Program) {
-		if native, ok := apps.(*nativeApplications); ok && native.owned {
-			return errors.New("a registered native owned instance still names this version; close it and register the updated application first")
-		}
-		return errors.New("the registered comfyui entry still starts the earlier version; register the updated ComfyUI first")
-	}
-	return nil
 }
 
 // setupAdvanceNextReply is the plan state after one automatic transition
@@ -894,8 +838,9 @@ func (p *servicePanel) setupAdvanceNext(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx, cancel := setupActionCall(r, phase, false)
 	defer cancel()
-	defer p.beginSetupAction(next, ctx)()
-	if _, err := runner.Advance(ctx, next); err != nil {
+	if err := p.runSetupAction(ctx, next, "advance", func() (setup.Status, error) {
+		return runner.AdvanceAutomaticComponent(ctx, next)
+	}); err != nil {
 		setupActionFailed(w, err)
 		return
 	}
@@ -926,7 +871,7 @@ func (p *servicePanel) setupFeatureStatus(w http.ResponseWriter, r *http.Request
 	}
 	engine, err := fixedSetupEngine(setup.AppID(r.URL.Query().Get("engine")))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		panelFail(w, err, http.StatusBadRequest)
 		return
 	}
 	feature, err := p.setupEngineFeatureState(engine)
@@ -990,12 +935,12 @@ func (p *servicePanel) setupAddFeature(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	engine, err := fixedSetupEngine(request.Engine)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		panelFail(w, err, http.StatusBadRequest)
 		return
 	}
 	feature, err := runner.AddEngineFeature(ctx, engine)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		panelFail(w, err, http.StatusConflict)
 		return
 	}
 	panelJSON(w, struct {
@@ -1024,7 +969,7 @@ func (p *servicePanel) setupModelStatus(w http.ResponseWriter, r *http.Request) 
 	}
 	engine, err := fixedSetupEngine(setup.AppID(r.URL.Query().Get("engine")))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		panelFail(w, err, http.StatusBadRequest)
 		return
 	}
 	selected := engineInPlan(state.Plan, engine)
@@ -1041,25 +986,29 @@ func (p *servicePanel) setupModelStatus(w http.ResponseWriter, r *http.Request) 
 	}
 	reply := setupModelReply{Engine: engine, EngineInstalled: installedSetupEngine(state, engine), Enabled: selected && state.Approved, SetupPlanID: state.Plan.ID, Plan: plan, Progress: p.modelProgressSnapshot()}
 	reply.Choices = engineChoices(engine, plan.ID)
-	if !reply.Enabled {
+	writeReply := func() {
+		reply.observeCatalog(ctx, journal)
 		panelJSON(w, reply)
+	}
+	if !reply.Enabled {
+		writeReply()
 		return
 	}
 	reply.Feature, err = p.setupEngineFeatureState(engine)
 	if err != nil {
 		reply.Reason = err.Error()
-		panelJSON(w, reply)
+		writeReply()
 		return
 	}
 	controller, _, err := p.setupModelForEngine(engine)
 	if err != nil {
 		reply.Reason = err.Error()
-		panelJSON(w, reply)
+		writeReply()
 		return
 	}
 	if controller == nil {
 		reply.Reason = "The trusted local model setup bridge is not available yet."
-		panelJSON(w, reply)
+		writeReply()
 		return
 	}
 	reply.Available = true
@@ -1067,14 +1016,14 @@ func (p *servicePanel) setupModelStatus(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		reply.Available = false
 		reply.Reason = err.Error()
-		panelJSON(w, reply)
+		writeReply()
 		return
 	}
 	reply.Status, err = controller.Status(ctx)
 	if err != nil {
 		reply.Available = false
 		reply.Reason = err.Error()
-		panelJSON(w, reply)
+		writeReply()
 		return
 	}
 	reply.DefaultPending, _ = setup.StarterDefaultPending(ctx, journal, engine)
@@ -1084,7 +1033,7 @@ func (p *servicePanel) setupModelStatus(w http.ResponseWriter, r *http.Request) 
 	if len(reply.Choices) > 0 {
 		reply.ChoiceStatus = p.choiceStatuses(ctx, engine, plan.ID)
 	}
-	panelJSON(w, reply)
+	writeReply()
 }
 
 func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, action string) {
@@ -1110,7 +1059,7 @@ func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, 
 	}
 	engine, err := fixedSetupEngine(request.Engine)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		panelFail(w, err, http.StatusBadRequest)
 		return
 	}
 	starter, fixedPlan, err := p.setupModelForEngine(engine)
@@ -1135,7 +1084,7 @@ func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, 
 		}
 		plan, controller, err = p.choiceControllerFor(request.PlanID)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			panelFail(w, err, http.StatusBadRequest)
 			return
 		}
 	}
@@ -1217,26 +1166,16 @@ func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		panelFail(w, err, http.StatusConflict)
 		return
 	}
 	// A ready PyTorch toggle stands on its own, as the starter does; the
-	// engine serves one Klein set (the full-precision one once prepared)
-	// and ComfyUI reads every prepared toggle.
+	// engine serves one Klein set (the full-precision one once prepared).
 	pyTorchToggle := engine == setup.PyTorch
 	if status.ProviderConfigured && status.Ready && (!offered || pyTorchToggle) {
-		stagedOnly := plan.StagesPictureFilesOnly()
-		if !stagedOnly {
-			if _, err := journal.ConfirmConfiguration(ctx, mainState.Plan.ID, string(engine)+"-model"); err != nil {
-				http.Error(w, err.Error(), http.StatusConflict)
-				return
-			}
-		}
-		if pyTorchToggle {
-			// ComfyUI's own loaders find the model at their next start.
-			if err := setup.SyncRetainedArchiveModelPaths(ctx, journal); err != nil {
-				log.Printf("setup: ComfyUI model folders: %v", err)
-			}
+		if _, err := journal.ConfirmConfiguration(ctx, mainState.Plan.ID, string(engine)+"-model"); err != nil {
+			panelFail(w, err, http.StatusConflict)
+			return
 		}
 		// The ready model becomes the picture model of the account's apps
 		// once; a failed write stays pending for the next action, and the
@@ -1246,7 +1185,6 @@ func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, 
 		model := plan.Model
 		if pyTorchToggle {
 			pending, err = setup.PictureDefaultPending(ctx, journal, plan)
-			pending = pending && !stagedOnly
 			if err == nil && pending {
 				// Without a recorded registration the plan's own set is
 				// the one Setup registers.
@@ -1299,6 +1237,9 @@ func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, 
 		reply.Available = false
 		reply.Reason = err.Error()
 	}
+	observeCtx, observeCancel := panelCall(r)
+	defer observeCancel()
+	reply.observeCatalog(observeCtx, journal)
 	panelJSON(w, reply)
 }
 

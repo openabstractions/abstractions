@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
+	identity "github.com/openabstractions/abstraction-identity"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 )
@@ -84,6 +85,10 @@ type defaultsView struct {
 	// Agents is the agent-messages switch, listed apart from Defaults.
 	Agents  *defaultView `json:"Agents,omitempty"`
 	Current *defaultView `json:"Current,omitempty"`
+	// BoxOwn shows the configured sandbox default separately from the
+	// switches, and BoxOwnLabel names its app.
+	BoxOwn      bool   `json:"BoxOwn,omitempty"`
+	BoxOwnLabel string `json:"BoxOwnLabel,omitempty"`
 }
 
 func presentDefault(d rwire.AccountDefault) defaultView {
@@ -108,6 +113,9 @@ func (p *servicePanel) rightsDefaults(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "GET or POST required", 405)
 		return
 	}
+	if r.Method == "GET" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	var edit defaultEdit
 	if r.Method == "POST" {
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12))
@@ -120,11 +128,20 @@ func (p *servicePanel) rightsDefaults(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := panelCall(r)
 	defer cancel()
-	operator, err := panelMachine().ResolveRightsOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	machine := panelMachine()
+	binding, err := machine.ResolveService(ctx, facade.RightsOperatorContract, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		panelError(w, err)
 		return
 	}
+	transport := binding.Transport()
+	var process *identity.Process
+	if r.Method == "GET" {
+		if pinned, err := pinBoxOwnRightsProcess(ctx, transport); err == nil {
+			transport, process = pinned, pinned.Server.Process
+		}
+	}
+	operator := rightsclient.NewOperatorWithTransport(transport)
 	if r.Method == "GET" {
 		page, err := operator.ListDefaultsContext(ctx)
 		if selectorUnsupported(err) {
@@ -143,6 +160,10 @@ func (p *servicePanel) rightsDefaults(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			view.Defaults = append(view.Defaults, shown)
+		}
+		if page.Outcome == rwire.PolicyPageOutcomePage && process != nil {
+			view.BoxOwnLabel = configuredBoxOwnPermission(ctx, machine, operator, *process)
+			view.BoxOwn = view.BoxOwnLabel != ""
 		}
 		panelJSON(w, view)
 		return

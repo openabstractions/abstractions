@@ -8,33 +8,26 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	inferenceservice "github.com/openabstractions/abstraction-inference/go/service"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
-// nativeInferenceLaunchBudget is the runtime's launch budget (FAC-R8) for a
-// chat@1 Start the router picked onto a declared native provider that has not
-// answered its first readiness probe: the most nativeAdmit waits before the
-// call reads unavailable with reason activating:<name>. A caller's own,
-// shorter deadline still governs inside that budget. A variable so tests can
-// shorten it rather than block for the real budget.
-var nativeInferenceLaunchBudget = 30 * time.Second
-
 // nativeAdmit is the provider's Admit hook: a Start already routed onto a
-// declared native host waits here, inside the caller's own deadline and never
-// longer than nativeInferenceLaunchBudget, for an on-demand provider's first
-// readiness (FAC-R8), exactly as the lending forward waits for its declared
-// provider. A host that is ready, or is not a declared native provider at
-// all, costs this call nothing beyond the read. A caller whose deadline
-// passes first reads unavailable with the same reason word the lending
-// forward uses, activating:<name>; the launch keeps running in the
-// background, and the next call finds the provider ready or not_ready with
-// its own reason. A model the declaration names for other profiles only
+// declared native host waits here for the launch outcome or the caller's
+// context (FAC-R8), as lending does. A ready host takes the existing fast
+// read. A caller whose deadline passes first reads activating:<name>, while
+// supervision owns the launch. A model the declaration names for other profiles only
 // reads model:undeclared before any launch, the second line behind the
 // router's own refusal (ROUTE-D9).
 func (p *runtimeProviders) nativeAdmit(ctx context.Context, host *router.Host, model string) (string, bool) {
@@ -45,19 +38,23 @@ func (p *runtimeProviders) nativeAdmit(ctx context.Context, host *router.Host, m
 		return "model:undeclared", false
 	}
 	s := p.lookup(host.Name)
-	if s == nil {
+	if s == nil || host.BindingID != "" && s.file.bindingID() != host.BindingID {
 		return "the declared native provider is gone", false
 	}
 	if why := s.unavailableReason(); why != "" {
 		return why, false
 	}
-	if s.ready() {
-		return "", true
+	if checksSavedProviderImage(s.file) {
+		if why := s.checkRouteImage(ctx); why != "" {
+			return why, false
+		}
 	}
-	if ctx.Err() != nil {
-		return s.activatingReason(), false
-	}
-	if _, why := p.awaitReady(ctx, nativeInferenceLaunchBudget, func() (*providerSupervisor, string) { return s, "" }); why != "" {
+	if _, why := p.awaitReady(ctx, func() (*providerSupervisor, string) {
+		if p.lookup(host.Name) != s {
+			return nil, "the declared native provider is gone"
+		}
+		return s, ""
+	}); why != "" {
 		return why, false
 	}
 	return "", true
@@ -66,8 +63,14 @@ func (p *runtimeProviders) nativeAdmit(ctx context.Context, host *router.Host, m
 // providerMediation owns one application-facing endpoint for every supported
 // declaration generation. Resolution therefore chooses the exact router host
 // and a replacement cannot inherit calls made through a stale reference.
+// Listening reserves the name. Only a process-bound Describe reply publishes
+// readiness. Listener shutdown invalidates the matching instance before its
+// existing calls drain. Admission retirement still preserves those calls
+// while their operations remain observable.
 type providerMediation struct {
 	mu               sync.Mutex
+	readTicket       atomic.Uint64
+	appliedTicket    uint64 // guarded by mu
 	base             string
 	provider         *inference.Provider
 	providers        *runtimeProviders
@@ -77,14 +80,40 @@ type providerMediation struct {
 	routes           map[string]*providerMediationRoute
 	ctx              context.Context
 	cancel           context.CancelFunc
+	server           *listen.ServerExpectation
 	closed           bool
+	closeDone        chan struct{}
+	closeErr         error
 	workers          sync.WaitGroup
+	readiness        mediationReadinessHooks
 }
+
+// Hooks are set before Start by isolated tests. They can hold or fail an
+// attempt but never provide an identity or a Describe reply.
+type mediationReadinessHooks struct {
+	beforeDescribe  func(context.Context, string) error
+	afterDescribe   func(context.Context, string)
+	beforeProofRead func(mediationProofPart) error
+	wait            func(context.Context, string, time.Duration) bool
+}
+
+type mediationProofPart string
+
+const (
+	mediationProofAccount mediationProofPart = "account"
+	mediationProofProcess mediationProofPart = "process"
+	mediationProofProgram mediationProofPart = "program"
+	mediationRetryFirst                      = 250 * time.Millisecond
+	mediationRetryLast                       = 30 * time.Second
+)
 
 type providerMediationRoute struct {
 	endpoint string
 	host     *inferenceservice.Host
-	serving  bool
+	ctx      context.Context
+	checking bool
+	ready    bool
+	stopped  bool
 	retired  bool
 	sweeping bool
 }
@@ -96,10 +125,9 @@ func newProviderMediation(base string, provider *inference.Provider, providers *
 		m.Close()
 		return nil, err
 	}
-	providers.Watch(func() {
-		if err := m.sync(); err != nil && report != nil {
-			report(err)
-		}
+	providers.watchCheckedHosts(func(ctx context.Context) {
+		//unchecked: keep the report inside reconciliation's shutdown join
+		_ = m.reconcileContext(ctx, report)
 	})
 	return m, nil
 }
@@ -114,8 +142,15 @@ func mediatedProviderEndpoint(base, bindingID string) string {
 }
 
 func (m *providerMediation) desired() map[string]inference.ExecutionBinding {
+	return m.desiredContext(context.Background())
+}
+
+func (m *providerMediation) desiredContext(ctx context.Context) map[string]inference.ExecutionBinding {
 	desired := map[string]inference.ExecutionBinding{}
-	for _, supervisor := range m.providers.sorted() {
+	for _, supervisor := range m.providers.sortedSupervisors(ctx, false) {
+		if ctx.Err() != nil {
+			return nil
+		}
 		declaration := supervisor.file.Declaration
 		if declaration.remote() || len(declaration.mediatedInferenceProfiles()) == 0 || len(declaration.Models) == 0 {
 			continue
@@ -123,7 +158,13 @@ func (m *providerMediation) desired() map[string]inference.ExecutionBinding {
 		bindingID := supervisor.file.bindingID()
 		desired[bindingID] = inference.ExecutionBinding{Host: declaration.Name, BindingID: bindingID}
 	}
-	hosts, err := m.providers.readPairedHosts()
+	if ctx.Err() != nil {
+		return nil
+	}
+	hosts, err := m.providers.readPairedHostsContext(ctx)
+	if ctx.Err() != nil {
+		return nil
+	}
 	if err != nil && m.report != nil {
 		m.report(err)
 	}
@@ -139,23 +180,45 @@ func (m *providerMediation) desired() map[string]inference.ExecutionBinding {
 // retained operations keeps Observe and Cancel available while refusing Start.
 // Active and retired listeners together stay within the declaration bound.
 func (m *providerMediation) sync() error {
-	desired := m.desired()
+	return m.reconcileContext(context.Background(), nil)
+}
+
+func (m *providerMediation) reconcileContext(ctx context.Context, watcherReport func(error)) error {
+	ticket := m.readTicket.Add(1)
+	m.mu.Lock()
+	if ctx.Err() != nil || m.closed || m.ctx != nil && m.ctx.Err() != nil {
+		m.mu.Unlock()
+		return nil
+	}
+	m.workers.Add(1)
+	m.mu.Unlock()
+	defer m.workers.Done()
+
+	desired := m.desiredContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if len(desired) > maxProviders {
-		return fmt.Errorf("provider mediation: at most %d routes", maxProviders)
+		err := fmt.Errorf("provider mediation: at most %d routes", maxProviders)
+		if watcherReport != nil {
+			watcherReport(err)
+		}
+		return err
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed {
+	if ctx.Err() != nil || ticket < m.appliedTicket || m.closed || m.ctx != nil && m.ctx.Err() != nil {
+		m.mu.Unlock()
 		return nil
 	}
+	var reports []error
 	for bindingID, route := range m.routes {
 		if _, exists := desired[bindingID]; exists {
 			continue
 		}
 		// Lock order is m.mu -> Host admission. Start holds the Host admission
-		// read lock through Provider.Start, whose path never enters the provider
-		// registry or this manager.
+		// read lock through Provider.Start. Its saved-image check delegates
+		// watcher publication to the image worker without waiting for it.
 		route.host.RetireAdmissions()
 		if m.provider.HasBindingOperations(bindingID) {
 			route.retired = true
@@ -169,8 +232,12 @@ func (m *providerMediation) sync() error {
 	endpoints := make(map[string]mediatedProvider, len(desired))
 	for bindingID, binding := range desired {
 		if route, exists := m.routes[bindingID]; exists {
-			endpoints[bindingID] = mediatedProvider{Endpoint: route.endpoint, Ready: true}
-			continue
+			if !route.stopped || route.retired {
+				m.startLocked(bindingID, route)
+				endpoints[bindingID] = mediatedProvider{Endpoint: route.endpoint, Ready: route.ready && !route.retired}
+				continue
+			}
+			delete(m.routes, bindingID)
 		}
 		endpoint := mediatedProviderEndpoint(m.base, bindingID)
 		if len(m.routes) >= maxProviders {
@@ -185,7 +252,7 @@ func (m *providerMediation) sync() error {
 		if err != nil {
 			endpoints[bindingID] = mediatedProvider{Endpoint: endpoint}
 			if m.report != nil {
-				m.report(fmt.Errorf("provider mediation: %s: %w", binding.Host, err))
+				reports = append(reports, fmt.Errorf("provider mediation: %s: %w", binding.Host, err))
 			}
 			continue
 		}
@@ -194,10 +261,15 @@ func (m *providerMediation) sync() error {
 		host.PendingQuestions = m.pendingQuestions
 		route := &providerMediationRoute{endpoint: endpoint, host: host}
 		m.routes[bindingID] = route
-		m.startLocked(route)
-		endpoints[bindingID] = mediatedProvider{Endpoint: endpoint, Ready: true}
+		m.startLocked(bindingID, route)
+		endpoints[bindingID] = mediatedProvider{Endpoint: endpoint}
 	}
 	m.providers.setMediated(endpoints)
+	m.appliedTicket = ticket
+	m.mu.Unlock()
+	for _, err := range reports {
+		m.report(err)
+	}
 	return nil
 }
 
@@ -238,53 +310,303 @@ func (m *providerMediation) sweepLocked(bindingID string, route *providerMediati
 	}()
 }
 
-func (m *providerMediation) startLocked(route *providerMediationRoute) {
-	if m.ctx == nil || route.serving {
+func (m *providerMediation) startLocked(bindingID string, route *providerMediationRoute) {
+	if !m.runningLocked() || route.stopped {
 		return
 	}
-	route.serving = true
+	if route.ctx == nil {
+		ctx, cancel := context.WithCancel(m.ctx)
+		route.ctx = ctx
+		stopped := func() {
+			cancel()
+			m.routeStopped(bindingID, route)
+		}
+		route.host.OnStopped = stopped
+		m.workers.Add(1)
+		go func() {
+			defer m.workers.Done()
+			err := route.host.Serve(ctx)
+			stopped() // also covers return before entering the accept loop
+			if err != nil && m.ctx.Err() == nil && m.report != nil {
+				m.report(err)
+			}
+		}()
+	}
+	if route.ready || route.checking || !m.currentRouteLocked(bindingID, route) || m.server == nil {
+		return
+	}
+	route.checking = true
 	m.workers.Add(1)
 	go func() {
 		defer m.workers.Done()
-		if err := route.host.Serve(m.ctx); err != nil && m.ctx.Err() == nil && m.report != nil {
-			m.report(err)
-		}
+		m.checkRouteReady(bindingID, route, *m.server)
 	}()
+}
+
+func (m *providerMediation) runningLocked() bool {
+	return !m.closed && m.ctx != nil && m.ctx.Err() == nil
+}
+
+func (m *providerMediation) currentRouteLocked(bindingID string, route *providerMediationRoute) bool {
+	return m.runningLocked() && m.routes[bindingID] == route && !route.retired && !route.stopped && route.ctx.Err() == nil
+}
+
+func (m *providerMediation) checkRouteReady(bindingID string, route *providerMediationRoute, server listen.ServerExpectation) {
+	defer func() {
+		m.mu.Lock()
+		route.checking = false
+		m.mu.Unlock()
+	}()
+	label := "provider mediation: describe " + route.endpoint
+	var lastError string
+	for delay := mediationRetryFirst; ; delay = min(delay*2, mediationRetryLast) {
+		m.mu.Lock()
+		current := m.currentRouteLocked(bindingID, route)
+		m.mu.Unlock()
+		if !current {
+			return
+		}
+		err := m.describeRoute(route.ctx, route.endpoint, server)
+		m.mu.Lock()
+		current = m.currentRouteLocked(bindingID, route)
+		var changed bool
+		if current && err == nil {
+			changed, err = m.setRouteReadyLocked(bindingID, route, true, route.ctx)
+		}
+		m.mu.Unlock()
+		if !current {
+			return
+		}
+		if err == nil {
+			m.readinessRecovered(label, lastError)
+			if changed {
+				m.providers.notifyWatchers(true)
+			}
+			return
+		}
+		lastError = m.reportReadinessFailure(label, lastError, err)
+		if !m.waitForReadiness(route.ctx, route.endpoint, delay) {
+			return
+		}
+	}
+}
+
+func (m *providerMediation) describeRoute(ctx context.Context, endpoint string, server listen.ServerExpectation) error {
+	if before := m.readiness.beforeDescribe; before != nil {
+		if err := before(ctx, endpoint); err != nil {
+			return err
+		}
+	}
+	transport := listen.FrameClient{Endpoint: endpoint, Server: &server, MaxFrame: inferenceservice.MaxFrameBytes}
+	description, err := wire.NewEndpointClient(transport.WithContext(ctx)).Describe()
+	if err == nil && (description.Outcome != wire.DescriptionOutcomeDescribed || !slices.ContainsFunc(description.Services, func(service wire.ServiceState) bool {
+		return service.Contract == inference.Contract && service.Readiness == wire.ServiceReadinessReady
+	})) {
+		err = errors.New("mediated inference did not describe a ready service")
+	}
+	if err == nil && m.readiness.afterDescribe != nil {
+		m.readiness.afterDescribe(ctx, endpoint)
+	}
+	return err
+}
+
+func (m *providerMediation) waitForReadiness(ctx context.Context, route string, delay time.Duration) bool {
+	if wait := m.readiness.wait; wait != nil {
+		return wait(ctx, route, delay)
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (m *providerMediation) reportReadinessFailure(label, lastError string, err error) string {
+	message := err.Error()
+	if message != lastError && m.report != nil {
+		m.report(fmt.Errorf("%s: %w", label, err))
+	}
+	return message
+}
+
+func (m *providerMediation) readinessRecovered(label, lastError string) {
+	if lastError != "" {
+		runtimeDiagnostic(logstore.LevelInfo, "runtime: "+label+": recovered")
+	}
+}
+
+func (m *providerMediation) routeStopped(bindingID string, route *providerMediationRoute) {
+	m.mu.Lock()
+	route.stopped = true
+	var changed bool
+	if !m.closed && m.routes[bindingID] == route {
+		changed, _ = m.setRouteReadyLocked(bindingID, route, false, nil)
+	}
+	m.mu.Unlock()
+	if changed {
+		m.providers.notifyWatchers(true)
+	}
+}
+
+// Only the current route can change its reading under m.mu. Publish after
+// releasing m.mu. Only candidate consumers need a mediation reading; the
+// declaration watchers include our own reconciler. The readiness worker
+// owns retries. Only ordinary reconciliation opens or replaces a route.
+func (m *providerMediation) setRouteReadyLocked(bindingID string, route *providerMediationRoute, ready bool, ctx context.Context) (bool, error) {
+	if route.ready == ready {
+		return false, nil
+	}
+	if err := m.providers.setMediatedReady(bindingID, route.endpoint, ready, ctx); err != nil {
+		return false, err
+	}
+	route.ready = ready
+	return true, nil
+}
+
+func mediationServerExpectation() (listen.ServerExpectation, error) {
+	return readMediationServerExpectation(context.Background(), nil)
+}
+
+func readMediationServerExpectation(ctx context.Context, before func(mediationProofPart) error) (listen.ServerExpectation, error) {
+	principal, err := readMediationProof(ctx, before, mediationProofAccount, identity.Self)
+	if err != nil {
+		return listen.ServerExpectation{}, err
+	}
+	process, err := readMediationProof(ctx, before, mediationProofProcess, identity.SelfProcess)
+	if err != nil {
+		return listen.ServerExpectation{}, err
+	}
+	program, err := readMediationProof(ctx, before, mediationProofProgram, runtimeServingProgram)
+	if err != nil {
+		return listen.ServerExpectation{}, err
+	}
+	return listen.ServerExpectation{Principal: principal, Program: program, Process: &process}, nil
+}
+
+func readMediationProof[T any](ctx context.Context, before func(mediationProofPart) error, part mediationProofPart, read func() (T, error)) (T, error) {
+	var zero T
+	if before != nil {
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
+		if err := before(part); err != nil {
+			return zero, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	return read()
 }
 
 func (m *providerMediation) Start(ctx context.Context) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.closed || m.ctx != nil {
+		m.mu.Unlock()
 		return errors.New("provider mediation: already served")
 	}
 	m.ctx, m.cancel = context.WithCancel(ctx)
+	ctx = m.ctx
+	// Start is synchronous, but Close must also join its first proof read.
+	m.workers.Add(1)
+	m.mu.Unlock()
+	defer m.workers.Done()
+	server, err := readMediationServerExpectation(ctx, m.readiness.beforeProofRead)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.runningLocked() {
+		return nil
+	}
+	if err == nil {
+		m.server = &server
+	}
 	for bindingID, route := range m.routes {
-		m.startLocked(route)
+		m.startLocked(bindingID, route)
 		if route.retired {
 			m.sweepLocked(bindingID, route)
 		}
 	}
+	if err != nil {
+		m.workers.Add(1)
+		go func() {
+			defer m.workers.Done()
+			m.retryServerProof(ctx, err)
+		}()
+	}
 	return nil
+}
+
+func (m *providerMediation) retryServerProof(ctx context.Context, err error) {
+	const label = "provider mediation: serving process proof"
+	var lastError string
+	for delay := mediationRetryFirst; ; delay = min(delay*2, mediationRetryLast) {
+		if ctx.Err() != nil {
+			return
+		}
+		lastError = m.reportReadinessFailure(label, lastError, err)
+		if !m.waitForReadiness(ctx, "", delay) {
+			return
+		}
+		m.mu.Lock()
+		current := m.runningLocked() && m.server == nil
+		m.mu.Unlock()
+		if !current {
+			return
+		}
+		var server listen.ServerExpectation
+		server, err = readMediationServerExpectation(ctx, m.readiness.beforeProofRead)
+		m.mu.Lock()
+		current = m.runningLocked() && m.server == nil
+		if current && err == nil {
+			m.server = &server
+			for bindingID, route := range m.routes {
+				m.startLocked(bindingID, route)
+			}
+		}
+		m.mu.Unlock()
+		if !current {
+			return
+		}
+		if err == nil {
+			m.readinessRecovered(label, lastError)
+			return
+		}
+	}
 }
 
 func (m *providerMediation) Close() error {
 	m.mu.Lock()
 	if m.closed {
+		done := m.closeDone
 		m.mu.Unlock()
-		return nil
+		<-done
+		return m.closeErr
 	}
 	m.closed = true
+	m.closeDone = make(chan struct{})
 	if m.cancel != nil {
 		m.cancel()
 	}
-	var closeErr error
-	for _, route := range m.routes {
-		closeErr = errors.Join(closeErr, route.host.Close())
+	routes := m.routes
+	published := false
+	for _, route := range routes {
+		published = published || route.ready && !route.retired
 	}
 	m.routes = map[string]*providerMediationRoute{}
 	m.providers.setMediated(map[string]mediatedProvider{})
 	m.mu.Unlock()
+	var closeErr error
+	for _, route := range routes {
+		closeErr = errors.Join(closeErr, route.host.Close())
+	}
 	m.workers.Wait()
+	if published {
+		m.providers.notifyWatchers(true)
+	}
+	m.closeErr = closeErr
+	close(m.closeDone)
 	return closeErr
 }

@@ -366,7 +366,7 @@ func deliver(ctx context.Context, selected *facade.Machine, jobs *facade.JobsCli
 		// A failed create leaves the existing target untouched before asking.
 		f, err = os.OpenFile(where, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 		if errors.Is(err, os.ErrExist) {
-			choices, err := selected.ResolveAsksChoices(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+			choices, err := selected.ResolveAsksApplicationV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 			if err != nil {
 				return "", fmt.Errorf("output choice service: %w", err)
 			}

@@ -57,15 +57,18 @@ class ContentReaderClient
   open(digest)
   read(handle, offset, maxBytes)
   close(handle)
+  missing(digests)
 object ContentReaderService {wireName, Client}
 class ContentRemoverClient
   remove(target)
+  usage()
 object ContentRemoverService {wireName, Client}
 class ContentWriterClient
   begin(request, digest, size)
   append(handle, offset, data)
   commit(handle)
   abort(handle)
+  usage()
 object ContentWriterService {wireName, Client}
 enum DescribeOutcome
   Described
@@ -126,6 +129,11 @@ class ManifestsClient
   describe(id)
   publish(request, manifest)
 object ManifestsService {wireName, Client}
+enum MissingOutcome
+  Answered
+  Forbidden
+  Invalid
+  Unavailable
 enum OpenOutcome
   Opened
   NotFound
@@ -184,6 +192,7 @@ enum ServiceErrorCode
   UnknownService
   UnknownMethod
   WrongMode
+  Internal
   CallerUnavailable
   IdentityRequired
 enum SourceChangeKind
@@ -209,11 +218,22 @@ enum StoreErrorKind
   UnreadableIndex
   UnreadableTree
   UnreadableConfiguration
+enum StoreUsageOutcome
+  Available
+  Forbidden
+  Invalid
+  Unavailable
 enum Verification
   Unverified
+enum WriterUsageOutcome
+  Available
+  Forbidden
+  Invalid
+  Unavailable
 function decode(data)
 function decodeAbortResult(data)
 function decodeAppendResult(data)
+function decodeApplicationUsage(data)
 function decodeBasis(data)
 function decodeBeginResult(data)
 function decodeChange(data)
@@ -232,6 +252,7 @@ function decodeListedObject(data)
 function decodeListingPage(data)
 function decodeManifest(data)
 function decodeManifestHolders(data)
+function decodeMissingResult(data)
 function decodeName(data)
 function decodeObject(data)
 function decodeObjectHolders(data)
@@ -247,11 +268,16 @@ function decodeSourceDescription(data)
 function decodeSourcePage(data)
 function decodeStore(data)
 function decodeStoreError(data)
+function decodeStoreUsage(data)
+function decodeStoreUsageResult(data)
 function decodeStored(data)
 function decodeUpload(data)
+function decodeWriterUsage(data)
+function decodeWriterUsageResult(data)
 function encode(v)
 function encodeAbortResult(v)
 function encodeAppendResult(v)
+function encodeApplicationUsage(v)
 function encodeBasis(v)
 function encodeBeginResult(v)
 function encodeChange(v)
@@ -270,6 +296,7 @@ function encodeListedObject(v)
 function encodeListingPage(v)
 function encodeManifest(v)
 function encodeManifestHolders(v)
+function encodeMissingResult(v)
 function encodeName(v)
 function encodeObject(v)
 function encodeObjectHolders(v)
@@ -285,8 +312,12 @@ function encodeSourceDescription(v)
 function encodeSourcePage(v)
 function encodeStore(v)
 function encodeStoreError(v)
+function encodeStoreUsage(v)
+function encodeStoreUsageResult(v)
 function encodeStored(v)
 function encodeUpload(v)
+function encodeWriterUsage(v)
+function encodeWriterUsageResult(v)
 function fromJson(kind, data)
 const inventorySourceErrorCodes
 number maxAppendBytes
@@ -295,6 +326,10 @@ function newAbortResult()
 function newAppendResult()
   outcome
   received
+function newApplicationUsage()
+  holder
+  bytes
+  count
 function newBasis()
   index
   key
@@ -363,6 +398,7 @@ function newHolder()
   instance
   establishedBy
   domain
+function newIdempotencyKey()
 function newInventoryPage()
   outcome
   stores
@@ -395,6 +431,9 @@ function newManifest()
 function newManifestHolders()
   manifest
   holds
+function newMissingResult()
+  outcome
+  missing
 function newName()
   scheme
   name
@@ -467,6 +506,15 @@ function newStoreError()
   kind
   locator
   detail
+function newStoreUsage()
+  free
+  floor
+  applications
+  unattributed
+  budget
+function newStoreUsageResult()
+  outcome
+  usage
 function newStored()
   digest
   size
@@ -476,4 +524,28 @@ function newUpload()
   digest
   size
   received
+function newWriterUsage()
+  free
+  floor
+  used
+  budget
+function newWriterUsageResult()
+  outcome
+  usage
+function resolveStorage(machine, options)
+function resolveStorageChanges(machine, options)
+function resolveStorageHolds(machine, options)
+function resolveStorageInventory(machine, options)
+function resolveStorageManifests(machine, options)
+function resolveStorageRemovalInventory(machine, options)
+function resolveStorageRemover(machine, options)
+function resolveStorageWriter(machine, options)
+string storageChangesContract
+string storageContract
+string storageHoldsContract
+string storageInventoryContract
+string storageManifestsContract
+string storageRemovalInventoryContract
+string storageRemoverContract
+string storageWriterContract
 function toJson(kind, value)

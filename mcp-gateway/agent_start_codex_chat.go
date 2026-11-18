@@ -34,11 +34,10 @@ func resolveCodexChatStart(ctx context.Context, p startprofile.Profile, selected
 		return fail(err)
 	}
 	// The thread must still exist: a deleted thread is never queued into.
-	listing, cancel := context.WithTimeout(ctx, 10*time.Second)
-	threads, err := codexAttachThreads(listing, func(ctx context.Context, input *os.File, out io.Writer) error {
+	// The caller's deadline bounds the listing.
+	threads, err := codexAttachThreads(ctx, func(ctx context.Context, input *os.File, out io.Writer) error {
 		return runOwnedAgentStartInput(ctx, selected.Program(), p.Folder, []string{"app-server"}, environment, input, out, io.Discard, p.MemoryBytes, nil)
 	})
-	cancel()
 	if err != nil {
 		return fail(err)
 	}
@@ -80,6 +79,15 @@ func resolveCodexChatStart(ctx context.Context, p startprofile.Profile, selected
 			return err
 		}
 		defer pointer.close()
+		// The new wake replaces every OA wake still queued in the thread.
+		host := &codexHostQueue{thread: thread, start: func(program, directory string) codexAppServerRun {
+			return func(ctx context.Context, input *os.File, out io.Writer) error {
+				return runOwnedAgentStartInput(ctx, program, directory, []string{"app-server"}, environment, input, out, io.Discard, memory, nil)
+			}
+		}}
+		release := host.use(selected.Program(), p.Folder)
+		withdrawQueuedWakes(ctx, host, pointer.ticket)
+		release()
 		r.delivery = agentDeliveryDesktopQueue
 		if err := runOwnedAgentStartStreams(ctx, selected.Program(), p.Folder, codexQueueArguments(thread, pointer.text), environment, out, agentStartStderr{capture}, memory, r.execution); err != nil {
 			return err
@@ -89,9 +97,9 @@ func resolveCodexChatStart(ctx context.Context, p startprofile.Profile, selected
 			// the unknown-queue lease, as the helper's queue does.
 			return sessionRefusal("session_result_unconfirmed")
 		}
-		accept, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
-		return pointer.state.AcceptQueued(accept, pointer.ticket)
+		// The caller's deadline bounds the acceptance. A caller gone before
+		// it leaves the slot unknown until its lease ends.
+		return pointer.state.AcceptQueued(ctx, pointer.ticket)
 	}
 	return r, nil
 }
@@ -144,9 +152,9 @@ func reserveCodexChatWake(ctx context.Context, stateDir, inbox, thread, wake str
 	}
 	text, err := state.Pointer(ctx, ticket, "")
 	if err != nil || text != codexQueuedWakePrompt(ticket) {
-		undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
-		return fail(errors.Join(err, errors.New("Codex wake pointer unavailable"), state.UndoUnstarted(undo, ticket, wake)))
+		// The caller's deadline bounds the undo; an undo it cuts short
+		// leaves the reservation to its lease.
+		return fail(errors.Join(err, errors.New("Codex wake pointer unavailable"), state.UndoUnstarted(ctx, ticket, wake)))
 	}
 	return codexChatPointer{state: state, ticket: ticket, text: text, close: root.Close}, nil
 }

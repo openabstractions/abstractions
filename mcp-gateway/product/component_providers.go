@@ -56,6 +56,12 @@ var providerComponents, declarerPrograms = func() ([]ProviderComponent, []declar
 	return table.Components, table.DeclarerPrograms
 }()
 
+// Residency is model residency (residencyd, oa:residency; loading ruling A1
+// of 2026-11-22): its declaration's name, which serve's models host declares
+// beside modelhost as the model host's lender (architect ruling R1 of
+// 2026-11-24).
+const Residency = "residency"
+
 // The components that act for whichever program runs them and never
 // declare in their own name (declarer amendment): the command line and the
 // MCP gateway.

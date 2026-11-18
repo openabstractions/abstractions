@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/openabstractions/abstraction-identity/listen"
 )
 
 // Long-running tools share one waiting rule. wait_ms is how long one call
@@ -52,11 +51,32 @@ func waitArgument(raw json.RawMessage, def time.Duration) time.Duration {
 	return callWait(args.WaitMS, def)
 }
 
+type askedWaitKey struct{}
+
+// withAskedWait keeps the wait_ms a tool call asked for, zero for none.
+func withAskedWait(ctx context.Context, raw json.RawMessage) context.Context {
+	return context.WithValue(ctx, askedWaitKey{}, waitArgument(raw, 0))
+}
+
+// AdmissionWait is how long a tool call waits for its connection to be
+// admitted again: the wait_ms the call asked for, else def, else the default
+// follow time. A call whose client sends no deadline, or left without
+// notifications/cancelled, still answers within it.
+func AdmissionWait(ctx context.Context, def time.Duration) time.Duration {
+	if wait, ok := ctx.Value(askedWaitKey{}).(time.Duration); ok && wait > 0 {
+		return wait
+	}
+	if def > 0 {
+		return def
+	}
+	return defaultCallWait
+}
+
 // waitingBudget is the whole budget of a call to a waiting tool, or false for
 // a tool without wait_ms.
 func waitingBudget(name string, raw json.RawMessage) (time.Duration, bool) {
 	switch name {
-	case ToolImageGenerate, ToolComplete:
+	case ToolImageGenerate:
 		return waitArgument(raw, defaultCallWait) + callStartRoom + callFinishRoom, true
 	case ToolVideoGenerate:
 		return min(waitArgument(raw, defaultCallWait), maxVideoWait) + callStartRoom + videoFinishRoom, true
@@ -127,41 +147,6 @@ func followUntil(ctx context.Context) (time.Time, bool) {
 	default:
 		return time.Time{}, false
 	}
-}
-
-// Native Start answers before the frame's reply deadline while activation
-// continues. Only that definite refusal is retryable: no inference operation
-// or chat identity was committed. Keep the same request and remaining wait.
-func startCompletionAwaitingHost[A any](ctx context.Context, local bool, start func() (A, error), activating func(A) bool) (context.Context, A, error) {
-	until, bounded := followUntil(ctx)
-	a, err := start()
-	if !local || !bounded || err != nil || !activating(a) {
-		return ctx, a, err
-	}
-	if deadline, ok := ctx.Deadline(); ok {
-		if finish := deadline.Add(-callFinishRoom); finish.Before(until) {
-			until = finish
-		}
-	}
-	follow := context.WithValue(ctx, callWaitKey{}, until)
-	const retryPause = 250 * time.Millisecond
-	for time.Until(until) > listen.DefaultFrameTimeout+retryPause {
-		timer := time.NewTimer(retryPause)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return follow, a, nil
-		case <-timer.C:
-		}
-		if ctx.Err() != nil || time.Until(until) < listen.DefaultFrameTimeout {
-			break
-		}
-		a, err = start()
-		if err != nil || !activating(a) {
-			return follow, a, err
-		}
-	}
-	return follow, a, nil
 }
 
 func activatingCompletionHost(reason string) bool {

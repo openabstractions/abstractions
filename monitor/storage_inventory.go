@@ -9,17 +9,18 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/openabstractions/abstraction-download/go/archive"
 	facade "github.com/openabstractions/abstraction-facade/go"
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 )
 
 var storageReadLogUsage = func(ctx context.Context) (logwire.HistoryUsageResult, error) {
-	reader, err := panelMachine().ResolveLogReader(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	reader, err := panelMachine().ResolveLoggingReader(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return logwire.HistoryUsageResult{}, err
 	}
-	return reader.UsageContext(ctx)
+	return reader.WithContext(ctx).Usage()
 }
 
 func (p *servicePanel) storageLogs(w http.ResponseWriter, r *http.Request) {
@@ -89,11 +90,18 @@ type storageInventoryView struct {
 	Disk    *setupDisk            `json:"disk,omitempty"`
 	// Unclassified is visible content for which this composition cannot prove
 	// a hold class. It is never silently counted as an unheld cleanup candidate.
-	Unclassified  int64                  `json:"unclassified"`
-	Large         []storageInventoryItem `json:"large"`
-	Matches       []storageInventoryItem `json:"matches"`
-	Committed     []storageRemovalRow    `json:"committed,omitempty"`
-	CommittedNext string                 `json:"committed_next,omitempty"`
+	Unclassified int64                  `json:"unclassified"`
+	Large        []storageInventoryItem `json:"large"`
+	Matches      []storageInventoryItem `json:"matches"`
+}
+
+// storagePlace names a store for the Storage page: the download archive in
+// the words Setup uses, any other store by its name.
+func storagePlace(store string) string {
+	if store == archive.StoreName {
+		return "in your download archive"
+	}
+	return store
 }
 
 type storageInventoryItem struct {
@@ -132,12 +140,6 @@ func (p *servicePanel) storageInventory(w http.ResponseWriter, r *http.Request) 
 	if volume, free, err := setupInstallDisk(); err == nil && len(volume) == 2 && volume[1] == ':' && (volume[0] >= 'A' && volume[0] <= 'Z' || volume[0] >= 'a' && volume[0] <= 'z') {
 		view.Disk = &setupDisk{Volume: volume, FreeBytes: free}
 	}
-	cursor := r.URL.Query().Get("committed")
-	if len(cursor) > 160 {
-		http.Error(w, "invalid Storage continuation", http.StatusBadRequest)
-		return
-	}
-	view.Committed, view.CommittedNext = readStorageRemovalRows(ctx, cursor)
 	panelJSON(w, view)
 }
 
@@ -237,7 +239,11 @@ func readStorageInventory(ctx context.Context, inventory storageInventory) (stor
 		if name == "" {
 			name = "Stored content"
 		}
-		if object.bytes >= 1_000_000_000 {
+		// The download archive's copies sit in another folder, often on a
+		// NAS: they name a place a model also is, and count toward no total
+		// on this PC (architect ruling 2026-11-23, B3).
+		inArchive := object.store == archive.StoreName
+		if object.bytes >= 1_000_000_000 && !inArchive {
 			view.Large = append(view.Large, storageInventoryItem{Name: name, Store: object.store, Bytes: object.bytes, ListedBy: object.listedBy})
 		}
 		if object.digest != "" {
@@ -245,13 +251,16 @@ func readStorageInventory(ctx context.Context, inventory storageInventory) (stor
 			item := matches[key]
 			item.Bytes = object.bytes
 			item.Locations++
-			if object.store != "" && !slices.Contains(item.Places, object.store) {
-				item.Places = append(item.Places, object.store)
+			if place := storagePlace(object.store); place != "" && !slices.Contains(item.Places, place) {
+				item.Places = append(item.Places, place)
 			}
 			if object.name != "" && (item.Name == "" || object.name < item.Name) {
 				item.Name = object.name
 			}
 			matches[key] = item
+		}
+		if inArchive {
+			continue
 		}
 		i := slices.IndexFunc(view.Classes, func(row storageContentBytes) bool { return row.Class == object.class })
 		total := &view.Unclassified

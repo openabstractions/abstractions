@@ -3,12 +3,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/subtle"
 	"errors"
+	"fmt"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/openabstractions/abstractions/monitor/win"
 )
@@ -60,6 +65,28 @@ const (
 // the developer mode, -native=false.
 var errNoWebView2 = errors.New("The Panel window needs the Microsoft Edge WebView2 Runtime, which is not installed on this computer.")
 
+const panelScreenshotReadyPath = "/native-panel-screenshot-ready"
+const panelScreenshotReadySignal = "oa-panel-page-ready"
+
+// The installed screenshot waits for the page's actual readiness marker and
+// leaves a paint opportunity before announcing it through its own host.
+const panelScreenshotReadyScript = `<script>(function(){
+ if(window.top!==window)return;
+ var root=document.documentElement;
+ var observer=new MutationObserver(ready);
+ function ready(){
+   if(document.readyState!=='complete'||root.dataset.ready!=='1')return;
+   observer.disconnect();
+   window.removeEventListener('load',ready);
+   requestAnimationFrame(function(){requestAnimationFrame(function(){
+     fetch('` + panelScreenshotReadyPath + `',{method:'POST',headers:{'X-Panel-Key':new URLSearchParams(location.search).get('k')},body:location.href}).catch(function(){});
+   })});
+ }
+ observer.observe(root,{attributes:true,attributeFilter:['data-ready']});
+ window.addEventListener('load',ready);
+ ready();
+})();</script>`
+
 // runResourceWindow shows this run in a WebView2 window whose every request
 // the Panel answers in process (panel_resource.go); nothing listens. It
 // returns once the window closes.
@@ -68,6 +95,11 @@ func runResourceWindow(run *panelRun, quiet bool) error {
 		return errNoWebView2
 	}
 	resources, start := run.resources(panelResourceOriginWindows)
+	screenshot := run.owned == nil && run.start.path == "/start" && os.Getenv("OA_PANEL_SCREENSHOT_READY") == "1"
+	var screenshotReady sync.Once
+	var screenshotMu sync.Mutex
+	var screenshotLanding string
+	var screenshotDocument bool
 	// A Start-menu GUI launch has no console. Its optional announcement must
 	// leave window creation independent of that missing output handle.
 	//unchecked: the native window is the result; stdout is an optional announcement
@@ -92,7 +124,39 @@ func runResourceWindow(run *panelRun, quiet bool) error {
 			context.AfterFunc(window, run.panel.codexConnectionsForPanel().close)
 		},
 		Serve: func(ctx context.Context, r win.ResourceRequest) win.ResourceResponse {
+			if screenshot && r.URL == panelResourceOriginWindows+panelScreenshotReadyPath {
+				origin := r.Header.Get("Origin")
+				screenshotMu.Lock()
+				fromLanding := screenshotDocument && string(r.Body) == screenshotLanding
+				screenshotMu.Unlock()
+				if !fromLanding || r.Method != http.MethodPost || (origin != "" && origin != panelResourceOriginWindows) ||
+					subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Panel-Key")), []byte(run.key)) != 1 {
+					return win.ResourceResponse{Status: http.StatusForbidden}
+				}
+				screenshotReady.Do(func() {
+					//unchecked: the screenshot caller's closed pipe ends its own observation
+					fmt.Fprintln(os.Stdout, panelScreenshotReadySignal)
+				})
+				return win.ResourceResponse{Status: http.StatusNoContent}
+			}
 			out := resources.serve(ctx, panelResourceRequest{Method: r.Method, URL: r.URL, Header: r.Header, Body: r.Body})
+			if screenshot && r.Method == http.MethodGet && out.Status == http.StatusOK &&
+				strings.HasPrefix(out.Header.Get("Content-Type"), "text/html") {
+				screenshotMu.Lock()
+				if r.URL == start && screenshotLanding == "" {
+					target, err := url.Parse(out.redirectURL)
+					if err == nil && resources.sameOrigin(target) && (target.Path == "/" || target.Path == "/setup") &&
+						target.Query().Get("k") == run.key && target.Fragment == "" {
+						screenshotLanding = target.String()
+					}
+				}
+				if r.URL == screenshotLanding && bytes.Contains(out.Body, []byte("</body></html>")) {
+					out.Body = bytes.Replace(out.Body, []byte("</body></html>"),
+						[]byte(panelScreenshotReadyScript+"</body></html>"), 1)
+					screenshotDocument = true
+				}
+				screenshotMu.Unlock()
+			}
 			return win.ResourceResponse{Status: out.Status, Header: out.Header, Body: out.Body, Aborted: out.Aborted}
 		}}
 	if run.owned == nil {

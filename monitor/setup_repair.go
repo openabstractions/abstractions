@@ -58,8 +58,8 @@ func (p *servicePanel) setupRepair(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !request.Confirm || request.ComponentID == "" || request.PlanID != "" || len(request.Selected) != 0 || len(request.Beside) != 0 ||
-		request.ModelPlanID != "" || request.CodingModelPlanID != "" || request.PermissionsID != "" || request.Engine != "" {
+	if !request.Confirm || request.ComponentID == "" || request.PlanID != "" || len(request.Selected) != 0 ||
+		request.ModelPlanID != "" || request.CodingModelPlanID != "" || request.Engine != "" {
 		http.Error(w, "confirm the repair of one component", http.StatusBadRequest)
 		return
 	}
@@ -68,9 +68,9 @@ func (p *servicePanel) setupRepair(w http.ResponseWriter, r *http.Request) {
 		panelError(w, err)
 		return
 	}
-	catalog := journal.Catalog()
 	ctx, cancel := panelCall(r)
 	defer cancel()
+	catalog := setupDeclaredCatalog(ctx, journal.Catalog())
 	statuses, err := setupFixups(ctx, catalog)
 	if err != nil {
 		log.Printf("setup: repair %s: %v", request.ComponentID, err)

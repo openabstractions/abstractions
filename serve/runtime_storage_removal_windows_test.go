@@ -23,7 +23,7 @@ import (
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	storage "github.com/openabstractions/abstraction-storage/go"
 	api "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
@@ -171,7 +171,8 @@ func TestStorageInlineRemovalUsesOneAnswerForTheHeldFile(t *testing.T) {
 	rights := &runtimeRights{owner: account.Uid, operators: []string{program}, panels: panelRoster{images: []fileid.Handle{panel}, imagePaths: []string{program}}, policy: policy,
 		path: policyPath, marker: filepath.Join(folder, "defaults-applied")}
 	t.Cleanup(rights.close)
-	if err := rights.installStorageRemovalRules(facadehost.Options{StorageRemoval: &storageservice.RemovalOptions{}}); err != nil {
+	// The person's lasting Allow of the removal question (STO-W16).
+	if err := policy.Set(rwire.Subject{Account: account.Uid, Program: identity.NormalizeSubjectProgram(program)}, contentRemoveAction, storageservice.RemovalAccount, true); err != nil {
 		t.Fatal(err)
 	}
 	content := &runtimeContent{store: store, rights: rights, inputs: filepath.Join(folder, "inputs"),
@@ -191,7 +192,7 @@ func TestStorageInlineRemovalUsesOneAnswerForTheHeldFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	admit := func(_ context.Context, peer *identity.Peer, _ string) error {
-		s, err := rightsclient.SubjectFromPeer(peer)
+		s, err := enforce.SubjectFromPeer(peer)
 		if err != nil || s.Account != rights.owner || !rights.isPanelPeer(ctx, peer) {
 			return errors.New("only the fixture Panel")
 		}
@@ -217,7 +218,7 @@ func TestStorageInlineRemovalUsesOneAnswerForTheHeldFile(t *testing.T) {
 		}
 		defer host.Close()
 		write := func(ctx context.Context, peer *identity.Peer, digest string) error {
-			s, err := rightsclient.SubjectFromPeer(peer)
+			s, err := enforce.SubjectFromPeer(peer)
 			if err != nil {
 				return err
 			}
@@ -236,7 +237,7 @@ func TestStorageInlineRemovalUsesOneAnswerForTheHeldFile(t *testing.T) {
 			InlineAnswer: func(ctx context.Context, peer *identity.Peer, store, digest, observation, occurrence string, size int64) error {
 				err := questions.answerStorageRemoval(ctx, rights, peer, store, digest, observation, occurrence, size)
 				if err == nil {
-					s, _ := rightsclient.SubjectFromPeer(peer)
+					s, _ := enforce.SubjectFromPeer(peer)
 					lastAnswer = asks.InlineStorageRemoval{Account: s.Account, Program: s.Program, Store: store,
 						Digest: digest, Observation: observation, Occurrence: occurrence, Size: size}
 				}
@@ -294,18 +295,27 @@ func TestStorageInlineRemovalUsesOneAnswerForTheHeldFile(t *testing.T) {
 			t.Fatalf("inline answer leaked to generic Asks: %v %v", rows, err)
 		}
 	}
+	// A removal is verified by two observations at least Grace and at most
+	// ten Graces apart. Both bounds are the product's. A loaded machine can
+	// let a pair drift past the upper bound, which restarts the pair; the
+	// next pair verifies.
 	verify := func(inventory api.InventorySource) api.SourcePage {
 		t.Helper()
-		_, err := inventory.Verify(digest)
-		if err != nil {
-			t.Fatal(err)
+		deadline := testWaitDeadline(t)
+		for {
+			_, err := inventory.Verify(digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(110 * time.Millisecond) // the product's Grace (100 ms) between the two observations
+			page, err := inventory.Verify(digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if page.Outcome != api.SourcePageOutcomeUnavailable || time.Now().After(deadline) {
+				return page
+			}
 		}
-		time.Sleep(110 * time.Millisecond)
-		page, err := inventory.Verify(digest)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return page
 	}
 	target := func(inventory api.InventorySource) string {
 		t.Helper()
@@ -325,18 +335,17 @@ func TestStorageInlineRemovalUsesOneAnswerForTheHeldFile(t *testing.T) {
 	var earlier string
 	run(func(remove api.ContentRemover, inventory api.InventorySource, _ listen.FrameClient) {
 		expect(remove, digest, api.RemoveOutcomeForbidden)
-		if err := os.Chmod(path, 0400); err != nil {
-			t.Fatal(err)
+		// Commit marks the blob read-only. The mark is the store's own and
+		// the blob stays actionable.
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm()&0o200 != 0 {
+			t.Fatalf("committed blob is not read-only: %v %v", info, err)
 		}
 		page := verify(inventory)
-		if len(page.Stores) != 1 || page.Stores[0].Rule != storageservice.RemovalNeedsAdministrator || len(page.Objects) != 0 {
-			t.Fatalf("read-only file is not actionable: %+v", page)
-		}
-		if err := os.Chmod(path, 0600); err != nil {
-			t.Fatal(err)
+		if len(page.Stores) != 1 || page.Stores[0].Rule == storageservice.RemovalNeedsAdministrator || len(page.Objects) != 1 {
+			t.Fatalf("read-only blob is not actionable: %+v", page)
 		}
 		earlier = target(inventory)
-		if err := os.Rename(path, filepath.Join(folder, "original")); err != nil {
+		if err := aroundScanners(t, func() error { return os.Rename(path, filepath.Join(folder, "original")) }); err != nil {
 			t.Fatal(err)
 		}
 		path = keep()
@@ -393,7 +402,7 @@ func TestStorageInlineRemovalUsesOneAnswerForTheHeldFile(t *testing.T) {
 			t.Fatalf("archive not offered: %+v", proven)
 		}
 		selected := proven.Entries[0].Occurrence
-		if err := os.Rename(entry, filepath.Join(archiveRoot, "original")); err != nil {
+		if err := aroundScanners(t, func() error { return os.Rename(entry, filepath.Join(archiveRoot, "original")) }); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(entry, []byte("abc"), 0600); err != nil {
@@ -437,7 +446,7 @@ func TestStorageInlineRemovalUsesOneAnswerForTheHeldFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(func(_ api.ContentRemover, _ api.InventorySource, transport listen.FrameClient) {
-		for until := time.Now().Add(6 * time.Second); time.Now().Before(until); {
+		for until := testWaitDeadline(t); time.Now().Before(until); {
 			page, err := storageservice.ArchiveRestore(ctx, transport, "")
 			if err == nil && len(page.Entries) == 1 && page.Entries[0].Status == "unavailable" {
 				if page.Entries[0].Available {
@@ -477,7 +486,7 @@ func TestStorageInlineRemovalUsesOneAnswerForTheHeldFile(t *testing.T) {
 	run(func(_ api.ContentRemover, _ api.InventorySource, transport listen.FrameClient) {
 		select {
 		case <-placed:
-		case <-time.After(6 * time.Second):
+		case <-time.After(time.Until(testWaitDeadline(t))):
 			t.Fatal("managed restore never reached native placement")
 		}
 		page, err := storageservice.ArchiveRestore(ctx, transport, "")
@@ -489,12 +498,12 @@ func TestStorageInlineRemovalUsesOneAnswerForTheHeldFile(t *testing.T) {
 	if err := policy.Set(subject, contentWriteAction, digest, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(entry); err != nil {
+	if err := aroundScanners(t, func() error { return os.Remove(entry) }); err != nil {
 		t.Fatal(err)
 	}
 	run(func(_ api.ContentRemover, _ api.InventorySource, transport listen.FrameClient) {
 		var page storageservice.ArchiveRestoreReply
-		for until := time.Now().Add(6 * time.Second); time.Now().Before(until); {
+		for until := testWaitDeadline(t); time.Now().Before(until); {
 			page, err = storageservice.ArchiveRestore(ctx, transport, "")
 			if err == nil && len(page.Entries) == 1 && page.Entries[0].Status == "restored" {
 				break

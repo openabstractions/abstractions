@@ -1,0 +1,12 @@
+{
+  "account": "S-1-5-21-1000000000-1000000000-1000000000-1001",
+  "operators": "C:\\Users\\Public\\Documents\\oa-test31-build\\go-build3113372603\\b001",
+  "other": "C:\\Users\\Public\\Documents\\oa-test31-rights\\0.8.0\\allowed\\program\\other.exe",
+  "policy": "C:\\Users\\Public\\Documents\\oa-test31-rights\\0.8.0\\allowed\\TestTest31ProduceOldStoreRightsallowed715730443\\001\\rights\\decisions.json",
+  "program": "C:\\Users\\Public\\Documents\\oa-test31-rights\\0.8.0\\allowed\\program\\inventoryd.exe",
+  "providers": "C:\\Users\\Public\\Documents\\oa-test31-rights\\0.8.0\\allowed\\TestTest31ProduceOldStoreRightsallowed715730443\\002",
+  "read": "found",
+  "root": "C:\\Users\\Public\\Documents\\oa-test31-rights\\0.8.0\\allowed",
+  "state": "C:\\Users\\Public\\Documents\\oa-test31-rights\\0.8.0\\allowed\\TestTest31ProduceOldStoreRightsallowed715730443\\001",
+  "version": "0.8.0"
+}

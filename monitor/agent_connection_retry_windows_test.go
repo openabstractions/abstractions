@@ -31,9 +31,11 @@ func TestAgentConnectionRetryRecordsOnlyNonBusyStops(t *testing.T) {
 		{"busy publication error", fmt.Errorf("previous image retained: %w", setup.ErrAgentUpdateRestartRequired), "", ""},
 		{"another program holds a connector", fmt.Errorf("previous image retained at ; staged image x: current image admission: %w", windows.STATUS_SHARING_VIOLATION), "batch", agentStopInUse},
 		{"resume proof", setup.ErrAgentUpdateResumeProofRequired, "batch", agentStopReview},
-		{"connection changed", errors.New("Claude connection changed; preserved"), "batch", agentStopChanged},
-		{"staged copy differs", errors.New("staged connection differs from installed component"), "batch", agentStopCheck},
-		{"service refused", errors.New("native connection update refused: members"), "batch", agentStopSave},
+		{"connection changed", setup.AgentStop(setup.ErrAgentStopChanged, errors.New("Claude connection changed; preserved")), "batch", agentStopChanged},
+		{"staged copy differs", fmt.Errorf("batch: %w", setup.AgentStop(setup.ErrAgentStopCheck, errors.New("staged connection differs from installed component"))), "batch", agentStopCheck},
+		{"service refused", setup.AgentStop(setup.ErrAgentStopSave, errors.New("native connection update refused: members")), "batch", agentStopSave},
+		// The reason is read from the error's kind; its words decide nothing.
+		{"text alone", errors.New("native connection update refused: image changed"), "batch", agentStopOther},
 		{"other", errors.New("something new"), "batch", agentStopOther},
 	} {
 		var intents []string

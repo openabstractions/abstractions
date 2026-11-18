@@ -78,6 +78,29 @@ func TestASCIILowerTokenConstraintAcrossBackends(t *testing.T) {
 	}
 }
 
+func TestRequestKeyConstraintAcrossBackends(t *testing.T) {
+	source := strings.Replace(constraintRecord, `pattern="no_control"`, `pattern="request_key"`, 1)
+	mustParse(t, constraintHead+source)
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+	if got := requestKeyCharacters(); got != alphabet {
+		t.Fatalf("request key alphabet = %q", got)
+	}
+	if got := jsonSchemaPatterns["request_key"]; got != `^[`+alphabet+`]*(?![\s\S])` {
+		t.Fatalf("request key schema pattern = %q", got)
+	}
+	for _, language := range []string{"go", "python", "cpp", "rust", "javascript"} {
+		var out strings.Builder
+		emitPattern(&out, check{Class: "request_key", Field: Field{Name: "token", Type: "string"}, Word: boundWord}, language, siteDecode)
+		want := alphabet
+		if language == "go" || language == "cpp" {
+			want = requestKeyInvalidByte("c")
+		}
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("%s did not emit the request key alphabet", language)
+		}
+	}
+}
+
 func TestConstraintValidation(t *testing.T) {
 	source := constraintHead + constraintRecord
 	for _, tc := range []struct{ old, new, want string }{
@@ -91,7 +114,7 @@ func TestConstraintValidation(t *testing.T) {
 		{`2:required i64 count(range="-5..5")`, `2:required bool count(range="-5..5")`, "range bounds"},
 		{`8:optional i64 limit(omit="zero",range="1..64")`, `8:optional string limit(omit="zero",range="1..64")`, "range bounds"},
 		{`2:required i64 count(range="-5..5")`, `2:required i64 count(length="1..5")`, "length bounds"},
-		{`pattern="no_control"`, `pattern="[a-z]+"`, "this profile defines ascii_lower_token, ascii_name, no_control"},
+		{`pattern="no_control"`, `pattern="[a-z]+"`, "this profile defines ascii_lower_token, ascii_name, no_control, request_key"},
 		{`2:required i64 count(range="-5..5")`, `2:required i64 count(pattern="no_control")`, "pattern constrains a string"},
 		{`  11: bad_value        (stage = "structure")`, `  11: bad_other        (stage = "structure")`, "declares bad_value"},
 	} {
@@ -410,7 +433,13 @@ func TestCredentialsPublishedInputsAllBackends(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := parse(string(raw))
+	// The published generations precede the next versions (ruling 2026-11-24
+	// item 32), which alone carry the rights include.
+	published, next, found := strings.Cut(string(raw), "\n// The next versions (ruling 2026-11-24 item 32")
+	if !found || !strings.Contains(next, "rights.Subject") {
+		t.Fatal("credentials.thrift no longer separates the published generations from the next versions")
+	}
+	s, err := parse(strings.Replace(published, "include \"../abstraction-rights/rights.thrift\"\n", "", 1))
 	if err != nil {
 		t.Fatal(err)
 	}

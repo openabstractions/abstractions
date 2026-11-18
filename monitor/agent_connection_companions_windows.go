@@ -25,7 +25,7 @@ func (p *servicePanel) readyCodexConnectionUpdate(ctx context.Context, result ap
 				return e
 			}
 			if current.Outcome != applications.OutcomePage || current.Enrollment == nil || current.Enrollment.Revision != entry.Revision || current.Enrollment.Program != entry.Program || current.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
-				return errors.New("Codex update enrollment changed")
+				return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("Codex update enrollment changed"))
 			}
 			return ctx.Err()
 		}
@@ -44,7 +44,7 @@ func (p *servicePanel) readyCodexConnectionUpdate(ctx context.Context, result ap
 			}
 		}
 		if !bound {
-			return errors.New("Codex companion image differs from committed update")
+			return setup.AgentStop(setup.ErrAgentStopCheck, errors.New("Codex companion image differs from committed update"))
 		}
 		c := p.codexConnectionsForPanel()
 		return c.refreshKeptCompanion(ctx, image, verify)
@@ -56,7 +56,7 @@ func (p *servicePanel) readyCodexConnectionUpdate(ctx context.Context, result ap
 // calls enroll, declare or the first-connection action, and cannot start Keep.
 func (c *codexPanelConnections) refreshKeptCompanion(ctx context.Context, image claudePanelImage, verify func() error) (err error) {
 	if verify == nil || !c.action.TryLock() {
-		return errors.New("Codex companion update unavailable")
+		return setup.AgentStop(setup.ErrAgentStopSave, errors.New("Codex companion update unavailable"))
 	}
 	defer c.action.Unlock()
 	view, e := c.read(ctx)
@@ -64,14 +64,14 @@ func (c *codexPanelConnections) refreshKeptCompanion(ctx context.Context, image 
 		return e
 	}
 	if !view.Owned || view.Registration != "saved" || view.Program != image.Program() {
-		return errors.New("Codex connection changed; preserved")
+		return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("Codex connection changed; preserved"))
 	}
 	cli, e := c.cli(ctx)
 	if e != nil {
 		return e
 	}
 	if cli == nil {
-		return errors.New("Codex CLI unavailable")
+		return setup.AgentStop(setup.ErrAgentStopSave, errors.New("Codex CLI unavailable"))
 	}
 	defer func() { err = errors.Join(err, cli.Close()) }()
 	state, e := c.state()

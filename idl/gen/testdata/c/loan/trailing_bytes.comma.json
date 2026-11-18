@@ -1,0 +1,1 @@
+{"id":"loan-1","model":"sha256:abababababababababababababababababababababababababababababababab","parts":[{"role":"weights","digest":"sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","length":4096,"delivery":"mapping","backing":"section","handle":120,"offset":0,"writable":false}],"lease":7,"residence":"memory","proven":true},

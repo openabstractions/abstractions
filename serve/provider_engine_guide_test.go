@@ -1,9 +1,17 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
+	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	inference "github.com/openabstractions/abstraction-inference/go"
 	router "github.com/openabstractions/abstraction-router/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
@@ -33,6 +41,70 @@ func TestProviderEngineGuideProjectsAcceptedFacts(t *testing.T) {
 	if host.EngineObjects[0].Engines[0].Profiles[0] != "image" {
 		t.Fatal("projection aliases producer modality slice")
 	}
+}
+
+// Ruling 2026-11-28 B, amendment: the runtime starts a real provider program
+// under its supervisor and shows on each declared engine the binding the
+// provider's last description states. A changed description changes the
+// router Engine at the next supervision reading, and a stated binding for an
+// engine the registration does not declare is left out.
+func TestEngineBindingFollowsTheProvidersDescription(t *testing.T) {
+	program := copyTestBinary(t, "oa-engine-binding-provider")
+	name := fmt.Sprintf("engine-%d", time.Now().UnixNano()%1_000_000_000)
+	dir := t.TempDir()
+	state := func(engines ...router.Engine) {
+		raw, err := json.Marshal(engines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, fixtureEngineBindings), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state(router.Engine{ID: "chosen", Binding: "loopback", BindingReason: "the first reason"},
+		router.Engine{ID: "undeclared", Binding: "loopback", BindingReason: "no engine fact names it"})
+	principal, err := currentPrincipal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &runtimeProviders{principal: principal, dir: filepath.Join(t.TempDir(), providersDir), report: func(err error) { t.Log(err) },
+		supervisors: map[string]*providerSupervisor{}, changes: make(chan struct{}), mediated: map[string]mediatedProvider{},
+		timing: providerTiming{probeWaiting: 100 * time.Millisecond, probeReady: 200 * time.Millisecond, backoffFirst: time.Hour, backoffMax: time.Hour,
+			stable: time.Minute, probeBudget: 5 * time.Second, inventoryBudget: time.Second}}
+	f := providerFile{Declaration: providerDeclaration{Name: name, Program: program, Endpoint: name, Transport: transportNative,
+		Contracts: []string{inference.Contract}, Models: []string{"fixture-model"},
+		Arguments:  []string{providerFixtureArg, "chat", providerEndpointToken, dir},
+		Activation: wire.ActivationOnDemand.String()},
+		ProviderFacet: &registration.ProviderFacet{Engines: []registration.EngineFact{{ID: "chosen", Name: "Chosen engine"}, {ID: "silent", Name: "Silent engine"}}}}
+	s := newFixtureProviderSupervisor(t, p, f)
+	p.supervisors[name] = s
+	s.start()
+	s.activate()
+	defer s.halt()
+	engines := func() []router.Engine {
+		for _, h := range p.nativeInferenceHosts() {
+			if h.Name == name {
+				return h.Engines
+			}
+		}
+		return nil
+	}
+	shows := func(reason string) bool {
+		e := engines()
+		ok := len(e) == 2 && e[0].ID == "chosen" && e[0].Binding == "loopback" && e[0].BindingReason == reason &&
+			e[1].ID == "silent" && e[1].Binding == "" && e[1].BindingReason == ""
+		if !ok {
+			st := s.state()
+			t.Logf("engines %+v; provider %s %q, described %+v", e, st.Readiness, st.Why, st.Described)
+		}
+		return ok
+	}
+	eventually(t, 30*time.Second, "the described binding on the engine", func() bool { return shows("the first reason") })
+	if slices.ContainsFunc(engines(), func(e router.Engine) bool { return e.ID == "undeclared" }) {
+		t.Fatalf("an undeclared engine was shown: %+v", engines())
+	}
+	state(router.Engine{ID: "chosen", Binding: "loopback", BindingReason: "the changed reason"})
+	eventually(t, 30*time.Second, "the changed description on the engine", func() bool { return shows("the changed reason") })
 }
 
 func TestProviderEngineGuideRequiresHashedWholeRecipe(t *testing.T) {

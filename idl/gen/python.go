@@ -733,6 +733,7 @@ func pyDecoder(b *strings.Builder, s *Definition) {
 		b.WriteString("\n\ndef decode(data):\n    r = _Reader(bytes(data))\n    r.ws()\n")
 		fmt.Fprintf(b, "    v = %s(r)\n    r.ws()\n", pyReader(s.Document))
 		b.WriteString("    if r.pos < len(r.buf):\n        raise r.refuse(\"trailing_bytes\")\n")
+		b.WriteString(membersOneCheck(s, "python"))
 		if s.Vocab != nil {
 			b.WriteString("    _derive(r, v)\n")
 		}
@@ -1073,7 +1074,7 @@ func genPy(s *Definition) string {
 	if s.NoIPC {
 		return genInterfaceOnly(s, "python")
 	}
-	s = serviceTypes(s)
+	s = serviceTypes(s, usesIntrinsicEndpoint(s, "python"))
 	var b strings.Builder
 	esc := pyEscMinimal
 	if s.Encoding.EscapeNonASCII() {
@@ -1141,7 +1142,9 @@ func genPy(s *Definition) string {
 		b.WriteString(pyBinary)
 	}
 	pyService(&b, s)
+	pyIdempotencyKey(&b, s)
 	configCataloguePython(&b, s)
+	pyReceiver(&b, s)
 	return b.String()
 }
 

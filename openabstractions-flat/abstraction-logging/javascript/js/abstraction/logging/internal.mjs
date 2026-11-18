@@ -81,6 +81,45 @@ function esc(out, s) {
   out.byte(0x22);
 }
 
+function binaryPresent(value) {
+  if (!(value instanceof Uint8Array)) throw new Refusal("wrong_type", 0);
+  return value.length !== 0;
+}
+function encodeBinary(value) {
+  binaryPresent(value);
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const out = [];
+  for (let i = 0; i < value.length; i += 3) {
+    const left = value.length - i;
+    const v = (value[i] << 16) | ((left > 1 ? value[i+1] : 0) << 8) | (left > 2 ? value[i+2] : 0);
+    out.push(alphabet[(v >>> 18) & 63], alphabet[(v >>> 12) & 63], left > 1 ? alphabet[(v >>> 6) & 63] : "=", left > 2 ? alphabet[v & 63] : "=");
+  }
+  return out.join("");
+}
+function readBinary(r) {
+  const text = r.string();
+  const bad = () => { throw r.refuse("bad_binary"); };
+  if (text.length % 4 !== 0) bad();
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const out = new Uint8Array(text.length / 4 * 3);
+  let size = 0;
+  for (let i = 0; i < text.length; i += 4) {
+    let v = 0, pad = 0;
+    for (let j = 0; j < 4; j++) {
+      const c = text[i+j]; let digit = 0;
+      if (c === "=") { if (j < 2 || i+4 !== text.length) bad(); pad++; }
+      else { if (pad !== 0) bad(); digit = alphabet.indexOf(c); if (digit < 0) bad(); }
+      v = (v << 6) | digit;
+    }
+    out[size++] = (v >>> 16) & 255;
+    if (pad < 2) out[size++] = (v >>> 8) & 255;
+    if (pad < 1) out[size++] = v & 255;
+  }
+  const result = out.slice(0, size);
+  if (encodeBinary(result) !== text) bad();
+  return result;
+}
+
 function strmap(out, m, depth) {
   const keys = Object.keys(m).sort(byteLess);
   if (keys.length === 0) { out.ascii("{}"); return; }
@@ -109,6 +148,19 @@ function writeList(out, v, depth, enc) {
   pad(out, depth);
   out.byte(0x5d);
 }
+
+export const CrashKind = Object.freeze({
+  Panic: "panic",
+  Exception: "exception",
+  Fatal: "fatal",
+});
+
+export const CrashOutcome = Object.freeze({
+  Recorded: "recorded",
+  Unavailable: "unavailable",
+  Forbidden: "forbidden",
+  Invalid: "invalid",
+});
 
 export const PageOutcome = Object.freeze({
   Page: "page",
@@ -147,6 +199,21 @@ export const ApplicationLogSelection = Object.freeze({
   AllApps: "all_apps",
 });
 
+export const CompleteLogOutcome = Object.freeze({
+  Page: "page",
+  Gap: "gap",
+  Unavailable: "unavailable",
+  Invalid: "invalid",
+  RecordTooLarge: "record_too_large",
+  Corrupt: "corrupt",
+  Unsupported: "unsupported",
+  Forbidden: "forbidden",
+  NotPermitted: "not_permitted",
+  OsAuthorizationRequired: "os_authorization_required",
+  OsAuthorizationPending: "os_authorization_pending",
+  Incomplete: "incomplete",
+});
+
 export const SourceAvailability = Object.freeze({
   Available: "available",
   PermissionDenied: "permission_denied",
@@ -170,6 +237,43 @@ export const SourceCatalogOutcome = Object.freeze({
   Invalid: "invalid",
 });
 
+export const ViewTier = Object.freeze({
+  Memory: "memory",
+  Disk: "disk",
+  Native: "native",
+});
+
+export const PackageOutcome = Object.freeze({
+  Accepted: "accepted",
+  Invalid: "invalid",
+  Busy: "busy",
+  Unavailable: "unavailable",
+  Forbidden: "forbidden",
+});
+
+export const PackageReadOutcome = Object.freeze({
+  Data: "data",
+  Preparing: "preparing",
+  Failed: "failed",
+  Unknown: "unknown",
+  Invalid: "invalid",
+  Unavailable: "unavailable",
+  Forbidden: "forbidden",
+});
+
+export const PackageItemState = Object.freeze({
+  Included: "included",
+  Refused: "refused",
+  Unavailable: "unavailable",
+});
+
+export const ViewOutcome = Object.freeze({
+  Page: "page",
+  Invalid: "invalid",
+  Unavailable: "unavailable",
+  Forbidden: "forbidden",
+});
+
 export const ServiceErrorCode = Object.freeze({
   HandlerError: "handler_error",
   InvalidResult: "invalid_result",
@@ -177,6 +281,7 @@ export const ServiceErrorCode = Object.freeze({
   UnknownService: "unknown_service",
   UnknownMethod: "unknown_method",
   WrongMode: "wrong_mode",
+  Internal: "internal",
   CallerUnavailable: "caller_unavailable",
   IdentityRequired: "identity_required",
   WrongUser: "wrong_user",
@@ -192,15 +297,53 @@ export const defaultMaxBackoffMs = 5000;
 
 export const defaultWriteTimeoutMs = 5000;
 
+export const defaultCloseTimeoutMs = 5000;
+
+export const maxMessageBytes = 16384;
+
+export const nativeRecheckIntervalMs = 30000;
+
+export const historyMaxRecords = 256n;
+
+export const historyMaxBytes = 65536n;
+
+export const historyMemoryMaxBytes = 1048576n;
+
+export const historyMaxWaitMs = 30000n;
+
 export const writerBackoffJitterPercent = 20;
 
 export const writerGapMessage = "records dropped while the sink was unreachable";
+
+export const levelDebug = -4n;
+
+export const levelInfo = 0n;
+
+export const levelWarn = 4n;
+
+export const levelError = 8n;
+
+export const crashLevel = 12n;
+
+export const crashFlushTimeoutMs = 2000;
+
+export const crashReportTimeoutMs = 2000;
 
 export const historyErrorCodes = ["caller_unavailable", "identity_required", "wrong_user", "policy_unavailable", "forbidden"];
 
 export const historyCursorWords = ["end"];
 
 export const historyIdentityErrorCodes = ["caller_unavailable", "identity_required", "wrong_user"];
+
+export const packageFormat = "oa-debug-package";
+
+export const packageFormatVersion = 1n;
+
+export const packageChunkBytes = 65536n;
+
+export const packageWindowMs = 604800000n;
+
+export const packageKeptMs = 3600000n;
 
 function writeAttestation(out, v, depth) {
   out.byte(0x7b);
@@ -341,6 +484,61 @@ function writeRecord(out, v, depth) {
     esc(out, "attrs");
     out.ascii(": ");
     strmap(out, v.attrs, depth + 1);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeCrash(out, v, depth) {
+  { const n = ENC.encode(v.stack).length; if (n > 262144) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.value).length; if (n > 16384) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.thread).length; if (n > 256) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.program).length; if (n > 256) throw new Refusal("bad_value",0); }
+    if (typeof v.kind !== "string") throw new Refusal("wrong_type",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "kind");
+  out.ascii(": ");
+  esc(out, v.kind);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "stack");
+  out.ascii(": ");
+  esc(out, v.stack);
+  if (v.value !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "value");
+    out.ascii(": ");
+    esc(out, v.value);
+  }
+  if (v.thread !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "thread");
+    out.ascii(": ");
+    esc(out, v.thread);
+  }
+  if (v.program !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "program");
+    out.ascii(": ");
+    esc(out, v.program);
+  }
+  if (v.time !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "time");
+    out.ascii(": ");
+    esc(out, writeTimestamp(v.time));
   }
   out.byte(0x0a);
   pad(out, depth);
@@ -522,6 +720,80 @@ function writeApplicationLogPage(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeCompleteLogPage(out, v, depth) {
+  { const n = v.records.length; if (n > 256) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.next).length; if (n > 131072) throw new Refusal("bad_value",0); }
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "page" && v.outcome !== "gap" && v.outcome !== "unavailable" && v.outcome !== "invalid" && v.outcome !== "record_too_large" && v.outcome !== "corrupt" && v.outcome !== "unsupported" && v.outcome !== "forbidden" && v.outcome !== "not_permitted" && v.outcome !== "os_authorization_required" && v.outcome !== "os_authorization_pending" && v.outcome !== "incomplete") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "records");
+  out.ascii(": ");
+  writeList(out, v.records, depth + 1, writeRecord);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "next");
+  out.ascii(": ");
+  esc(out, v.next);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "at_end");
+  out.ascii(": ");
+  out.ascii(v.atEnd ? "true" : "false");
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeApplicationMemoryPage(out, v, depth) {
+  { const n = v.records.length; if (n > 256) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.next).length; if (n > 131072) throw new Refusal("bad_value",0); }
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "page" && v.outcome !== "gap" && v.outcome !== "unavailable" && v.outcome !== "invalid" && v.outcome !== "record_too_large" && v.outcome !== "corrupt" && v.outcome !== "unsupported" && v.outcome !== "forbidden" && v.outcome !== "not_permitted" && v.outcome !== "os_authorization_required" && v.outcome !== "os_authorization_pending") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "records");
+  out.ascii(": ");
+  writeList(out, v.records, depth + 1, writeRecord);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "next");
+  out.ascii(": ");
+  esc(out, v.next);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "at_end");
+  out.ascii(": ");
+  out.ascii(v.atEnd ? "true" : "false");
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "missed");
+  out.ascii(": ");
+  out.ascii(v.missed ? "true" : "false");
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeSourceDescriptor(out, v, depth) {
     if (typeof v.availability !== "string") throw new Refusal("wrong_type",0);
     if (v.availability !== "available" && v.availability !== "permission_denied" && v.availability !== "unavailable" && v.availability !== "unsupported") { throw new Refusal("bad_enum",0); }
@@ -698,6 +970,454 @@ function writeSourcePage(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeViewRow(out, v, depth) {
+  { const n = ENC.encode(v.source).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.program).length; if (n > 1024) throw new Refusal("bad_value",0); }
+    if (typeof v.tier !== "string") throw new Refusal("wrong_type",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "source");
+  out.ascii(": ");
+  esc(out, v.source);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "record");
+  out.ascii(": ");
+  writeRecord(out, v.record, depth + 1);
+  if (v.producer !== undefined && v.producer !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "producer");
+    out.ascii(": ");
+    writeProducerClaim(out, v.producer, depth + 1);
+  }
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "tier");
+  out.ascii(": ");
+  esc(out, v.tier);
+  if (v.program !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "program");
+    out.ascii(": ");
+    esc(out, v.program);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writePackageRequest(out, v, depth) {
+  { const n = v.programs.length; if (n > 32) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.programs)) { for (const oaElement of v.programs) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 4096) throw new Refusal("bad_value",0); }
+  } } }
+  { const n = v.sources.length; if (n > 8) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.sources)) { for (const oaElement of v.sources) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 512) throw new Refusal("bad_value",0); }
+  } } }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "programs");
+  out.ascii(": ");
+  strs(out, v.programs, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "all_programs");
+  out.ascii(": ");
+  out.ascii(v.allPrograms ? "true" : "false");
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "since");
+  out.ascii(": ");
+  esc(out, writeTimestamp(v.since));
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "until");
+  out.ascii(": ");
+  esc(out, writeTimestamp(v.until));
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "sources");
+  out.ascii(": ");
+  strs(out, v.sources, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "private_values");
+  out.ascii(": ");
+  out.ascii(v.privateValues ? "true" : "false");
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writePackagePreparation(out, v, depth) {
+  { const n = ENC.encode(v.id).length; if (n > 64) throw new Refusal("bad_value",0); }
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "accepted" && v.outcome !== "invalid" && v.outcome !== "busy" && v.outcome !== "unavailable" && v.outcome !== "forbidden") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  if (v.id !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "id");
+    out.ascii(": ");
+    esc(out, v.id);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writePackageChunk(out, v, depth) {
+  { const n = v.data.length; if (n > 65536) throw new Refusal("bad_value",0); }
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "data" && v.outcome !== "preparing" && v.outcome !== "failed" && v.outcome !== "unknown" && v.outcome !== "invalid" && v.outcome !== "unavailable" && v.outcome !== "forbidden") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "offset");
+  out.ascii(": ");
+  num(out, v.offset);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "total");
+  out.ascii(": ");
+  num(out, v.total);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "data");
+  out.ascii(": ");
+  esc(out, encodeBinary(v.data));
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "eof");
+  out.ascii(": ");
+  out.ascii(v.eof ? "true" : "false");
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writePackageItem(out, v, depth) {
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 4096) throw new Refusal("bad_value",0); }
+    if (typeof v.state !== "string") throw new Refusal("wrong_type",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "name");
+  out.ascii(": ");
+  esc(out, v.name);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "state");
+  out.ascii(": ");
+  esc(out, v.state);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "count");
+  out.ascii(": ");
+  num(out, v.count);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writePackageCount(out, v, depth) {
+  { const n = ENC.encode(v.kind).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "kind");
+  out.ascii(": ");
+  esc(out, v.kind);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "count");
+  out.ascii(": ");
+  num(out, v.count);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writePackageMember(out, v, depth) {
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.sha256).length; if (n < 64 || n > 64) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "name");
+  out.ascii(": ");
+  esc(out, v.name);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "size");
+  out.ascii(": ");
+  num(out, v.size);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "sha256");
+  out.ascii(": ");
+  esc(out, v.sha256);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writePackageManifest(out, v, depth) {
+  { const n = ENC.encode(v.format).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.runtimeVersion).length; if (n > 256) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.os).length; if (n > 64) throw new Refusal("bad_value",0); }
+  { const n = v.programs.length; if (n > 128) throw new Refusal("bad_value",0); }
+  { const n = v.sources.length; if (n > 8) throw new Refusal("bad_value",0); }
+  { const n = v.counts.length; if (n > 16) throw new Refusal("bad_value",0); }
+  { const n = v.gaps.length; if (n > 32) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.gaps)) { for (const oaElement of v.gaps) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 512) throw new Refusal("bad_value",0); }
+  } } }
+  { const n = v.redactions.length; if (n > 16) throw new Refusal("bad_value",0); }
+  { const n = v.members.length; if (n > 258) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "format");
+  out.ascii(": ");
+  esc(out, v.format);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "version");
+  out.ascii(": ");
+  num(out, v.version);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "since");
+  out.ascii(": ");
+  esc(out, writeTimestamp(v.since));
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "until");
+  out.ascii(": ");
+  esc(out, writeTimestamp(v.until));
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "prepared");
+  out.ascii(": ");
+  esc(out, writeTimestamp(v.prepared));
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "runtime_version");
+  out.ascii(": ");
+  esc(out, v.runtimeVersion);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "os");
+  out.ascii(": ");
+  esc(out, v.os);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "programs");
+  out.ascii(": ");
+  writeList(out, v.programs, depth + 1, writePackageItem);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "sources");
+  out.ascii(": ");
+  writeList(out, v.sources, depth + 1, writePackageItem);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "counts");
+  out.ascii(": ");
+  writeList(out, v.counts, depth + 1, writePackageCount);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "gaps");
+  out.ascii(": ");
+  strs(out, v.gaps, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "redactions");
+  out.ascii(": ");
+  writeList(out, v.redactions, depth + 1, writePackageCount);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "members");
+  out.ascii(": ");
+  writeList(out, v.members, depth + 1, writePackageMember);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeViewSelection(out, v, depth) {
+  if (v.minLevel !== undefined && (typeof v.minLevel !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.minLevel !== undefined && v.minLevel !== null && (v.minLevel < -9223372036854775808n || v.minLevel > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
+  { const n = v.programs.length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.programs)) { for (const oaElement of v.programs) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 1024) throw new Refusal("bad_value",0); }
+  } } }
+  { const n = v.sources.length; if (n > 8) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.sources)) { for (const oaElement of v.sources) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 512) throw new Refusal("bad_value",0); }
+  } } }
+  { const n = ENC.encode(v.text).length; if (n !== 0 && (n < 1 || n > 256)) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "programs");
+  out.ascii(": ");
+  strs(out, v.programs, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "sources");
+  out.ascii(": ");
+  strs(out, v.sources, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "include_oa");
+  out.ascii(": ");
+  out.ascii(v.includeOa ? "true" : "false");
+  if (v.minLevel !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "min_level");
+    out.ascii(": ");
+    num(out, v.minLevel);
+  }
+  if (v.text !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "text");
+    out.ascii(": ");
+    esc(out, v.text);
+  }
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "since");
+  out.ascii(": ");
+  esc(out, writeTimestamp(v.since));
+  if (v.until !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "until");
+    out.ascii(": ");
+    esc(out, writeTimestamp(v.until));
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeViewPage(out, v, depth) {
+  { const n = v.rows.length; if (n > 256) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.next).length; if (n > 32768) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.follow).length; if (n > 32768) throw new Refusal("bad_value",0); }
+  { const n = v.gaps.length; if (n > 16) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.gaps)) { for (const oaElement of v.gaps) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 512) throw new Refusal("bad_value",0); }
+  } } }
+  { const n = v.refused.length; if (n > 72) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.refused)) { for (const oaElement of v.refused) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 1024) throw new Refusal("bad_value",0); }
+  } } }
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "page" && v.outcome !== "invalid" && v.outcome !== "unavailable" && v.outcome !== "forbidden") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "rows");
+  out.ascii(": ");
+  writeList(out, v.rows, depth + 1, writeViewRow);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "next");
+  out.ascii(": ");
+  esc(out, v.next);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "follow");
+  out.ascii(": ");
+  esc(out, v.follow);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "at_end");
+  out.ascii(": ");
+  out.ascii(v.atEnd ? "true" : "false");
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "gaps");
+  out.ascii(": ");
+  strs(out, v.gaps, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "refused");
+  out.ascii(": ");
+  strs(out, v.refused, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOASinkWriteArguments(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -705,6 +1425,18 @@ function writeOASinkWriteArguments(out, v, depth) {
   esc(out, "record");
   out.ascii(": ");
   writeRecord(out, v.record, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOACrashReporterReportArguments(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "crash");
+  out.ascii(": ");
+  writeCrash(out, v.crash, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -799,6 +1531,37 @@ function writeOAApplicationHistoryReaderReadArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAApplicationHistoryReaderReadCompleteArguments(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n > 131072) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "target");
+  out.ascii(": ");
+  writeApplicationLogTarget(out, v.target, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "max_records");
+  out.ascii(": ");
+  num(out, v.maxRecords);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "max_bytes");
+  out.ascii(": ");
+  num(out, v.maxBytes);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAApplicationHistoryReaderReadAboutCallerArguments(out, v, depth) {
   { const n = ENC.encode(v.cursor).length; if (n > 131072) throw new Refusal("bad_value",0); }
   out.byte(0x7b);
@@ -825,6 +1588,87 @@ function writeOAApplicationHistoryReaderReadAboutCallerArguments(out, v, depth) 
   esc(out, "max_bytes");
   out.ascii(": ");
   num(out, v.maxBytes);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationHistoryReaderObserveAboutCallerArguments(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n > 131072) throw new Refusal("bad_value",0); }
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "since");
+  out.ascii(": ");
+  esc(out, writeTimestamp(v.since));
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "max_records");
+  out.ascii(": ");
+  num(out, v.maxRecords);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "max_bytes");
+  out.ascii(": ");
+  num(out, v.maxBytes);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationHistoryReaderReadMemoryArguments(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n > 131072) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "target");
+  out.ascii(": ");
+  writeApplicationLogTarget(out, v.target, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "max_records");
+  out.ascii(": ");
+  num(out, v.maxRecords);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "max_bytes");
+  out.ascii(": ");
+  num(out, v.maxBytes);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "memory_only");
+  out.ascii(": ");
+  out.ascii(v.memoryOnly ? "true" : "false");
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -913,7 +1757,126 @@ function writeOASourceReaderStartAtEndArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOASourceReaderFollowSourceArguments(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n < 1 || n > 4096) throw new Refusal("bad_value",0); }
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAPackagerPrepareArguments(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "request");
+  out.ascii(": ");
+  writePackageRequest(out, v.request, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAPackagerReadArguments(out, v, depth) {
+  { const n = ENC.encode(v.id).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "id");
+  out.ascii(": ");
+  esc(out, v.id);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "offset");
+  out.ascii(": ");
+  num(out, v.offset);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAViewReaderReadArguments(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n > 32768) throw new Refusal("bad_value",0); }
+  if (v.maxRows < 1n || v.maxRows > 256n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "selection");
+  out.ascii(": ");
+  writeViewSelection(out, v.selection, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "max_rows");
+  out.ascii(": ");
+  num(out, v.maxRows);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAViewReaderObserveArguments(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n > 32768) throw new Refusal("bad_value",0); }
+  if (v.maxRows < 1n || v.maxRows > 256n) throw new Refusal("bad_value",0);
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "selection");
+  out.ascii(": ");
+  writeViewSelection(out, v.selection, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "max_rows");
+  out.ascii(": ");
+  num(out, v.maxRows);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAServiceFrame(out, v, depth) {
+  if (v.timeoutMs !== undefined && (typeof v.timeoutMs !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.timeoutMs !== undefined && v.timeoutMs !== null && (v.timeoutMs < -9223372036854775808n || v.timeoutMs > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -938,6 +1901,14 @@ function writeOAServiceFrame(out, v, depth) {
   esc(out, "arguments");
   out.ascii(": ");
   for (const byte of (typeof v.arguments === "string" ? ENC.encode(v.arguments) : v.arguments)) out.byte(byte);
+  if (v.timeoutMs !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "timeout_ms");
+    out.ascii(": ");
+    num(out, v.timeoutMs);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -997,6 +1968,19 @@ function writeOAServiceError(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOACrashReporterReportResult(out, v, depth) {
+    if (typeof v.value !== "string") throw new Refusal("wrong_type",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  esc(out, v.value);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAHistoryReaderUsageResult(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -1045,6 +2029,18 @@ function writeOAApplicationHistoryReaderReadResult(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAApplicationHistoryReaderReadCompleteResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeCompleteLogPage(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAApplicationHistoryReaderReadAboutCallerResult(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -1052,6 +2048,30 @@ function writeOAApplicationHistoryReaderReadAboutCallerResult(out, v, depth) {
   esc(out, "value");
   out.ascii(": ");
   writeApplicationLogPage(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationHistoryReaderObserveAboutCallerResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeApplicationLogPage(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationHistoryReaderReadMemoryResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeApplicationMemoryPage(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1100,6 +2120,66 @@ function writeOASourceReaderStartAtEndResult(out, v, depth) {
   esc(out, "value");
   out.ascii(": ");
   writeSourcePage(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOASourceReaderFollowSourceResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeSourcePage(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAPackagerPrepareResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writePackagePreparation(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAPackagerReadResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writePackageChunk(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAViewReaderReadResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeViewPage(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAViewReaderObserveResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeViewPage(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1522,6 +2602,17 @@ export function newRecord() {
   return { schema: 0n, time: "", level: 0n, msg: "", identity: [], job: "", attrs: {} };
 }
 
+// One crash as the crashing process's language reported it. kind is panic,
+// exception or fatal, an open vocabulary. stack is the language's own stack
+// text, value the panic value or the exception's type and message, thread the
+// crashing thread's name, and program the name the process gives itself, a
+// claim. The hook cuts each text to its bound on a character boundary. time is
+// when the crash happened, as the reporting process knows it; absent means at
+// the report.
+export function newCrash() {
+  return { kind: "", stack: "", value: "", thread: "", program: "", time: "" };
+}
+
 // A bounded page in provider append order. next is an opaque continuation bound
 // to this history instance. at_end means the observed end during this call;
 // later records may appear. Refusals contain no records and never advance a
@@ -1570,6 +2661,27 @@ export function newApplicationLogPage() {
   return { outcome: "", records: [], next: "", atEnd: false };
 }
 
+// A bounded one-program page. An incomplete result means a captured identity's
+// verdict would withhold a selected record in the scanned range. Refusals
+// preserve the supplied cursor, return no records and set at_end false.
+export function newCompleteLogPage() {
+  return { outcome: "", records: [], next: "", atEnd: false };
+}
+
+// A bounded page of the runtime's memory rings (ruling A3, 2026-11-22). Records
+// come oldest first in the order the runtime admitted them. missed is true when
+// records of an application the caller may read left memory after the supplied
+// cursor and before they could be read; the page continues from the oldest
+// record still held. Empty advancing non-end pages report finite scan progress.
+// Refusals preserve the supplied cursor, contain no records and set at_end and
+// missed false. Cursors bind caller, selection, captured target, memory
+// instance and position; a runtime restart returns gap, which requires explicit
+// restart. This page stays closed within reader@2; trace queries return their
+// own struct.
+export function newApplicationMemoryPage() {
+  return { outcome: "", records: [], next: "", atEnd: false, missed: false };
+}
+
 // A fixed source identifier and current access status. available means the
 // native API can be queried under the granted scope; it does not promise
 // complete capture. limitations states known platform constraints. An empty
@@ -1603,8 +2715,93 @@ export function newSourcePage() {
   return { outcome: "", records: [], next: "", atEnd: false };
 }
 
+// source is oa for an OA record and the fixed source id for a native one.
+// record is the record as the reader may see it. producer holds a native row's
+// untrusted claims. tier says where the row was read: the memory rings,
+// retained history or a native source. program is the program the runtime
+// attributed an OA record to, compared by file identity; empty on a native row.
+export function newViewRow() {
+  return { source: "", record: newRecord(), producer: null, tier: "", program: "" };
+}
+
+// programs names programs whose records the package holds; all_programs instead
+// takes every program the caller may read, with programs empty. since and until
+// bound the window, at most package_window_ms. sources names fixed native
+// source ids. private_values asks for values under keys ending .private, which
+// only the person's own log viewer receives for another program.
+export function newPackageRequest() {
+  return { programs: [], allPrograms: false, since: "", until: "", sources: [], privateValues: false };
+}
+
+// accepted carries the id that Read takes; every other outcome carries none.
+// busy: the caller already has as many packages as it may; unavailable: the
+// service cannot prepare one now; forbidden: the caller may prepare no package
+// at all, as a boxed program. A caller whose every requested item is refused
+// still gets accepted, and its manifest lists the refusals.
+export function newPackagePreparation() {
+  return { outcome: "", id: "" };
+}
+
+// data carries bytes from offset, at most package_chunk_bytes, and eof is true
+// when offset plus their length is total. preparing: the package was still
+// being built when the wait ended, total is zero. failed: preparation ended
+// without a package, which no retry fixes. unknown: no package of this id
+// exists for this caller, including one deleted after package_kept_ms and
+// another caller's. invalid: offset is negative or past total, or wait_ms is
+// out of range. unavailable: the package file could not be read now; a retry
+// may succeed.
+export function newPackageChunk() {
+  return { outcome: "", offset: 0n, total: 0n, data: new Uint8Array(0), eof: false };
+}
+
+// One requested program or native source: included with count records, refused
+// under rights with no content, or unavailable.
+export function newPackageItem() {
+  return { name: "", state: "", count: 0n };
+}
+
+export function newPackageCount() {
+  return { kind: "", count: 0n };
+}
+
+export function newPackageMember() {
+  return { name: "", size: 0n, sha256: "" };
+}
+
+// manifest.json of a debug package. counts are records by kind: records,
+// crashes, context, native. gaps name what the package could not hold.
+// redactions count replaced values by kind: secret, private, home. members hold
+// the SHA-256 of every other member.
+export function newPackageManifest() {
+  return { format: "", version: 0n, since: "", until: "", prepared: "", runtimeVersion: "", os: "", programs: [], sources: [], counts: [], gaps: [], redactions: [], members: [] };
+}
+
+// programs names programs; empty selects every program the reader may read.
+// sources names fixed native source ids. include_oa includes OA records;
+// include_oa false with no sources is invalid. min_level keeps records at or
+// above it. text keeps rows whose message or an attribute value contains it,
+// ignoring case, matched on the values the reader receives. since and until
+// bound the window; an absent until is now.
+export function newViewSelection() {
+  return { programs: [], sources: [], includeOa: false, minLevel: undefined, text: "", since: "", until: "" };
+}
+
+// rows come newest first from Read and oldest first from Observe. next
+// continues Read toward older rows; Observe leaves it empty. follow is the
+// Observe cursor at the end as of this call. at_end false with fewer rows than
+// asked means the service stopped at the caller's deadline. gaps names sources
+// that may have lost or repeated rows since the cursor. refused names the
+// programs and sources the selection named and the reader may not read.
+export function newViewPage() {
+  return { outcome: "", rows: [], next: "", follow: "", atEnd: false, gaps: [], refused: [] };
+}
+
 function newOASinkWriteArguments() {
   return { record: newRecord() };
+}
+
+function newOACrashReporterReportArguments() {
+  return { crash: newCrash() };
 }
 
 function newOAHistoryReaderUsageArguments() {
@@ -1623,8 +2820,20 @@ function newOAApplicationHistoryReaderReadArguments() {
   return { target: newApplicationLogTarget(), cursor: "", maxRecords: 0n, maxBytes: 0n };
 }
 
+function newOAApplicationHistoryReaderReadCompleteArguments() {
+  return { target: newApplicationLogTarget(), cursor: "", maxRecords: 0n, maxBytes: 0n };
+}
+
 function newOAApplicationHistoryReaderReadAboutCallerArguments() {
   return { since: "", cursor: "", maxRecords: 0n, maxBytes: 0n };
+}
+
+function newOAApplicationHistoryReaderObserveAboutCallerArguments() {
+  return { since: "", cursor: "", maxRecords: 0n, maxBytes: 0n, waitMs: 0n };
+}
+
+function newOAApplicationHistoryReaderReadMemoryArguments() {
+  return { target: newApplicationLogTarget(), cursor: "", maxRecords: 0n, maxBytes: 0n, memoryOnly: false, waitMs: 0n };
 }
 
 function newOAApplicationHistoryObserverObserveArguments() {
@@ -1643,8 +2852,28 @@ function newOASourceReaderStartAtEndArguments() {
   return { sourceId: "" };
 }
 
+function newOASourceReaderFollowSourceArguments() {
+  return { cursor: "", waitMs: 0n };
+}
+
+function newOAPackagerPrepareArguments() {
+  return { request: newPackageRequest() };
+}
+
+function newOAPackagerReadArguments() {
+  return { id: "", offset: 0n, waitMs: 0n };
+}
+
+function newOAViewReaderReadArguments() {
+  return { selection: newViewSelection(), cursor: "", maxRows: 0n };
+}
+
+function newOAViewReaderObserveArguments() {
+  return { selection: newViewSelection(), cursor: "", maxRows: 0n, waitMs: 0n };
+}
+
 function newOAServiceFrame() {
-  return { version: 0, service: "", method: "", arguments: "" };
+  return { version: 0, service: "", method: "", arguments: "", timeoutMs: undefined };
 }
 
 function newOAServiceReply() {
@@ -1653,6 +2882,10 @@ function newOAServiceReply() {
 
 function newOAServiceError() {
   return { code: "", message: "" };
+}
+
+function newOACrashReporterReportResult() {
+  return { value: "" };
 }
 
 function newOAHistoryReaderUsageResult() {
@@ -1671,8 +2904,20 @@ function newOAApplicationHistoryReaderReadResult() {
   return { value: newApplicationLogPage() };
 }
 
+function newOAApplicationHistoryReaderReadCompleteResult() {
+  return { value: newCompleteLogPage() };
+}
+
 function newOAApplicationHistoryReaderReadAboutCallerResult() {
   return { value: newApplicationLogPage() };
+}
+
+function newOAApplicationHistoryReaderObserveAboutCallerResult() {
+  return { value: newApplicationLogPage() };
+}
+
+function newOAApplicationHistoryReaderReadMemoryResult() {
+  return { value: newApplicationMemoryPage() };
 }
 
 function newOAApplicationHistoryObserverObserveResult() {
@@ -1689,6 +2934,26 @@ function newOASourceReaderReadResult() {
 
 function newOASourceReaderStartAtEndResult() {
   return { value: newSourcePage() };
+}
+
+function newOASourceReaderFollowSourceResult() {
+  return { value: newSourcePage() };
+}
+
+function newOAPackagerPrepareResult() {
+  return { value: newPackagePreparation() };
+}
+
+function newOAPackagerReadResult() {
+  return { value: newPackageChunk() };
+}
+
+function newOAViewReaderReadResult() {
+  return { value: newViewPage() };
+}
+
+function newOAViewReaderObserveResult() {
+  return { value: newViewPage() };
 }
 
 function readAttestation(r) {
@@ -1827,6 +3092,65 @@ function readRecord(r) {
   r.depth--;
   if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
   if (v.schema !== 1n) throw r.refuse("bad_schema");
+  return v;
+}
+
+function readCrash(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newCrash();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "kind") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.kind = r.string();
+      } else if (key === "stack") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.stack = r.string();
+      } else if (key === "value") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.value = r.string();
+      } else if (key === "thread") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.thread = r.string();
+      } else if (key === "program") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.program = r.string();
+      } else if (key === "time") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.time = readTimestamp(r);
+      } else {
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.stack).length; if (n > 262144) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.value).length; if (n > 16384) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.thread).length; if (n > 256) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.program).length; if (n > 256) throw r.refuse("bad_value"); }
   return v;
 }
 
@@ -2099,6 +3423,110 @@ function readApplicationLogPage(r) {
   return v;
 }
 
+function readCompleteLogPage(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newCompleteLogPage();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "records") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.records = readList(r, readRecord);
+      } else if (key === "next") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.next = r.string();
+      } else if (key === "at_end") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.atEnd = r.boolean();
+      } else {
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = v.records.length; if (n > 256) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.next).length; if (n > 131072) throw r.refuse("bad_value"); }
+    if (v.outcome !== "page" && v.outcome !== "gap" && v.outcome !== "unavailable" && v.outcome !== "invalid" && v.outcome !== "record_too_large" && v.outcome !== "corrupt" && v.outcome !== "unsupported" && v.outcome !== "forbidden" && v.outcome !== "not_permitted" && v.outcome !== "os_authorization_required" && v.outcome !== "os_authorization_pending" && v.outcome !== "incomplete") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readApplicationMemoryPage(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newApplicationMemoryPage();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "records") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.records = readList(r, readRecord);
+      } else if (key === "next") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.next = r.string();
+      } else if (key === "at_end") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.atEnd = r.boolean();
+      } else if (key === "missed") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.missed = r.boolean();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 31) >>> 0) !== 31) throw r.refuse("missing_field");
+  { const n = v.records.length; if (n > 256) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.next).length; if (n > 131072) throw r.refuse("bad_value"); }
+    if (v.outcome !== "page" && v.outcome !== "gap" && v.outcome !== "unavailable" && v.outcome !== "invalid" && v.outcome !== "record_too_large" && v.outcome !== "corrupt" && v.outcome !== "unsupported" && v.outcome !== "forbidden" && v.outcome !== "not_permitted" && v.outcome !== "os_authorization_required" && v.outcome !== "os_authorization_pending") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
 function readSourceDescriptor(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -2335,6 +3763,579 @@ function readSourcePage(r) {
   return v;
 }
 
+function readViewRow(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newViewRow();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "source") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.source = r.string();
+      } else if (key === "record") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.record = readRecord(r);
+      } else if (key === "producer") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.producer = readProducerClaim(r);
+      } else if (key === "tier") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.tier = r.string();
+      } else if (key === "program") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.program = r.string();
+      } else {
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 11) >>> 0) !== 11) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.source).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.program).length; if (n > 1024) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readPackageRequest(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newPackageRequest();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "programs") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.programs = r.strList();
+      } else if (key === "all_programs") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.allPrograms = r.boolean();
+      } else if (key === "since") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.since = readTimestamp(r);
+      } else if (key === "until") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.until = readTimestamp(r);
+      } else if (key === "sources") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.sources = r.strList();
+      } else if (key === "private_values") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.privateValues = r.boolean();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 63) >>> 0) !== 63) throw r.refuse("missing_field");
+  { const n = v.programs.length; if (n > 32) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.programs)) { for (const oaElement of v.programs) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 4096) throw r.refuse("bad_value"); }
+  } } }
+  { const n = v.sources.length; if (n > 8) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.sources)) { for (const oaElement of v.sources) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 512) throw r.refuse("bad_value"); }
+  } } }
+  return v;
+}
+
+function readPackagePreparation(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newPackagePreparation();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "id") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.id = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.id).length; if (n > 64) throw r.refuse("bad_value"); }
+    if (v.outcome !== "accepted" && v.outcome !== "invalid" && v.outcome !== "busy" && v.outcome !== "unavailable" && v.outcome !== "forbidden") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readPackageChunk(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newPackageChunk();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "offset") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.offset = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "total") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.total = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "data") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.data = readBinary(r);
+      } else if (key === "eof") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.eof = r.boolean();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 31) >>> 0) !== 31) throw r.refuse("missing_field");
+  { const n = v.data.length; if (n > 65536) throw r.refuse("bad_value"); }
+    if (v.outcome !== "data" && v.outcome !== "preparing" && v.outcome !== "failed" && v.outcome !== "unknown" && v.outcome !== "invalid" && v.outcome !== "unavailable" && v.outcome !== "forbidden") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readPackageItem(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newPackageItem();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "name") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.name = r.string();
+      } else if (key === "state") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.state = r.string();
+      } else if (key === "count") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.count = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 4096) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readPackageCount(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newPackageCount();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "kind") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.kind = r.string();
+      } else if (key === "count") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.count = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.kind).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readPackageMember(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newPackageMember();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "name") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.name = r.string();
+      } else if (key === "size") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.size = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "sha256") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.sha256 = r.string();
+      } else {
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.sha256).length; if (n < 64 || n > 64) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readPackageManifest(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newPackageManifest();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "format") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.format = r.string();
+      } else if (key === "version") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.version = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "since") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.since = readTimestamp(r);
+      } else if (key === "until") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.until = readTimestamp(r);
+      } else if (key === "prepared") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.prepared = readTimestamp(r);
+      } else if (key === "runtime_version") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.runtimeVersion = r.string();
+      } else if (key === "os") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.os = r.string();
+      } else if (key === "programs") {
+        if (seen & 128) throw r.refuse("duplicate_field");
+        seen |= 128;
+        v.programs = readList(r, readPackageItem);
+      } else if (key === "sources") {
+        if (seen & 256) throw r.refuse("duplicate_field");
+        seen |= 256;
+        v.sources = readList(r, readPackageItem);
+      } else if (key === "counts") {
+        if (seen & 512) throw r.refuse("duplicate_field");
+        seen |= 512;
+        v.counts = readList(r, readPackageCount);
+      } else if (key === "gaps") {
+        if (seen & 1024) throw r.refuse("duplicate_field");
+        seen |= 1024;
+        v.gaps = r.strList();
+      } else if (key === "redactions") {
+        if (seen & 2048) throw r.refuse("duplicate_field");
+        seen |= 2048;
+        v.redactions = readList(r, readPackageCount);
+      } else if (key === "members") {
+        if (seen & 4096) throw r.refuse("duplicate_field");
+        seen |= 4096;
+        v.members = readList(r, readPackageMember);
+      } else {
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 8191) >>> 0) !== 8191) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.format).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.runtimeVersion).length; if (n > 256) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.os).length; if (n > 64) throw r.refuse("bad_value"); }
+  { const n = v.programs.length; if (n > 128) throw r.refuse("bad_value"); }
+  { const n = v.sources.length; if (n > 8) throw r.refuse("bad_value"); }
+  { const n = v.counts.length; if (n > 16) throw r.refuse("bad_value"); }
+  { const n = v.gaps.length; if (n > 32) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.gaps)) { for (const oaElement of v.gaps) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 512) throw r.refuse("bad_value"); }
+  } } }
+  { const n = v.redactions.length; if (n > 16) throw r.refuse("bad_value"); }
+  { const n = v.members.length; if (n > 258) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readViewSelection(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newViewSelection();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "programs") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.programs = r.strList();
+      } else if (key === "sources") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.sources = r.strList();
+      } else if (key === "include_oa") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.includeOa = r.boolean();
+      } else if (key === "min_level") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.minLevel = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "text") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.text = r.string();
+      } else if (key === "since") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.since = readTimestamp(r);
+      } else if (key === "until") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.until = readTimestamp(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 39) >>> 0) !== 39) throw r.refuse("missing_field");
+  { const n = v.programs.length; if (n > 64) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.programs)) { for (const oaElement of v.programs) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 1024) throw r.refuse("bad_value"); }
+  } } }
+  { const n = v.sources.length; if (n > 8) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.sources)) { for (const oaElement of v.sources) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 512) throw r.refuse("bad_value"); }
+  } } }
+  { const n = ENC.encode(v.text).length; if (n !== 0 && (n < 1 || n > 256)) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readViewPage(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newViewPage();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "rows") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.rows = readList(r, readViewRow);
+      } else if (key === "next") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.next = r.string();
+      } else if (key === "follow") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.follow = r.string();
+      } else if (key === "at_end") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.atEnd = r.boolean();
+      } else if (key === "gaps") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.gaps = r.strList();
+      } else if (key === "refused") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.refused = r.strList();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 127) >>> 0) !== 127) throw r.refuse("missing_field");
+  { const n = v.rows.length; if (n > 256) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.next).length; if (n > 32768) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.follow).length; if (n > 32768) throw r.refuse("bad_value"); }
+  { const n = v.gaps.length; if (n > 16) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.gaps)) { for (const oaElement of v.gaps) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 512) throw r.refuse("bad_value"); }
+  } } }
+  { const n = v.refused.length; if (n > 72) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.refused)) { for (const oaElement of v.refused) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 1024) throw r.refuse("bad_value"); }
+  } } }
+    if (v.outcome !== "page" && v.outcome !== "invalid" && v.outcome !== "unavailable" && v.outcome !== "forbidden") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
 function readOASinkWriteArguments(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -2355,6 +4356,41 @@ function readOASinkWriteArguments(r) {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
         v.record = readRecord(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOACrashReporterReportArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOACrashReporterReportArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "crash") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.crash = readCrash(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -2538,6 +4574,54 @@ function readOAApplicationHistoryReaderReadArguments(r) {
   return v;
 }
 
+function readOAApplicationHistoryReaderReadCompleteArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationHistoryReaderReadCompleteArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "target") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.target = readApplicationLogTarget(r);
+      } else if (key === "cursor") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.cursor = r.string();
+      } else if (key === "max_records") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.maxRecords = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "max_bytes") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.maxBytes = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 131072) throw r.refuse("bad_value"); }
+  return v;
+}
+
 function readOAApplicationHistoryReaderReadAboutCallerArguments(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -2582,6 +4666,115 @@ function readOAApplicationHistoryReaderReadAboutCallerArguments(r) {
   r.pos++;
   r.depth--;
   if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 131072) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readOAApplicationHistoryReaderObserveAboutCallerArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationHistoryReaderObserveAboutCallerArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "since") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.since = readTimestamp(r);
+      } else if (key === "cursor") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.cursor = r.string();
+      } else if (key === "max_records") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.maxRecords = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "max_bytes") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.maxBytes = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "wait_ms") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 31) >>> 0) !== 31) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 131072) throw r.refuse("bad_value"); }
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAApplicationHistoryReaderReadMemoryArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationHistoryReaderReadMemoryArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "target") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.target = readApplicationLogTarget(r);
+      } else if (key === "cursor") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.cursor = r.string();
+      } else if (key === "max_records") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.maxRecords = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "max_bytes") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.maxBytes = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "memory_only") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.memoryOnly = r.boolean();
+      } else if (key === "wait_ms") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 63) >>> 0) !== 63) throw r.refuse("missing_field");
   { const n = ENC.encode(v.cursor).length; if (n > 131072) throw r.refuse("bad_value"); }
   return v;
 }
@@ -2750,6 +4943,222 @@ function readOASourceReaderStartAtEndArguments(r) {
   return v;
 }
 
+function readOASourceReaderFollowSourceArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOASourceReaderFollowSourceArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "cursor") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.cursor = r.string();
+      } else if (key === "wait_ms") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n < 1 || n > 4096) throw r.refuse("bad_value"); }
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAPackagerPrepareArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAPackagerPrepareArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "request") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.request = readPackageRequest(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAPackagerReadArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAPackagerReadArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "id") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.id = r.string();
+      } else if (key === "offset") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.offset = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "wait_ms") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.id).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAViewReaderReadArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAViewReaderReadArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "selection") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.selection = readViewSelection(r);
+      } else if (key === "cursor") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.cursor = r.string();
+      } else if (key === "max_rows") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.maxRows = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 32768) throw r.refuse("bad_value"); }
+  if (v.maxRows < 1n || v.maxRows > 256n) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAViewReaderObserveArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAViewReaderObserveArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "selection") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.selection = readViewSelection(r);
+      } else if (key === "cursor") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.cursor = r.string();
+      } else if (key === "max_rows") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.maxRows = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "wait_ms") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 32768) throw r.refuse("bad_value"); }
+  if (v.maxRows < 1n || v.maxRows > 256n) throw r.refuse("bad_value");
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw r.refuse("bad_value");
+  return v;
+}
+
 function readOAServiceFrame(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -2782,6 +5191,10 @@ function readOAServiceFrame(r) {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.arguments = r.rawValue();
+      } else if (key === "timeout_ms") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.timeoutMs = r.integer(-9223372036854775808n, 9223372036854775807n);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -2884,6 +5297,41 @@ function readOAServiceError(r) {
   r.pos++;
   r.depth--;
   if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOACrashReporterReportResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOACrashReporterReportResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
   return v;
 }
 
@@ -3027,6 +5475,41 @@ function readOAApplicationHistoryReaderReadResult(r) {
   return v;
 }
 
+function readOAApplicationHistoryReaderReadCompleteResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationHistoryReaderReadCompleteResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readCompleteLogPage(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 function readOAApplicationHistoryReaderReadAboutCallerResult(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -3047,6 +5530,76 @@ function readOAApplicationHistoryReaderReadAboutCallerResult(r) {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
         v.value = readApplicationLogPage(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationHistoryReaderObserveAboutCallerResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationHistoryReaderObserveAboutCallerResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readApplicationLogPage(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationHistoryReaderReadMemoryResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationHistoryReaderReadMemoryResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readApplicationMemoryPage(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -3202,6 +5755,181 @@ function readOASourceReaderStartAtEndResult(r) {
   return v;
 }
 
+function readOASourceReaderFollowSourceResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOASourceReaderFollowSourceResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readSourcePage(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAPackagerPrepareResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAPackagerPrepareResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readPackagePreparation(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAPackagerReadResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAPackagerReadResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readPackageChunk(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAViewReaderReadResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAViewReaderReadResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readViewPage(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAViewReaderObserveResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAViewReaderObserveResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readViewPage(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 export function decode(data) {
   const r = new Reader(data);
   r.ws();
@@ -3214,17 +5942,30 @@ export function decode(data) {
 const JSON_RECORDS = Object.freeze({
   Attestation: [writeAttestation, readAttestation],
   Record: [writeRecord, readRecord],
+  Crash: [writeCrash, readCrash],
   Page: [writePage, readPage],
   HistoryUsage: [writeHistoryUsage, readHistoryUsage],
   HistoryUsageResult: [writeHistoryUsageResult, readHistoryUsageResult],
   ApplicationLogTarget: [writeApplicationLogTarget, readApplicationLogTarget],
   ApplicationLogResource: [writeApplicationLogResource, readApplicationLogResource],
   ApplicationLogPage: [writeApplicationLogPage, readApplicationLogPage],
+  CompleteLogPage: [writeCompleteLogPage, readCompleteLogPage],
+  ApplicationMemoryPage: [writeApplicationMemoryPage, readApplicationMemoryPage],
   SourceDescriptor: [writeSourceDescriptor, readSourceDescriptor],
   SourceCatalog: [writeSourceCatalog, readSourceCatalog],
   ProducerClaim: [writeProducerClaim, readProducerClaim],
   SourceRecord: [writeSourceRecord, readSourceRecord],
   SourcePage: [writeSourcePage, readSourcePage],
+  ViewRow: [writeViewRow, readViewRow],
+  PackageRequest: [writePackageRequest, readPackageRequest],
+  PackagePreparation: [writePackagePreparation, readPackagePreparation],
+  PackageChunk: [writePackageChunk, readPackageChunk],
+  PackageItem: [writePackageItem, readPackageItem],
+  PackageCount: [writePackageCount, readPackageCount],
+  PackageMember: [writePackageMember, readPackageMember],
+  PackageManifest: [writePackageManifest, readPackageManifest],
+  ViewSelection: [writeViewSelection, readViewSelection],
+  ViewPage: [writeViewPage, readViewPage],
 });
 
 // toJson writes one record, named by kind, as JSON laid out as this module's
@@ -3250,7 +5991,7 @@ export function fromJson(kind, data) {
 }
 
 // refusals is in the order two of them are chosen between.
-const refusals = ["malformed", "bad_string", "number_spelling", "wrong_type", "bad_timestamp", "depth_exceeded", "duplicate_field", "unknown_field", "missing_field", "bad_schema", "bad_enum", "bad_value", "trailing_bytes"];
+const refusals = ["malformed", "bad_string", "number_spelling", "wrong_type", "bad_timestamp", "depth_exceeded", "duplicate_field", "unknown_field", "missing_field", "bad_schema", "bad_enum", "bad_binary", "bad_value", "trailing_bytes"];
 
 function refusalRank(word) {
   return refusals.indexOf(word);
@@ -3286,6 +6027,7 @@ function _serviceCheck(kind, value, depth = 0) {
   } else if (kind === "i64") {
     valid = typeof value === "bigint" && value >= -9223372036854775808n && value <= 9223372036854775807n;
   } else if (kind === "bool") valid = typeof value === "boolean";
+  else if (kind === "binary") valid = value instanceof Uint8Array;
   else if (kind === "json") {
     valid = typeof value === "string" || value instanceof Uint8Array;
     if (valid) { const r = new Reader(typeof value === "string" ? ENC.encode(value) : value); r.depth = depth; r.ws(); r.rawValue(); r.ws(); if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes"); }
@@ -3311,46 +6053,89 @@ function _serviceCheck(kind, value, depth = 0) {
 const _serviceRecords = Object.create(null);
 _serviceRecords["Attestation"] = [["by","string","never"],["verified","bool","never"],["hop","i64","never"],["program","string","zero"],["host","string","zero"],["user","string","zero"],["exe","string","zero"],["uid","i64","never"],["gid","i64","never"],["pid","i64","never"],["key","string","zero"],["mac","string","zero"],];
 _serviceRecords["Record"] = [["schema","i64","never"],["time","string","never"],["level","i64","never"],["msg","string","never"],["identity","list<Attestation>","zero"],["job","string","zero"],["attrs","map<string,string>","zero"],];
+_serviceRecords["Crash"] = [["kind","string","never"],["stack","string","never"],["value","string","zero"],["thread","string","zero"],["program","string","zero"],["time","string","zero"],];
 _serviceRecords["Page"] = [["outcome","string","never"],["records","list<Record>","never"],["next","string","never"],["atEnd","bool","never"],];
 _serviceRecords["HistoryUsage"] = [["retainedBytes","i64","never"],["oldest","string","absent"],["maxUse","i64","absent"],["maxRetentionMs","i64","absent"],];
 _serviceRecords["HistoryUsageResult"] = [["outcome","string","never"],["usage","HistoryUsage","absent"],];
 _serviceRecords["ApplicationLogTarget"] = [["selection","string","never"],["program","string","absent"],];
 _serviceRecords["ApplicationLogResource"] = [["program","string","never"],["capturedFileKey","string","absent"],];
 _serviceRecords["ApplicationLogPage"] = [["outcome","string","never"],["records","list<Record>","never"],["next","string","never"],["atEnd","bool","never"],];
+_serviceRecords["CompleteLogPage"] = [["outcome","string","never"],["records","list<Record>","never"],["next","string","never"],["atEnd","bool","never"],];
+_serviceRecords["ApplicationMemoryPage"] = [["outcome","string","never"],["records","list<Record>","never"],["next","string","never"],["atEnd","bool","never"],["missed","bool","never"],];
 _serviceRecords["SourceDescriptor"] = [["id","string","never"],["availability","string","never"],["limitations","list<string>","never"],];
 _serviceRecords["SourceCatalog"] = [["sources","list<SourceDescriptor>","never"],["outcome","string","never"],];
 _serviceRecords["ProducerClaim"] = [["provider","string","zero"],["program","string","zero"],["exe","string","zero"],["user","string","zero"],["pid","i64","zero"],["uid","i64","zero"],["gid","i64","zero"],];
 _serviceRecords["SourceRecord"] = [["sourceId","string","never"],["record","Record","never"],["producer","ProducerClaim","absent"],];
 _serviceRecords["SourcePage"] = [["outcome","string","never"],["records","list<SourceRecord>","never"],["next","string","never"],["atEnd","bool","never"],];
+_serviceRecords["ViewRow"] = [["source","string","never"],["record","Record","never"],["producer","ProducerClaim","absent"],["tier","string","never"],["program","string","zero"],];
+_serviceRecords["PackageRequest"] = [["programs","list<string>","never"],["allPrograms","bool","never"],["since","string","never"],["until","string","never"],["sources","list<string>","never"],["privateValues","bool","never"],];
+_serviceRecords["PackagePreparation"] = [["outcome","string","never"],["id","string","absent"],];
+_serviceRecords["PackageChunk"] = [["outcome","string","never"],["offset","i64","never"],["total","i64","never"],["data","binary","never"],["eof","bool","never"],];
+_serviceRecords["PackageItem"] = [["name","string","never"],["state","string","never"],["count","i64","never"],];
+_serviceRecords["PackageCount"] = [["kind","string","never"],["count","i64","never"],];
+_serviceRecords["PackageMember"] = [["name","string","never"],["size","i64","never"],["sha256","string","never"],];
+_serviceRecords["PackageManifest"] = [["format","string","never"],["version","i64","never"],["since","string","never"],["until","string","never"],["prepared","string","never"],["runtimeVersion","string","never"],["os","string","never"],["programs","list<PackageItem>","never"],["sources","list<PackageItem>","never"],["counts","list<PackageCount>","never"],["gaps","list<string>","never"],["redactions","list<PackageCount>","never"],["members","list<PackageMember>","never"],];
+_serviceRecords["ViewSelection"] = [["programs","list<string>","never"],["sources","list<string>","never"],["includeOa","bool","never"],["minLevel","i64","absent"],["text","string","absent"],["since","string","never"],["until","string","absent"],];
+_serviceRecords["ViewPage"] = [["outcome","string","never"],["rows","list<ViewRow>","never"],["next","string","never"],["follow","string","never"],["atEnd","bool","never"],["gaps","list<string>","never"],["refused","list<string>","never"],];
 _serviceRecords["OASinkWriteArguments"] = [["record","Record","never"],];
+_serviceRecords["OACrashReporterReportArguments"] = [["crash","Crash","never"],];
 _serviceRecords["OAHistoryReaderUsageArguments"] = [];
 _serviceRecords["OAHistoryReaderReadArguments"] = [["cursor","string","never"],["maxRecords","i64","never"],["maxBytes","i64","never"],];
 _serviceRecords["OAHistoryObserverObserveArguments"] = [["cursor","string","never"],["maxRecords","i64","never"],["maxBytes","i64","never"],["waitMs","i64","never"],];
 _serviceRecords["OAApplicationHistoryReaderReadArguments"] = [["target","ApplicationLogTarget","never"],["cursor","string","never"],["maxRecords","i64","never"],["maxBytes","i64","never"],];
+_serviceRecords["OAApplicationHistoryReaderReadCompleteArguments"] = [["target","ApplicationLogTarget","never"],["cursor","string","never"],["maxRecords","i64","never"],["maxBytes","i64","never"],];
 _serviceRecords["OAApplicationHistoryReaderReadAboutCallerArguments"] = [["since","string","never"],["cursor","string","never"],["maxRecords","i64","never"],["maxBytes","i64","never"],];
+_serviceRecords["OAApplicationHistoryReaderObserveAboutCallerArguments"] = [["since","string","never"],["cursor","string","never"],["maxRecords","i64","never"],["maxBytes","i64","never"],["waitMs","i64","never"],];
+_serviceRecords["OAApplicationHistoryReaderReadMemoryArguments"] = [["target","ApplicationLogTarget","never"],["cursor","string","never"],["maxRecords","i64","never"],["maxBytes","i64","never"],["memoryOnly","bool","never"],["waitMs","i64","never"],];
 _serviceRecords["OAApplicationHistoryObserverObserveArguments"] = [["target","ApplicationLogTarget","never"],["cursor","string","never"],["maxRecords","i64","never"],["maxBytes","i64","never"],["waitMs","i64","never"],];
 _serviceRecords["OASourceReaderSourcesArguments"] = [];
 _serviceRecords["OASourceReaderReadArguments"] = [["sourceId","string","never"],["cursor","string","never"],["maxRecords","i64","never"],["maxBytes","i64","never"],];
 _serviceRecords["OASourceReaderStartAtEndArguments"] = [["sourceId","string","never"],];
-_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],];
+_serviceRecords["OASourceReaderFollowSourceArguments"] = [["cursor","string","never"],["waitMs","i64","never"],];
+_serviceRecords["OAPackagerPrepareArguments"] = [["request","PackageRequest","never"],];
+_serviceRecords["OAPackagerReadArguments"] = [["id","string","never"],["offset","i64","never"],["waitMs","i64","never"],];
+_serviceRecords["OAViewReaderReadArguments"] = [["selection","ViewSelection","never"],["cursor","string","never"],["maxRows","i64","never"],];
+_serviceRecords["OAViewReaderObserveArguments"] = [["selection","ViewSelection","never"],["cursor","string","never"],["maxRows","i64","never"],["waitMs","i64","never"],];
+_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],["timeoutMs","i64","absent"],];
 _serviceRecords["OAServiceReply"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["ok","bool","never"],["payload","json","never"],];
 _serviceRecords["OAServiceError"] = [["code","string","never"],["message","string","never"],];
+_serviceRecords["OACrashReporterReportResult"] = [["value","string","never"],];
 _serviceRecords["OAHistoryReaderUsageResult"] = [["value","HistoryUsageResult","never"],];
 _serviceRecords["OAHistoryReaderReadResult"] = [["value","Page","never"],];
 _serviceRecords["OAHistoryObserverObserveResult"] = [["value","Page","never"],];
 _serviceRecords["OAApplicationHistoryReaderReadResult"] = [["value","ApplicationLogPage","never"],];
+_serviceRecords["OAApplicationHistoryReaderReadCompleteResult"] = [["value","CompleteLogPage","never"],];
 _serviceRecords["OAApplicationHistoryReaderReadAboutCallerResult"] = [["value","ApplicationLogPage","never"],];
+_serviceRecords["OAApplicationHistoryReaderObserveAboutCallerResult"] = [["value","ApplicationLogPage","never"],];
+_serviceRecords["OAApplicationHistoryReaderReadMemoryResult"] = [["value","ApplicationMemoryPage","never"],];
 _serviceRecords["OAApplicationHistoryObserverObserveResult"] = [["value","ApplicationLogPage","never"],];
 _serviceRecords["OASourceReaderSourcesResult"] = [["value","SourceCatalog","never"],];
 _serviceRecords["OASourceReaderReadResult"] = [["value","SourcePage","never"],];
 _serviceRecords["OASourceReaderStartAtEndResult"] = [["value","SourcePage","never"],];
+_serviceRecords["OASourceReaderFollowSourceResult"] = [["value","SourcePage","never"],];
+_serviceRecords["OAPackagerPrepareResult"] = [["value","PackagePreparation","never"],];
+_serviceRecords["OAPackagerReadResult"] = [["value","PackageChunk","never"],];
+_serviceRecords["OAViewReaderReadResult"] = [["value","ViewPage","never"],];
+_serviceRecords["OAViewReaderObserveResult"] = [["value","ViewPage","never"],];
 
-function _serviceRequest(service, method, argumentsBytes) {
+function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   return _serviceEncode(writeOAServiceFrame, {
-    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes)
+    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes), timeoutMs
   },0);
 }
 
+function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+  const timedExchange = transport.exchangeFrameTimed;
+  if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
+  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
+  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
+  // The generated depth-zero writer ends its last member with 0, LF, and }.
+  const at = timed.length - 3;
+  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+    throw new Refusal("malformed", Math.max(0,at));
+  }
+  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+}
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
   const reply = _serviceDecode(readOAServiceReply, frame, 0);
@@ -3379,6 +6164,72 @@ export class SinkClient {
 }
 export const SinkService = Object.freeze({wireName:"abstraction.logging/sink@1",Client:SinkClient});
 
+export class CrashReporterClient {
+  constructor(transport) { this._transport = transport; }
+
+  async report(crash) {
+    const _args = newOACrashReporterReportArguments();
+    _args.crash = crash;
+    _serviceCheck("OACrashReporterReportArguments", _args);
+    const _payload = _serviceEncode(writeOACrashReporterReportArguments, _args, 1);
+    _serviceDecode(readOACrashReporterReportArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.logging/crash@1", "Report", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/crash@1", "Report", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/crash@1", "Report");
+    const _result = _serviceDecode(readOACrashReporterReportResult, _reply, 1);
+    return _result.value;
+  }
+}
+
+// installCrashHook reports this process's uncaught exception through client, a
+// CrashReporterClient of abstraction.logging/crash@1. Each report is one Crash: kind exception, the
+// stack, the error's name and message, and program, the name the process gives
+// itself, each cut to its declared length on a character boundary. The hook
+// waits for the reply at most crashReportTimeoutMs ms, then writes the stack to standard error
+// and exits with code 1, as Node does with no listener. When the application has
+// its own 'uncaughtException' listener, the hook only reports. A failed report
+// is ignored. The service builds the record.
+export function installCrashHook(client, program = "") {
+  if (typeof client?.report !== "function") throw new TypeError("client must provide report(crash)");
+  if (typeof program !== "string") throw new TypeError("program must be a string");
+  const proc = globalThis.process;
+  if (typeof proc?.on !== "function") throw new TypeError("installCrashHook needs a Node.js process");
+  const text = (read) => { try { const v = read(); return typeof v === "string" ? v : String(v); } catch { return ""; } };
+  const cut = (value, max) => {
+    const bytes = new TextEncoder().encode(value);
+    if (bytes.length <= max) return value;
+    let end = max;
+    while (end > 0 && (bytes[end] & 0xC0) === 0x80) end--;
+    return new TextDecoder().decode(bytes.subarray(0, end));
+  };
+  const ownHook = Symbol.for("openabstractions.crashHook");
+  let ending = false;
+  const listener = (error) => {
+    if (ending) return;
+    const isError = error instanceof Error;
+    const stack = text(() => (isError && typeof error.stack === "string" ? error.stack : error));
+    const name = isError ? text(() => error.name) || "Error" : "";
+    const message = isError ? text(() => error.message) : stack;
+    const value = name && message ? name + ": " + message : name || message;
+    const crash = { ...newCrash(), kind: "exception", stack: cut(stack, 262144), value: cut(value, 16384), program: cut(program, 256) };
+    const exits = proc.listeners("uncaughtException").every((other) => other[ownHook] === true);
+    if (exits) ending = true;
+    let timer;
+    const waited = new Promise((resolve) => { timer = setTimeout(resolve, crashReportTimeoutMs); });
+    const reported = Promise.resolve().then(() => client.report(crash)).catch(() => {});
+    Promise.race([reported, waited]).then(() => {
+      clearTimeout(timer);
+      if (!exits) return;
+      const exit = () => proc.exit(1);
+      setTimeout(exit, crashReportTimeoutMs);
+      try { proc.stderr.write(stack + "\n", exit); } catch { exit(); }
+    });
+  };
+  listener[ownHook] = true;
+  proc.on("uncaughtException", listener);
+}
+export const CrashReporterService = Object.freeze({wireName:"abstraction.logging/crash@1",Client:CrashReporterClient});
+
 export class HistoryReaderClient {
   constructor(transport) { this._transport = transport; }
 
@@ -3388,7 +6239,8 @@ export class HistoryReaderClient {
     const _payload = _serviceEncode(writeOAHistoryReaderUsageArguments, _args, 1);
     _serviceDecode(readOAHistoryReaderUsageArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.logging/reader@1", "Usage", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.logging/reader@1", "Usage");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/reader@1", "Usage", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/reader@1", "Usage");
     const _result = _serviceDecode(readOAHistoryReaderUsageResult, _reply, 1);
     if ((_result.value.outcome === "available") !== (_result.value.usage !== undefined && _result.value.usage !== null)) throw new ServiceError("invalid_result", "");
     return _result.value;
@@ -3403,7 +6255,8 @@ export class HistoryReaderClient {
     const _payload = _serviceEncode(writeOAHistoryReaderReadArguments, _args, 1);
     _serviceDecode(readOAHistoryReaderReadArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.logging/reader@1", "Read", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.logging/reader@1", "Read");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/reader@1", "Read", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/reader@1", "Read");
     const _result = _serviceDecode(readOAHistoryReaderReadResult, _reply, 1);
     return _result.value;
   }
@@ -3423,7 +6276,8 @@ export class HistoryObserverClient {
     const _payload = _serviceEncode(writeOAHistoryObserverObserveArguments, _args, 1);
     _serviceDecode(readOAHistoryObserverObserveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.logging/observer@1", "Observe", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.logging/observer@1", "Observe");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/observer@1", "Observe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/observer@1", "Observe");
     const _result = _serviceDecode(readOAHistoryObserverObserveResult, _reply, 1);
     return _result.value;
   }
@@ -3443,8 +6297,25 @@ export class ApplicationHistoryReaderClient {
     const _payload = _serviceEncode(writeOAApplicationHistoryReaderReadArguments, _args, 1);
     _serviceDecode(readOAApplicationHistoryReaderReadArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.logging/reader@2", "Read", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.logging/reader@2", "Read");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/reader@2", "Read", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/reader@2", "Read");
     const _result = _serviceDecode(readOAApplicationHistoryReaderReadResult, _reply, 1);
+    return _result.value;
+  }
+
+  async readComplete(target, cursor, maxRecords, maxBytes) {
+    const _args = newOAApplicationHistoryReaderReadCompleteArguments();
+    _args.target = target;
+    _args.cursor = cursor;
+    _args.maxRecords = maxRecords;
+    _args.maxBytes = maxBytes;
+    _serviceCheck("OAApplicationHistoryReaderReadCompleteArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationHistoryReaderReadCompleteArguments, _args, 1);
+    _serviceDecode(readOAApplicationHistoryReaderReadCompleteArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.logging/reader@2", "ReadComplete", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/reader@2", "ReadComplete", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/reader@2", "ReadComplete");
+    const _result = _serviceDecode(readOAApplicationHistoryReaderReadCompleteResult, _reply, 1);
     return _result.value;
   }
 
@@ -3458,8 +6329,52 @@ export class ApplicationHistoryReaderClient {
     const _payload = _serviceEncode(writeOAApplicationHistoryReaderReadAboutCallerArguments, _args, 1);
     _serviceDecode(readOAApplicationHistoryReaderReadAboutCallerArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.logging/reader@2", "ReadAboutCaller", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.logging/reader@2", "ReadAboutCaller");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/reader@2", "ReadAboutCaller", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/reader@2", "ReadAboutCaller");
     const _result = _serviceDecode(readOAApplicationHistoryReaderReadAboutCallerResult, _reply, 1);
+    return _result.value;
+  }
+
+  async observeAboutCaller(since, cursor, maxRecords, maxBytes, waitMs) {
+    const _args = newOAApplicationHistoryReaderObserveAboutCallerArguments();
+    _args.since = since;
+    _args.cursor = cursor;
+    _args.maxRecords = maxRecords;
+    _args.maxBytes = maxBytes;
+    _args.waitMs = waitMs;
+    _serviceCheck("OAApplicationHistoryReaderObserveAboutCallerArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationHistoryReaderObserveAboutCallerArguments, _args, 1);
+    _serviceDecode(readOAApplicationHistoryReaderObserveAboutCallerArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.logging/reader@2", "ObserveAboutCaller", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/reader@2", "ObserveAboutCaller", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/reader@2", "ObserveAboutCaller");
+    const _result = _serviceDecode(readOAApplicationHistoryReaderObserveAboutCallerResult, _reply, 1);
+    return _result.value;
+  }
+
+  observeAboutCallerPages(since, cursor, maxRecords, maxBytes, waitMs) {
+    if (typeof waitMs!=="bigint" || waitMs < 0n || waitMs > 30000n) throw new RangeError("observe wait_ms is 0..30000");
+    const _observeClient=this; let _observeTail=Promise.resolve(), _observeClosed=false;
+    return { [Symbol.asyncIterator]() { return this; },
+      next() { const _observePending=_observeTail.then(async()=>{ if(_observeClosed)return {done:true,value:undefined}; const _observePage=await _observeClient.observeAboutCaller(since, cursor, maxRecords, maxBytes, waitMs); cursor=_observePage["next"];return {done:false,value:_observePage}; }); _observeTail=_observePending.catch(()=>{});return _observePending; },
+      async return() { _observeClosed=true;return {done:true,value:undefined}; } };
+  }
+
+  async readMemory(target, cursor, maxRecords, maxBytes, memoryOnly, waitMs) {
+    const _args = newOAApplicationHistoryReaderReadMemoryArguments();
+    _args.target = target;
+    _args.cursor = cursor;
+    _args.maxRecords = maxRecords;
+    _args.maxBytes = maxBytes;
+    _args.memoryOnly = memoryOnly;
+    _args.waitMs = waitMs;
+    _serviceCheck("OAApplicationHistoryReaderReadMemoryArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationHistoryReaderReadMemoryArguments, _args, 1);
+    _serviceDecode(readOAApplicationHistoryReaderReadMemoryArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.logging/reader@2", "ReadMemory", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/reader@2", "ReadMemory", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/reader@2", "ReadMemory");
+    const _result = _serviceDecode(readOAApplicationHistoryReaderReadMemoryResult, _reply, 1);
     return _result.value;
   }
 }
@@ -3479,7 +6394,8 @@ export class ApplicationHistoryObserverClient {
     const _payload = _serviceEncode(writeOAApplicationHistoryObserverObserveArguments, _args, 1);
     _serviceDecode(readOAApplicationHistoryObserverObserveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.logging/observer@2", "Observe", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.logging/observer@2", "Observe");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/observer@2", "Observe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/observer@2", "Observe");
     const _result = _serviceDecode(readOAApplicationHistoryObserverObserveResult, _reply, 1);
     return _result.value;
   }
@@ -3495,7 +6411,8 @@ export class SourceReaderClient {
     const _payload = _serviceEncode(writeOASourceReaderSourcesArguments, _args, 1);
     _serviceDecode(readOASourceReaderSourcesArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.logging/source-reader@1", "Sources", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.logging/source-reader@1", "Sources");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/source-reader@1", "Sources", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/source-reader@1", "Sources");
     const _result = _serviceDecode(readOASourceReaderSourcesResult, _reply, 1);
     return _result.value;
   }
@@ -3510,7 +6427,8 @@ export class SourceReaderClient {
     const _payload = _serviceEncode(writeOASourceReaderReadArguments, _args, 1);
     _serviceDecode(readOASourceReaderReadArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.logging/source-reader@1", "Read", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.logging/source-reader@1", "Read");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/source-reader@1", "Read", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/source-reader@1", "Read");
     const _result = _serviceDecode(readOASourceReaderReadResult, _reply, 1);
     return _result.value;
   }
@@ -3522,27 +6440,213 @@ export class SourceReaderClient {
     const _payload = _serviceEncode(writeOASourceReaderStartAtEndArguments, _args, 1);
     _serviceDecode(readOASourceReaderStartAtEndArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.logging/source-reader@1", "StartAtEnd", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.logging/source-reader@1", "StartAtEnd");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/source-reader@1", "StartAtEnd", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/source-reader@1", "StartAtEnd");
     const _result = _serviceDecode(readOASourceReaderStartAtEndResult, _reply, 1);
     return _result.value;
+  }
+
+  async followSource(cursor, waitMs) {
+    const _args = newOASourceReaderFollowSourceArguments();
+    _args.cursor = cursor;
+    _args.waitMs = waitMs;
+    _serviceCheck("OASourceReaderFollowSourceArguments", _args);
+    const _payload = _serviceEncode(writeOASourceReaderFollowSourceArguments, _args, 1);
+    _serviceDecode(readOASourceReaderFollowSourceArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.logging/source-reader@1", "FollowSource", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/source-reader@1", "FollowSource", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/source-reader@1", "FollowSource");
+    const _result = _serviceDecode(readOASourceReaderFollowSourceResult, _reply, 1);
+    return _result.value;
+  }
+
+  followSourcePages(cursor, waitMs) {
+    if (typeof waitMs!=="bigint" || waitMs < 0n || waitMs > 30000n) throw new RangeError("observe wait_ms is 0..30000");
+    const _observeClient=this; let _observeTail=Promise.resolve(), _observeClosed=false;
+    return { [Symbol.asyncIterator]() { return this; },
+      next() { const _observePending=_observeTail.then(async()=>{ if(_observeClosed)return {done:true,value:undefined}; const _observePage=await _observeClient.followSource(cursor, waitMs); cursor=_observePage["next"];return {done:false,value:_observePage}; }); _observeTail=_observePending.catch(()=>{});return _observePending; },
+      async return() { _observeClosed=true;return {done:true,value:undefined}; } };
   }
 }
 export const SourceReaderService = Object.freeze({wireName:"abstraction.logging/source-reader@1",Client:SourceReaderClient});
 
+export class PackagerClient {
+  constructor(transport) { this._transport = transport; }
+
+  async prepare(request) {
+    const _args = newOAPackagerPrepareArguments();
+    _args.request = request;
+    _serviceCheck("OAPackagerPrepareArguments", _args);
+    const _payload = _serviceEncode(writeOAPackagerPrepareArguments, _args, 1);
+    _serviceDecode(readOAPackagerPrepareArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.logging/package@1", "Prepare", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/package@1", "Prepare", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/package@1", "Prepare");
+    const _result = _serviceDecode(readOAPackagerPrepareResult, _reply, 1);
+    return _result.value;
+  }
+
+  async read(id, offset, waitMs) {
+    const _args = newOAPackagerReadArguments();
+    _args.id = id;
+    _args.offset = offset;
+    _args.waitMs = waitMs;
+    _serviceCheck("OAPackagerReadArguments", _args);
+    const _payload = _serviceEncode(writeOAPackagerReadArguments, _args, 1);
+    _serviceDecode(readOAPackagerReadArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.logging/package@1", "Read", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/package@1", "Read", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/package@1", "Read");
+    const _result = _serviceDecode(readOAPackagerReadResult, _reply, 1);
+    return _result.value;
+  }
+}
+export const PackagerService = Object.freeze({wireName:"abstraction.logging/package@1",Client:PackagerClient});
+
+export class ViewReaderClient {
+  constructor(transport) { this._transport = transport; }
+
+  async read(selection, cursor, maxRows) {
+    const _args = newOAViewReaderReadArguments();
+    _args.selection = selection;
+    _args.cursor = cursor;
+    _args.maxRows = maxRows;
+    _serviceCheck("OAViewReaderReadArguments", _args);
+    const _payload = _serviceEncode(writeOAViewReaderReadArguments, _args, 1);
+    _serviceDecode(readOAViewReaderReadArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.logging/view@1", "Read", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/view@1", "Read", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/view@1", "Read");
+    const _result = _serviceDecode(readOAViewReaderReadResult, _reply, 1);
+    return _result.value;
+  }
+
+  async observe(selection, cursor, maxRows, waitMs) {
+    const _args = newOAViewReaderObserveArguments();
+    _args.selection = selection;
+    _args.cursor = cursor;
+    _args.maxRows = maxRows;
+    _args.waitMs = waitMs;
+    _serviceCheck("OAViewReaderObserveArguments", _args);
+    const _payload = _serviceEncode(writeOAViewReaderObserveArguments, _args, 1);
+    _serviceDecode(readOAViewReaderObserveArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.logging/view@1", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.logging/view@1", "Observe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.logging/view@1", "Observe");
+    const _result = _serviceDecode(readOAViewReaderObserveResult, _reply, 1);
+    return _result.value;
+  }
+}
+export const ViewReaderService = Object.freeze({wireName:"abstraction.logging/view@1",Client:ViewReaderClient});
+
+/** The contract identity resolveLoggingSink requests. */
+export const loggingSinkContract = "abstraction.logging/sink@1";
+/** Bind abstraction.logging/sink@1 through a facade Machine. A sink for structured log records across a service boundary. */
+export async function resolveLoggingSink(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(loggingSinkContract, {guarantees, scope});
+  return new SinkClient(binding);
+}
+
+/** The contract identity resolveLoggingCrash requests. */
+export const loggingCrashContract = "abstraction.logging/crash@1";
+/** Bind abstraction.logging/crash@1 through a facade Machine. Crash reports a process sends about itself. */
+export async function resolveLoggingCrash(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(loggingCrashContract, {guarantees, scope});
+  return new CrashReporterClient(binding);
+}
+
+/** The contract identity resolveLoggingReader requests. */
+export const loggingReaderContract = "abstraction.logging/reader@1";
+/** Bind abstraction.logging/reader@1 through a facade Machine. Authorized bounded access to retained logging history. */
+export async function resolveLoggingReader(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(loggingReaderContract, {guarantees, scope});
+  return new HistoryReaderClient(binding);
+}
+
+/** The contract identity resolveLoggingObserver requests. */
+export const loggingObserverContract = "abstraction.logging/observer@1";
+/** Bind abstraction.logging/observer@1 through a facade Machine. Authorized bounded long-poll history observation with provider-owned notifications. */
+export async function resolveLoggingObserver(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(loggingObserverContract, {guarantees, scope, waitMs: 30000});
+  return new HistoryObserverClient(binding);
+}
+
+/** The contract identity resolveLoggingReaderV2 requests. */
+export const loggingReaderV2Contract = "abstraction.logging/reader@2";
+/** Bind abstraction.logging/reader@2 through a facade Machine. */
+export async function resolveLoggingReaderV2(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(loggingReaderV2Contract, {guarantees, scope, waitMs: 30000});
+  return new ApplicationHistoryReaderClient(binding);
+}
+
+/** The contract identity resolveLoggingObserverV2 requests. */
+export const loggingObserverV2Contract = "abstraction.logging/observer@2";
+/** Bind abstraction.logging/observer@2 through a facade Machine. */
+export async function resolveLoggingObserverV2(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(loggingObserverV2Contract, {guarantees, scope, waitMs: 30000});
+  return new ApplicationHistoryObserverClient(binding);
+}
+
+/** The contract identity resolveLoggingSourceReader requests. */
+export const loggingSourceReaderContract = "abstraction.logging/source-reader@1";
+/** Bind abstraction.logging/source-reader@1 through a facade Machine. Authorized bounded reads from fixed, read-only operating-system log sources. */
+export async function resolveLoggingSourceReader(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(loggingSourceReaderContract, {guarantees, scope, waitMs: 30000});
+  return new SourceReaderClient(binding);
+}
+
+/** The contract identity resolveLoggingPackage requests. */
+export const loggingPackageContract = "abstraction.logging/package@1";
+/** Bind abstraction.logging/package@1 through a facade Machine. Debug packages of log records, prepared by the logging service. */
+export async function resolveLoggingPackage(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(loggingPackageContract, {guarantees, scope, waitMs: 30000});
+  return new PackagerClient(binding);
+}
+
+/** The contract identity resolveLoggingView requests. */
+export const loggingViewContract = "abstraction.logging/view@1";
+/** Bind abstraction.logging/view@1 through a facade Machine. The unified view of OA records and native operating-system logs. */
+export async function resolveLoggingView(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(loggingViewContract, {guarantees, scope, waitMs: 30000});
+  return new ViewReaderClient(binding);
+}
+
 const _namedRecords = Object.create(null);
 _namedRecords["Attestation"] = [["by","string","never"],["verified","bool","never"],["hop","i64","never"],["program","string","zero"],["host","string","zero"],["user","string","zero"],["exe","string","zero"],["uid","i64","never"],["gid","i64","never"],["pid","i64","never"],["key","string","zero"],["mac","string","zero"],];
 _namedRecords["Record"] = [["schema","i64","never"],["time","string","never"],["level","i64","never"],["msg","string","never"],["identity","list<Attestation>","zero"],["job","string","zero"],["attrs","map<string,string>","zero"],];
+_namedRecords["Crash"] = [["kind","string","never"],["stack","string","never"],["value","string","zero"],["thread","string","zero"],["program","string","zero"],["time","string","zero"],];
 _namedRecords["Page"] = [["outcome","string","never"],["records","list<Record>","never"],["next","string","never"],["atEnd","bool","never"],];
 _namedRecords["HistoryUsage"] = [["retainedBytes","i64","never"],["oldest","string","absent"],["maxUse","i64","absent"],["maxRetentionMs","i64","absent"],];
 _namedRecords["HistoryUsageResult"] = [["outcome","string","never"],["usage","HistoryUsage","absent"],];
 _namedRecords["ApplicationLogTarget"] = [["selection","string","never"],["program","string","absent"],];
 _namedRecords["ApplicationLogResource"] = [["program","string","never"],["capturedFileKey","string","absent"],];
 _namedRecords["ApplicationLogPage"] = [["outcome","string","never"],["records","list<Record>","never"],["next","string","never"],["atEnd","bool","never"],];
+_namedRecords["CompleteLogPage"] = [["outcome","string","never"],["records","list<Record>","never"],["next","string","never"],["atEnd","bool","never"],];
+_namedRecords["ApplicationMemoryPage"] = [["outcome","string","never"],["records","list<Record>","never"],["next","string","never"],["atEnd","bool","never"],["missed","bool","never"],];
 _namedRecords["SourceDescriptor"] = [["id","string","never"],["availability","string","never"],["limitations","list<string>","never"],];
 _namedRecords["SourceCatalog"] = [["sources","list<SourceDescriptor>","never"],["outcome","string","never"],];
 _namedRecords["ProducerClaim"] = [["provider","string","zero"],["program","string","zero"],["exe","string","zero"],["user","string","zero"],["pid","i64","zero"],["uid","i64","zero"],["gid","i64","zero"],];
 _namedRecords["SourceRecord"] = [["sourceId","string","never"],["record","Record","never"],["producer","ProducerClaim","absent"],];
 _namedRecords["SourcePage"] = [["outcome","string","never"],["records","list<SourceRecord>","never"],["next","string","never"],["atEnd","bool","never"],];
+_namedRecords["ViewRow"] = [["source","string","never"],["record","Record","never"],["producer","ProducerClaim","absent"],["tier","string","never"],["program","string","zero"],];
+_namedRecords["PackageRequest"] = [["programs","list<string>","never"],["allPrograms","bool","never"],["since","string","never"],["until","string","never"],["sources","list<string>","never"],["privateValues","bool","never"],];
+_namedRecords["PackagePreparation"] = [["outcome","string","never"],["id","string","absent"],];
+_namedRecords["PackageChunk"] = [["outcome","string","never"],["offset","i64","never"],["total","i64","never"],["data","binary","never"],["eof","bool","never"],];
+_namedRecords["PackageItem"] = [["name","string","never"],["state","string","never"],["count","i64","never"],];
+_namedRecords["PackageCount"] = [["kind","string","never"],["count","i64","never"],];
+_namedRecords["PackageMember"] = [["name","string","never"],["size","i64","never"],["sha256","string","never"],];
+_namedRecords["PackageManifest"] = [["format","string","never"],["version","i64","never"],["since","string","never"],["until","string","never"],["prepared","string","never"],["runtimeVersion","string","never"],["os","string","never"],["programs","list<PackageItem>","never"],["sources","list<PackageItem>","never"],["counts","list<PackageCount>","never"],["gaps","list<string>","never"],["redactions","list<PackageCount>","never"],["members","list<PackageMember>","never"],];
+_namedRecords["ViewSelection"] = [["programs","list<string>","never"],["sources","list<string>","never"],["includeOa","bool","never"],["minLevel","i64","absent"],["text","string","absent"],["since","string","never"],["until","string","absent"],];
+_namedRecords["ViewPage"] = [["outcome","string","never"],["rows","list<ViewRow>","never"],["next","string","never"],["follow","string","never"],["atEnd","bool","never"],["gaps","list<string>","never"],["refused","list<string>","never"],];
 function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   if (depth > limit) throw new Refusal("depth_exceeded", 0);
   let valid = false;
@@ -3557,6 +6661,7 @@ function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   } else if (kind === "i64") {
     valid = typeof value === "bigint" && value >= -9223372036854775808n && value <= 9223372036854775807n;
   } else if (kind === "bool") valid = typeof value === "boolean";
+  else if (kind === "binary") valid = value instanceof Uint8Array;
   else if (kind === "json") {
     valid = typeof value === "string" || value instanceof Uint8Array;
     if (valid) { const r = new Reader(typeof value === "string" ? ENC.encode(value) : value); r.depth = depth; r.ws(); r.rawValue(); r.ws(); if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes"); }
@@ -3587,6 +6692,10 @@ export function checkRecord(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("Record", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
+export function checkCrash(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("Crash", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
 export function checkPage(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("Page", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
@@ -3611,6 +6720,14 @@ export function checkApplicationLogPage(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("ApplicationLogPage", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
+export function checkCompleteLogPage(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("CompleteLogPage", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkApplicationMemoryPage(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ApplicationMemoryPage", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
 export function checkSourceDescriptor(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("SourceDescriptor", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
@@ -3629,6 +6746,46 @@ export function checkSourceRecord(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkSourcePage(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("SourcePage", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkViewRow(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ViewRow", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkPackageRequest(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("PackageRequest", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkPackagePreparation(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("PackagePreparation", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkPackageChunk(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("PackageChunk", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkPackageItem(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("PackageItem", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkPackageCount(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("PackageCount", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkPackageMember(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("PackageMember", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkPackageManifest(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("PackageManifest", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkViewSelection(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ViewSelection", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkViewPage(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ViewPage", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function decodeAttestationAt(data, depth, limit) {
@@ -3698,6 +6855,43 @@ export function encodeRecord(v) {
 
 export function decodeRecord(data) {
   const [v, n] = decodeRecordAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeCrashAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readCrash(r);
+  return [v, r.pos];
+}
+
+export function encodeCrashAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkCrash(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeCrash(out, v, depth);
+  const bytes = out.bytes();
+  decodeCrashAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeCrash(v) {
+  const bytes = encodeCrashAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeCrash(data) {
+  const [v, n] = decodeCrashAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();
@@ -3927,6 +7121,80 @@ export function decodeApplicationLogPage(data) {
   return v;
 }
 
+export function decodeCompleteLogPageAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readCompleteLogPage(r);
+  return [v, r.pos];
+}
+
+export function encodeCompleteLogPageAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkCompleteLogPage(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeCompleteLogPage(out, v, depth);
+  const bytes = out.bytes();
+  decodeCompleteLogPageAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeCompleteLogPage(v) {
+  const bytes = encodeCompleteLogPageAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeCompleteLogPage(data) {
+  const [v, n] = decodeCompleteLogPageAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeApplicationMemoryPageAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readApplicationMemoryPage(r);
+  return [v, r.pos];
+}
+
+export function encodeApplicationMemoryPageAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkApplicationMemoryPage(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeApplicationMemoryPage(out, v, depth);
+  const bytes = out.bytes();
+  decodeApplicationMemoryPageAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeApplicationMemoryPage(v) {
+  const bytes = encodeApplicationMemoryPageAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeApplicationMemoryPage(data) {
+  const [v, n] = decodeApplicationMemoryPageAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
 export function decodeSourceDescriptorAt(data, depth, limit) {
   const r = new Reader(data);
   if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
@@ -4105,6 +7373,376 @@ export function encodeSourcePage(v) {
 
 export function decodeSourcePage(data) {
   const [v, n] = decodeSourcePageAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeViewRowAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readViewRow(r);
+  return [v, r.pos];
+}
+
+export function encodeViewRowAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkViewRow(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeViewRow(out, v, depth);
+  const bytes = out.bytes();
+  decodeViewRowAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeViewRow(v) {
+  const bytes = encodeViewRowAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeViewRow(data) {
+  const [v, n] = decodeViewRowAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodePackageRequestAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readPackageRequest(r);
+  return [v, r.pos];
+}
+
+export function encodePackageRequestAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkPackageRequest(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writePackageRequest(out, v, depth);
+  const bytes = out.bytes();
+  decodePackageRequestAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodePackageRequest(v) {
+  const bytes = encodePackageRequestAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodePackageRequest(data) {
+  const [v, n] = decodePackageRequestAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodePackagePreparationAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readPackagePreparation(r);
+  return [v, r.pos];
+}
+
+export function encodePackagePreparationAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkPackagePreparation(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writePackagePreparation(out, v, depth);
+  const bytes = out.bytes();
+  decodePackagePreparationAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodePackagePreparation(v) {
+  const bytes = encodePackagePreparationAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodePackagePreparation(data) {
+  const [v, n] = decodePackagePreparationAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodePackageChunkAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readPackageChunk(r);
+  return [v, r.pos];
+}
+
+export function encodePackageChunkAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkPackageChunk(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writePackageChunk(out, v, depth);
+  const bytes = out.bytes();
+  decodePackageChunkAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodePackageChunk(v) {
+  const bytes = encodePackageChunkAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodePackageChunk(data) {
+  const [v, n] = decodePackageChunkAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodePackageItemAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readPackageItem(r);
+  return [v, r.pos];
+}
+
+export function encodePackageItemAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkPackageItem(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writePackageItem(out, v, depth);
+  const bytes = out.bytes();
+  decodePackageItemAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodePackageItem(v) {
+  const bytes = encodePackageItemAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodePackageItem(data) {
+  const [v, n] = decodePackageItemAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodePackageCountAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readPackageCount(r);
+  return [v, r.pos];
+}
+
+export function encodePackageCountAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkPackageCount(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writePackageCount(out, v, depth);
+  const bytes = out.bytes();
+  decodePackageCountAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodePackageCount(v) {
+  const bytes = encodePackageCountAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodePackageCount(data) {
+  const [v, n] = decodePackageCountAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodePackageMemberAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readPackageMember(r);
+  return [v, r.pos];
+}
+
+export function encodePackageMemberAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkPackageMember(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writePackageMember(out, v, depth);
+  const bytes = out.bytes();
+  decodePackageMemberAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodePackageMember(v) {
+  const bytes = encodePackageMemberAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodePackageMember(data) {
+  const [v, n] = decodePackageMemberAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodePackageManifestAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readPackageManifest(r);
+  return [v, r.pos];
+}
+
+export function encodePackageManifestAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkPackageManifest(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writePackageManifest(out, v, depth);
+  const bytes = out.bytes();
+  decodePackageManifestAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodePackageManifest(v) {
+  const bytes = encodePackageManifestAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodePackageManifest(data) {
+  const [v, n] = decodePackageManifestAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeViewSelectionAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readViewSelection(r);
+  return [v, r.pos];
+}
+
+export function encodeViewSelectionAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkViewSelection(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeViewSelection(out, v, depth);
+  const bytes = out.bytes();
+  decodeViewSelectionAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeViewSelection(v) {
+  const bytes = encodeViewSelectionAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeViewSelection(data) {
+  const [v, n] = decodeViewSelectionAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeViewPageAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readViewPage(r);
+  return [v, r.pos];
+}
+
+export function encodeViewPageAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkViewPage(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeViewPage(out, v, depth);
+  const bytes = out.bytes();
+  decodeViewPageAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeViewPage(v) {
+  const bytes = encodeViewPageAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeViewPage(data) {
+  const [v, n] = decodeViewPageAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();

@@ -10,7 +10,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 // The rule that decides whether a program may post notifications (ASK-N1,
@@ -28,7 +28,7 @@ func (a *runtimeAsks) notificationPolicy(ctx context.Context, peer *identity.Pee
 	if err == nil {
 		return nil
 	}
-	var decision *rightsclient.DecisionError
+	var decision *enforce.DecisionError
 	if errors.As(err, &decision) {
 		outcome := decision.DecisionOutcome()
 		switch {
@@ -37,7 +37,7 @@ func (a *runtimeAsks) notificationPolicy(ctx context.Context, peer *identity.Pee
 		case outcome == rwire.DecisionOutcomeForbidden:
 			// This capability exposes its peer-boundary refusal directly.
 			return err
-		case rightsclient.Evaluated(outcome) && outcome != rwire.DecisionOutcomeUnknownAction:
+		case enforce.Evaluated(outcome) && outcome != rwire.DecisionOutcomeUnknownAction:
 			return err
 		}
 	}

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -11,10 +10,15 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 )
 
+// A renewal failure ends the attempt as a loss that names its step: an
+// Announce error, an inbox open answering unavailable or unknown, a refusal
+// and a lease that ran out before the answer. None is retried within the
+// lease and none leaves tools admitted. Only an unreconciled explicit Open
+// waits within the lease; the same instance then renews.
 func TestAgentPresenceTransientRecoveryIsSuspendedAndBounded(t *testing.T) {
-	for _, mode := range []string{"recover-announce", "recover-inbox", "recover-inbox-unknown", "revoked", "expiry", "late-positive", "parent-cancel"} {
+	for _, mode := range []string{"announce-error", "inbox-unavailable", "inbox-unknown", "revoked", "late-positive", "status-unknown", "parent-cancel"} {
 		t.Run(mode, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			base := time.Now()
 			now := base
@@ -27,22 +31,19 @@ func TestAgentPresenceTransientRecoveryIsSuspendedAndBounded(t *testing.T) {
 			f := &agentPresenceFixture{announce: func(n int) (wire.ApplicationChange, error) {
 				if n == 2 {
 					now = base.Add(10 * time.Second)
-					if mode == "expiry" {
-						now = base.Add(30 * time.Second)
-					}
-					if mode == "parent-cancel" {
+					switch mode {
+					case "late-positive":
+						now = base.Add(agentPresenceLease)
+					case "parent-cancel":
 						cancel()
-					}
-					if mode != "recover-inbox" && mode != "recover-inbox-unknown" {
+						return wire.ApplicationChange{}, context.DeadlineExceeded
+					case "announce-error":
 						return wire.ApplicationChange{}, context.DeadlineExceeded
 					}
 				}
 				if n == 3 {
 					if _, _, ok := a.begin(ctx); ok {
-						t.Fatal("retry admitted tool effects")
-					}
-					if mode == "late-positive" {
-						now = base.Add(30 * time.Second)
+						t.Fatal("waiting renewal admitted tool effects")
 					}
 				}
 				return wire.ApplicationChange{Outcome: wire.ApplicationOutcomeApplied, Instance: "original"}, nil
@@ -65,14 +66,18 @@ func TestAgentPresenceTransientRecoveryIsSuspendedAndBounded(t *testing.T) {
 			}}
 			err := maintainAgentPresenceWithPolicy(ctx, f, func(context.Context, string, string) error {
 				opens++
-				if mode == "recover-inbox" && opens == 2 {
+				if opens != 2 {
+					return nil
+				}
+				switch mode {
+				case "inbox-unavailable":
 					return &agentInboxOutcomeError{outcome: messages.OutcomeUnavailable}
-				}
-				if mode == "recover-inbox-unknown" && opens == 2 {
+				case "inbox-unknown":
 					return &agentInboxOutcomeError{outcome: messages.OutcomeUnknown}
-				}
-				if mode == "revoked" && opens == 2 {
+				case "revoked":
 					return &agentInboxOutcomeError{outcome: messages.OutcomeForbidden}
+				case "status-unknown":
+					return errMessagesInboxStatusUnknown
 				}
 				return nil
 			}, "fixture-agent", "same-context", func(string) { ticks <- base }, ticks, policy)
@@ -84,42 +89,28 @@ func TestAgentPresenceTransientRecoveryIsSuspendedAndBounded(t *testing.T) {
 					t.Fatal("replaced original association", p)
 				}
 			}
+			if _, _, ok := a.begin(t.Context()); ok {
+				t.Fatal("tools stayed admitted after the attempt ended")
+			}
+			step := map[string]string{"announce-error": agentStepAnnounce, "inbox-unavailable": agentStepInboxOpen, "inbox-unknown": agentStepInboxOpen, "revoked": agentStepInboxOpen, "late-positive": agentStepLeaseExpired}[mode]
 			switch mode {
-			case "recover-announce", "recover-inbox", "recover-inbox-unknown":
+			case "status-unknown":
 				if !errors.Is(err, context.Canceled) || confirmed != 2 || retries != 1 {
 					t.Fatal(err, confirmed, retries)
-				}
-			case "revoked":
-				if !strings.Contains(err.Error(), "forbidden") || confirmed != 1 || retries != 1 {
-					t.Fatal(err, confirmed, retries)
-				}
-			case "expiry", "late-positive":
-				if !strings.Contains(err.Error(), "lease expired") || confirmed != 1 {
-					t.Fatal(err, confirmed)
 				}
 			case "parent-cancel":
 				if !errors.Is(err, context.Canceled) || retries != 0 {
 					t.Fatal(err, retries)
 				}
+			default:
+				if agentPresenceStep(err) != step || confirmed != 1 || retries != 0 {
+					t.Fatal(err, agentPresenceStep(err), confirmed, retries)
+				}
+				if final := agentPresenceFinal(context.Background(), err); final != (mode == "revoked") {
+					t.Fatal("verdict classification", mode, err, final)
+				}
 			}
 		})
-	}
-}
-
-func TestAgentPresenceRecoveryRPCDeadlineKeepsOriginalLeaseBound(t *testing.T) {
-	now := time.Now()
-	deadline := now.Add(30 * time.Millisecond)
-	ctx, cancel := agentPresenceCall(context.Background(), now, deadline, true)
-	defer cancel()
-	got, _ := ctx.Deadline()
-	if !got.Equal(deadline) {
-		t.Fatal(got, deadline)
-	}
-	ctx2, cancel2 := agentPresenceCall(context.Background(), now, now.Add(time.Minute), true)
-	defer cancel2()
-	got, _ = ctx2.Deadline()
-	if !got.Equal(now.Add(2 * time.Second)) {
-		t.Fatal(got)
 	}
 }
 
@@ -132,7 +123,7 @@ func TestAgentPresenceInitialUnknownNeverAdmitsOrRetries(t *testing.T) {
 	err := maintainAgentPresenceWithPolicy(context.Background(), f, func(context.Context, string, string) error {
 		return &agentInboxOutcomeError{outcome: messages.OutcomeUnknown}
 	}, "fixture-agent", "original-context", func(string) { ready++ }, nil, agentPresencePolicy{admission: a, after: func(time.Duration) <-chan time.Time { timers++; return nil }})
-	if err == nil || !strings.Contains(err.Error(), "initial inbox open") || ready != 0 || timers != 0 || len(f.withdrawals) != 1 {
+	if err == nil || agentPresenceStep(err) != agentStepInboxOpen || ready != 0 || timers != 0 || len(f.withdrawals) != 1 {
 		t.Fatal(err, ready, timers, f.withdrawals)
 	}
 	if _, _, ok := a.begin(context.Background()); ok {

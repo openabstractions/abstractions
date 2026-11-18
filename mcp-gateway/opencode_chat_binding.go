@@ -29,7 +29,7 @@ func runOpenCodeChatServer(ctx context.Context, server *mcp.Server, b *messagesB
 	b.chatMu.Lock()
 	b.adapter = adapter
 	b.chatMu.Unlock()
-	return runOpenCodeChatServerMetadata(ctx, server, b, transport, os.Getenv(openCodeChatEnvironment), os.Getenv(openCodeChatTitleEnvironment))
+	return runOpenCodeChatServerBound(ctx, server, b, transport, os.Getenv(openCodeChatEnvironment), os.Getenv(openCodeChatTitleEnvironment), currentProcessAgentStdio())
 }
 
 func runOpenCodeChatServerID(ctx context.Context, server *mcp.Server, b *messagesBackend, transport mcp.Transport, id string) error {
@@ -48,6 +48,10 @@ func openCodeChatTitle(id, title string) string {
 }
 
 func runOpenCodeChatServerMetadata(ctx context.Context, server *mcp.Server, b *messagesBackend, transport mcp.Transport, id, title string) error {
+	return runOpenCodeChatServerBound(ctx, server, b, transport, id, title, nil)
+}
+
+func runOpenCodeChatServerBound(ctx context.Context, server *mcp.Server, b *messagesBackend, transport mcp.Transport, id, title string, stdio *agentStdio) error {
 	// Display starts from the host launch fact. A later start call carries the
 	// session's current title when the person or OpenCode renames it.
 	title = openCodeChatTitle(id, title)
@@ -55,6 +59,10 @@ func runOpenCodeChatServerMetadata(ctx context.Context, server *mcp.Server, b *m
 	b.requireChat = true
 	adapter := b.adapter
 	b.chatMu.Unlock()
+	// A delegated responder must also seed the independent Observe source
+	// before this private opt-in can acknowledge event-driven observation.
+	headers := stdio != nil && stdio.launch != nil && b.openHeaders != nil && adapter.latched() &&
+		(!b.asksAnswering || b.openResponderObserve != nil)
 	valid := validChatBindingID(id) // The one generated ChatBinding grammar owner.
 	if valid {
 		if err := b.bindChatID(id); err != nil {
@@ -72,30 +80,72 @@ func runOpenCodeChatServerMetadata(ctx context.Context, server *mcp.Server, b *m
 			release()
 		}
 	}()
-	server.AddTool(&mcp.Tool{Name: openCodeChatStartTool, Description: "Internal OpenCode host lifecycle correlation; the optional chat title is the session's current host title and grants no identity or permissions.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"chat_title": map[string]any{"type": "string", "maxLength": 800}}, "additionalProperties": false}}, func(call context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		var arguments map[string]json.RawMessage
-		if request.Params == nil || json.Unmarshal(request.Params.Arguments, &arguments) != nil || arguments == nil {
+	props := map[string]any{"chat_title": map[string]any{"type": "string", "maxLength": 800}}
+	if headers {
+		key := map[string]any{"type": "string", "pattern": messagesAdapterKeyPattern.String()}
+		props["headers_watch"] = map[string]any{"type": "object", "properties": map[string]any{
+			"watch": key, "adapter_key": key, "stop": map[string]any{"const": true},
+		}, "required": []string{"watch", "adapter_key"}, "additionalProperties": false}
+	}
+	server.AddTool(&mcp.Tool{Name: openCodeChatStartTool, Description: "Internal OpenCode host lifecycle correlation; the optional chat title is the session's current host title and grants no identity or permissions.", InputSchema: map[string]any{"type": "object", "properties": props, "additionalProperties": false}}, func(call context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		invalid := func() (*mcp.CallToolResult, error) {
 			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: `{"outcome":"invalid"}`}}}, nil
 		}
+		var arguments map[string]json.RawMessage
+		if request.Params == nil || json.Unmarshal(request.Params.Arguments, &arguments) != nil || arguments == nil {
+			return invalid()
+		}
 		renamed, titled := "", false
+		var optIn *openCodeHeadersOptIn
 		for name, value := range arguments {
-			if name != "chat_title" || json.Unmarshal(value, &renamed) != nil || len(renamed) > 800 {
-				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: `{"outcome":"invalid"}`}}}, nil
+			switch name {
+			case "chat_title":
+				if json.Unmarshal(value, &renamed) != nil || len(renamed) > 800 {
+					return invalid()
+				}
+				titled = true
+			case "headers_watch":
+				var fields map[string]json.RawMessage
+				if !headers || json.Unmarshal(value, &fields) != nil ||
+					json.Unmarshal(value, &optIn) != nil || optIn == nil ||
+					fields["watch"] == nil || fields["adapter_key"] == nil ||
+					!messagesAdapterKeyPattern.MatchString(optIn.Watch) || optIn.Watch == optIn.AdapterKey ||
+					!adapter.admits(optIn.AdapterKey, true) {
+					return invalid()
+				}
+				fieldsExpected := 2
+				if optIn.Stop && fields["stop"] != nil {
+					fieldsExpected++
+				}
+				if len(fields) != fieldsExpected {
+					return invalid()
+				}
+			default:
+				return invalid()
 			}
-			titled = true
+		}
+		if titled && optIn != nil {
+			return invalid()
+		}
+		if valid && optIn != nil && optIn.Stop {
+			// A host may retire its own hint after losing the ack or the
+			// subsequent ordinary bounded read. No Inbox mutation follows.
+			stdio.stopOpenCodeHeaders(optIn.Watch)
 		}
 		outcome, contextName := "unavailable", ""
+		var receiver *messagesBackend
 		if valid {
 			mu.Lock()
 			if titled {
 				title = openCodeChatTitle(id, renamed)
 			}
-			if stop == nil {
-				_, release, err := b.newChatReceiver(ctx, func(receiver *messagesBackend) error {
-					receiver.status.setChatTitle(title)
+			if stop == nil && optIn == nil {
+				initialTitle := title
+				release, err := b.followChatReceiver(ctx, func(route context.Context, receiver *messagesBackend) error {
+					receiver.status.setChatTitle(initialTitle)
 					// The plugin wakes an idle chat with the fixed pointer this
 					// ledger reserves. Receiving stays available without it.
-					if state, err := chatWakeReceiptWithRandom(ctx, b.application, receiver.contextName, id, rand.Reader); err == nil {
+					if state, err := chatWakeReceiptWithRandom(route, b.application, receiver.contextName, id, rand.Reader); err == nil {
 						receiver.useWakeState(state)
 					}
 					return nil
@@ -106,7 +156,7 @@ func runOpenCodeChatServerMetadata(ctx context.Context, server *mcp.Server, b *m
 			}
 			if stop != nil {
 				b.chatMu.Lock()
-				receiver := b.chatReceiver
+				receiver = b.chatReceiver
 				b.chatMu.Unlock()
 				if receiver != nil && chatReceivingPresence(call, receiver) == nil {
 					outcome = "observed"
@@ -123,6 +173,13 @@ func runOpenCodeChatServerMetadata(ctx context.Context, server *mcp.Server, b *m
 			// The plugin sends adapter_key on watch only after this answer.
 			fields["adapter"] = "accepted"
 		}
+		if headers && outcome == "observed" {
+			if optIn == nil {
+				fields["headers_watch"] = "available"
+			} else if !optIn.Stop && b.startOpenCodeHeaders(ctx, call, stdio, receiver, optIn.Watch) {
+				fields["headers_watch"] = optIn.Watch
+			}
+		}
 		raw, _ := json.Marshal(fields)
 		return &mcp.CallToolResult{IsError: outcome != "observed", Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}, nil
 	})
@@ -131,7 +188,7 @@ func runOpenCodeChatServerMetadata(ctx context.Context, server *mcp.Server, b *m
 			if tool, ok := request.(*mcp.CallToolRequest); ok && method == "tools/call" && strings.HasPrefix(tool.Params.Name, "oa_messages_") {
 				// The chat receiver's wait and the connection's own admission
 				// wait share one deadline.
-				call, _ = agentAdmissionUntil(call, tool.Params.Name)
+				call, _ = agentAdmissionUntil(call)
 				if !valid {
 					return openCodeChatUnavailable("This helper has no OpenCode chat. Use OpenAbstractions from an OpenCode conversation with the OA integration connected."), nil
 				}

@@ -9,8 +9,21 @@ import (
 
 func includeImports(b backend, s *Definition) []string {
 	out := append([]string(nil), b.imports...)
+	if b.lang == "python" {
+		out = append(out, pyCrashHookImports(s)...)
+		out = append(out, pyKeyImports(s)...)
+		out = append(out, pyDispatchImports(s)...)
+	}
+	if b.lang == "javascript" {
+		// A JavaScript client row returns its package's hand-written wrapper
+		// (sdk_names.tsv): the one module typed resolution may import.
+		out = append(out, jsResolveSpecifiers(s)...)
+	}
 	if b.lang == "go" {
-		for _, name := range goImports(serviceTypes(s, !s.SuppressIntrinsicEndpoint)) {
+		if s.GoTypeAliases.path != "" {
+			out = append(out, "oa_type_alias")
+		}
+		for _, name := range goImports(serviceTypes(s, usesIntrinsicEndpoint(s, "go"))) {
 			out = append(out, strconv.Quote(name))
 		}
 	}
@@ -18,8 +31,8 @@ func includeImports(b backend, s *Definition) []string {
 		switch b.lang {
 		case "go":
 			out = append(out, dependencyAlias(imp.Alias))
-		case "cpp":
-			out = append(out, strings.ReplaceAll(namespaceFor(imp.Def.Namespaces, "cpp"), ".", "/")+"/rec.h")
+		case "c", "cpp":
+			out = append(out, strings.ReplaceAll(namespaceFor(imp.Def.Namespaces, b.lang), ".", "/")+"/rec.h")
 		case "python":
 			out = append(out, namespaceFor(imp.Def.Namespaces, "python"))
 		case "javascript":
@@ -76,7 +89,7 @@ func emitIncluded(b backend, s *Definition) (string, error) {
 	if err := validateObserveMethodRanges(s); err != nil {
 		return "", err
 	}
-	if len(s.Imports) == 0 && !s.NamedCodecs {
+	if b.lang == "c" || len(s.Imports) == 0 && !s.NamedCodecs {
 		return b.emit(s)
 	}
 	if b.lang == "docs" {
@@ -153,6 +166,10 @@ func emitIncluded(b backend, s *Definition) (string, error) {
 		if s.Envelope(st.Name) {
 			continue
 		}
+		if b.lang == "go" && s.GoTypeAliases.has(st.Name) {
+			goNamedTypeAlias(&tail, st.Name)
+			continue
+		}
 		emitNamed(&tail, s, st, b.lang)
 	}
 	if b.lang == "cpp" {
@@ -198,8 +215,8 @@ func emitNamed(b *strings.Builder, s *Definition, st Struct, lang string) {
 func Decode%[1]sAt(in []byte,depth,limit int)(*%[1]s,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decode%[1]s();%[3]sreturn v,r.pos,e}
 func Encode%[1]sAt(v *%[1]s,depth int)[]byte{if depth<0||depth>=%[4]d{panic(&Refusal{Word:"depth_exceeded"})};out:=enc%[1]s(nil,v,depth);if _,_,e:=Decode%[1]sAt(out,depth,%[4]d);e!=nil{panic(e)};return out}
 func Encode%[1]s(v *%[1]s)[]byte{return append(Encode%[1]sAt(v,0),%[2]s...)}
-func Decode%[1]s(in []byte)(*%[1]s,error){v,n,e:=Decode%[1]sAt(in,0,%[4]d);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
-`, n, q, derive, ownerDepth)
+func Decode%[1]s(in []byte)(*%[1]s,error){v,n,e:=Decode%[1]sAt(in,0,%[4]d);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};%[5]sreturn v,nil}
+`, n, q, derive, ownerDepth, membersOneNamed(s, st, "go"))
 	case "cpp":
 		fmt.Fprintf(b, `
 namespace detail {
@@ -207,8 +224,8 @@ inline %[1]s decode_%[2]s_at(std::string_view in,int depth,int limit,std::size_t
 inline std::string encode_%[2]s_at(const %[1]s& v,int depth){detail::Reader r{""};if(depth<0||depth>=%[5]d)r.refuse("depth_exceeded");std::string out;detail::enc_%[2]s(out,v,depth);std::size_t n=0;decode_%[2]s_at(out,depth,%[5]d,n);return out;}
 }  // namespace detail
 inline std::string encode_%[2]s(const %[1]s& v){return detail::encode_%[2]s_at(v,0)+%[3]s;}
-inline %[1]s decode_%[2]s(std::string_view in){std::size_t n=0;auto v=detail::decode_%[2]s_at(in,0,%[5]d,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
-`, n, l, q, derive, ownerDepth)
+inline %[1]s decode_%[2]s(std::string_view in){std::size_t n=0;auto v=detail::decode_%[2]s_at(in,0,%[5]d,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");%[6]sreturn v;}
+`, n, l, q, derive, ownerDepth, membersOneNamed(s, st, "cpp"))
 	case "python":
 		fmt.Fprintf(b, `
 
@@ -244,8 +261,8 @@ def decode_%[1]s(data):
     r.ws()
     if r.pos != len(r.buf):
         raise r.refuse("trailing_bytes")
-    return v
-`, pyStem(n), q, derive)
+%[4]s    return v
+`, pyStem(n), q, derive, membersOneNamed(s, st, "python"))
 	}
 }
 

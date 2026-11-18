@@ -18,9 +18,20 @@ class DispatchError
 enum Evidence
   Verified
   Claimed
+enum GroupChangeOutcome
+  Applied
+  UnknownLease
+  NotPermitted
+  OtherPool
+  Full
+  Invalid
+  Unavailable
+  Forbidden
 class LeasesClient
   acquireFor(subject, resource, amount, waitMs)
   acquire(resource, amount, waitMs)
+  acquireRequest(request, resource, amount, waitMs)
+  observePending(request, revision, waitMs)
   acquireFree(resource, amount)
   renew(lease)
   release(lease)
@@ -28,7 +39,16 @@ class LeasesClient
   answer(request, answer, reason)
   bindProcess(lease, pid)
   label(lease, text)
+  addBorrower(holding, borrowerLease, borrowerProgram)
+  removeBorrower(holding, borrowerLease)
+  yieldBorrowers(holding, reason)
 object LeasesService {wireName, Client}
+enum PendingOutcome
+  Waiting
+  None
+  Invalid
+  Forbidden
+  Unavailable
 enum ProcessBindOutcome
   Bound
   Unverifiable
@@ -69,12 +89,14 @@ function decodeAcquireFreeResult(data)
 function decodeAcquireResult(data)
 function decodeAnswerCallResult(data)
 function decodeAnswerResult(data)
+function decodeGroupChangeResult(data)
 function decodeHolder(data)
 function decodeHoldersResult(data)
 function decodeLease(data)
 function decodeLeaseChange(data)
 function decodeLeaseChangeResult(data)
 function decodeObserveResult(data)
+function decodePendingAcquire(data)
 function decodeProcessBindResult(data)
 function decodeResourceList(data)
 function decodeResourceState(data)
@@ -87,12 +109,14 @@ function encodeAcquireFreeResult(v)
 function encodeAcquireResult(v)
 function encodeAnswerCallResult(v)
 function encodeAnswerResult(v)
+function encodeGroupChangeResult(v)
 function encodeHolder(v)
 function encodeHoldersResult(v)
 function encodeLease(v)
 function encodeLeaseChange(v)
 function encodeLeaseChangeResult(v)
 function encodeObserveResult(v)
+function encodePendingAcquire(v)
 function encodeProcessBindResult(v)
 function encodeResourceList(v)
 function encodeResourceState(v)
@@ -115,6 +139,9 @@ function newAnswerCallResult()
   answer
 function newAnswerResult()
   recorded
+function newGroupChangeResult()
+  outcome
+  borrowers
 function newHolder()
   program
   account
@@ -142,6 +169,10 @@ function newLeaseChangeResult()
 function newObserveResult()
   outcome
   page
+function newPendingAcquire()
+  outcome
+  word
+  revision
 function newProcessBindResult()
   outcome
 function newResourceList()
@@ -172,5 +203,9 @@ function newYieldRequest()
   reason
   at
   lease
+function resolveResourceLeases(machine, options)
+function resolveResourceTable(machine, options)
 const resourceErrorCodes
+string resourceLeasesContract
+string resourceTableContract
 function toJson(kind, value)

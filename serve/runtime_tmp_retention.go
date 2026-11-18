@@ -3,39 +3,44 @@ package main
 import (
 	"context"
 	"errors"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	"strings"
 	"sync"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-config/go/abstraction/config"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
-	logging "github.com/openabstractions/abstraction-logging/go"
 )
 
-// jobPartialCollector removes the partial files of failed or cancelled work.
-// Completed results, messages, records and locks keep their own retention,
-// which arrives in 0.9.0.
-type jobPartialCollector interface {
-	CollectJobPartials(context.Context, time.Time, time.Duration) ([]acceptanceprovider.TmpRemoval, error)
+// jobTmpCollector removes the service-allocated temporary files of finished
+// downloads: a completed operation's result once its result retention and
+// the temporary grace have passed, and a failed or cancelled operation's
+// partial once the grace has passed. A result with another name, such as a
+// staged model file, stays. Message records, lock files and staged files
+// have their own pass (runtime_record_retention.go).
+type jobTmpCollector interface {
+	CollectJobTmp(context.Context, time.Time, time.Duration) ([]acceptanceprovider.TmpRemoval, error)
 }
 
-// minimumPartialAge is the least time a failed or cancelled operation's
-// partial file stays after the operation ended. A shorter tmp_max_retention
-// setting is raised to it.
-const minimumPartialAge = 24 * time.Hour
+// minimumTmpGrace is the least temporary grace a pass uses. A shorter
+// tmp_max_retention setting is raised to it.
+const minimumTmpGrace = 24 * time.Hour
 
-// Runtime partial collection runs one pass this long after start, then once
-// a day.
+// Runtime temporary collection runs one pass this long after start, then
+// once a day.
 var (
 	runtimeJobTmpFirstPass = 10 * time.Minute
 	runtimeJobTmpInterval  = 24 * time.Hour
 	runtimeJobTmpClock     = time.Now
+	// runtimeJobTmpPassBound bounds one pass.
+	runtimeJobTmpPassBound = 24 * time.Hour
 )
 
-// serveRuntimeJobTmp schedules partial collection for the runtime's lifetime.
+// serveRuntimeJobTmp schedules temporary collection for the runtime's lifetime.
 // Each pass reads tmp_max_retention again, and a pass whose policy cannot be
 // read removes nothing. The returned function waits for a running pass after
 // ctx ends.
-func serveRuntimeJobTmp(ctx context.Context, options runtimeFlags, collector jobPartialCollector, sink logging.Sink, report func(error)) func() {
+func serveRuntimeJobTmp(ctx context.Context, options runtimeFlags, collector jobTmpCollector, sink logstore.Sink, report func(error)) func() {
 	read := func(ctx context.Context, keys []string) (wire.ReadResult, error) {
 		reader, err := runtimeConfigClient(options)
 		if err != nil {
@@ -43,10 +48,10 @@ func serveRuntimeJobTmp(ctx context.Context, options runtimeFlags, collector job
 		}
 		return reader.ReadTypedContext(ctx, keys)
 	}
-	return scheduleRuntimeJobTmp(ctx, runtimeJobTmpFirstPass, runtimeJobTmpInterval, runtimeJobTmpClock, collector, sink, read, report)
+	return scheduleRuntimeJobTmp(ctx, runtimeJobTmpFirstPass, runtimeJobTmpInterval, runtimeJobTmpPassBound, runtimeJobTmpClock, collector, sink, read, report)
 }
 
-func scheduleRuntimeJobTmp(ctx context.Context, first, interval time.Duration, clock func() time.Time, collector jobPartialCollector, sink logging.Sink, read func(context.Context, []string) (wire.ReadResult, error), report func(error)) func() {
+func scheduleRuntimeJobTmp(ctx context.Context, first, interval, bound time.Duration, clock func() time.Time, collector jobTmpCollector, sink logstore.Sink, read func(context.Context, []string) (wire.ReadResult, error), report func(error)) func() {
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -59,12 +64,12 @@ func scheduleRuntimeJobTmp(ctx context.Context, first, interval time.Duration, c
 				return
 			case <-timer.C:
 			}
-			// A pass ends before the next one is due.
-			pass, cancel := context.WithTimeout(ctx, interval)
+			// A pass ends within its bound; the next is due an interval after it.
+			pass, cancel := context.WithTimeout(ctx, bound)
 			err := collectRuntimeJobTmpWith(pass, clock(), collector, sink, read)
 			cancel()
 			if err != nil && ctx.Err() == nil && report != nil {
-				report(errors.Join(errors.New("runtime: job partial collection"), err))
+				report(errors.Join(errors.New("runtime: job temporary collection"), err))
 			}
 			timer.Reset(interval)
 		}
@@ -72,9 +77,9 @@ func scheduleRuntimeJobTmp(ctx context.Context, first, interval time.Duration, c
 	return wg.Wait
 }
 
-// collectRuntimeJobTmpWith runs one partial pass with policy read for it.
+// collectRuntimeJobTmpWith runs one temporary pass with policy read for it.
 // Every removal writes one log record naming the operation and the file.
-func collectRuntimeJobTmpWith(ctx context.Context, now time.Time, collector jobPartialCollector, sink logging.Sink, read func(context.Context, []string) (wire.ReadResult, error)) error {
+func collectRuntimeJobTmpWith(ctx context.Context, now time.Time, collector jobTmpCollector, sink logstore.Sink, read func(context.Context, []string) (wire.ReadResult, error)) error {
 	if collector == nil || read == nil {
 		return errors.New("runtime: temporary collection owner unavailable")
 	}
@@ -85,16 +90,21 @@ func collectRuntimeJobTmpWith(ctx context.Context, now time.Time, collector jobP
 	if sink == nil {
 		return errors.New("runtime: temporary removal logging unavailable")
 	}
-	age := max(duration, minimumPartialAge)
+	grace := max(duration, minimumTmpGrace)
 	// Every pass reads current policy; unavailable policy never uses a cached
 	// answer to authorize deletion.
-	removed, collectErr := collector.CollectJobPartials(ctx, now, age)
+	removed, collectErr := collector.CollectJobTmp(ctx, now, grace)
 	var logErrors []error
 	for _, removal := range removed {
-		if err := sink.Write(logging.Record{Time: logging.At(now), Level: logging.LevelInfo, Msg: "abstraction.storage/retention.removed", Attrs: map[string]string{
-			"class": "tmp", "key": removal.OperationID, "name": removal.Name, "level": level, "kind": "download",
-			"reason": "partial of failed or cancelled work", "age": age.String(),
-		}}); err != nil {
+		// A partial's age is the grace; a result was kept for its result
+		// retention and then the grace.
+		attrs := map[string]string{"class": "tmp", "key": removal.OperationID, "name": removal.Name, "level": level, "kind": "download",
+			"reason": "partial of failed or cancelled work", "age": grace.String(), "grace": grace.String()}
+		if strings.HasPrefix(removal.Name, "results/") {
+			attrs["reason"] = "delivered result past its retention with no other name"
+			delete(attrs, "age")
+		}
+		if err := sink.Write(logstore.Record{Time: logstore.At(now), Level: logstore.LevelInfo, Msg: "abstraction.storage/retention.removed", Attrs: attrs}); err != nil {
 			logErrors = append(logErrors, err)
 		}
 	}

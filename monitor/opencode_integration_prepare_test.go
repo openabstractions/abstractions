@@ -37,7 +37,7 @@ func TestOpenCodePreparationWatchdogPreservesResultsAndDiagnosesBlockedCall(t *t
 	}()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("watchdog did not terminate blocked preparation")
 	}
 	if !strings.Contains(diagnostics.String(), "preparation deadline exceeded") || !strings.Contains(diagnostics.String(), "goroutine") || diagnostics.Len() > (1<<20)+256 {

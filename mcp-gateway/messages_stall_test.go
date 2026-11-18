@@ -13,14 +13,10 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 )
 
-// chaosStallBudget is the caller's budget for one presence or preflight call
-// to a suspended runtime: every such call has two seconds.
-const chaosStallBudget = 2 * time.Second
-
 // stall holds a call while the runtime is suspended. A suspended process
 // answers nothing: a presence or preflight call ends with its caller's
-// budget, and an effect dispatched meanwhile is answered when the process
-// resumes.
+// budget, which runs until the end of the lease it protects, and an effect
+// dispatched meanwhile is answered when the process resumes.
 func (r *chaosRuntime) stall(effect bool) error {
 	r.mu.Lock()
 	stalled := r.stalled
@@ -35,7 +31,7 @@ func (r *chaosRuntime) stall(effect bool) error {
 	select {
 	case <-stalled:
 		return nil
-	case <-time.After(chaosStallBudget):
+	case <-time.After(agentPresenceLease):
 		return context.DeadlineExceeded
 	}
 }
@@ -71,7 +67,7 @@ func TestMessagesSendDuringRuntimeStallSucceedsOnFirstCall(t *testing.T) {
 	runtime, queue := newChaosRuntime(), new(chaosQueue)
 	h := startChaosHelper(t, runtime, queue, 0, "oa-opencode-integration", "ses_stall opaque host id")
 	bound := false
-	for until := time.Now().Add(10 * time.Second); !bound && time.Now().Before(until); {
+	for until := time.Now().Add(testBound(t)); !bound && time.Now().Before(until); {
 		out := h.call(openCodeChatStartTool, map[string]any{})
 		var observed struct{ Outcome string }
 		_ = json.Unmarshal([]byte(out.Content[0].(*mcp.TextContent).Text), &observed)
@@ -88,9 +84,7 @@ func TestMessagesSendDuringRuntimeStallSucceedsOnFirstCall(t *testing.T) {
 	started := time.Now()
 	runtime.suspend(stall)
 	time.Sleep(200 * time.Millisecond)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	out, err := h.session.CallTool(ctx, &mcp.CallToolParams{Name: gateway.ToolMessagesSend, Arguments: map[string]any{
+	out, err := h.session.CallTool(testCaller(t), &mcp.CallToolParams{Name: gateway.ToolMessagesSend, Arguments: map[string]any{
 		"to": "app:oa-claude-integration", "context": "target", "kind": "note", "body": "hello during a stall",
 		"idempotency_key": "stall-send", "expires_unix_ms": time.Now().Add(time.Hour).UnixMilli()}})
 	if err != nil {

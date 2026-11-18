@@ -506,7 +506,7 @@ func TestOneMediationListenerFailureLeavesOtherCandidatesAvailable(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &runtimeProviders{report: func(error) {}, supervisors: map[string]*providerSupervisor{}, mediated: map[string]mediatedProvider{}}
+	p := &runtimeProviders{report: func(error) {}, supervisors: map[string]*providerSupervisor{}, mediated: map[string]mediatedProvider{}, changes: make(chan struct{})}
 	provider := func(name string) providerFile {
 		return providerFile{Version: providerFileVersion, Generation: name + "-generation", DeclaredBy: program,
 			Declaration: providerDeclaration{Name: name, Program: program, Endpoint: "private-" + name, Transport: transportNative,
@@ -518,17 +518,29 @@ func TestOneMediationListenerFailureLeavesOtherCandidatesAvailable(t *testing.T)
 	p.supervisors["blocked"].readiness = wire.DeclarationReadinessReady
 	p.supervisors["healthy"].readiness = wire.DeclarationReadinessReady
 	base := listen.Endpoint(fmt.Sprintf("mediation-isolation-%d", time.Now().UnixNano()))
-	occupied, err := listen.Listen(mediatedProviderEndpoint(base, blocked.bindingID()))
+	blockedEndpoint := mediatedProviderEndpoint(base, blocked.bindingID())
+	healthyEndpoint := mediatedProviderEndpoint(base, healthy.bindingID())
+	occupied, err := listen.Listen(blockedEndpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer occupied.Close()
-	var reported []error
-	m, err := newProviderMediation(base, &inference.Provider{}, p, func(err error) { reported = append(reported, err) }, func(context.Context, inference.Subject, []string) (bool, error) { return false, nil }, func(context.Context, inference.Subject, []string) ([]string, error) { return nil, nil })
+	reports := make(chan error, 2)
+	m, err := newProviderMediation(base, &inference.Provider{}, p, func(err error) {
+		select {
+		case reports <- err:
+		default:
+			t.Errorf("unexpected mediation report: %v", err)
+		}
+	}, func(context.Context, inference.Subject, []string) (bool, error) { return false, nil }, func(context.Context, inference.Subject, []string) ([]string, error) { return nil, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer m.Close()
+	var reported []error
+	for len(reports) > 0 {
+		reported = append(reported, <-reports)
+	}
 	if runtime.GOOS == "darwin" {
 		if len(reported) != 2 || !errors.Is(reported[0], identity.ErrNotProven) || !errors.Is(reported[1], identity.ErrNotProven) {
 			t.Fatalf("Unix mediation proof refusals: %v", reported)
@@ -543,15 +555,45 @@ func TestOneMediationListenerFailureLeavesOtherCandidatesAvailable(t *testing.T)
 	if len(reported) != 1 {
 		t.Fatalf("listener failures reported %d times: %v", len(reported), reported)
 	}
-	if m.routes[healthy.bindingID()].host.AwaitQuestions == nil {
+	healthyRoute := m.routes[healthy.bindingID()]
+	if healthyRoute == nil || healthyRoute.host.AwaitQuestions == nil {
 		t.Fatal("application-facing mediated host omitted native question owner")
 	}
-	states := map[string]bool{}
-	for _, candidate := range p.Candidates() {
-		states[candidate.Reference.Provider] = candidate.Ready
+	if m.routes[blocked.bindingID()] != nil {
+		t.Fatal("mediation took ownership of the occupied endpoint")
 	}
-	if len(states) != 2 || states["blocked"] || !states["healthy"] {
-		t.Fatalf("candidate readiness %v", states)
+	endpoints := map[string]string{"blocked": blockedEndpoint, "healthy": healthyEndpoint}
+	readStates := func() map[string]bool {
+		states := map[string]bool{}
+		for _, candidate := range p.Candidates() {
+			name := candidate.Reference.Provider
+			if candidate.Reference.Endpoint != endpoints[name] {
+				t.Fatalf("unexpected mediation candidate: %+v", candidate)
+			}
+			states[name] = candidate.Ready
+		}
+		if len(states) != 2 || states["blocked"] {
+			t.Fatalf("candidate readiness %v", states)
+		}
+		return states
+	}
+	if states := readStates(); states["healthy"] {
+		t.Fatalf("candidate ready before Serve and its bound Describe: %v", states)
+	}
+	changed := make(chan struct{}, 1)
+	p.Watch(func() {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	})
+	if err := m.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), runtimeWait)
+	defer cancel()
+	for !readStates()["healthy"] {
+		awaitPublicationTest(t, ctx, changed, "the healthy mediation candidate")
 	}
 	candidates := append(p.Candidates(), resolution.Candidate{Ready: true, Reference: wire.ServiceReference{
 		Provider: "unrelated", Capability: "abstraction.logging", Contract: "abstraction.logging/sink@1",

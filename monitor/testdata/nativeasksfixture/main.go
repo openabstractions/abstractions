@@ -21,7 +21,7 @@ import (
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 )
@@ -61,7 +61,7 @@ func run() error {
 		}
 		ids[name] = record.ID
 	}
-	sink, err := logging.OpenFileSink(filepath.Join(state, "logs.jsonl"))
+	sink, err := logstore.OpenFileSink(filepath.Join(state, "logs.jsonl"))
 	if err != nil {
 		return err
 	}
@@ -138,7 +138,7 @@ func run() error {
 // observes outcomes through public native IPC; it never answers via the Book.
 func runChoiceCaller(ctx context.Context, endpoint, state, self string, policy *rights.DecisionPolicy) error {
 	machine := client.NewVerified(endpoint, listen.ServerExpectation{Principal: identity.User{Kind: "posix", UID: os.Getuid(), GID: -1}, Program: self})
-	app, err := machine.ResolveAsksChoices(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	app, err := machine.ResolveAsksApplicationV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return fmt.Errorf("fixture choice application: %w", err)
 	}

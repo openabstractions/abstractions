@@ -118,7 +118,7 @@ func TestDownloadExecutionDecidesUseQuietly(t *testing.T) {
 				}
 			}
 			admit := func() (string, string) {
-				outcome, reason := downloadserve.HTTPExecution{Credentials: c}.CheckSubjectAdmission(binding, download.Kind, spec, required)
+				outcome, reason := downloadserve.HTTPExecution{Credentials: c}.CheckSubjectAdmission(context.Background(), binding, download.Kind, spec, required)
 				return outcome.String(), reason
 			}
 
@@ -155,6 +155,19 @@ func TestDownloadExecutionDecidesUseQuietly(t *testing.T) {
 			}
 			if after, _ := questionsAbout(program); !slices.Equal(after, before) {
 				t.Fatalf("execution raised a question: %v, before %v", after, before)
+			}
+			// The check a reuse of another job's credentialed bytes asks
+			// refuses as quietly (DL-R54).
+			quiet := c.CheckSubjectCredentialQuietly
+			if route == downloadserve.ScopedCredentialGuarantee {
+				quiet = c.CheckScopedSubjectCredentialQuietly
+			}
+			err = quiet(context.Background(), subject, "hf", "huggingface.co")
+			if !errors.As(err, &refused) || refused.Outcome != "not_permitted" {
+				t.Fatalf("the reuse check after the rule's removal: %v, want credential:not_permitted:hf", err)
+			}
+			if after, _ := questionsAbout(program); !slices.Equal(after, before) {
+				t.Fatalf("the reuse check raised a question: %v, before %v", after, before)
 			}
 
 			// Admission still asks.

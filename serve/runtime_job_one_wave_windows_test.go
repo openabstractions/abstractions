@@ -18,9 +18,8 @@ import (
 	jobwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/job"
 	jobapi "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
-	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
@@ -39,15 +38,12 @@ type oneWaveJobs struct {
 
 func newOneWaveJobs(t *testing.T) *oneWaveJobs {
 	t.Helper()
-	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), append(append([]string{}, firstUseActions...), contentReadAction, contentWriteAction))
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, book := firstUseBook(t)
-	r := &runtimeRights{policy: policy, owner: a.rights.owner, firstUse: a.admitFirstUse, pairedInput: a.admitPairedInput, pendingQuestions: a.pendingQuestions}
-	a.rights = r
+	r, a, book := inputAsks(t)
+	r.pendingQuestions = a.pendingQuestions
 	content := &runtimeContent{rights: r}
-	routes := router.New(router.NewHosted("replicate", "https://api.replicate.com", router.WireReplicatePredictions, "replicate"))
+	route := router.NewHosted("replicate", "https://api.replicate.com", router.WireReplicatePredictions, "replicate")
+	route.BindingID = fixtureHostBinding
+	routes := router.New(route)
 	routes.UseCredentials(func(context.Context, string, string, string) (map[string]string, error) {
 		return map[string]string{"Authorization": "Bearer fixture"}, nil
 	})
@@ -76,7 +72,7 @@ func newOneWaveJobs(t *testing.T) *oneWaveJobs {
 
 // bind is the job host's binding of a native peer (runtime jobHost.authorizeBinding).
 func (w *oneWaveJobs) bind(peer *identity.Peer) (acceptanceprovider.Binding, error) {
-	subject, err := rightsclient.SubjectFromPeer(peer)
+	subject, err := enforce.SubjectFromPeer(peer)
 	if err != nil {
 		return acceptanceprovider.Binding{}, err
 	}
@@ -211,7 +207,7 @@ func TestAFreshInferenceJobNamesAllThreeQuestionsInOneRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := pictureJob(w.provider, "first-picture", "black-forest-labs/flux-schnell")
-	if outcome, reason := w.executor.CheckSubjectAdmission(binding, s.Kind, s.Spec, s.RequiredGuarantees); outcome != jobapi.AcceptanceOutcomeForbidden || !strings.HasPrefix(reason, "credential:") {
+	if outcome, reason := w.executor.CheckSubjectAdmission(context.Background(), binding, s.Kind, s.Spec, s.RequiredGuarantees); outcome != jobapi.AcceptanceOutcomeForbidden || !strings.HasPrefix(reason, "credential:") {
 		t.Fatalf("full admission should refuse on the credential: %s %q", outcome, reason)
 	}
 	// A model no host serves raises no question and its reason is dropped.

@@ -18,7 +18,6 @@ import (
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
-	facadeclient "github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -73,8 +72,60 @@ type nativeApplications struct {
 // applicationDisplayEqual compares the listed entry with Setup's own: the
 // service stores the normalized, handle-resolved program, which may differ in
 // spelling (case, short names) from the path Setup builds from its root.
+// expectingApplications is the applications@3 client's ExpectConnect.
+type expectingApplications interface {
+	ExpectConnect(ctx context.Context, name, program, sha256 string) (fwire.ApplicationChange, error)
+}
+
+// setupApplicationsForPanel is the applications@2 directory the Panel calls,
+// resolved once per Panel.
+func (p *servicePanel) setupApplicationsForPanel(ctx context.Context) (setupApplications, error) {
+	p.setupAppsMu.Lock()
+	defer p.setupAppsMu.Unlock()
+	if p.setupApps != nil {
+		return p.setupApps, nil
+	}
+	apps, err := panelMachine().ResolveApplicationsV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		return nil, err
+	}
+	p.setupApps = contextApplications{apps}
+	return p.setupApps, nil
+}
+
+// cachedSetupApplications is the directory already resolved, or nil.
+func (p *servicePanel) cachedSetupApplications() setupApplications {
+	p.setupAppsMu.Lock()
+	defer p.setupAppsMu.Unlock()
+	return p.setupApps
+}
+
 func applicationDisplayEqual(a, b fwire.ApplicationDescriptor) bool {
 	return a.Name == b.Name && identity.SameSubjectProgram(a.Program, b.Program) && a.Title == b.Title
+}
+
+// contextApplications binds each call's context on the generated
+// applications@2 client.
+type contextApplications struct{ c *fwire.ApplicationsClient }
+
+func (a contextApplications) Register(ctx context.Context, d fwire.ApplicationDescriptor) (fwire.ApplicationChange, error) {
+	return a.c.WithContext(ctx).Register(d)
+}
+
+func (a contextApplications) AskConfirmation(ctx context.Context, name string) (fwire.ApplicationChange, error) {
+	return a.c.WithContext(ctx).AskConfirmation(name)
+}
+
+func (a contextApplications) Remove(ctx context.Context, application string) (fwire.ApplicationChange, error) {
+	return a.c.WithContext(ctx).Remove(application)
+}
+
+func (a contextApplications) Observe(ctx context.Context, cursor string, waitMs int64) (fwire.ApplicationPage, error) {
+	return a.c.WithContext(ctx).Observe(cursor, waitMs)
+}
+
+func (a contextApplications) Activate(ctx context.Context, application string) (fwire.ApplicationActivationResult, error) {
+	return a.c.WithContext(ctx).Activate(application)
 }
 
 func isNativeApplications(apps setupApplications) bool {
@@ -90,7 +141,7 @@ func (p *servicePanel) nativeApplicationsForPanel(ctx context.Context, applicati
 	if fixture := p.cachedSetupApplications(); fixture != nil {
 		// Existing injected fixture seam; an actual cached @2 client never
 		// substitutes for the native registration/activation contract.
-		if _, legacy := fixture.(*facadeclient.Applications); !legacy {
+		if _, legacy := fixture.(contextApplications); !legacy {
 			return fixture, nil
 		}
 	}
@@ -102,16 +153,16 @@ func (p *servicePanel) nativeApplicationsForPanel(ctx context.Context, applicati
 	return &nativeApplications{application: application, transport: func(ctx context.Context) applications.ApplicationsTransport { return transport.WithContext(ctx) }}, nil
 }
 
-// panelApplicationsCallBudget is the longest one applications@3 call may take
-// from the Panel. An Activate waits for the person's Allow (the wait policy's
-// 40 s) and then for the app's start (its manifest's readiness, at most 30
-// s); the transport's default call budget of 5 s cut the Panel's Open, and
-// the Start-menu shortcut's, before either finished. Each call's own context
-// still decides its deadline.
+// panelApplicationsCallBudget is the Setup request stream's hold budget
+// (setupRequestTransport). It outlasts the runtime's setupRequestHold.
 const panelApplicationsCallBudget = 2 * time.Minute
 
+// panelApplicationsTransport adds no budget of its own. Since IPC-D1
+// (610502b13c) each applications@3 call runs under its caller's context
+// deadline, so an Activate waiting for the person's Allow and the app's start
+// is bounded by the Open that asked for it.
 func panelApplicationsTransport(transport listen.FrameClient) listen.FrameClient {
-	return transport.WithDefaults(panelApplicationsCallBudget, 0)
+	return transport.WithDefaults(0, 0)
 }
 
 func (n *nativeApplications) Register(ctx context.Context, d fwire.ApplicationDescriptor) (fwire.ApplicationChange, error) {
@@ -266,7 +317,7 @@ func (n *nativeApplications) Activate(ctx context.Context, name string) (fwire.A
 	if name != n.application || !n.canOpen {
 		return fwire.ApplicationActivationResult{}, fmt.Errorf("registered native application has no supported empty-object open verb")
 	}
-	keyOwner := applications.NewRequestKey
+	keyOwner := applications.NewIdempotencyKey
 	if n.requestKey != nil {
 		keyOwner = n.requestKey
 	}
@@ -398,11 +449,18 @@ func (w workspaceRegistrationPolicy) ensureRegistered(ctx context.Context, apps 
 	if err != nil {
 		return workspaceUnchanged, err
 	}
+	if change.Outcome == fwire.ApplicationOutcomeConflict {
+		return workspaceUnchanged, fmt.Errorf("%s descriptor was not registered (%s); refresh and inspect the current entry: %w", w.title, change.Outcome.String(), errWorkspaceRegisterConflict)
+	}
 	if change.Outcome != fwire.ApplicationOutcomeApplied {
 		return workspaceUnchanged, fmt.Errorf("%s descriptor was not registered (%s); refresh and inspect the current entry", w.title, change.Outcome.String())
 	}
 	return workspaceCreated, nil
 }
+
+// errWorkspaceRegisterConflict marks a Register the registry answered with
+// conflict: another entry holds the name.
+var errWorkspaceRegisterConflict = errors.New("another entry holds the name")
 
 // registerSelf runs the native app's own register-self and reads the
 // entry back: the entry now listed is this installation's.

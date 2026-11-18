@@ -50,7 +50,11 @@ type WatchMetadata struct {
 	// PeerFullTools is present while a turn another agent's message started is
 	// marked reply-only: true when the person allowed full tool use for every
 	// sender of that turn (S5 ruling, 2026-11-22). It grants nothing itself.
-	PeerFullTools   *bool  `json:"peer_full_tools,omitempty"`
+	PeerFullTools *bool `json:"peer_full_tools,omitempty"`
+	// ReplyOnlySender names the turn's first sender in a reply-only refusal,
+	// as OA's own refusal names it, while PeerFullTools is present. It is
+	// display text from OA's registration of the sender, never peer text.
+	ReplyOnlySender string `json:"reply_only_sender,omitempty"`
 	Reason          string `json:"reason,omitempty"`
 	HealthSupported bool   `json:"health_supported,omitempty"`
 }
@@ -99,6 +103,8 @@ func messagesWatchOutputSchema() map[string]any {
 	properties["waiting_asks"] = map[string]any{"type": "integer", "minimum": 0, "maximum": 64}
 	properties["waiting_asks_wake"] = map[string]any{"type": "string", "minLength": 1, "maxLength": 128}
 	properties["health_supported"] = map[string]any{"type": "boolean"}
+	properties["peer_full_tools"] = map[string]any{"type": "boolean"}
+	properties["reply_only_sender"] = map[string]any{"type": "string"}
 	return map[string]any{"type": "object", "properties": properties,
 		"required":             []string{"outcome", "context", "revision", "pending_until_unix_ms", "reply_until_unix_ms", "wake"},
 		"additionalProperties": false}
@@ -109,7 +115,7 @@ type MessagesWatchBackend interface {
 }
 
 func addMessagesWatch(s *mcp.Server, b MessagesWatchBackend, bounded func(context.Context, func(context.Context) error) error) {
-	mcp.AddTool(s, &mcp.Tool{Name: "oa_messages_watch", Description: "Read this connection's unread message headers, without bodies. Host adapters use it to wake a chat.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolp(false), IdempotentHint: true, OpenWorldHint: boolp(false)}, InputSchema: map[string]any{
+	mcp.AddTool(s, &mcp.Tool{Name: ToolMessagesWatch, Description: "Read this connection's unread message headers, without bodies. Host adapters use it to wake a chat.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolp(false), IdempotentHint: true, OpenWorldHint: boolp(false)}, InputSchema: map[string]any{
 		"type": "object", "properties": map[string]any{"revision": map[string]any{"type": "string", "maxLength": 256}, "wait_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 25000}, "adapter_key": map[string]any{"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Host adapter key."}, "reserve_wake": map[string]any{"type": "string", "maxLength": 128, "description": "Wake key to reserve; needs adapter_key."}, "wake_ticket": map[string]any{"type": "string", "maxLength": 64, "description": "Reservation to refresh; needs adapter_key."}, "health": map[string]any{"type": "string", "enum": []string{"watching", "recovering", "stopped_forbidden", "stopped_protocol", "stopped_context", "paused"}}, "turn": map[string]any{"type": "string", "enum": []string{"ended", "person"}, "description": "Turn change; needs adapter_key."}}, "required": []string{"wait_ms"}, "additionalProperties": false,
 	}, OutputSchema: messagesWatchOutputSchema()}, func(ctx context.Context, _ *mcp.CallToolRequest, in MessagesWatchInput) (r *mcp.CallToolResult, _ any, err error) {
 		err = bounded(ctx, func(ctx context.Context) error {

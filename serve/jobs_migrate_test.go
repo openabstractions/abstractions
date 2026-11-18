@@ -142,7 +142,7 @@ func TestJobsMigrateLegacyCommandEndToEnd(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
 	}
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build CLI: %v\n%s", err, out)
 	}
 	state := filepath.Join(dir, "state")
@@ -261,7 +261,7 @@ func TestJobsMigrateLegacyCommandEndToEnd(t *testing.T) {
 	}
 	_, stderr, code = runCLI(t, bin, "jobs", "migrate-legacy", "apply", "--state-dir", state, "--mapping", mapping)
 	guard.Close()
-	if code != exitHostActive || !strings.Contains(stderr, "runtime job host is running") {
+	if code != 1 || !strings.Contains(stderr, "runtime job host is running") {
 		t.Fatalf("live host: %d %s", code, stderr)
 	}
 	out, stderr, code = runCLI(t, bin, "jobs", "migrate-legacy", "apply", "--state-dir", state, "--mapping", mapping)
@@ -276,7 +276,7 @@ func TestJobsMigrateLegacyCommandEndToEnd(t *testing.T) {
 		t.Fatalf("storage check after migration: %d %s", code, stderr)
 	}
 	conflict := writeMapping("conflict.json", func(e *mappingEntry) { e.RequestKey += "-next-caller" })
-	if _, stderr, code = runCLI(t, bin, "jobs", "migrate-legacy", "apply", "--state-dir", state, "--mapping", conflict); code != exitConflict || !strings.Contains(stderr, "conflicts") {
+	if _, stderr, code = runCLI(t, bin, "jobs", "migrate-legacy", "apply", "--state-dir", state, "--mapping", conflict); code != 3 || !strings.Contains(stderr, "conflicts") {
 		t.Fatalf("conflict: %d %s", code, stderr)
 	}
 
@@ -322,7 +322,7 @@ func TestJobsMigrateLegacyCommandEndToEnd(t *testing.T) {
 	if started {
 		for _, args := range [][]string{{"apply", "--mapping", mapping}, {"abandon"}} {
 			_, stderr, code := runCLI(t, bin, append(append([]string{"jobs", "migrate-legacy"}, args...), "--state-dir", state)...)
-			if code != exitHostActive || !strings.Contains(stderr, "runtime job host is running") {
+			if code != 1 || !strings.Contains(stderr, "runtime job host is running") {
 				t.Fatalf("%v beside running runtime: %d %s", args, code, stderr)
 			}
 		}
@@ -342,7 +342,7 @@ func TestJobsMigrateLegacyCommandEndToEnd(t *testing.T) {
 		t.Log("UNPROVEN job operations over the migrated root on Darwin; fail-closed resolution verified")
 	}
 	stop()
-	if _, stderr, code = runCLI(t, bin, "jobs", "migrate-legacy", "abandon", "--state-dir", state); code != exitConflict {
+	if _, stderr, code = runCLI(t, bin, "jobs", "migrate-legacy", "abandon", "--state-dir", state); code != 3 {
 		t.Fatalf("abandon completed migration: %d %s", code, stderr)
 	}
 	after := storageTree(t, f.root)

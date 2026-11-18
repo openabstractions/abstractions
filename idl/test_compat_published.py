@@ -111,6 +111,14 @@ class LocalGitReads(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'cannot read historical source'):
                     compat_published.materialize(Path('fixture'), 'a' * 40, 'missing.thrift', Path(scratch))
 
+    def test_unreadable_published_go_mod_fails_with_git_stderr(self):
+        with mock.patch.object(compat_published, 'source_git_environment', return_value={}), \
+             mock.patch.object(compat_published.subprocess, 'run', side_effect=[
+                 subprocess.CompletedProcess([], 128, stdout=b'', stderr=b'fatal: missing blob object'),
+                 subprocess.CompletedProcess([], 0, stdout=b'100644 blob ' + b'b' * 40 + b'\tgo.mod\0')]):
+            with self.assertRaisesRegex(ValueError, 'cannot read historical source .*go.mod.*missing blob object'):
+                compat_published.revision_version(Path('fixture'), 'abstraction-x', 'a' * 40, {})
+
     def test_historical_reads_are_fixed_source_noninteractive_and_never_lazy_fetch(self):
         fixed = {'FIXTURE_SOURCE': 'owned', 'GIT_NO_LAZY_FETCH': '0', 'GIT_TERMINAL_PROMPT': '1'}
         with mock.patch.object(compat_published, 'source_git_environment', return_value=fixed), \
@@ -140,7 +148,7 @@ class CompatPublishedTests(unittest.TestCase):
     def setUpClass(cls):
         cls.built = tempfile.TemporaryDirectory()
         cls.gen = Path(cls.built.name)/'gen.exe'
-        subprocess.run(['go', '-C', str(compat_published.ROOT/'idl'/'gen'), 'build', '-o', str(cls.gen), '.'],
+        subprocess.run(['go', '-C', str(compat_published.ROOT/'idl'/'gen'), 'build', '-buildvcs=false', '-o', str(cls.gen), '.'],
                        env={**os.environ, 'GOWORK': 'off'}, check=True, capture_output=True)
 
     @classmethod
@@ -160,6 +168,7 @@ class CompatPublishedTests(unittest.TestCase):
                    'repo abstraction-shared\ntree . openabstractions-flat/abstraction-shared\n')
         self.write('openabstractions-flat/abstraction-shared/shared.thrift', SHARED)
         self.write('openabstractions-flat/abstraction-main/main.thrift', MAIN)
+        self.write('openabstractions-flat/abstraction-main/go/go.mod', 'module github.com/openabstractions/abstraction-main/go\n')
         git('add', '.')
         git('commit', '-q', '-m', 'published')
         revision = git('rev-parse', 'HEAD')
@@ -332,6 +341,121 @@ class CompatPublishedTests(unittest.TestCase):
         self.component(self.git('rev-parse', 'HEAD'))
         with self.assertRaisesRegex(ValueError, 'lacks scripts/split.manifest'):
             compat_published.check(self.root, self.gen)
+
+    # The D30 removal ledger (idl/compat_removed.tsv) admits a removed or
+    # changed published Go client export only where a row names it.
+    PACKAGE = 'openabstractions-flat/abstraction-main/go/client'
+    RULING = 'decisions/RULINGS-2026-11-24-generated-only-2.md'
+
+    def published_client(self, version='0.8.0'):
+        self.write('scripts/idiom_surface.go', (compat_published.ROOT/'scripts'/'idiom_surface.go').read_text(encoding='utf-8'))
+        self.write(self.PACKAGE + '/client.go', 'package client\nconst Kept = 1\nfunc Gone() {}\n')
+        self.write('openabstractions-flat/abstraction-main/go/go.mod',
+                   'module github.com/openabstractions/abstraction-main/go\n\nrequire github.com/openabstractions/abstraction-shared/go v' + version + '\n')
+        self.write(self.RULING, '# Rulings\n\n## 1. A removal\n')
+        self.git('add', '.')
+        self.git('commit', '-q', '-m', 'published client')
+        revision = self.git('rev-parse', 'HEAD')
+        self.write(self.PACKAGE + '/client.go', 'package client\nconst Kept = 1\n')
+        return revision
+
+    def ledger(self, *rows, notes=None):
+        self.write('idl/compat_removed.tsv', '# ledger\n' + ''.join('\t'.join(row) + '\n' for row in rows))
+        if notes is None:
+            notes = ''.join(f'| {row[0]} | `{row[1]}` |\n' for row in rows)
+        self.write('docs/releases/0.9.0.md', '# notes\n\n## Removed and renamed\n\n' + notes)  # sample version
+
+    def clients(self, *revisions):
+        with mock.patch.object(compat_published, 'published_baselines', return_value=[('abstraction-main', r) for r in revisions]):
+            return compat_published.check_clients(self.root)
+
+    def test_ledger_admits_a_listed_removal_and_refuses_an_unlisted_one(self):
+        revision = self.published_client()
+        code, lines = self.clients(revision)
+        self.assertEqual(code, 1)
+        self.assertIn('removed or changed Gone', lines[0])
+        self.ledger((self.PACKAGE, 'Gone', 'none', 'decisions/RULINGS-2026-11-24-generated-only-2.md, 1', '0.8.0'))
+        code, lines = self.clients(revision)
+        self.assertEqual(code, 0, lines)
+        self.assertIn('1 removed under idl/compat_removed.tsv', lines[-1])
+
+    def test_ledger_row_for_an_export_still_published_fails(self):
+        revision = self.published_client()
+        self.ledger((self.PACKAGE, 'Gone', 'none', 'decisions/RULINGS-2026-11-24-generated-only-2.md, 1', '0.8.0'),
+                    (self.PACKAGE, 'Kept', 'none', 'decisions/RULINGS-2026-11-24-generated-only-2.md, 1', '0.8.0'))
+        code, lines = self.clients(revision)
+        self.assertEqual(code, 1)
+        self.assertTrue(any('still published with their kind: Kept' in line for line in lines), lines)
+
+    def test_ledger_row_without_its_ruling_fails(self):
+        revision = self.published_client()
+        for ruling in ('decisions/RULINGS-missing.md, 1', 'decisions/RULINGS-2026-11-24-generated-only-2.md, 7',
+                       'decisions/RULINGS-2026-11-24-backlog-batch.md, 1', 'a ruling'):
+            with self.subTest(ruling=ruling):
+                self.ledger((self.PACKAGE, 'Gone', 'none', ruling, '0.8.0'))
+                code, lines = self.clients(revision)
+                self.assertEqual(code, 1)
+                self.assertTrue(any(('ruling' in line or 'section' in line) and 'Gone' in line for line in lines), lines)
+
+    def test_ledger_version_and_release_notes_are_checked(self):
+        revision = self.published_client()
+        self.ledger((self.PACKAGE, 'Gone', 'none', 'decisions/RULINGS-2026-11-24-generated-only-2.md, 1', '0.7.0'))
+        code, lines = self.clients(revision)
+        self.assertEqual(code, 1)
+        self.assertTrue(any('Gone (0.7.0, newest 0.8.0)' in line for line in lines), lines)
+        self.ledger((self.PACKAGE, 'Gone', 'none', 'decisions/RULINGS-2026-11-24-generated-only-2.md, 1', '0.8.0'), notes='nothing named\n')
+        code, lines = self.clients(revision)
+        self.assertEqual(code, 1)
+        self.assertTrue(any('does not name ' + self.PACKAGE + ' Gone' in line for line in lines), lines)
+
+    def test_ledger_cites_only_the_d30_rulings(self):
+        # A ruling file outside the three D30 rulings is refused even when its
+        # section exists.
+        revision = self.published_client()
+        self.write('decisions/RULINGS-other.md', '# Rulings\n\n## 1. A removal\n')
+        self.ledger((self.PACKAGE, 'Gone', 'none', 'decisions/RULINGS-other.md, 1', '0.8.0'))
+        code, lines = self.clients(revision)
+        self.assertEqual(code, 1)
+        self.assertTrue(any('is none of decisions/RULINGS-2026-11-24-generated-only.md' in line for line in lines), lines)
+        self.write('decisions/RULINGS-2026-11-24-backlog-batch.md', '# Rulings\n\n## 3. A removal\n')
+        self.ledger((self.PACKAGE, 'Gone', 'none', 'decisions/RULINGS-2026-11-24-backlog-batch.md, 3', '0.8.0'))
+        code, lines = self.clients(revision)
+        self.assertEqual(code, 0, lines)
+
+    def test_ledger_version_is_the_newest_that_exported_the_name(self):
+        older = self.published_client('0.7.0')
+        self.write(self.PACKAGE + '/client.go', 'package client\nconst Kept = 1\nfunc Gone() {}\n')
+        self.write('openabstractions-flat/abstraction-main/go/go.mod',
+                   'module github.com/openabstractions/abstraction-main/go\n\nrequire github.com/openabstractions/abstraction-shared/go v0.8.0\n')
+        self.git('add', '.')
+        self.git('commit', '-q', '-m', 'published again')
+        newer = self.git('rev-parse', 'HEAD')
+        self.write(self.PACKAGE + '/client.go', 'package client\nconst Kept = 1\n')
+        self.ledger((self.PACKAGE, 'Gone', 'none', self.RULING + ', 1', '0.7.0'))
+        code, lines = self.clients(older, newer)
+        self.assertEqual(code, 1)
+        self.assertTrue(any('Gone (0.7.0, newest 0.8.0)' in line for line in lines), lines)
+        self.ledger((self.PACKAGE, 'Gone', 'none', self.RULING + ', 1', '0.8.0'))
+        code, lines = self.clients(older, newer)
+        self.assertEqual(code, 0, lines)
+
+    def test_ledger_row_without_a_published_baseline_fails(self):
+        revision = self.published_client()
+        self.ledger((self.PACKAGE, 'Gone', 'none', self.RULING + ', 1', '0.8.0'),
+                    ('openabstractions-flat/abstraction-unpublished/go/client', 'Gone', 'none', self.RULING + ', 1', '0.8.0'))
+        code, lines = self.clients(revision)
+        self.assertEqual(code, 1)
+        self.assertTrue(any('abstraction-unpublished/go/client has no published baseline: Gone' in line for line in lines), lines)
+
+    def test_ledger_never_silences_a_definition_change(self):
+        # The ledger covers the Go export surface alone; check() never reads it.
+        self.ledger(('openabstractions-flat/abstraction-shared/go/client', 'Origin', 'none', 'decisions/RULINGS-2026-11-24-generated-only-2.md, 1', '0.8.0'))
+        self.write(self.RULING, '# Rulings\n\n## 1. A removal\n')
+        self.write('openabstractions-flat/abstraction-shared/shared.thrift',
+                   SHARED.replace('  1: required string rung\n', '  1: required string rung\n  2: optional string path(omit = "absent")\n'))
+        code, lines = compat_published.check(self.root, self.gen)
+        self.assertEqual(code, 1)
+        self.assertIn('closed struct shared.Origin gained member path', lines[0])
 
 
 if __name__ == '__main__':

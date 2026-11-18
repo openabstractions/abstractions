@@ -131,50 +131,47 @@ func TestMessageProgressWakeRunningReceiverReadsAgentsOnce(t *testing.T) {
 	}
 }
 
-// A single short expiry page returns the same slice to every pass. A pass cut
-// short after a few records leaves the next pass to start at the record it
-// did not finish, so every record is reached.
-func TestMessageProgressBudgetCutPassReachesLaterRecords(t *testing.T) {
-	h, _, _, _, _ := messagesStartProgressFixture(t)
-	messagesProgressSends(t, h, msg.KindNote, 20)
-	const perPass = 4
-	visits := 0
-	var cancel context.CancelFunc
-	reached := map[int]bool{}
-	h.messages.inspect = func(name string, index int) {
-		if name != "progress_record" {
-			return
-		}
-		if visits++; visits > perPass {
-			cancel()
-			return
-		}
-		reached[index] = true
+// One broken exact record must leave the later records actionable even
+// before its own one-shot retry. Repairing it must not sweep the others.
+func TestMessageProgressSubscriberReachesLaterRecordsAfterOneFault(t *testing.T) {
+	h, key, _, _, _ := messagesStartProgressFixture(t)
+	messagesProgressSends(t, h, msg.KindNote, 4)
+	h.messages.now = time.Now
+	path := h.messages.recordPath(key)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for range 7 {
-		var ctx context.Context
-		ctx, cancel = context.WithCancel(t.Context())
-		visits = 0
-		// Once every record settled, an idle pass skips them and completes.
-		if err := h.progressMessages(ctx); err == nil && len(reached) < 20 {
-			t.Fatal("pass was not cut", visits, reached)
+	if err := os.WriteFile(path, make([]byte, messageRecordLimit+1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h.messages.progress.take()
+	h.messages.progress.publish(true, false)
+	reported := make(chan error, 4)
+	h.report = func(err error) { reported <- err }
+	passes := startMessagesSubscriberFixture(t, h, false)
+	if count := waitMessagesSubscriberPass(t, passes); count != 5 {
+		t.Fatal("the first record failure stopped later work", count)
+	}
+	select {
+	case err := <-reported:
+		if !strings.Contains(err.Error(), "record exceeds read limit") {
+			t.Fatal("unexpected failed receipt", err)
 		}
-		cancel()
+	case <-testWait(t):
+		t.Fatal("broken exact receipt did not report")
 	}
-	// The 20 notes; the fixture's one-hour question expired when the sends
-	// moved the clock past the hourly bound.
-	if len(reached) != 20 {
-		t.Fatal("slice size", reached)
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
 	}
-	for index := range 20 {
-		if !reached[index] {
-			t.Fatal("record never reached", index, reached)
-		}
+	if count := waitMessagesSubscriberPass(t, passes); count != 1 {
+		t.Fatal("the exact recovery swept later records", count)
 	}
+	expectMessagesSubscriberIdle(t, passes)
 }
 
 func TestMessageProgressReportsFailureOnceAndRecovery(t *testing.T) {
-	s, _, _, _ := messagesStoreFixture(t)
+	s, now, _, _ := messagesStoreFixture(t)
 	var reports []string
 	h := &applicationsHost{messages: s, ctx: t.Context(), report: func(err error) { reports = append(reports, err.Error()) }}
 	head := filepath.Join(s.dir, "expiry", "head.json")
@@ -183,7 +180,8 @@ func TestMessageProgressReportsFailureOnceAndRecovery(t *testing.T) {
 	}
 	failing := ""
 	for range 3 {
-		failing = h.messageProgressTick(failing)
+		failing = h.messageExpiryTick(failing)
+		*now = now.Add(messageExpiryRetry)
 	}
 	want := "messages: expiry cleanup unavailable: messages: invalid expiry head"
 	if len(reports) != 1 || reports[0] != want || failing == "" {
@@ -193,13 +191,13 @@ func TestMessageProgressReportsFailureOnceAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 3 {
-		failing = h.messageProgressTick(failing)
+		failing = h.messageExpiryTick(failing)
 	}
 	if len(reports) != 2 || reports[1] != "messages: expiry cleanup recovered" || failing != "" {
 		t.Fatal("recovery", reports, failing)
 	}
 	// Nothing to do is success and stays quiet.
-	if failing = h.messageProgressTick(failing); failing != "" || len(reports) != 2 {
+	if failing = h.messageExpiryTick(failing); failing != "" || len(reports) != 2 {
 		t.Fatal("idle pass reported", reports, failing)
 	}
 }

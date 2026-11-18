@@ -58,6 +58,15 @@ func helperImage(t *testing.T, name string) string {
 	return image
 }
 
+// helperWait lasts until the test's own deadline: seven helper processes
+// starting together under a loaded machine take longer than any fixed wait.
+func helperWait(t *testing.T) (context.Context, context.CancelFunc) {
+	if deadline, ok := t.Deadline(); ok {
+		return context.WithDeadline(t.Context(), deadline)
+	}
+	return context.WithCancel(t.Context())
+}
+
 func startHelperProcess(t *testing.T, image string, index int) *helperProcess {
 	t.Helper()
 	state := filepath.Join(t.TempDir(), "state")
@@ -86,7 +95,7 @@ func startHelperProcess(t *testing.T, image string, index int) *helperProcess {
 			_ = cmd.Process.Kill()
 		}
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := helperWait(t)
 	defer cancel()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "process-chaos", Version: "1"}, nil).Connect(ctx, &mcp.IOTransport{Reader: stdout, Writer: stdin}, nil)
 	if err != nil {
@@ -98,7 +107,7 @@ func startHelperProcess(t *testing.T, image string, index int) *helperProcess {
 
 func (p *helperProcess) connecting(t *testing.T) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := helperWait(t)
 	defer cancel()
 	out, err := p.session.CallTool(ctx, &mcp.CallToolParams{Name: gateway.ToolMessagesWait, Arguments: map[string]any{"wait_ms": 0}})
 	if err != nil {
@@ -117,12 +126,14 @@ func (p *helperProcess) connecting(t *testing.T) {
 func (p *helperProcess) closeStdio(t *testing.T) {
 	t.Helper()
 	_ = p.session.Close()
+	ctx, cancel := helperWait(t)
+	defer cancel()
 	select {
 	case err := <-p.exited:
 		if err != nil {
 			t.Fatal("the helper exited with an error after stdio EOF", err)
 		}
-	case <-time.After(20 * time.Second):
+	case <-ctx.Done():
 		t.Fatal("the helper did not exit after stdio EOF")
 	}
 	rows := readAgentDiagnostics(context.Background(), p.state)
@@ -161,6 +172,9 @@ func TestAgentHelperProcessesSevenConcurrent(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+	if t.Failed() {
+		return
+	}
 	for round := 0; round < chaosRounds; round++ {
 		for _, p := range helpers {
 			p.connecting(t)

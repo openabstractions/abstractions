@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -150,7 +152,7 @@ func (p *servicePanel) claudeConnectionsForPanel() *claudePanelConnections {
 		}
 		control.open = setup.OpenClaudeCode
 		control.prepare = func(ctx context.Context) (claudePanelImage, error) {
-			if runtime.GOOS == "darwin" {
+			if nativecli.VersionedAgentImages() {
 				control.mu.Lock()
 				program := ""
 				for _, row := range control.rows {
@@ -230,7 +232,7 @@ func (c *claudePanelConnections) read(ctx context.Context) (view claudePanelView
 	c.revision++
 	revision := c.revision
 	c.rows = nil
-	view = claudePanelView{Supported: runtime.GOOS == "windows", Outcome: "unavailable", Revision: strconv.FormatUint(revision, 10), Connections: []claudeSavedConnection{}, PickerAvailable: c.picker != nil, RegistrationAvailable: c.register != nil && runtime.GOOS == "windows", ProjectRequired: c.projectRequired}
+	view = claudePanelView{Supported: agentConnectionsSupported(), Outcome: "unavailable", Revision: strconv.FormatUint(revision, 10), Connections: []claudeSavedConnection{}, PickerAvailable: c.picker != nil, RegistrationAvailable: c.register != nil && agentConnectionsSupported(), ProjectRequired: c.projectRequired}
 	view.OpenAvailable = runtime.GOOS == "windows" && c.open != nil
 	closed := c.closed
 	c.mu.Unlock()
@@ -515,7 +517,7 @@ func (p *servicePanel) claudeConnectionRoutes(mux *http.ServeMux, key string) {
 			return
 		}
 		// The saved connection gets its start recipe.
-		ensureStartRecipeLater(control.ensureStartRecipe)
+		ensureStartRecipeLater(p.startRecipeFailed(claudeConnectionTitle), control.ensureStartRecipe)
 		panelJSON(w, result)
 	}))
 	mux.HandleFunc("/connections/claude/cancel", guard(key, func(w http.ResponseWriter, r *http.Request) {
@@ -583,4 +585,11 @@ func claudeConnectionFailure(err error) (string, string) {
 		return command.pluginOperation + "_" + command.pluginReason, sentence
 	}
 	return "unavailable", "Connection setup is unavailable. Check again."
+}
+
+// agentConnectionsSupported says whether this system selects agent CLIs and
+// holds their connection helpers: Windows, and macOS and Linux with the
+// native-program selection of the p-1 ruling (2026-12-05).
+func agentConnectionsSupported() bool {
+	return runtime.GOOS == "windows" || nativecli.VersionedAgentImages()
 }

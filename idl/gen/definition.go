@@ -164,6 +164,8 @@ type Method struct {
 	ResultPostcondition                 *resultPostcondition // lowered typed relation
 	Observe                             string               // compiler-only input cursor argument
 	ObserveNext                         string               // compiler-only output continuation field
+	CrashHook                           bool                 // compiler-only: emit the language's crash hook over this method (crash_hook.go)
+	Client                              string               // compiler-only: "queued" emits the language's queued writer over this oneway method (queued.go)
 	Remote                              string               // effective compiler-only remote profile; no wire field
 	Oneway                              bool
 	Result                              Field
@@ -175,13 +177,18 @@ type Method struct {
 	Trait          string
 	NonIdempotent  bool   // compiler-only explicit idempotent=false; no replay guarantee
 	IdempotencyKey string // keyed: the argument or required record path that makes a repeat safe
+	KeyCaller      bool   // idempotency_key_from = "caller": the caller forms this method's key (keys.go)
 }
 type Service struct {
 	RemoteDefault string // compiler-only default; absent means local
-	Doc           string
-	WireName      string
-	Name          string
-	Methods       []Method
+	// Adopt marks the sink a language's one-line adoption binds (crash_hook.go).
+	Adopt    bool
+	Doc      string
+	WireName string
+	Name     string
+	Methods  []Method
+	// KeyForm is idempotency_key_form: random (also when absent) or timed (keys.go).
+	KeyForm string
 	// ErrorCodesConst names the const list<string> that declares the codes
 	// this service's handlers send on the reply error channel; ErrorCodes
 	// holds its words once the definition is validated.
@@ -199,9 +206,12 @@ type Definition struct {
 	ForeignEnums              map[string]ImportedRecord // private backend aliases, separate from record codecs
 	NamedCodecs               bool
 	GoImports                 map[string]string
+	GoTypeAliases             goTypeAliases
 	JSImports                 map[string]string
 	RustImports               map[string]string
 	NoIPC                     bool // output mode only; never schema semantics
+	Resolve                   bool // output mode only: JavaScript emits the typed resolvers (resolve.go)
+	SDKNames                  *sdkNames
 	SharedRustTransport       bool // generated Rust IPC uses abstraction-frame; standalone remains default
 	Namespaces                map[string]string
 	Services                  []Service
@@ -213,6 +223,7 @@ type Definition struct {
 	Vocab                     *Vocabulary
 	Refusals                  []Refusal
 	Proto                     *Protocol
+	Abi                       *Abi // the C ABI of an application-local library (DEF-C1, abi.go)
 	Document                  string
 
 	byName map[string]*Struct

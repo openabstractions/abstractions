@@ -3,13 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/monitor/internal/setup"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 	"unicode/utf8"
-
-	logging "github.com/openabstractions/abstraction-logging/go"
-	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
 // The Setup page's one summary slot states why Install cannot run, how a
@@ -18,7 +17,7 @@ import (
 // error the page keeps off the screen.
 
 // setupNoticeKinds are the sentences the page reports.
-var setupNoticeKinds = map[string]logging.Level{"blocked": logging.LevelInfo, "failed": logging.LevelWarn, "stalled": logging.LevelWarn}
+var setupNoticeKinds = map[string]slog.Level{"blocked": slog.LevelInfo, "failed": slog.LevelWarn, "stalled": slog.LevelWarn}
 
 // maxSetupNotices bounds the sentences remembered as logged; past it the
 // memory starts again, and a sentence may be logged once more.
@@ -105,7 +104,7 @@ func (p *servicePanel) setupInstallCancel(w http.ResponseWriter, r *http.Request
 	defer cancel()
 	record, err := journal.MarkInstall(ctx, step.SetupPlanID, func(record *setup.InstallRecord) { record.Cancelled = true })
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		panelFail(w, err, http.StatusConflict)
 		return
 	}
 	panelJSON(w, map[string]any{"install": record})

@@ -192,17 +192,29 @@ func (s *messageStore) acceptForward(ctx context.Context, actor messageActor, re
 			canonical.Audit.Reference = &ref
 		}
 		ref := messagePointer{Key: key, Token: token, ID: canonical.ID, Context: actor.returnContext(), AcceptedAt: canonical.AcceptedAt, ExpiresUnixMs: canonical.ExpiresUnixMs}
-		if err := s.appendExpiry(ctx, ref); err != nil {
+		finish, err := s.beginExpiryPublication(ctx, ref)
+		if err != nil {
 			return unknown
 		}
+		var committed, attempted bool
+		defer func() {
+			finish()
+			if committed {
+				s.progressRecordChanged(ctx, key, token)
+			} else if attempted {
+				s.progress.verifyAcceptance(key, token)
+			}
+		}()
 		if err := cas.ChangeLimitContext(ctx, s.recordPath(key), messageRecordLimit, func(raw []byte) ([]byte, error) {
 			if raw != nil {
 				return nil, errors.New("messages: forwarding acceptance raced")
 			}
+			attempted = true
 			return json.Marshal(canonical)
 		}); err != nil {
 			return unknown
 		}
+		committed = true
 		if err := s.at("forward_canonical_published"); err != nil {
 			return unknown
 		}
@@ -228,9 +240,11 @@ func (s *messageStore) acceptForward(ctx context.Context, actor messageActor, re
 	aliasForward.Key = receiptKey
 	receipt := &messageRecord{Profile: messageForwardProfile, Pair: canonical.Pair, Actor: actor, Receiver: canonical.Receiver, Token: token, ID: canonical.ID, ContextID: canonical.ContextID, AcceptedAt: s.now().UnixMilli(), ExpiresUnixMs: canonical.ExpiresUnixMs, Held: out.AwaitingPermission, Refused: out.Refused, Forward: &aliasForward, Alias: true, TargetKey: key, TargetToken: canonical.Token}
 	ref := messagePointer{Key: receiptKey, Token: token, ID: receipt.ID, Context: actor.returnContext(), AcceptedAt: receipt.AcceptedAt, ExpiresUnixMs: receipt.ExpiresUnixMs, Alias: true}
-	if err := s.appendExpiry(ctx, ref); err != nil {
+	finish, err := s.beginExpiryPublication(ctx, ref)
+	if err != nil {
 		return unknown
 	}
+	defer finish()
 	if err := cas.ChangeLimitContext(ctx, s.recordPath(receiptKey), messageRecordLimit, func(raw []byte) ([]byte, error) {
 		if raw != nil {
 			current, e := readForwardRecord(raw, receiptKey)
@@ -312,29 +326,35 @@ func (s *messageStore) finishForwardDeliveryLocked(ctx context.Context, key stri
 		return err
 	}
 	s.advance()
+	s.progressRecordChanged(ctx, key, r.Token)
 	if err := s.retainDeliveryEcho(ctx, key, r.Token, next); err != nil && !errors.Is(err, errMessageStateInvalid) {
 		return err
 	}
 	return s.publishDeliveryReport(ctx, key, r.Token, next)
 }
 
-func (s *messageStore) claimForwardObservation(ctx context.Context, key, token string) (bool, error) {
+func (s *messageStore) claimForwardObservationAt(ctx context.Context, key, token string) (bool, int64, error) {
 	claimed := false
+	var next int64
 	err := cas.ChangeLimitContext(ctx, s.recordPath(key), messageRecordLimit, func(raw []byte) ([]byte, error) {
 		r, err := readForwardRecord(raw, key)
 		if err != nil {
 			return nil, err
 		}
 		now := s.now().UnixMilli()
-		if r.Token != token || r.Alias || r.Delivery != nil || r.Forward.NextObserveAt > now {
+		if r.Token != token || r.Alias || r.Delivery != nil {
+			return raw, nil
+		}
+		if r.Forward.NextObserveAt > now {
+			next = r.Forward.NextObserveAt
 			return raw, nil
 		}
 		r.Forward.NextObserveAt = math.MaxInt64
 		if now <= math.MaxInt64-1000 {
 			r.Forward.NextObserveAt = now + 1000
 		}
-		claimed = true
+		claimed, next = true, r.Forward.NextObserveAt
 		return json.Marshal(r)
 	})
-	return claimed, err
+	return claimed, next, err
 }

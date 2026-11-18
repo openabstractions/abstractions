@@ -2,7 +2,6 @@ package runtimehost
 
 import (
 	"context"
-	"fmt"
 	"os"
 
 	"github.com/openabstractions/abstraction-facade/go/supervision"
@@ -20,7 +19,7 @@ func (p *windowsProcess) wait() error {
 		return err
 	}
 	if code != 0 {
-		return fmt.Errorf("runtimehost: child exit code %d", code)
+		return ExitError(code)
 	}
 	return nil
 }
@@ -49,7 +48,7 @@ func launch(ctx context.Context, o Options) (_ process, _ *os.File, _ *os.File, 
 	child, err := supervision.Start(ctx, supervision.Options{
 		Executable: o.Executable,
 		Args:       append([]string{"serve", "runtime", "--supervised"}, o.Args...),
-		Stdin:      inR, Stdout: outW, Stderr: o.Stderr,
+		Stdin:      inR, Stdout: outW, Stderr: o.Stderr, Inherit: o.Inherit,
 		ForceTimeout: o.ForceTimeout,
 		// The service's owned application launch leaves this job, so an
 		// app the person opened outlives a service restart (FAC-P5). Only

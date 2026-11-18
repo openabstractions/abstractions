@@ -12,7 +12,7 @@ import (
 // of its executable. An OpenAbstractions update replaces the executable and
 // with it the name. Setup's journals record the build that approved or
 // continued their work, so a later build reads that work as interrupted by
-// the update (backlog/hp4-hp5-adopter-updates.md, "Setup installs on the
+// the update (done/hp4-hp5-adopter-updates.md, "Setup installs on the
 // person's press"). It is empty when the executable cannot be read. Tests
 // replace it.
 var PanelBuild = sync.OnceValue(executableBuild)

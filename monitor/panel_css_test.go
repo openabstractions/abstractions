@@ -147,3 +147,60 @@ func TestTableCellsNeverWrapInsideOaTable(t *testing.T) {
 		t.Errorf("selector \".oa-table td\" does not set overflow-wrap: normal; got: %s", cellDecl)
 	}
 }
+
+// cssSpecificity is a selector's (ids, classes and attributes and
+// pseudo-classes, elements) as one comparable number. It covers the simple
+// selectors panel.css and the skins write.
+func cssSpecificity(selector string) int {
+	ids, classes, elements := 0, 0, 0
+	for _, compound := range strings.Fields(strings.NewReplacer(">", " ", "+", " ", "~", " ").Replace(selector)) {
+		if compound != "" && (compound[0] >= 'a' && compound[0] <= 'z') {
+			elements++
+		}
+		ids += strings.Count(compound, "#")
+		classes += strings.Count(compound, ".") + strings.Count(compound, "[") + strings.Count(compound, ":") - 2*strings.Count(compound, "::")
+		elements += strings.Count(compound, "::")
+	}
+	return ids*10000 + classes*100 + elements
+}
+
+// At phone width every Panel page showed a blank band under the shared
+// navigation: each skin's wide-window pane (a fixed 280px flex basis, a
+// full-height sticky column) outranked panel.css's narrow stacking rule, so
+// the pane kept its height with its items scrolled out of view. The narrow
+// rule for the pane, the shell and the content outranks every skin rule for
+// the same element and stacks the pane as a band of wrapping items.
+func TestNarrowShellOutranksEverySkin(t *testing.T) {
+	blocks := cssBlocks(t)
+	narrow := map[string]string{
+		".oa-nav":     "html[data-skin][data-shell] .oa-shell > .oa-nav",
+		".oa-shell":   "html[data-skin][data-shell] .oa-shell",
+		".oa-content": "html[data-skin][data-shell] .oa-shell > .oa-content",
+	}
+	for _, want := range []string{"flex: 0 0 auto", "height: auto", "position: static", "flex-wrap: wrap", "overflow: visible", "width: 100%"} {
+		if !strings.Contains(declarationFor(t, blocks, narrow[".oa-nav"]), want) {
+			t.Errorf("the narrow pane lacks %q", want)
+		}
+	}
+	for _, skin := range []string{"static/skin-windows.css", "static/skin-macos.css"} {
+		css, err := panelCSSFS.ReadFile(skin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(css), "")
+		for _, m := range regexp.MustCompile(`(?s)([^{}]+)\{([^{}]*)\}`).FindAllStringSubmatch(text, -1) {
+			for _, selector := range strings.Split(m[1], ",") {
+				selector = strings.TrimSpace(selector)
+				for element, rule := range narrow {
+					if !strings.HasSuffix(selector, " "+element) || cssSpecificity(selector) < cssSpecificity(rule) {
+						continue
+					}
+					t.Errorf("%s: %q outranks the narrow rule %q", skin, selector, rule)
+				}
+			}
+		}
+	}
+	if !strings.Contains(declarationFor(t, blocks, ".oa-row:has(> .oa-row-control)"), "grid-template-columns: minmax(0, 1fr)") {
+		t.Error("at phone width a row's controls do not move under its text")
+	}
+}

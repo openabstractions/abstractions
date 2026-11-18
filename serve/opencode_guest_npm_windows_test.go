@@ -39,7 +39,7 @@ func TestOpenCodeGuestPackageInstallFailsFastWithoutNetwork(t *testing.T) {
 	data := filepath.Join(root, "data")
 	selection := bootstrap.Selection{Endpoint: `\.\pipe\runtime`, Server: listen.ServerExpectation{
 		Principal: identity.User{Kind: "windows", SID: "S-1-5-21-1"}, Program: filepath.Join(root, "runtime.exe")}}
-	env, err := openCodeGuestEnvironment(&installedOpenCode{Config: config, Plugin: plugin}, data, `\.\pipe\session`,
+	env, err := openCodeGuestEnvironment(t.Context(), &installedOpenCode{Config: config, Plugin: plugin}, data, os.Environ(), `\.\pipe\session`,
 		filepath.Join(root, "owner.exe"), "S-1-5-21-1", "launch", selection)
 	if err != nil {
 		t.Fatal(err)

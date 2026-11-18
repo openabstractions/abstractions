@@ -81,6 +81,8 @@ inline const std::vector<std::string> kChatProgressPhaseNames
 inline constexpr std::string_view kChatProgressPhaseQueued
 inline constexpr std::string_view kChatProgressPhaseLoading
 inline constexpr std::string_view kChatProgressPhaseWarming
+inline constexpr std::string_view kChatProgressPhaseActivating
+inline constexpr std::string_view kChatProgressPhaseAuthorizing
 enum class ChatPartKind {Text, Reasoning, ReasoningSummary, ToolCall, ModelRefusal}
 inline constexpr std::string_view wire_name(ChatPartKind value)
 inline std::optional<ChatPartKind> parse_chat_part_kind(std::string_view name)
@@ -308,6 +310,14 @@ inline constexpr bool operator!=(ProgramBudgetEditOutcome value, std::string_vie
 inline constexpr bool operator==(std::string_view name, ProgramBudgetEditOutcome value)
 inline constexpr bool operator!=(std::string_view name, ProgramBudgetEditOutcome value)
 inline const std::vector<std::string> kProgramBudgetEditOutcomeNames
+enum class OperatorObservationOutcome {Changed, Unchanged, Gap, Forbidden, Unavailable, Invalid}
+inline constexpr std::string_view wire_name(OperatorObservationOutcome value)
+inline std::optional<OperatorObservationOutcome> parse_operator_observation_outcome(std::string_view name)
+inline constexpr bool operator==(OperatorObservationOutcome value, std::string_view name)
+inline constexpr bool operator!=(OperatorObservationOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, OperatorObservationOutcome value)
+inline constexpr bool operator!=(std::string_view name, OperatorObservationOutcome value)
+inline const std::vector<std::string> kOperatorObservationOutcomeNames
 enum class CandidatePlacement {Local, Hosted}
 inline constexpr std::string_view wire_name(CandidatePlacement value)
 inline std::optional<CandidatePlacement> parse_candidate_placement(std::string_view name)
@@ -331,6 +341,7 @@ inline constexpr std::string_view kServiceErrorCodeUnknownVersion
 inline constexpr std::string_view kServiceErrorCodeUnknownService
 inline constexpr std::string_view kServiceErrorCodeUnknownMethod
 inline constexpr std::string_view kServiceErrorCodeWrongMode
+inline constexpr std::string_view kServiceErrorCodeInternal
 enum class EndpointServiceReadiness {Ready, NotReady, Unknown}
 inline constexpr std::string_view wire_name(EndpointServiceReadiness value)
 inline std::optional<EndpointServiceReadiness> parse_endpoint_service_readiness(std::string_view name)
@@ -555,6 +566,7 @@ struct ChatProgress
   std::optional<std::int64_t> done
   std::optional<std::int64_t> total
   std::string unit
+  std::string waiting
 struct ChatUsage
   std::optional<std::int64_t> input
   std::optional<std::int64_t> output
@@ -901,6 +913,18 @@ struct GatewayChange
   EditOutcome outcome
   std::string revision
   std::string reason
+struct OllamaState
+  ListOutcome outcome
+  std::string revision
+  bool standard_port
+  bool port_free
+  bool listening
+  std::vector<std::string> extension_origins
+  std::string why
+struct OllamaChange
+  EditOutcome outcome
+  std::string revision
+  std::string reason
 struct ProgramBudget
   std::int64_t tokens_per_day
   std::int64_t micros_per_day
@@ -927,6 +951,9 @@ struct ProgramBudgetChange
   std::string credential
   std::string program
   std::optional<ProgramBudget> budget
+struct OperatorObservation
+  OperatorObservationOutcome outcome
+  std::string next
 struct SelectionChange
   EditOutcome outcome
   std::string revision
@@ -1136,6 +1163,10 @@ inline std::string to_json(const GatewayState& v)
 inline GatewayState from_json<GatewayState>(std::string_view data)
 inline std::string to_json(const GatewayChange& v)
 inline GatewayChange from_json<GatewayChange>(std::string_view data)
+inline std::string to_json(const OllamaState& v)
+inline OllamaState from_json<OllamaState>(std::string_view data)
+inline std::string to_json(const OllamaChange& v)
+inline OllamaChange from_json<OllamaChange>(std::string_view data)
 inline std::string to_json(const ProgramBudget& v)
 inline ProgramBudget from_json<ProgramBudget>(std::string_view data)
 inline std::string to_json(const ProgramBudgetEntry& v)
@@ -1146,6 +1177,8 @@ inline std::string to_json(const ProgramBudgetResult& v)
 inline ProgramBudgetResult from_json<ProgramBudgetResult>(std::string_view data)
 inline std::string to_json(const ProgramBudgetChange& v)
 inline ProgramBudgetChange from_json<ProgramBudgetChange>(std::string_view data)
+inline std::string to_json(const OperatorObservation& v)
+inline OperatorObservation from_json<OperatorObservation>(std::string_view data)
 inline std::string to_json(const SelectionChange& v)
 inline SelectionChange from_json<SelectionChange>(std::string_view data)
 inline std::string to_json(const SelectionCandidateV2& v)
@@ -1172,6 +1205,12 @@ struct FrameExchanger
   virtual std::string exchange_frame(std::string_view frame)
 struct ServiceError : std::runtime_error
   std::string code, message
+struct CallContext
+  std::optional<std::chrono::steady_clock::time_point> deadline
+  const std::atomic<bool>* closed
+  std::optional<std::chrono::milliseconds> remaining() const
+  bool done() const
+inline CallContext call_context()
 inline constexpr std::string_view kEndpointContract
 inline constexpr std::string_view kEndpointV2Contract
 struct DescribedService
@@ -1199,6 +1238,7 @@ struct ChatDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct ChatV2
   virtual AdmissionV2 start_with_guarantees(const RequestV2& request, const std::vector<std::string>& guarantees)
   virtual AdmissionV2 start(const RequestV2& request)
@@ -1220,6 +1260,7 @@ struct ChatV2Dispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct ChatV3
   virtual ChatHistoryRead get_history_window()
   virtual ChatAdmission start(const RequestV3& request)
@@ -1241,6 +1282,7 @@ struct ChatV3Dispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct Preloader
   virtual PreloadReply preload(const Request& request)
 template<class Transport>struct PreloaderClient : Preloader
@@ -1256,6 +1298,7 @@ struct PreloaderDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct Embedder
   virtual Embeddings embed(const EmbedRequest& request)
 template<class Transport>struct EmbedderClient : Embedder
@@ -1271,13 +1314,16 @@ struct EmbedderDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct Transcription
   virtual Admission start(const TranscriptionRequest& request)
+  virtual Admission start_by_policy(const std::string& selection_policy, const TranscriptionRequest& request)
   virtual DeltaPage observe(const std::string& operation, const std::int64_t& cursor, const std::int64_t& max_deltas, const std::int64_t& max_bytes, const std::int64_t& wait_ms)
   virtual Cancellation cancel(const std::string& operation)
 template<class Transport>struct TranscriptionClient : Transcription
   Transport& transport_
   Admission start(const TranscriptionRequest& request) override
+  Admission start_by_policy(const std::string& selection_policy, const TranscriptionRequest& request) override
   DeltaPage observe(const std::string& operation, const std::int64_t& cursor, const std::int64_t& max_deltas, const std::int64_t& max_bytes, const std::int64_t& wait_ms) override
   Cancellation cancel(const std::string& operation) override
 struct TranscriptionService
@@ -1290,13 +1336,16 @@ struct TranscriptionDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct Speech
   virtual Admission start(const SpeechRequest& request)
+  virtual Admission start_by_policy(const std::string& selection_policy, const SpeechRequest& request)
   virtual DeltaPage observe(const std::string& operation, const std::int64_t& cursor, const std::int64_t& max_deltas, const std::int64_t& max_bytes, const std::int64_t& wait_ms)
   virtual Cancellation cancel(const std::string& operation)
 template<class Transport>struct SpeechClient : Speech
   Transport& transport_
   Admission start(const SpeechRequest& request) override
+  Admission start_by_policy(const std::string& selection_policy, const SpeechRequest& request) override
   DeltaPage observe(const std::string& operation, const std::int64_t& cursor, const std::int64_t& max_deltas, const std::int64_t& max_bytes, const std::int64_t& wait_ms) override
   Cancellation cancel(const std::string& operation) override
 struct SpeechService
@@ -1309,6 +1358,7 @@ struct SpeechDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct Live
   virtual Admission start(const LiveRequest& request)
   virtual LiveInputResult append(const std::string& operation, const std::int64_t& sequence, const std::vector<std::uint8_t>& audio)
@@ -1332,6 +1382,7 @@ struct LiveDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct Image
   virtual Admission start(const ImageRequest& request)
   virtual DeltaPage observe(const std::string& operation, const std::int64_t& cursor, const std::int64_t& max_deltas, const std::int64_t& max_bytes, const std::int64_t& wait_ms)
@@ -1351,6 +1402,7 @@ struct ImageDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct ImageV2
   virtual AdmissionV2 start_with_guarantees(const ImageRequestV2& request, const std::vector<std::string>& guarantees)
   virtual AdmissionV2 start(const ImageRequestV2& request)
@@ -1372,6 +1424,7 @@ struct ImageV2Dispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct Video
   virtual VideoAdmission start(const VideoRequest& request)
   virtual VideoObservation observe(const std::string& operation)
@@ -1391,6 +1444,7 @@ struct VideoDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct Operator
   virtual HostList hosts()
   virtual HostChange add_host(const std::string& expected_revision, const HostEntry& host)
@@ -1402,6 +1456,9 @@ struct Operator
   virtual RequestPage requests(const std::int64_t& cursor, const std::int64_t& max_entries)
   virtual GatewayState gateway()
   virtual GatewayChange set_gateway(const std::string& expected_revision, const bool& open, const std::string& address)
+  virtual OllamaState ollama()
+  virtual OperatorObservation observe_operator(const std::string& after, const std::int64_t& wait_ms)
+  virtual OllamaChange set_ollama(const std::string& expected_revision, const bool& standard_port, const std::vector<std::string>& extension_origins)
   virtual ProgramBudgetPage program_budgets(const std::string& credential)
   virtual ProgramBudgetResult set_program_budget(const ProgramBudgetChange& request)
 template<class Transport>struct OperatorClient : Operator
@@ -1416,8 +1473,12 @@ template<class Transport>struct OperatorClient : Operator
   RequestPage requests(const std::int64_t& cursor, const std::int64_t& max_entries) override
   GatewayState gateway() override
   GatewayChange set_gateway(const std::string& expected_revision, const bool& open, const std::string& address) override
+  OllamaState ollama() override
+  OperatorObservation observe_operator(const std::string& after, const std::int64_t& wait_ms) override
+  OllamaChange set_ollama(const std::string& expected_revision, const bool& standard_port, const std::vector<std::string>& extension_origins) override
   ProgramBudgetPage program_budgets(const std::string& credential) override
   ProgramBudgetResult set_program_budget(const ProgramBudgetChange& request) override
+  auto observe_operator_pages(const std::string& after, const std::int64_t& wait_ms)
 struct OperatorService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -1428,6 +1489,7 @@ struct OperatorDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct SelectionOperatorV2
   virtual SelectionReadV2 read_effective(const std::string& name)
   virtual SelectionReadV2 read(const std::string& target_program, const std::string& name)
@@ -1455,6 +1517,7 @@ struct SelectionOperatorV2Dispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 inline std::string encode_part(const Part& v)
 inline Part decode_part(std::string_view in)
 inline std::string encode_message(const Message& v)
@@ -1615,6 +1678,10 @@ inline std::string encode_gateway_state(const GatewayState& v)
 inline GatewayState decode_gateway_state(std::string_view in)
 inline std::string encode_gateway_change(const GatewayChange& v)
 inline GatewayChange decode_gateway_change(std::string_view in)
+inline std::string encode_ollama_state(const OllamaState& v)
+inline OllamaState decode_ollama_state(std::string_view in)
+inline std::string encode_ollama_change(const OllamaChange& v)
+inline OllamaChange decode_ollama_change(std::string_view in)
 inline std::string encode_program_budget(const ProgramBudget& v)
 inline ProgramBudget decode_program_budget(std::string_view in)
 inline std::string encode_program_budget_entry(const ProgramBudgetEntry& v)
@@ -1625,6 +1692,8 @@ inline std::string encode_program_budget_result(const ProgramBudgetResult& v)
 inline ProgramBudgetResult decode_program_budget_result(std::string_view in)
 inline std::string encode_program_budget_change(const ProgramBudgetChange& v)
 inline ProgramBudgetChange decode_program_budget_change(std::string_view in)
+inline std::string encode_operator_observation(const OperatorObservation& v)
+inline OperatorObservation decode_operator_observation(std::string_view in)
 inline std::string encode_selection_change(const SelectionChange& v)
 inline SelectionChange decode_selection_change(std::string_view in)
 inline std::string encode_selection_candidate_v2(const SelectionCandidateV2& v)

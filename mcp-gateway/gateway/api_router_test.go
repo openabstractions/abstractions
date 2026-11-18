@@ -21,7 +21,7 @@ import (
 	facaderuntime "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	router "github.com/openabstractions/abstraction-router/go"
 	routerwire "github.com/openabstractions/abstraction-router/go/abstraction/router"
@@ -90,7 +90,7 @@ func TestRouterAPIReadKeepsNativeGuideAndInventoryAuthority(t *testing.T) {
 	r.Survey()
 	var decision atomic.Int32
 	var calls atomic.Int32
-	sink, err := logging.OpenRetainedFileSink(filepath.Join(dir, "logs"), logging.LogsRetention{MaxUse: 4096})
+	sink, err := logstore.OpenRetainedFileSink(filepath.Join(dir, "logs"), logstore.LogsRetention{MaxUse: 4096})
 	if err != nil {
 		t.Fatal(err)
 	}

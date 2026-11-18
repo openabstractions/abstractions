@@ -49,7 +49,7 @@ func panelChoiceRuntime(t *testing.T) (*askclient.ChoiceClient, *askclient.Opera
 		o.QuestionAskPolicy = host.AskPolicyFromRights(policy)
 	})
 	ctx := context.Background()
-	app, err := panelMachine().ResolveAsksChoices(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	app, err := panelMachine().ResolveAsksApplicationV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}

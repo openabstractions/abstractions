@@ -35,7 +35,7 @@ func (f *answererFixture) enrolmentQuestions(t *testing.T, who rwire.Subject) []
 // request reads not_granted and admits one first-use question; asking again
 // replays it; another enrolled assistant can neither see nor answer it; the
 // person's Allow writes the enrollment the Panel writes, with its lapse and
-// reason; afterwards the request reads permitted and the assistant answers.
+// reason. Afterwards the request reads permitted.
 func TestAnAssistantAsksForItsEnrollmentLikeAnyRight(t *testing.T) {
 	f := newAnswererFixture(t)
 	ctx := context.Background()
@@ -85,11 +85,8 @@ func TestAnAssistantAsksForItsEnrollmentLikeAnyRight(t *testing.T) {
 	if d := f.a.askForAnswering(ctx, f.me()); d.Outcome != rwire.DecisionOutcomePermitted {
 		t.Fatalf("after the Allow %v", d.Outcome)
 	}
-	if !f.answerable(f.me(), routine, "allow") {
-		t.Fatal("the enrolled assistant cannot answer a routine question")
-	}
-	if outcome, _ := f.answer(f.me(), routine.ID, "allow"); outcome != "answered" {
-		t.Fatal("explicit new answer after enrollment", outcome)
+	if outcome, _ := f.answer(f.me(), routine.ID, "allow"); outcome != "forbidden" {
+		t.Fatal("enrollment let the assistant answer a permission question", outcome)
 	}
 	if outcome, _ := f.answer(f.me(), q.ID, "allow"); outcome != "forbidden" {
 		t.Fatal("enrollment question became answerable", outcome)

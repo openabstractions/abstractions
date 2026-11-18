@@ -1,0 +1,10 @@
+class StartedLogging
+  bool log(std::int64_t level, std::string message, std::map<std::string, std::string> attributes = { })
+  bool debug(std::string message, std::map<std::string, std::string> attributes = { })
+  bool info(std::string message, std::map<std::string, std::string> attributes = { })
+  bool warn(std::string message, std::map<std::string, std::string> attributes = { })
+  bool error(std::string message, std::map<std::string, std::string> attributes = { })
+  abstraction::logging::AsyncHandler& handler()
+  abstraction::logging::HandlerCounts close(std::chrono::milliseconds timeout)
+inline StartedLogging start_logging(const ResolutionClient& resolver, std::string program)
+inline StartedLogging start_logging(std::string program)

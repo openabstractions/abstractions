@@ -1,0 +1,32 @@
+{
+  "opencode": {
+    "Prefix": "OA OpenCode",
+    "ProcessAction": "CheckOpenCodeClosed",
+    "Actions": [
+      "CheckOpenCodeClosed",
+      "InstallOpenCodeIntegration",
+      "RemoveOpenCodeIntegration",
+      "RollbackOpenCodeInstall",
+      "RollbackOpenCodeRemove",
+      "CommitOpenCodeInstall",
+      "CommitOpenCodeRemove"
+    ],
+    "FailureStages": [
+      "guard_refused",
+      "guard_exception",
+      "trusted_payload",
+      "desktop_fix",
+      "prepare_integration",
+      "prepared_image_receipt",
+      "configuration_request",
+      "configure",
+      "configuration_result"
+    ],
+    "ChildStages": [
+      "prepare_integration",
+      "configure"
+    ],
+    "SettingsAction": "InstallOpenCodeIntegration",
+    "SettingsConflictExit": "80"
+  }
+}

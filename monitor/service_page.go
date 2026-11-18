@@ -14,7 +14,7 @@ import (
 const serviceCommonScript = `const key=new URLSearchParams(location.search).get('k');
 const el=id=>document.getElementById(id);function show(id,x){el(id).textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
 function fail(id,e){ if (typeof oaShowError === 'function') oaShowError(id, e.message || String(e)); else show(id, e.message || String(e)) }
-async function call(path,body,signal){if(body&&body.candidates&&path.split('?')[0]==='/registry/selection')body=await oaPanelRequest(path,body);const r=await fetch(path,{signal,method:body?'POST':'GET',headers:{'X-Panel-Key':key,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});if(!r.ok){const text=await r.text();let reply=null;try{reply=JSON.parse(text)}catch(_){}if(reply&&reply.busy){const e=Error('Another Catalog step is running.');e.busy=reply;throw e}throw Error(text)}return oaPanelResponse(path,await r.json())}
+async function call(path,body,signal){if(body&&body.candidates&&path.split('?')[0]==='/registry/selection')body=await oaPanelRequest(path,body);const r=await fetch(path,{signal,method:body?'POST':'GET',headers:{'X-Panel-Key':key,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});if(!r.ok){const text=await r.text();let reply=null;try{reply=JSON.parse(text)}catch(_){}if(reply&&reply.busy){const e=Error('Another Catalog step is running.');e.busy=reply;throw e}const e=Error(text);e.cause=r.headers&&r.headers.get?r.headers.get('X-Panel-Cause')||'':'';throw e}return oaPanelResponse(path,await r.json())}
 function para(parent,text,cls,title){const p=document.createElement('p');p.textContent=text;if(cls)p.className=cls;if(title)p.title=title;parent.append(p);return p}
 // statusPara writes one finding as an .oa-status line with data-state (ok,
 // error, idle) instead of a page-local class (SPEC §6).
@@ -137,7 +137,8 @@ const appsProviders={entries:null,cursor:'',failure:''};
 // The server titles each entry (appEntryTitle): a reserved title reads as the
 // program's stem, and an entry that added itself says so until it is kept.
 function appsTitle(e){const d=e.application&&e.application.Descriptor;return e.title||d&&d.Title||e.name}
-function appsRunning(e){return !!(e.application&&e.application.Instances&&e.application.Instances.length)}
+function appsAnnounced(e){return !!(e.application&&e.application.Instances&&e.application.Instances.length)}
+function appsRunning(e){return appsAnnounced(e)||e.process_status==='running'}
 function appsHref(name){return '/app/'+encodeURIComponent(name)+'?k='+encodeURIComponent(key)}
 // Rows are kept by registered name and updated in place, so a reread keeps
 // the row a person is on.
@@ -163,6 +164,10 @@ function appsOpenRow(){
  row.status=document.createElement('p');row.status.className='oa-status';row.status.setAttribute('role','status');row.status.setAttribute('aria-live','polite');row.status.setAttribute('data-state','idle');
  row.open.onclick=()=>{appsSay(row,'loading','Opening '+row.label.textContent+'…');location.href=row.link.href+'&open=1'};
  control.append(row.open);row.append(row.link,control,row.status);row.openable=true;return row;
+}
+function appsConnection(row,running){
+ if(!row.connection){row.connection=document.createElement('span');row.connection.className='oa-row-caption';row.connection.textContent='OpenAbstractions connection unavailable';(row.link||row.children[0]).append(row.connection)}
+ row.connection.hidden=!running;
 }
 function appsCanOpen(e){const d=e.application&&e.application.Descriptor;return !!(d&&d.Activation)}
 // An app its installer asked to connect, and that OpenAbstractions did not
@@ -214,7 +219,14 @@ function renderApps(){
  const pendingRows=waiting.map(e=>{const row=appsPendingRows.get(e.name)||appsPendingRow();appsPendingUpdate(row,e);pendingNext.set(e.name,row);return row});
  appsPendingRows=pendingNext;
  const integrated=appsIntegrationNames(),entries=appsState.entries.filter(e=>e&&e.role==='application'&&e.name&&!integrated.has(e.name)).sort((a,b)=>appsTitle(a).localeCompare(appsTitle(b))),next=new Map();
- const rows=pendingRows.concat(entries.map(e=>{const open=appsCanOpen(e),kept=appsRows.get(e.name),row=kept&&!!kept.openable===open?kept:open?appsOpenRow():appsRow();if(open){row.link.href=appsHref(e.name);row.open.hidden=appsRunning(e);row.open.setAttribute('aria-label','Open '+appsTitle(e))}else row.href=appsHref(e.name);row.label.textContent=appsTitle(e);row.caption.textContent=(e.self_registered?'Review needed · ':'')+(appsRunning(e)?'Running':'Not running');next.set(e.name,row);return row}));
+ const rows=pendingRows.concat(entries.map(e=>{
+  const open=appsCanOpen(e),running=appsRunning(e),kept=appsRows.get(e.name),row=kept&&!!kept.openable===open?kept:open?appsOpenRow():appsRow();
+  if(open){row.link.href=appsHref(e.name);row.open.hidden=running;row.open.setAttribute('aria-label','Open '+appsTitle(e))}else row.href=appsHref(e.name);
+  row.label.textContent=appsTitle(e);
+  row.caption.textContent=(e.self_registered?'Review needed · ':'')+(running?'Running':e.process_status==='stopped'?'Not running':'Status unknown');
+  appsConnection(row,running&&!appsAnnounced(e));
+  next.set(e.name,row);return row;
+ }));
  appsRows=next;
  if(rows.length&&rows.length===out.children.length&&rows.every((row,i)=>out.children[i]===row))return;
  out.replaceChildren();
@@ -265,6 +277,7 @@ async function appsCheckRuntime(){
 async function appsRead(signal,wait,source='applications'){
  const state=source==='providers'?appsProviders:appsState,status=source==='providers'?'apps-providers-status':'apps-status';
  const query=new URLSearchParams({source,cursor:state.cursor,wait_ms:String(wait)});
+ if(source==='applications')query.set('process','true');
  const page=await call('/apps/registrations?'+query,undefined,signal);
  if(signal&&signal.aborted)return;
  if(page.outcome!=='page'&&page.outcome!=='stale')throw Object.assign(Error('Registered apps: '+page.outcome),{outcome:page.outcome});

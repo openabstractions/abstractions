@@ -12,8 +12,9 @@ import (
 // (installer/apps/app.wxs, HKCU\Software\OpenAbstractions\Applications\<name>,
 // value manifest). The record says where the manifest lies; the manifest is
 // read and checked as the registration page reads it. Any process of this
-// account can write the record, so stepInstalledApps uses it only inside the
-// package's own folder (setupAppFolder) or for Setup's recorded program.
+// account can write the record, so Apps' waiting rows use it only inside the
+// package's own folder (setupAppFolder) or for Setup's recorded program
+// (trustedInstalledManifest).
 func installedApplicationManifest(name string) (string, bool) {
 	key, err := registry.OpenKey(registry.CURRENT_USER, `Software\OpenAbstractions\Applications\`+name, registry.QUERY_VALUE)
 	if err != nil {

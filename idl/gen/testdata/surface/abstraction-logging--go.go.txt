@@ -1,0 +1,18 @@
+type Handler struct
+type Options struct
+  Program string
+  Level slog.Level
+  Job string
+  Claim *wire.Attestation
+  Machine *client.Machine
+  OnFailure func(error, AsyncCounts)
+  OnRecovery func(AsyncCounts)
+  OnOverflow func(AsyncCounts)
+  Native slog.Handler
+func NewHandler(sink Sink, opts *Options) *Handler
+func (Handler) Counts() AsyncCounts
+func (Handler) Close(ctx context.Context) (AsyncCounts, error)
+func (Handler) Enabled(_ context.Context, l slog.Level) bool
+func (Handler) Handle(ctx context.Context, r slog.Record) error
+func (Handler) WithAttrs(as []slog.Attr) slog.Handler
+func (Handler) WithGroup(name string) slog.Handler

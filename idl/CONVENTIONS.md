@@ -16,9 +16,11 @@ definition language the conventions are written in.
 ## Reading this page
 
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
-"SHOULD NOT", "RECOMMENDED", "MAY" and "OPTIONAL" in this page are to be
-interpreted as described in RFC 2119 and RFC 8174, when, and only when, they
-appear in all capitals, as shown here.
+"SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY" and "OPTIONAL" in this
+page and in every OA contract are to be interpreted as described in BCP 14
+(RFC 2119 and RFC 8174), when, and only when, they appear in all capitals, as
+shown here. A `CONTRACT.md` states this with the one sentence "Key words follow
+idl/CONVENTIONS.md."
 
 A rule id such as `CONV-V1` is declared once, in bold brackets before its
 title, at the head of the rule it names; tests cite it the same way. A retired
@@ -198,9 +200,10 @@ state that arrives first wins. Stopping a wait MUST leave the work running.
 Untestable here: each service's version carries the rule.
 
 **[CONV-D2] A deadline is the remaining budget.** A call MUST carry its
-remaining budget as `deadline_ms` in the envelope ([CONV-A2]). A receiver
-clamps it to its own limit and passes the remainder downstream. Untestable
-here: the envelope arrives with the transport contract's first version.
+remaining budget as `timeout_ms` in the envelope ([CONV-A2]), to a peer that
+advertised it. A receiver clamps it to its own limit and passes the remainder
+downstream. A person wait keeps its own `wait_ms`. The transport contract's
+IPC-A1, IPC-D2 and IPC-S6 hold it.
 
 **[CONV-D3] A cancelled call holds its slot.** A cancelled or closed call MUST
 keep its admission slot until its handler returns. Untestable here: the
@@ -293,8 +296,10 @@ service's version carries the rule.
 decision MUST come from the transport. A payload field never names it.
 Untestable here: each service's admission rule holds it.
 
-**[CONV-A2] One closed envelope.** The envelope carries `deadline_ms`, `call`
-and `traceparent`, and the transport contract owns it. `call` is at most 64
+**[CONV-A2] One closed envelope.** The envelope carries `timeout_ms`, `call`
+and `traceparent`, and the transport contract owns it. These optional members
+are its extension point: each is sent only to a receiver whose session hello
+advertised it. `call` is at most 64
 bytes, is echoed in the reply, grants nothing and is distinct from an
 idempotency key. `traceparent` is the W3C trace context, read by job and
 logging from the envelope. `call` and `traceparent` MUST stay in the envelope.
@@ -396,9 +401,9 @@ Untestable here: each product surface's version carries the rule.
   `invalid_request` where [CONV-E3] says `invalid`. Native error descriptors
   and generated observe pagers keep the served version's error-channel word;
   a pager uses `invalid` only when that service declares it in its error codes.
-- Today's IPC reply code for an unexpected handler failure is `handler_error`;
-  [CONV-E3] spells a server defect `internal` from the transport contract's
-  first version.
+- Published peers using the previous dispatcher can reply `handler_error`
+  for an unexpected handler failure. The generated default is `internal`
+  ([CONV-E3], IPC-E3), and the open vocabulary preserves both words.
 - Storage spells an expired upload or handle `gap` where [CONV-E3] says
   `expired`, until storage's next version.
 - `config@2`, messages@1, registry@3, endpoint@2 and chat@3 carry the shared

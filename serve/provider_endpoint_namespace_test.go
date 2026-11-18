@@ -68,6 +68,13 @@ func TestLaunchedProviderEndpointIsStableWithinOneRuntimeAndAccount(t *testing.T
 		}
 		probed := makeSupervisor(privatetest.Dir(t), principal)
 		probed.p.timing.probeBudget = 2 * time.Second
+		// A Windows-started provider's probe is tied to the child it
+		// started. This process serves the endpoint, so it is that child.
+		self, err := identity.SelfProcess()
+		if err != nil {
+			t.Fatal(err)
+		}
+		probed.childServer.Store(&providerChildServer{process: self, alive: func() (bool, error) { return true, nil }})
 		listener, err := listen.ListenFramed(probed.endpoint, listen.Program)
 		if err != nil {
 			t.Fatal(err)

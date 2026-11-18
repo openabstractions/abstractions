@@ -126,8 +126,9 @@ func TestMessagesAccessConfirmationRequiresCurrentRuleAndAuthorizedLiveInbox(t *
 		{"no-live-inbox-or-revoked", rightswire.DecisionOutcomePermitted, wire.InboxPage{Outcome: wire.OutcomePage, Inboxes: []wire.Inbox{}}, askswire.PermissionOutcomePending, 1},
 		{"needs-permission-is-not-a-permitted-inbox", rightswire.DecisionOutcomePermitted, wire.InboxPage{Outcome: wire.OutcomePage, NeedsPermission: []wire.AgentApplication{{Program: "app:oa-claude-integration", Title: "Claude Code"}}}, askswire.PermissionOutcomePending, 1},
 		// A listing that changed between the runtime's reads, as a just-saved
-		// rule changes it, reads pending with no revision: list again.
-		{"lapsed-snapshot-gap", rightswire.DecisionOutcomePermitted, wire.InboxPage{Outcome: wire.OutcomeGap}, askswire.PermissionOutcomePending, 1},
+		// rule changes it, is listed again once; a second gap reads pending
+		// with no revision.
+		{"lapsed-snapshot-gap", rightswire.DecisionOutcomePermitted, wire.InboxPage{Outcome: wire.OutcomeGap}, askswire.PermissionOutcomePending, 2},
 		{"other-receiver", rightswire.DecisionOutcomePermitted, wire.InboxPage{Outcome: wire.OutcomePage, Inboxes: []wire.Inbox{{Program: "app:other", Context: "opaque", Revision: "r"}}}, askswire.PermissionOutcomePending, 1},
 		// Same-app (architect ruling 2026-11-09): the caller's own row has
 		// the receiver's program and proves no receiver.
@@ -170,7 +171,13 @@ type messagesProbe struct {
 	replyID, replyBody                     string
 	replyResult                            wire.SendResult
 	turnWakes                              []string
+	turnSignals                            []string
+	personTurnErr                          error
 	waitMs                                 int64
+	// fullTools holds the person's promotion per sender and sender chat:
+	// the Allow's end in Unix milliseconds.
+	fullTools      map[string]int64
+	askedFullTools []string
 }
 
 func (p *messagesProbe) SendChat(string, string, wire.ChatSendRequest) (wire.SendResult, error) {
@@ -208,11 +215,33 @@ func (p *messagesProbe) StopForPerson(string) (wire.StopResult, error) {
 	return wire.StopResult{}, errors.New("person-only stop is unavailable to the MCP probe")
 }
 
+// FullTools answers the person's S5 promotion per sender chat from
+// fullTools; ask records the asked chats.
+func (p *messagesProbe) RequestFullTools(i, c string, request wire.FullToolsRequest) (wire.FullToolsResult, error) {
+	key := request.Sender + " " + request.SenderContext
+	if request.Ask {
+		p.askedFullTools = append(p.askedFullTools, key)
+	}
+	if until, ok := p.fullTools[key]; ok && until > time.Now().UnixMilli() {
+		return wire.FullToolsResult{Outcome: wire.FullToolsOutcomeAllowed, UntilUnixMs: until}, nil
+	}
+	if request.Ask {
+		return wire.FullToolsResult{Outcome: wire.FullToolsOutcomePending}, nil
+	}
+	return wire.FullToolsResult{Outcome: wire.FullToolsOutcomeNotAllowed}, nil
+}
+
 func (p *messagesProbe) TurnWake(i, c, wake string) (wire.TurnWakeResult, error) {
 	p.instance = i
 	p.contextName = c
 	p.turnWakes = append(p.turnWakes, wake)
+	p.turnSignals = append(p.turnSignals, "wake:"+wake)
 	return wire.TurnWakeResult{Outcome: wire.OutcomePage}, nil
+}
+
+func (p *messagesProbe) PersonTurn(instance, contextName string) (wire.TurnWakeResult, error) {
+	p.turnSignals = append(p.turnSignals, "person:"+instance+":"+contextName)
+	return wire.TurnWakeResult{Outcome: wire.OutcomePage}, p.personTurnErr
 }
 
 func (p *messagesProbe) InboxOpen(i, c, s string) (wire.InboxChange, error) {

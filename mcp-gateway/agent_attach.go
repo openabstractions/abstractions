@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -228,29 +229,38 @@ func claudeAttachRunArguments(prompt, mode, config, budget, model string) []stri
 
 // agentHeldSessions is every vendor session OA holds in custody in state:
 // OA's own session, every current fork and every fork a later one replaced.
-// Those are never offered for attach.
-func agentHeldSessions(state string) map[string]bool {
+// Those are never offered for attach. A state folder that does not exist yet
+// holds none; an unreadable folder or custody record is an error, since a
+// session it names could otherwise be offered.
+func agentHeldSessions(ctx context.Context, state string) (map[string]bool, error) {
 	held := map[string]bool{}
 	entries, err := os.ReadDir(state)
 	if err != nil {
-		return held
+		// Windows reports a file in the folder's place as a missing path;
+		// only a state path that is absent itself holds no sessions.
+		if _, statErr := os.Lstat(state); errors.Is(statErr, os.ErrNotExist) {
+			return held, nil
+		}
+		return nil, fmt.Errorf("reading OA's agent session custody: %w", err)
 	}
 	for _, entry := range entries {
 		if !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), "claude-session-") || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		raw, err := cas.ReadLimitContext(context.Background(), filepath.Join(state, entry.Name()), agentSessionLimit)
+		raw, err := cas.ReadLimitContext(ctx, filepath.Join(state, entry.Name()), agentSessionLimit)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("reading agent session custody record %s: %w", entry.Name(), err)
 		}
-		if record, err := decodeAgentSession(raw); err == nil {
-			held[record.Session] = true
-			for _, old := range record.Superseded {
-				held[old] = true
-			}
+		record, err := decodeAgentSession(raw)
+		if err != nil {
+			return nil, fmt.Errorf("agent session custody record %s: %w", entry.Name(), err)
+		}
+		held[record.Session] = true
+		for _, old := range record.Superseded {
+			held[old] = true
 		}
 	}
-	return held
+	return held, nil
 }
 
 // The first delivery forks the person's session into an OA-held session with

@@ -12,6 +12,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	"github.com/openabstractions/abstraction-facade/go/probe"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 )
 
 type machinesPolicyFixture struct {
@@ -30,7 +31,7 @@ func TestMachinesDetailsNativeCurrentPolicyAndExpiry(t *testing.T) {
 	var allow, outage atomic.Bool
 	allow.Store(true)
 	panelRightsRuntimeWithDefinitions(t, &allow, &outage, definitions)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	second, err := panelMachine().ResolveRightsOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
@@ -53,15 +54,35 @@ func TestMachinesDetailsNativeCurrentPolicyAndExpiry(t *testing.T) {
 	if got := read(); got.Outcome != "page" || !got.Complete || len(got.Rules) != 1 || !got.Rules[0].Permit {
 		t.Fatalf("actual canonical remote policy: %+v", got)
 	}
-	expiring, err := second.SetRuleForContext(ctx, edit.Revision, rule, 250*time.Millisecond, "private detail expiry")
-	if err != nil || expiring.Outcome != wire.PolicyEditOutcomeApplied {
-		t.Fatal(expiring, err)
+	// The expiry counts from the service's edit time, before the commit is
+	// durable. The snapshot must precede the expiry for the follow to see it;
+	// ReadRule after the snapshot confirms that, and a longer lapse retries a
+	// commit that outlasted the shorter one.
+	var expiring wire.PolicyEdit
+	var initial rightsclient.PolicyObservation
+	var ttl time.Duration
+	revision := edit.Revision
+	for ttl = 250 * time.Millisecond; ; ttl *= 4 {
+		expiring, err = second.SetRuleForContext(ctx, revision, rule, ttl, "private detail expiry")
+		if err != nil || expiring.Outcome != wire.PolicyEditOutcomeApplied {
+			t.Fatal(expiring, err)
+		}
+		if initial, err = second.ObservePolicyContext(ctx, "", 0); err != nil {
+			t.Fatal(err)
+		}
+		current, err := second.ReadRuleContext(ctx, rule.Subject, rule.Action, rule.Resource)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.Outcome == wire.RuleReadOutcomeFound {
+			break
+		}
+		if current.Outcome != wire.RuleReadOutcomeExpired || ttl >= 4*time.Second {
+			t.Fatalf("rule lapsed before its snapshot at ttl %v: %+v", ttl, current)
+		}
+		revision = expiring.Revision
 	}
-	initial, err := second.ObservePolicyContext(ctx, "", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	notice, err := followRightsRevision(ctx, second, initial.Next, time.Second)
+	notice, err := followRightsRevision(ctx, second, initial.Next, ttl+time.Second)
 	if err != nil || notice.Outcome != "changed" || notice.Revision != expiring.Revision {
 		t.Fatal("same-revision expiry", notice, err)
 	}

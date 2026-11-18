@@ -51,7 +51,9 @@ type rightsPageReport struct {
 		Status   string `json:"status"`
 	} `json:"agents"`
 	AgentsSaved    *defaultView `json:"agentsSaved"`
-	AnsweredStatus string       `json:"answeredStatus"`
+	// Exact is the exact permission editor's journey (mode "exact").
+	Exact          *exactEditorJourney `json:"exact"`
+	AnsweredStatus string              `json:"answeredStatus"`
 	Answered       []struct {
 		Lines   []string `json:"lines"`
 		Buttons []string `json:"buttons"`
@@ -151,7 +153,7 @@ func TestRightsPageTypedReviewReachesNativePublicHandler(t *testing.T) {
 		t.Fatalf("page left %d rules, want independent All Use and One Read Block", len(page.Rules))
 	}
 	for _, row := range page.Rules {
-		if row.Selector.Origin != nil || row.Action == "abstraction.credentials/secret.read" && (row.Permit || row.Selector.Name != "alpha") || row.Action == "abstraction.credentials/apply" && (!row.Permit || row.Selector.Scope != wire.ResourceSelectorKindAll.String()) {
+		if row.Expires != "" || row.Selector.Origin != nil || row.Action == "abstraction.credentials/secret.read" && (row.Permit || row.Selector.Name != "alpha") || row.Action == "abstraction.credentials/apply" && (!row.Permit || row.Selector.Scope != wire.ResourceSelectorKindAll.String()) {
 			t.Fatalf("page changed an independently edited rule %+v", row)
 		}
 	}

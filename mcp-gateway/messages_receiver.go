@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"runtime"
 	"strings"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
@@ -27,7 +26,7 @@ func (b *messagesBackend) resolveMessageReceiver(ctx context.Context, label, con
 		return strings.TrimPrefix(label, "app:"), conversation, nil
 	}
 	base := gateway.MessageReceiverName(label)
-	if _, connector := nativecli.AgentTitle(base); runtime.GOOS != "darwin" || !connector {
+	if _, connector := nativecli.AgentTitle(base); !nativecli.VersionedAgentImages() || !connector {
 		return base, conversation, nil
 	}
 	return b.resolveVersionedMessageReceiver(ctx, base, conversation)

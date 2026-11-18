@@ -1,19 +1,19 @@
 package main
 
 import (
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"sync"
 	"testing"
 
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
-	logging "github.com/openabstractions/abstraction-logging/go"
 )
 
 type questionLogSink struct {
 	mu      sync.Mutex
-	records []logging.Record
+	records []logstore.Record
 }
 
-func (s *questionLogSink) Write(r logging.Record) error {
+func (s *questionLogSink) Write(r logstore.Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.records = append(s.records, r)

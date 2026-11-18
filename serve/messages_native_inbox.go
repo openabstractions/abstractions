@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -14,6 +17,8 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	watch "github.com/openabstractions/abstraction-watch/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
 )
 
 // This private prerequisite owns no message receipts and advertises no service.
@@ -23,9 +28,14 @@ type nativeInboxBook struct {
 	rows          map[string]*nativeInbox
 	cancel        context.CancelFunc
 	done          chan struct{}
+	wake          chan struct{}
 	closed        bool
 	retired       map[string]*nativeInbox
 	retiredClaims map[string]bool
+	// enrollment coalesces generation, file and degraded-source checks.
+	enrollment *watch.Recheck
+	// passes counts completed enrollment passes (tests).
+	passes atomic.Int64
 }
 type nativeInbox struct {
 	instance, application, context, status, revision string
@@ -37,13 +47,32 @@ type nativeInbox struct {
 	pin                                              *identity.Binding
 	admission                                        *applicationAgentAdmission
 	chatID, chatTitle, sourceInstance, sourceContext string
+	launcherBox                                      string
 	sourceOnly                                       bool
 	title                                            string // Current presence display claim, captured under the directory lock.
+	// held is captured with a snapshot under the directory lock: a
+	// process-bound Hold kept this row's instance for the row's own process.
+	held bool
 }
+
+// chatOpen reports whether a row of application holds chat for account.
+// The caller holds the directory lock.
+func (b *nativeInboxBook) chatOpen(application, account, chat string) bool {
+	for _, row := range b.rows {
+		if row.application == application && row.subject.Account == account && row.chatID == chat {
+			return true
+		}
+	}
+	return false
+}
+
 type nativeInboxView struct {
 	outcome, holder, revision, context string
 	opened                             time.Time
 	cause                              error
+	// checkpoint writes the chat's coarse durable last-seen time. The
+	// handler runs it after the directory lock is released.
+	checkpoint func() error
 }
 
 var errNativeInboxEvidenceExpired = errors.New("inbox: native evidence expired")
@@ -90,6 +119,45 @@ func nativeInboxPeer(pin *identity.Binding, now time.Time) (*identity.Peer, righ
 	return inspectNativeInboxPeer(pin, now)
 }
 
+// nativeInboxRowPeer inspects a receiving row's retained capture. A row whose
+// instance a process-bound Hold keeps for that same process stays bound to
+// the kernel process the Hold watches: its capture's evidence age does not
+// end it while held. Liveness, the pinned process and every fresh caller's
+// own evidence still apply.
+func nativeInboxRowPeer(pin *identity.Binding, held bool, now time.Time) (*identity.Peer, rights.Subject, string, identity.Process, error) {
+	if pin == nil || !held {
+		return nativeInboxPeer(pin, now)
+	}
+	return inspectNativeInboxPeer(heldNativeInboxCapture{pin}, now)
+}
+
+type heldNativeInboxCapture struct{ nativeInboxPeerCapture }
+
+func (heldNativeInboxCapture) EvidenceValidUntil() time.Time { return time.Time{} }
+
+// heldNativeInboxLocked reports whether a process-bound Hold keeps the row's
+// instance for the process that opened the row, or renewed it last with a
+// timed answer whose lease still runs.
+func (d *applicationDirectory) heldNativeInboxLocked(row *nativeInbox) bool {
+	lease, ok := d.instances[row.instance]
+	return ok && lease.heldFor(row.subject.Account, row.process)
+}
+
+// heldProcessLocked reports whether a process-bound Hold keeps an instance
+// of account announced by process.
+func (d *applicationDirectory) heldProcessLocked(account string, process identity.Process) bool {
+	for _, lease := range d.instances {
+		if lease.heldFor(account, process) {
+			return true
+		}
+	}
+	return false
+}
+
+func (l applicationLease) heldFor(account string, process identity.Process) bool {
+	return (l.hold != nil || l.heldRenewal) && l.announcer != nil && l.owner.Account == account && sameInboxProcess(*l.announcer, process)
+}
+
 func inspectNativeInboxPeer(pin nativeInboxPeerCapture, now time.Time) (*identity.Peer, rights.Subject, string, identity.Process, error) {
 	live, err := pin.Alive()
 	if err != nil {
@@ -105,38 +173,107 @@ func inspectNativeInboxPeer(pin nativeInboxPeerCapture, now time.Time) (*identit
 	if err != nil {
 		return nil, rights.Subject{}, "", identity.Process{}, nativeInboxInspectionFailure(err)
 	}
-	if err = p.Check(listen.Program); err != nil {
-		return nil, rights.Subject{}, "", identity.Process{}, err
-	}
+	// SubjectOf refuses a low-integrity caller before it checks the
+	// program proof.
 	s, err := credservice.SubjectFromPeer(p)
 	if err != nil {
 		return nil, rights.Subject{}, "", identity.Process{}, err
 	}
-	session, ok := applicationSession(p)
-	proc, proof := p.Process.Get()
-	if !ok || proof < identity.ProofKernel || proc.PID <= 0 || proc.Recycled {
-		return nil, rights.Subject{}, "", identity.Process{}, identity.ErrNoBinding
+	subject := rights.Subject{Account: s.Account, Program: s.Program}
+	// A session or proof failure still returns the established subject, so
+	// a caller of another account is refused before an unread fact is
+	// considered (ruling 2026-11-28, 1).
+	session, state := applicationSessionOf(p)
+	if err := sessionReadFailure(state); err != nil {
+		return nil, subject, "", identity.Process{}, err
 	}
-	return p, rights.Subject{Account: s.Account, Program: s.Program}, session, proc, nil
+	proc, proof := p.Process.Get()
+	if proof < identity.ProofKernel || proc.PID <= 0 || proc.Recycled {
+		// Proven below what an inbox needs this time.
+		return nil, subject, "", identity.Process{}, callerUnread(callerFactProcess, identity.ErrNotProven)
+	}
+	return p, subject, session, proc, nil
+}
+
+// nativeInboxPeerFailure classifies an inspection failure for InboxOpen and
+// InboxOpenChat (ruling 2026-11-28, 1): an occurrence whose binding, liveness,
+// evidence, proof or session could not be read this time is unread; a
+// transport that never binds a peer and an established refused fact stay
+// refused.
+func nativeInboxPeerFailure(err error) error {
+	var unread *presenceCallerUnread
+	var inspection *nativeInboxInspectionError
+	switch {
+	case errors.As(err, &unread):
+		return err
+	case errors.Is(err, errPresenceCallerRefused):
+		return err
+	case errors.As(err, &inspection):
+		return callerUnread(callerFactProcess, err)
+	case errors.Is(err, errNativeInboxEvidenceExpired), errors.Is(err, identity.ErrPeerGone), errors.Is(err, identity.ErrPeerMoved):
+		return callerUnread(callerFactBinding, err)
+	case errors.Is(err, identity.ErrNoBinding):
+		return bindingReadFailure(err)
+	}
+	return subjectReadFailure(err)
 }
 
 func sameInboxProcess(a, b identity.Process) bool {
 	return a.PID == b.PID && a.StartTime.Equal(b.StartTime) && a.Generation == b.Generation && !a.Recycled && !b.Recycled
 }
 
+type openCodeBoxClaimFunc func(context.Context, identity.Process, string, string, string) (string, applicationAgentImage, error)
+
 // openNativeInbox retains only the binding of the actual admitted request.
 // Every failure releases the new pin; an opened row owns its independent pin.
-func (d *applicationDirectory) openNativeInbox(ctx context.Context, call *listen.FramedCall, instance, contextName, status string) nativeInboxView {
-	return d.openNativeInboxClaim(ctx, call, instance, contextName, status, nil)
+func (d *applicationDirectory) openNativeInbox(ctx context.Context, call *listen.FramedCall, instance, contextName, status string, stores ...*messageStore) nativeInboxView {
+	return d.openNativeInboxClaim(ctx, call, instance, contextName, status, nil, "", stores...)
 }
 
-func (d *applicationDirectory) openNativeInboxClaim(ctx context.Context, call *listen.FramedCall, instance, contextName, status string, claim *msg.ChatBinding, stores ...*messageStore) nativeInboxView {
+// openNativeInboxClaim opens the caller's inbox, binding a host chat when the
+// claim names one. A chat's first bind, or a changed binding, writes its
+// binding record outside the application directory lock: the open checks the
+// caller under the lock, writes the record after releasing it, then opens
+// again under the lock. A renewal of an unchanged binding writes nothing.
+// predecessor is the host chat the claimed chat continues, or empty.
+func (d *applicationDirectory) openNativeInboxClaim(ctx context.Context, call *listen.FramedCall, instance, contextName, status string, claim *msg.ChatBinding, predecessor string, stores ...*messageStore) nativeInboxView {
+	var bind func() error
+	view := d.openNativeInboxClaimOnce(ctx, call, instance, contextName, status, claim, predecessor, &bind, stores...)
+	if bind == nil {
+		return view
+	}
+	if err := bind(); err != nil {
+		return nativeChatBindingFailure(err)
+	}
+	return d.openNativeInboxClaimOnce(ctx, call, instance, contextName, status, claim, predecessor, nil, stores...)
+}
+
+func nativeChatBindingFailure(err error) nativeInboxView {
+	if errors.Is(err, errMessageChatEnrollmentChanged) || errors.Is(err, errMessageChatEnrollmentMissing) ||
+		errors.Is(err, errMessageChatEnrollmentUnproven) || errors.Is(err, errMessageChatSucceeded) {
+		return nativeInboxView{outcome: "ended"}
+	}
+	return nativeInboxView{outcome: "unavailable", cause: err}
+}
+
+// openNativeInboxClaimOnce is one open under the directory lock. With bind
+// set, a chat binding that needs a durable write sets *bind and answers
+// unavailable; with bind nil the write runs here.
+func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, call *listen.FramedCall, instance, contextName, status string, claim *msg.ChatBinding, predecessor string, bind *func() error, stores ...*messageStore) nativeInboxView {
 	if !nativeMessageStatus(status) {
 		return nativeInboxView{outcome: "invalid"}
 	}
 	pin, err := call.RetainProcess()
 	if err != nil {
-		return nativeInboxView{outcome: "forbidden", cause: err}
+		// The caller's call is gone, or its binding could not be retained
+		// this time: that decides nothing about its authority (rulings
+		// 2026-11-26, 3 and 2026-11-28, 1).
+		if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+			err = callerUnread(callerFactBinding, err)
+		} else {
+			err = bindingReadFailure(err)
+		}
+		return nativeInboxView{outcome: presenceCallerOutcome(err), cause: err}
 	}
 	keep := false
 	defer func() {
@@ -145,8 +282,32 @@ func (d *applicationDirectory) openNativeInboxClaim(ctx context.Context, call *l
 		}
 	}()
 	p, subject, session, proc, err := nativeInboxPeer(pin, d.now())
-	if err != nil || subject.Account != d.owner {
-		return nativeInboxView{outcome: "forbidden", cause: err}
+	if err != nil && subject.Account != "" && subject.Account != d.owner {
+		return nativeInboxView{outcome: "forbidden", cause: errPresenceCallerRefused}
+	}
+	if err != nil {
+		err = nativeInboxPeerFailure(err)
+		return nativeInboxView{outcome: presenceCallerOutcome(err), cause: err}
+	}
+	if subject.Account != d.owner {
+		return nativeInboxView{outcome: "forbidden", cause: errPresenceCallerRefused}
+	}
+	boxScope := ""
+	var boxImage applicationAgentImage
+	boxed := d.openCodeBoxClaim.Load()
+	vendorChat := ""
+	if claim != nil {
+		vendorChat = claim.ChatID
+	}
+	if boxed != nil {
+		boxScope, boxImage, err = (*boxed)(ctx, proc, subject.Account, session, vendorChat)
+		if err != nil || boxScope != "" && claim != nil && claim.Launch != nil {
+			return nativeInboxView{outcome: "forbidden", cause: errPresenceCallerRefused}
+		}
+	}
+	var store *messageStore
+	if len(stores) != 0 {
+		store = stores[0]
 	}
 	// Look up the application through its actual presence, before consulting the
 	// shared enrollment owner. The instance/context never supplies a principal.
@@ -160,6 +321,7 @@ func (d *applicationDirectory) openNativeInboxClaim(ctx context.Context, call *l
 	}
 	view := nativeInboxView{outcome: "forbidden"}
 	var admission applicationAgentAdmission
+	var checkpoint func() error
 	allowed, err := d.withApplicationAgentCapture(ctx, p, l.application, nil, &admission, func() error {
 		if book := d.nativeInboxes; book != nil {
 			book.expireRetiredLocked()
@@ -168,11 +330,29 @@ func (d *applicationDirectory) openNativeInboxClaim(ctx context.Context, call *l
 		if !exists || lease.agentAdmission != nil && !sameNativeInboxAdmission(*lease.agentAdmission, admission) {
 			return nil
 		}
+		if boxScope != "" && (!boxedConnector(l.application, boxScope) ||
+			!samePrograms(boxImage.Program, admission.Image.Program) || boxImage.Key != admission.Image.Key || boxImage.Binding != admission.Image.Binding) {
+			return nil
+		}
 		if d.nativeInboxes != nil && d.nativeInboxes.sourceRetired(subject, proc, contextName) {
 			view.outcome = "ended"
 			return nil
 		}
+		if store != nil && vendorChat == "" && validLauncherContext(contextName) {
+			connector := nativecli.AgentApplicationBase(l.application) != ""
+			typed, err := store.hasTypedChatEnrollment(ctx, subject.Account, admission.Image.Program, contextName, connector)
+			if err != nil {
+				view = nativeInboxView{outcome: "unavailable", cause: err}
+				return nil
+			}
+			if typed {
+				return nil
+			}
+		}
 		targetContext := contextName
+		if boxedChatLaunch(p, claim) {
+			return nil
+		}
 		if claim != nil {
 			if len(claim.ChatID) > 256 || !utf8.ValidString(claim.ChatID) || !nativeMessageStatus(claim.ChatTitle) {
 				view.outcome = "invalid"
@@ -185,7 +365,7 @@ func (d *applicationDirectory) openNativeInboxClaim(ctx context.Context, call *l
 				}
 			}
 			if claim.ChatID == "" {
-				if claim.ChatTitle != "" || claim.SourceInstance != "" || claim.Launch != nil {
+				if claim.ChatTitle != "" || claim.SourceInstance != "" || claim.Launch != nil || predecessor != "" {
 					view.outcome = "invalid"
 					return nil
 				}
@@ -193,9 +373,14 @@ func (d *applicationDirectory) openNativeInboxClaim(ctx context.Context, call *l
 				if d.nativeInboxes == nil {
 					return nil
 				}
-				if len(stores) == 0 || stores[0] == nil {
+				if store == nil {
 					view.outcome = "unavailable"
 					return nil
+				}
+				if boxScope != "" {
+					if err := store.checkLauncherVendorBinding(ctx, subject.Account, admission.Image.Program, claim.ChatID, boxScope); err != nil {
+						return nil
+					}
 				}
 				var source *nativeInbox
 				for _, row := range d.nativeInboxes.rows {
@@ -208,16 +393,67 @@ func (d *applicationDirectory) openNativeInboxClaim(ctx context.Context, call *l
 					return nil
 				}
 				sourceLease, sourceLive := d.instances[claim.SourceInstance]
-				if !sourceLive || !d.now().Before(sourceLease.deadline) {
+				if !sourceLive || sourceLease.expiredAt(d.now()) {
 					return nil
 				}
-				source.chatID = claim.ChatID
-				canonical, err := stores[0].contextForChat(ctx, subject.Account, admission.Image.Program, claim.ChatID, claim)
-				if err != nil {
-					view.outcome, view.cause = "unavailable", err
+				account, program := subject.Account, admission.Image.Program
+				enrollment := admission.enrollmentIdentity
+				if enrollment == "" {
+					view = nativeInboxView{outcome: "unavailable"}
 					return nil
+				}
+				// Bind the source before going outside the directory lock, so
+				// it cannot write two competing chat claims concurrently.
+				source.chatID = claim.ChatID
+				// A predecessor that still holds an open inbox keeps it: a
+				// fork can leave both chats live.
+				if predecessor != "" && (boxScope != "" || d.nativeInboxes.chatOpen(l.application, account, predecessor)) {
+					predecessor = ""
+				}
+				chatAdmission := messageChatAdmission{Identity: enrollment, KeptMs: admission.enrollmentKeptMs, Predecessor: predecessor}
+				write := func(ctx context.Context, claimed *msg.ChatBinding) (string, error) {
+					return store.contextForAdmittedChat(ctx, account, program, claimed.ChatID, chatAdmission, claimed)
+				}
+				if boxScope != "" {
+					write = func(ctx context.Context, claimed *msg.ChatBinding) (string, error) {
+						scope, image, err := (*boxed)(ctx, proc, account, session, claimed.ChatID)
+						if err != nil || scope != boxScope || !samePrograms(image.Program, boxImage.Program) ||
+							image.Key != boxImage.Key || image.Binding != boxImage.Binding {
+							return "", errPresenceCallerRefused
+						}
+						return store.contextForAdmittedChatScope(ctx, account, program, claimed.ChatID, scope, enrollment, claimed)
+					}
+				}
+				canonical, remembered := store.rememberChatContext(account, program, claim.ChatID, boxScope, enrollment, claim)
+				if !remembered && bind != nil {
+					claimed := *claim
+					*bind = func() error {
+						_, err := write(ctx, &claimed)
+						return err
+					}
+					view.outcome = "unavailable"
+					return nil
+				}
+				if !remembered {
+					// The binding changed again between the two opens.
+					var err error
+					if canonical, err = write(ctx, claim); err != nil {
+						view = nativeChatBindingFailure(err)
+						return nil
+					}
 				}
 				view.context = canonical
+				original := store.chatContextName(account, program, claim.ChatID)
+				if canonical == nativecli.LegacyChatReplacement(original) {
+					book := d.nativeInboxes
+					key := l.application + "\x00" + original
+					if old := book.rows[key]; old != nil && old.subject.Account == account && (old.chatID == "" || old.chatID == claim.ChatID) &&
+						samePrograms(old.subject.Program, subject.Program) && old.launcherBox == boxScope {
+						book.retireLocked(key, old)
+					}
+				}
+				chat := claim.ChatID
+				checkpoint = func() error { return store.checkpointChatSeen(ctx, account, program, chat) }
 				declared := false
 				for _, c := range lease.value.Contexts {
 					if c.Name == canonical {
@@ -229,6 +465,12 @@ func (d *applicationDirectory) openNativeInboxClaim(ctx context.Context, call *l
 					return nil
 				}
 				targetContext = canonical
+			}
+		}
+		if l.application == openCodeMessagingApplication && validLauncherContext(targetContext) {
+			if boxScope != "" && vendorChat == "" || boxScope == "" && store != nil &&
+				store.checkLauncherBinding(ctx, subject.Account, admission.Image.Program, targetContext, "") != nil {
+				return nil
 			}
 		}
 		var previous *nativeInbox
@@ -247,11 +489,12 @@ func (d *applicationDirectory) openNativeInboxClaim(ctx context.Context, call *l
 		if view.outcome == "opened" {
 			row := d.nativeInboxes.rows[key]
 			row.admission = lease.agentAdmission
+			row.launcherBox = boxScope
 			// Startup readiness waits on the directory's existing change signal.
 			// Publish after the authenticated inbox admission is attached.
 			d.notifyDirectoryLocked()
 			if previous == nil || previous.instance != row.instance || previous.revision != row.revision {
-				d.recheckMessagesLocked()
+				d.recheckMessageReceiverLocked(row.application)
 			}
 		}
 		return nil
@@ -262,7 +505,23 @@ func (d *applicationDirectory) openNativeInboxClaim(ctx context.Context, call *l
 	if !allowed {
 		return nativeInboxView{outcome: "forbidden"}
 	}
+	if view.outcome == "opened" {
+		view.checkpoint = checkpoint
+	}
 	return view
+}
+
+// boxedChatLaunch reports whether a caller inside an OA box (identity
+// ID-O1) sends host launch facts. Their cwd names a folder the runtime opens
+// for its file key and walks for .git records; a box reaches files only
+// through its grants, and the claim is refused (box admission ruling §3
+// condition 3). Cold resume, the facts' one use, starts Claude and Codex.
+func boxedChatLaunch(p *identity.Peer, claim *msg.ChatBinding) bool {
+	if claim == nil || claim.Launch == nil {
+		return false
+	}
+	_, boxed := identity.BoxSubjectOf(p)
+	return boxed
 }
 
 func sameNativeInboxAdmission(a, b applicationAgentAdmission) bool {
@@ -306,8 +565,10 @@ func (d *applicationDirectory) acquireNativeInboxLocked(pin *identity.Binding, s
 	b := d.nativeInboxes
 	if b == nil {
 		watchCtx, cancel := context.WithCancel(context.Background())
-		b = &nativeInboxBook{d: d, rows: map[string]*nativeInbox{}, cancel: cancel, done: make(chan struct{})}
+		b = &nativeInboxBook{d: d, rows: map[string]*nativeInbox{}, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1)}
+		b.enrollment = watch.NewCheckedRecheck(watchCtx, 0, b.recheckEnrollment)
 		d.nativeInboxes = b
+		d.inboxEnrollment.Store(b.enrollment)
 		go b.watch(watchCtx)
 	}
 	if b.closed {
@@ -332,6 +593,8 @@ func (d *applicationDirectory) acquireNativeInboxLocked(pin *identity.Binding, s
 		// (owner, R20c 2026-11-10). Another process still finds it held.
 		old.pin.Close()
 		delete(b.rows, old.application+"\x00"+old.context)
+		b.wakeWatchLocked()
+		d.retireOwnInstanceLocked(old.instance, instance)
 		old = nil
 	}
 	if old != nil {
@@ -370,6 +633,10 @@ func (d *applicationDirectory) acquireNativeInboxLocked(pin *identity.Binding, s
 			}
 			old.pin.Close()
 			delete(b.rows, old.application+"\x00"+old.context)
+			b.wakeWatchLocked()
+			if sameInboxProcess(old.process, proc) && old.session == session {
+				d.retireOwnInstanceLocked(old.instance, instance)
+			}
 			old = nil
 		}
 	}
@@ -397,6 +664,7 @@ func (d *applicationDirectory) acquireNativeInboxLocked(pin *identity.Binding, s
 		renewed.pin = pin
 		b.rows[key] = &renewed
 		old.pin.Close()
+		b.wakeWatchLocked()
 		return nativeInboxView{outcome: "opened", revision: renewed.revision, opened: renewed.opened}, true
 	}
 	revision, err := applicationToken()
@@ -413,6 +681,7 @@ func (d *applicationDirectory) acquireNativeInboxLocked(pin *identity.Binding, s
 		row.sourceOnly = claim.ChatID == ""
 	}
 	b.rows[key] = row
+	b.wakeWatchLocked()
 	return nativeInboxView{outcome: "opened", revision: revision, opened: row.opened}, true
 }
 
@@ -501,12 +770,12 @@ func (d *applicationDirectory) nativeMessageOwnerLocked(pin *identity.Binding, i
 // Both admission and the presence sweep use this check under directory custody.
 func (d *applicationDirectory) nativeInboxLiveLocked(row *nativeInbox, now time.Time) bool {
 	lease, ok := d.instances[row.instance]
-	if !ok || !now.Before(lease.deadline) || lease.application != row.application || lease.session != row.session || lease.owner.Account != row.subject.Account || !samePrograms(lease.owner.Program, row.subject.Program) {
+	if !ok || lease.expiredAt(now) || lease.application != row.application || lease.session != row.session || lease.owner.Account != row.subject.Account || !samePrograms(lease.owner.Program, row.subject.Program) {
 		return false
 	}
 	for _, context := range lease.value.Contexts {
 		if context.Name == row.context {
-			_, _, _, _, err := nativeInboxPeer(row.pin, now)
+			_, _, _, _, err := nativeInboxRowPeer(row.pin, d.heldNativeInboxLocked(row), now)
 			return err == nil
 		}
 	}
@@ -520,14 +789,18 @@ func (d *applicationDirectory) expireNativeInboxesLocked() {
 	if b == nil {
 		return
 	}
+	before := len(b.rows) + len(b.retired) + len(b.retiredClaims)
 	b.expireRetiredLocked()
 	now := d.now()
 	for key, row := range b.rows {
 		if !d.nativeInboxLiveLocked(row, now) {
 			row.pin.Close()
 			delete(b.rows, key)
-			d.recheckMessagesLocked()
+			d.recheckMessageReceiverLocked(row.application)
 		}
+	}
+	if before != len(b.rows)+len(b.retired)+len(b.retiredClaims) {
+		b.wakeWatchLocked()
 	}
 }
 
@@ -547,6 +820,7 @@ func (b *nativeInboxBook) expireRetiredLocked() {
 		if retiredNativeInboxGone(source) {
 			source.pin.Close()
 			delete(b.retired, key)
+			b.wakeWatchLocked()
 		}
 	}
 	for key := range b.retiredClaims {
@@ -562,25 +836,25 @@ func retiredNativeInboxGone(source *nativeInbox) bool {
 	return err == nil && !alive || errors.Is(err, identity.ErrPeerGone) || errors.Is(err, identity.ErrPeerMoved)
 }
 
-func (b *nativeInboxBook) hasExpiredLocked(now time.Time) bool {
+func (b *nativeInboxBook) hasExpiredLocked(now time.Time, pins inboxExitSources, fallbackOnly bool) bool {
 	for _, lease := range b.d.instances {
-		if !now.Before(lease.deadline) {
+		if !fallbackOnly && lease.expiredAt(now) {
 			return true
 		}
 	}
 	for _, row := range b.rows {
-		if !b.d.nativeInboxLiveLocked(row, now) {
+		if (!fallbackOnly || pins.needsPoll(row)) && !b.d.nativeInboxLiveLocked(row, now) {
 			return true
 		}
 	}
 	for _, source := range b.retired {
-		if retiredNativeInboxGone(source) {
+		if (!fallbackOnly || pins.needsPoll(source)) && retiredNativeInboxGone(source) {
 			return true
 		}
 	}
 	for key := range b.retiredClaims {
 		instance, _, _ := strings.Cut(key, "\x00")
-		if _, live := b.d.instances[instance]; !live {
+		if _, live := b.d.instances[instance]; !fallbackOnly && !live {
 			return true
 		}
 	}
@@ -589,11 +863,11 @@ func (b *nativeInboxBook) hasExpiredLocked(now time.Time) bool {
 
 // Healthy sweeps share publication custody. Expiry repeats its checks after
 // acquiring write custody because an observed lease may have been renewed.
-func (b *nativeInboxBook) sweep(ctx context.Context) bool {
+func (b *nativeInboxBook) sweep(ctx context.Context, pins inboxExitSources, fallbackOnly bool) bool {
 	if !b.d.lockRead(ctx) {
 		return false
 	}
-	expired := b.hasExpiredLocked(b.d.now())
+	expired := b.hasExpiredLocked(b.d.now(), pins, fallbackOnly)
 	b.d.mu.RUnlock()
 	if !expired {
 		return true
@@ -606,40 +880,197 @@ func (b *nativeInboxBook) sweep(ctx context.Context) bool {
 	return true
 }
 
-// Native inbox watch cadences. Every liveness tick retires the rows whose
-// process ended, whose presence lapsed or whose evidence expired; this check
-// reads only the retained process handles. Every enrollment pass rechecks each
-// row's enrollment, image and person answer through the admission owner. That
-// check reads the registration store under the directory lock every presence
-// renewal also needs. One pass checks each distinct application and native
-// program once, however many chats it keeps open. Every message operation and
-// every presence renewal still rechecks its own enrollment.
+// These recovery intervals apply to unsupported process or file notification
+// and to a contended enrollment check, never to a healthy idle source.
 const (
-	nativeInboxLivenessTick   = 100 * time.Millisecond
-	nativeInboxEnrollmentTick = time.Second
+	nativeInboxLivenessTick       = 100 * time.Millisecond
+	nativeInboxEnrollmentBackstop = 30 * time.Second
 )
 
-// Check enrollment outside the directory mutex: its one owner takes that lock
-// and validates the current image and actual person occurrence itself.
+// watch owns the exact retained-process and enrollment file sources. It arms
+// one timer for the next real lease/evidence expiry or an unavailable source.
 func (b *nativeInboxBook) watch(ctx context.Context) {
 	defer close(b.done)
-	ticker := time.NewTicker(nativeInboxLivenessTick)
-	defer ticker.Stop()
-	var checked time.Time
+	pins, enrollment := inboxExitSources{}, inboxEnrollmentSources{}
+	defer func() {
+		pins.reconcile(ctx, b, nil)
+		enrollment.reconcile(b, nil, false)
+	}()
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	var liveness, enrollmentAt time.Time
+	retryEnrollment := false
 	for {
+		if !b.d.lockRead(ctx) {
+			return
+		}
+		roster := make(map[*nativeInbox]struct{}, len(b.rows)+len(b.retired))
+		for _, row := range b.rows {
+			roster[row] = struct{}{}
+		}
+		for _, row := range b.retired {
+			roster[row] = struct{}{}
+		}
+		files, missingImage := b.enrollmentFilesLocked()
+		wall := time.Now()
+		realDeadline := b.planWatchLocked(b.d.now())
+		b.d.mu.RUnlock()
+
+		exited, pollPins := pins.reconcile(ctx, b, roster)
+		if exited {
+			if !b.removeExited(ctx, pins) {
+				return
+			}
+			continue
+		}
+		armed, pollEnrollment := enrollment.reconcile(b, files, retryEnrollment)
+		if armed {
+			// A full read covers the gap before the native sources were armed.
+			b.enrollment.Request()
+		}
+		retryEnrollment = false
+		plan := realDeadline
+		if pollPins {
+			if liveness.IsZero() {
+				liveness = wall.Add(nativeInboxLivenessTick)
+			}
+			plan.include(liveness.Sub(wall))
+		} else {
+			liveness = time.Time{}
+		}
+		if pollEnrollment || missingImage {
+			if enrollmentAt.IsZero() {
+				enrollmentAt = wall.Add(b.d.nativeInboxEnrollmentBackstop())
+			}
+		} else {
+			enrollmentAt = time.Time{}
+		}
+		wake := plan
+		if !enrollmentAt.IsZero() {
+			wake.include(enrollmentAt.Sub(wall))
+		}
+		var expires <-chan time.Time
+		if wake.armed {
+			delay := max(0, wake.delay-time.Since(wall))
+			if timer == nil {
+				timer = time.NewTimer(delay)
+			} else {
+				timer.Reset(delay)
+			}
+			expires = timer.C
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-		}
-		if !b.sweep(ctx) {
-			return
-		}
-		if now := time.Now(); now.Sub(checked) >= nativeInboxEnrollmentTick {
-			if b.checkEnrollment(ctx) {
-				checked = now
+		case <-b.wake:
+			if wake.armed {
+				timer.Stop()
+			}
+			continue
+		case <-expires:
+			if !enrollmentAt.IsZero() && !time.Now().Before(enrollmentAt) {
+				enrollmentAt = time.Time{}
+				retryEnrollment = true
+				b.enrollment.Request()
+			}
+			if plan.armed && time.Since(wall) >= plan.delay {
+				if !liveness.IsZero() && !time.Now().Before(liveness) {
+					liveness = time.Time{}
+				}
+				fallbackOnly := !realDeadline.armed || time.Since(wall) < realDeadline.delay
+				if !b.sweep(ctx, pins, fallbackOnly) {
+					return
+				}
 			}
 		}
+	}
+}
+
+type nativeInboxWatchPlan struct {
+	delay time.Duration
+	armed bool
+}
+
+func (p *nativeInboxWatchPlan) include(delay time.Duration) {
+	delay = max(0, delay)
+	if !p.armed || delay < p.delay {
+		p.armed, p.delay = true, delay
+	}
+}
+
+func (b *nativeInboxBook) planWatchLocked(now time.Time) nativeInboxWatchPlan {
+	var plan nativeInboxWatchPlan
+	for _, lease := range b.d.instances {
+		if lease.hold != nil {
+			continue
+		}
+		plan.include(lease.deadline.Sub(now))
+	}
+	for _, row := range b.rows {
+		if row.pin != nil && !b.d.heldNativeInboxLocked(row) {
+			if until := row.pin.EvidenceValidUntil(); !until.IsZero() {
+				plan.include(until.Sub(now))
+			}
+		}
+	}
+	for key := range b.retiredClaims {
+		instance, _, _ := strings.Cut(key, "\x00")
+		if _, present := b.d.instances[instance]; !present {
+			plan.include(0)
+			break
+		}
+	}
+	return plan
+}
+
+func (b *nativeInboxBook) wakeWatchLocked() {
+	select {
+	case b.wake <- struct{}{}:
+	default:
+	}
+}
+
+// recheckEnrollment is the enrollment recheck's pass. A check deferred by
+// directory custody runs again after one liveness tick, so a revoke that
+// waits for this pass sees its rows retired.
+func (b *nativeInboxBook) recheckEnrollment(ctx context.Context) error {
+	for {
+		if b.checkEnrollment(ctx) {
+			b.passes.Add(1)
+			b.wakeWatchLocked()
+			return nil
+		}
+		if !sleepContext(ctx, nativeInboxLivenessTick) {
+			return ctx.Err()
+		}
+	}
+}
+
+// requestNativeInboxEnrollment requests an enrollment pass without waiting.
+func (d *applicationDirectory) requestNativeInboxEnrollment() {
+	if r := d.inboxEnrollment.Load(); r != nil {
+		r.Request()
+	}
+}
+
+// awaitNativeInboxEnrollment requests an enrollment pass and waits for it
+// within ctx. The caller holds no directory lock.
+func (d *applicationDirectory) awaitNativeInboxEnrollment(ctx context.Context) error {
+	r := d.inboxEnrollment.Load()
+	if r == nil {
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- r.RequestAndWait() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -669,7 +1100,7 @@ func (b *nativeInboxBook) checkEnrollment(ctx context.Context) bool {
 			group := row.application + "\x00" + row.subject.Account + "\x00" + row.subject.Program
 			var seen bool
 			if check, seen = checks[group]; !seen {
-				check.allowed, check.err = b.d.withApplicationAgentAdmissionLock(ctx, p, row.application, nil, &check.admission, nil, false, b.d.tryBackgroundAgentAdmission)
+				check.allowed, check.err = b.d.withApplicationAgentAdmissionLock(ctx, p, row.application, nil, &check.admission, nil, false, b.d.tryBackgroundAgentAdmission, false)
 				if errors.Is(check.err, errNativeInboxEnrollmentDeferred) {
 					return false
 				}
@@ -709,7 +1140,8 @@ func (b *nativeInboxBook) retireLocked(key string, row *nativeInbox) {
 	if b.rows[key] == row {
 		row.pin.Close()
 		delete(b.rows, key)
-		b.d.recheckMessagesLocked()
+		b.wakeWatchLocked()
+		b.d.recheckMessageReceiverLocked(row.application)
 	}
 }
 
@@ -722,7 +1154,7 @@ func (b *nativeInboxBook) snapshotLocked(application string) ([]nativeInbox, err
 			continue
 		}
 		presence, ok := b.d.instances[row.instance]
-		if !ok || !b.d.now().Before(presence.deadline) {
+		if !ok || presence.expiredAt(b.d.now()) {
 			continue
 		}
 		pin, err := row.pin.RetainProcess()
@@ -732,6 +1164,7 @@ func (b *nativeInboxBook) snapshotLocked(application string) ([]nativeInbox, err
 		}
 		copy := *row
 		copy.pin = pin
+		copy.held = b.d.heldNativeInboxLocked(row)
 		rows = append(rows, copy)
 	}
 	return rows, nil
@@ -743,7 +1176,43 @@ func closeNativeInboxSnapshots(rows []nativeInbox) {
 	}
 }
 
+// nativeInboxesEnd is a context the runtime's close of the native inboxes
+// ends. Its zero value is ready.
+type nativeInboxesEnd struct {
+	mu     sync.Mutex
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func (e *nativeInboxesEnd) context() context.Context {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ctx == nil {
+		e.ctx, e.cancel = context.WithCancel(context.Background())
+	}
+	return e.ctx
+}
+
+func (e *nativeInboxesEnd) end() {
+	e.context()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.cancel()
+}
+
+// nativeWaitContext is ctx ended also by the runtime's close of the native
+// inboxes, so a message wait answers at the close instead of at its own end.
+func (d *applicationDirectory) nativeWaitContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	waiting, cancel := context.WithCancel(ctx)
+	if d == nil {
+		return waiting, cancel
+	}
+	stop := context.AfterFunc(d.nativeInboxesEnd.context(), cancel)
+	return waiting, func() { stop(); cancel() }
+}
+
 func (d *applicationDirectory) closeNativeInboxes() {
+	defer d.nativeInboxesEnd.end()
 	d.mu.Lock()
 	d.nativeInboxesClosed = true
 	b := d.nativeInboxes
@@ -762,6 +1231,8 @@ func (d *applicationDirectory) closeNativeInboxes() {
 	d.unlock()
 	if b != nil {
 		<-b.done
+		d.inboxEnrollment.CompareAndSwap(b.enrollment, nil)
+		b.enrollment.Stop()
 	}
 }
 

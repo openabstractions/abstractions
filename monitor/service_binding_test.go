@@ -18,9 +18,7 @@ import (
 // Tests using this package-wide factory must not run in parallel.
 func trustPanelRuntime(t *testing.T, endpoint string) {
 	t.Helper()
-	if runtime.GOOS == "darwin" {
-		t.Skip("verified local fixture requires Program proof unavailable on macOS")
-	}
+	skipWithoutProgramProof(t, "Program proof on macOS needs XPC (ruling 11)")
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

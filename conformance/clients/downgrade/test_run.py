@@ -67,7 +67,7 @@ class TemplateBuilds(unittest.TestCase):
 
         def fake_run(args, cwd, **kwargs):
             calls.append((args, cwd, kwargs['env']))
-            Path(args[3]).write_text('binary', encoding='utf-8')
+            Path(args[args.index('-o') + 1]).write_text('binary', encoding='utf-8')
             return mock.Mock(returncode=0, stdout='', stderr='')
 
         with tempfile.TemporaryDirectory() as temp:

@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 func TestInstallerPhysicalPreparationDoesNotWaitForUnrelatedBatch(t *testing.T) {
@@ -25,7 +24,7 @@ func TestInstallerPhysicalPreparationDoesNotWaitForUnrelatedBatch(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer unlock()
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testWait(t))
 	defer cancel()
 	image, err := copyAgentImage(ctx, stage.Source.Program(), root, AgentOpenCode)
 	if err != nil {

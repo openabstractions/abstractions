@@ -4,17 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 )
 
@@ -27,20 +29,20 @@ const outputWindow = defaultOutputRetention + tmpTenDays
 
 type outputLog struct {
 	mu      sync.Mutex
-	records []logging.Record
+	records []logstore.Record
 }
 
-func (l *outputLog) Write(r logging.Record) error {
+func (l *outputLog) Write(r logstore.Record) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.records = append(l.records, r)
 	return nil
 }
 
-func (l *outputLog) find(msg string) []logging.Record {
+func (l *outputLog) find(msg string) []logstore.Record {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	var found []logging.Record
+	var found []logstore.Record
 	for _, r := range l.records {
 		if r.Msg == msg {
 			found = append(found, r)
@@ -247,7 +249,7 @@ func TestGeneratedOutputPassUnreadableSettingRemovesNothing(t *testing.T) {
 				t.Fatalf("pass=%+v present=%v", pass, f.present(digest))
 			}
 			lines := f.log.find("abstraction.storage/retention.pass")
-			if len(lines) != 1 || lines[0].Attrs["skipped"] != "setting:unavailable" || lines[0].Level != logging.LevelWarn {
+			if len(lines) != 1 || lines[0].Attrs["skipped"] != "setting:unavailable" || lines[0].Level != logstore.LevelWarn {
 				t.Fatalf("pass lines %+v", lines)
 			}
 		})
@@ -303,6 +305,7 @@ func TestGeneratedOutputPassStartsAnUntimedPictureAtTheUpgrade(t *testing.T) {
 // the setting on every pass it runs.
 func TestGeneratedOutputPassRunsAtMostHourly(t *testing.T) {
 	f := newOutputFixture(t)
+	f.publish(t, picture("paced output"))
 	steps := []struct {
 		at  time.Duration
 		ran bool
@@ -473,7 +476,7 @@ func TestRetentionLoopRunsBothPasses(t *testing.T) {
 	}
 	f.advance(outputWindow + time.Minute)
 	ctx, cancel := context.WithCancel(context.Background())
-	wait := f.content.serveInputRetention(ctx)
+	wait := f.content.serveInputRetention(ctx, nil)
 	deadline := time.Now().Add(30 * time.Second)
 	for (f.present(output) || f.present(input)) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -486,4 +489,76 @@ func TestRetentionLoopRunsBothPasses(t *testing.T) {
 	if lines := f.log.find("abstraction.storage/retention.pass"); len(lines) != 1 || lines[0].Attrs["removed"] != "1" || f.reads != 1 {
 		t.Fatalf("pass lines %+v reads %d", lines, f.reads)
 	}
+}
+
+func TestContentRetentionParksAndWakesAtTheEarliestDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newOutputFixture(t)
+		f.content.now = time.Now
+		grantInput(t, f.rights, f.subject, inference.InputImage, contentWriteAction, contentReadAction)
+		input := digestOf(editInputPNG)
+		held, holderReads := true, 0
+		f.content.addInputHolder(func() (map[string]bool, error) {
+			holderReads++
+			return map[string]bool{input: held}, nil
+		})
+		if timer, alarm := contentRetentionAlarm(time.Now(), time.Time{}, time.Time{}); timer != nil || alarm != nil {
+			t.Fatal("an empty retention plan armed an alarm")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		join := f.content.serveInputRetention(ctx, nil)
+		defer func() { cancel(); join() }()
+		synctest.Wait()
+		const idleSpan = 2 * outputSweepInterval
+		time.Sleep(idleSpan)
+		synctest.Wait()
+		if f.reads != 0 || holderReads != 0 || len(f.log.find("abstraction.storage/retention.pass")) != 0 {
+			t.Fatalf("empty worker ran retention: settings reads=%d holder reads=%d", f.reads, holderReads)
+		}
+		start := time.Now()
+		output := f.publish(t, picture("future output"))
+		if outcome := f.content.write(ctx, f.subject, input, editInputPNG); outcome != inference.ContentResolved {
+			t.Fatalf("input write = %v", outcome)
+		}
+		synctest.Wait()
+		if f.reads != 1 || !f.present(output) || !f.present(input) {
+			t.Fatalf("writes did not arm both deadlines: settings reads=%d", f.reads)
+		}
+		time.Sleep(storageservice.RequestRetention - time.Nanosecond)
+		synctest.Wait()
+		if !f.present(input) {
+			t.Fatal("input expired before its identity retention")
+		}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		if !f.present(input) {
+			t.Fatal("live holder did not protect the expired input")
+		}
+		time.Sleep(idleSpan)
+		synctest.Wait()
+		if f.reads != 1 || holderReads != 2 || !f.present(input) || !f.present(output) {
+			t.Fatalf("parked holder or future output triggered a pass: settings reads=%d holder reads=%d", f.reads, holderReads)
+		}
+		held = false
+		f.content.retentionChanged(contentHolderChanged)
+		synctest.Wait()
+		if f.present(input) || !f.present(output) {
+			t.Fatal("holder release did not end exactly the expired input")
+		}
+		time.Sleep(time.Until(start.Add(outputWindow)) - time.Nanosecond)
+		synctest.Wait()
+		if !f.present(output) || f.reads != 1 {
+			t.Fatalf("output pass ran before publication retention: settings reads=%d", f.reads)
+		}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		if f.present(output) || f.reads != 2 {
+			t.Fatalf("output deadline did not trigger a pass: settings reads=%d", f.reads)
+		}
+		time.Sleep(idleSpan)
+		synctest.Wait()
+		if f.reads != 2 {
+			t.Fatalf("drained worker ran again: settings reads=%d", f.reads)
+		}
+	})
 }

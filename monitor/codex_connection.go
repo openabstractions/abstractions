@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,10 +12,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"sync"
-	"time"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -92,7 +92,7 @@ func (p *servicePanel) codexConnectionsForPanel() *codexPanelConnections {
 		return selectCodexPanelCLI(ctx, func(ctx context.Context, program string) ([]byte, error) { return c.command(ctx, program, "--version") })
 	}
 	c.prepare = func(ctx context.Context) (claudePanelImage, error) {
-		if runtime.GOOS == "darwin" {
+		if nativecli.VersionedAgentImages() {
 			c.mu.Lock()
 			view := c.current
 			c.mu.Unlock()
@@ -150,46 +150,44 @@ func (p *servicePanel) enrollCodexImage(ctx context.Context, image claudePanelIm
 		},
 	}
 	return agentConnectionSetup(ctx, image, client, func(ctx context.Context, descriptor fwire.ApplicationDescriptor) (fwire.ApplicationChange, error) {
-		directory, err := panelMachine().ResolveApplications(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+		directory, err := panelMachine().ResolveApplicationsV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 		if err != nil {
 			return fwire.ApplicationChange{}, err
 		}
-		return directory.Register(ctx, descriptor)
+		return directory.WithContext(ctx).Register(descriptor)
 	}, "oa-codex-integration", "Codex integration", true, codexEnrollmentFailureFor)
 }
 
 // Only the original live Add waits. Reads never create or renew a question.
+// The enrollment is read again after each change the asks operator observes
+// (ASK-O18): the person's answer to its question is one, and a read applies
+// a recorded answer before it reports the enrollment.
 func waitCodexEnrollment(ctx context.Context, pending applications.AgentEnrollment, read func(context.Context) (applications.AgentEnrollmentResult, error)) error {
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	observe, err := resolvePanelQuestionChanges(ctx)
+	if err != nil {
+		return err
+	}
+	return followQuestionChanges(ctx, observe, func(ctx context.Context) (bool, error) {
 		result, err := read(ctx)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if result.Outcome != applications.OutcomePage || result.Enrollment == nil {
-			return codexEnrollmentFailureFor(result)
+			return false, codexEnrollmentFailureFor(result)
 		}
 		current := result.Enrollment
 		if current.Application != pending.Application || current.Program != pending.Program || current.Revision != pending.Revision {
-			return errors.New("Codex permission request changed; check again")
+			return false, errors.New("Codex permission request changed; check again")
 		}
 		switch current.State {
 		case applications.AgentEnrollmentStateEnrolled:
-			return ctx.Err()
+			return true, ctx.Err()
 		case applications.AgentEnrollmentStatePending:
+			return false, nil
 		default:
-			return errors.New("Codex permission was not kept; connection preserved")
+			return false, errors.New("Codex permission was not kept; connection preserved")
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-		}
-	}
+	})
 }
 
 func (c *codexPanelConnections) cancelAction() {
@@ -235,7 +233,7 @@ func (c *codexPanelConnections) supported() bool {
 	if c.platform != nil {
 		return c.platform()
 	}
-	return runtime.GOOS == "windows"
+	return agentConnectionsSupported()
 }
 
 func (c *codexPanelConnections) read(ctx context.Context) (view codexConnectionView, err error) {
@@ -509,7 +507,7 @@ func (p *servicePanel) codexConnectionRoutes(mux *http.ServeMux, key string) {
 			if err == nil && action == "add" && view.Owned && view.Registration == "saved" {
 				// The saved connection gets its start recipe.
 				program := view.Program
-				ensureStartRecipeLater(func(ctx context.Context) error { return control.ensureStartRecipe(ctx, program) })
+				ensureStartRecipeLater(p.startRecipeFailed(codexConnectionTitle), func(ctx context.Context) error { return control.ensureStartRecipe(ctx, program) })
 			}
 			if err != nil {
 				var refused *codexEnrollmentFailure

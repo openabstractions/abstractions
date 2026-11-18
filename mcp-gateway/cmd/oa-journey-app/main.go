@@ -152,7 +152,7 @@ func ownedHost(c config, dir string) error {
 		stop()
 		return fmt.Errorf("runtime: %w", err)
 	}
-	key, err := applications.NewRequestKey()
+	key, err := applications.NewIdempotencyKey()
 	if err != nil {
 		stop()
 		return err
@@ -198,7 +198,7 @@ func ownedHost(c config, dir string) error {
 				client, err := applicationsClient(rctx, c)
 				if err == nil {
 					presence.Instance = instance
-					k, _ := applications.NewRequestKey()
+					k, _ := applications.NewIdempotencyKey()
 					var v fwire.ApplicationChange
 					v, err = client.Announce(k, presence)
 					if err == nil && (v.Outcome != fwire.ApplicationOutcomeApplied || v.Instance != instance) {
@@ -265,7 +265,7 @@ func serve(ctx context.Context, dir, instance string, backendDelay time.Duration
 			}
 			continue
 		case "tools/call":
-			if record := appModelAnswer(dir, instance, request.Params.Name, request.Params.Arguments, backendDelay > 0, backendReady); record != nil {
+			if record := appModelAnswer(ctx, dir, instance, request.Params.Name, request.Params.Arguments, backendDelay > 0, backendReady); record != nil {
 				raw, err := appmodel.ToJSON(record)
 				if err != nil {
 					return err
@@ -315,7 +315,7 @@ var journeyWorkflows = []string{"z image turbo", "flux schnell", "z image upscal
 // appModelAnswer answers an application-model tool, or nil for another
 // tool. A command receives the Invocation the gateway built; the stand-in
 // logs it and answers in its context only.
-func appModelAnswer(dir, instance, tool string, arguments json.RawMessage, slowBackend bool, backendReady time.Time) any {
+func appModelAnswer(ctx context.Context, dir, instance, tool string, arguments json.RawMessage, slowBackend bool, backendReady time.Time) any {
 	startup := appmodel.ContextRef{Instance: instance, Context: "startup", Epoch: journeyEpoch}
 	switch tool {
 	case "app_describe":
@@ -351,6 +351,33 @@ func appModelAnswer(dir, instance, tool string, arguments json.RawMessage, slowB
 		}
 		return &appmodel.ContextSnapshot{Outcome: appmodel.ReadingOutcomePage, Context: startup, Revision: revision,
 			Entities: []appmodel.Entity{{ID: "backend", Kind: "backend", Label: "ComfyUI backend", Properties: `{"phase":"` + phase + `","cause":""}`}}}
+	case "app_changes":
+		request, err := appmodel.DecodeChangesRequest(arguments)
+		if err != nil || !slowBackend || request.Context != startup {
+			return &appmodel.ChangeBatch{Outcome: appmodel.ReadingOutcomeStale, Changes: []appmodel.Change{}}
+		}
+		answer := &appmodel.ChangeBatch{Outcome: appmodel.ReadingOutcomePage, Context: startup, Changes: []appmodel.Change{}}
+		if request.AfterRevision == journeyRev && !backendReady.IsZero() && time.Now().Before(backendReady) {
+			wait := min(time.Until(backendReady), time.Duration(request.WaitMs)*time.Millisecond)
+			select {
+			case <-ctx.Done():
+			case <-time.After(wait):
+			}
+		}
+		answer.Revision = journeyRev
+		if !backendReady.IsZero() && !time.Now().Before(backendReady) {
+			answer.Revision = "r2"
+		}
+		switch {
+		case request.AfterRevision == answer.Revision:
+		case request.AfterRevision == journeyRev && answer.Revision == "r2":
+			answer.Changes = append(answer.Changes, appmodel.Change{BaseRevision: journeyRev, Revision: "r2",
+				Patch: `[{"op":"replace","path":"/entities/backend/properties/phase","value":"running"}]`})
+			logf(dir, "startup changed to running")
+		default:
+			answer.Outcome, answer.Reason = appmodel.ReadingOutcomeGap, "after_revision"
+		}
+		return answer
 	case "workflow.list", "workflow.inputs":
 	default:
 		return nil

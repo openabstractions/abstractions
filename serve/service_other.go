@@ -13,5 +13,5 @@ func serviceCommand(args []string, _, diagnostics io.Writer) error {
 	if len(args) == 0 {
 		return commandMistake(diagnostics, "service: a command is required", "openabstractions service --help")
 	}
-	return &exitError{code: 2, err: errors.New("service begin-upgrade|end-upgrade|start|upgrade-check are Windows Installer actions")}
+	return &exitError{code: exitUsage, err: errors.New("service begin-upgrade|end-upgrade|start|upgrade-check are Windows Installer actions")}
 }

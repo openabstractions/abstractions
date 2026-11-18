@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unicode"
 	"unicode/utf8"
 	"unsafe"
@@ -34,7 +35,92 @@ var (
 	// default button, for the real-input check of an answer click.
 	questionPrompt  atomic.Pointer[QuestionPrompt]
 	questionDefault atomic.Int32
+	// questionResult is that dialog's committed answer while it shows the
+	// result in the same window; nil before the person answers.
+	questionResult atomic.Pointer[inWindowResult]
 )
+
+// inWindowDefaultWait and inWindowDefaultHold bound a committed answer's
+// window when the prompt names no bound of its own.
+const (
+	inWindowDefaultWait = 6 * time.Second
+	inWindowDefaultHold = 3 * time.Second
+)
+
+// inWindowResult is one answered question whose window stays open with its
+// buttons disabled until the result sentence has shown, or until the wait
+// bound passes. Only the dialog's UI thread reads or writes it.
+type inWindowResult struct {
+	results    <-chan string
+	button     int32
+	value      string
+	wait, hold time.Duration
+	clicked    time.Time
+	shown      time.Time
+	closing    bool
+	// text keeps the shown sentence's UTF-16 alive for the TaskDialog.
+	text []uint16
+}
+
+type inWindowStep int
+
+const (
+	inWindowWait inWindowStep = iota
+	inWindowShow
+	inWindowClose
+)
+
+// beginInWindowResult starts prompt's Commit for the chosen button.
+func beginInWindowResult(prompt QuestionPrompt, button int32, value string, now time.Time) *inWindowResult {
+	r := &inWindowResult{results: prompt.Commit(value), button: button, value: value,
+		wait: prompt.ResultWait, hold: prompt.ResultHold, clicked: now}
+	if r.wait <= 0 {
+		r.wait = inWindowDefaultWait
+	}
+	if r.hold <= 0 {
+		r.hold = inWindowDefaultHold
+	}
+	return r
+}
+
+// step is what the window does at now: keep waiting, show the sentence, or
+// close. A sentence that has not arrived by the wait bound is never shown.
+func (r *inWindowResult) step(now time.Time) (inWindowStep, string) {
+	if !r.shown.IsZero() {
+		if now.Sub(r.shown) >= r.hold {
+			return inWindowClose, ""
+		}
+		return inWindowWait, ""
+	}
+	if r.results == nil {
+		return inWindowClose, ""
+	}
+	select {
+	case sentence := <-r.results:
+		if sentence == "" {
+			return inWindowClose, ""
+		}
+		r.shown = now
+		return inWindowShow, sentence
+	default:
+	}
+	if now.Sub(r.clicked) >= r.wait {
+		return inWindowClose, ""
+	}
+	return inWindowWait, ""
+}
+
+// closable reports whether Escape, the close box or a dismissal may close the
+// window now: only once the result shows. While the answer commits they are
+// ignored, and the wait bound closes the window.
+func (r *inWindowResult) closable() bool { return !r.shown.IsZero() }
+
+// questionCommits reports whether the answer button at index commits in the
+// window. A credential form's Allow keeps its own in-window flow.
+func questionCommits(prompt QuestionPrompt, index int) bool {
+	return prompt.Commit != nil && index >= 0 && index < len(prompt.Choices) &&
+		(prompt.CredentialForm == nil || prompt.Choices[index].Value != "allow")
+}
 
 // hwndTopmost is HWND_TOPMOST, (HWND)-1.
 const hwndTopmost = ^uintptr(0)
@@ -55,6 +141,8 @@ const (
 	tdmClickButton             = 0x0466
 	tdfCallbackTimer           = 0x0800
 	tdmEnableButton            = 0x046F
+	tdmSetElementText          = 0x046C
+	tdeMainInstruction         = 3 // TASKDIALOG_ELEMENTS: content 0, expanded 1, footer 2
 	tdnCreated                 = 0
 	tdnButtonClicked           = 2
 	tdnTimer                   = 4
@@ -237,7 +325,18 @@ type QuestionPrompt struct {
 	Kind          string
 	// OnShown runs on the UI thread once the question window is displayed.
 	OnShown func()
-	parent  uintptr
+	// Commit, when set, records the person's answer while the window stays
+	// open (ASK-INWINDOW-RESULT). The window calls it once, on its UI thread,
+	// with the chosen value, and it returns at once. The window disables its
+	// buttons and waits up to ResultWait for one result sentence on the
+	// returned channel. It shows the sentence in place of the question line
+	// for ResultHold, then closes. An empty sentence, a nil channel or no
+	// sentence by ResultWait closes the window at once. ShowQuestion still
+	// returns the chosen value.
+	Commit     func(option string) <-chan string `json:"-"`
+	ResultWait time.Duration                     `json:"-"`
+	ResultHold time.Duration                     `json:"-"`
+	parent     uintptr
 	// chime is this prompt's one alert sound, shared by both renderers so a
 	// Windows 11 layout that falls back to TaskDialog plays it once.
 	chime *questionChime
@@ -474,7 +573,9 @@ func showTaskDialogQuestion(prompt QuestionPrompt) (option string, err error) {
 	flags, common, defaultButton := questionPresentationFlags(prompt)
 	questionPrompt.Store(&prompt)
 	questionDefault.Store(defaultButton)
+	questionResult.Store(nil)
 	defer questionPrompt.Store(nil)
+	defer questionResult.Store(nil)
 	config := taskDialogConfig{
 		Size:                 uint32(taskDialogConfigSize),
 		Parent:               syscall.Handle(prompt.parent),
@@ -505,6 +606,11 @@ func showTaskDialogQuestion(prompt QuestionPrompt) (option string, err error) {
 	runtime.KeepAlive(prompt)
 	if hresult != 0 {
 		return "", fmt.Errorf("show Windows permission question: HRESULT %#x", hresult)
+	}
+	// A committed answer closes the window through Cancel; the person's
+	// choice is the answer.
+	if r := questionResult.Load(); r != nil {
+		return r.value, nil
 	}
 	if selected == idcCancel {
 		return prompt.Dismiss, nil
@@ -541,6 +647,10 @@ func taskDialogNotify(hwnd, msg, wparam, _ uintptr, ref uintptr) uintptr {
 			pendingTaskDialogChime.Swap(nil).ring()
 		}
 	case tdnTimer:
+		if r := questionResult.Load(); question && r != nil {
+			taskDialogResultStep(hwnd, r)
+			return 0
+		}
 		// wparam is the time since the dialog was created, in milliseconds.
 		if question && !questionArmed.Load() && questionArmedAfter(wparam) {
 			questionArmed.Store(true)
@@ -548,16 +658,56 @@ func taskDialogNotify(hwnd, msg, wparam, _ uintptr, ref uintptr) uintptr {
 			setQuestionButtons(hwnd, true)
 		}
 	case tdnButtonClicked:
+		if r := questionResult.Load(); question && r != nil {
+			// The answer is committing or its result shows. Only the
+			// window's own close, or Escape and the close box once the
+			// result shows, end it.
+			if r.closing || r.closable() && (wparam == idcCancel || wparam == idcClose) {
+				r.closing = true
+				return 0
+			}
+			return sFalse
+		}
 		if question && !questionClickAllowed(questionArmed.Load(), wparam) {
 			return sFalse
 		}
 		if question && !taskDialogRealInput(hwnd, wparam) {
 			return sFalse
 		}
+		if prompt := questionPrompt.Load(); question && prompt != nil && questionCommits(*prompt, int(wparam)-firstQuestionButton) {
+			r := beginInWindowResult(*prompt, int32(wparam), prompt.Choices[int(wparam)-firstQuestionButton].Value, time.Now())
+			questionResult.Store(r)
+			setQuestionButtons(hwnd, false)
+			sendMessage.Call(hwnd, tdmEnableButton, idcCancel, 0)
+			return sFalse
+		}
 	case tdnDestroyed:
 		activeTaskDialogHwnd.CompareAndSwap(hwnd, 0)
 	}
 	return 0
+}
+
+// taskDialogResultStep advances a committed answer on the TaskDialog's timer:
+// the result sentence replaces the question line, and the window closes after
+// the hold or at the wait bound.
+func taskDialogResultStep(hwnd uintptr, r *inWindowResult) {
+	step, sentence := r.step(time.Now())
+	switch step {
+	case inWindowShow:
+		text, err := syscall.UTF16FromString(sentence)
+		if err != nil {
+			r.shown = time.Time{}
+			r.results = nil
+			taskDialogResultStep(hwnd, r)
+			return
+		}
+		r.text = text
+		sendMessage.Call(hwnd, tdmSetElementText, tdeMainInstruction, uintptr(unsafe.Pointer(&r.text[0])))
+	case inWindowClose:
+		r.closing = true
+		sendMessage.Call(hwnd, tdmEnableButton, idcCancel, 1)
+		sendMessage.Call(hwnd, tdmClickButton, idcCancel, 0)
+	}
 }
 
 // taskDialogRealInput decides an answer click in the question TaskDialog by

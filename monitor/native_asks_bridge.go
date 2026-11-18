@@ -39,7 +39,9 @@ type nativeAsksFrame struct {
 	More    bool              `json:"more,omitempty"`
 	Aborted bool              `json:"aborted,omitempty"`
 	// Notification is one application notification (ASK-N7).
-	Notification *nativeNotification `json:"notification,omitempty"`
+	Notification           *nativeNotification `json:"notification,omitempty"`
+	NotificationAttempt    string              `json:"notification_attempt,omitempty"`
+	NotificationDeadlineMS int64               `json:"notification_deadline_ms,omitempty"`
 }
 
 // nativeNotification is one application notification for the launcher's
@@ -68,6 +70,8 @@ type nativeAsksReply struct {
 	Page     string `json:"page,omitempty"`
 	// A notification click's prepared arguments (ASK-N7).
 	Args string `json:"args,omitempty"`
+	// A confirmation disposition echoes both the notification ID and this attempt.
+	NotificationAttempt string `json:"notification_attempt,omitempty"`
 	// A panel-request: method, absolute oa-panel URL, the Panel's request
 	// headers and a base64 body.
 	Method  string            `json:"method,omitempty"`
@@ -90,6 +94,8 @@ type nativeAsksResponse struct {
 // Correlation is child-local dialog lifetime, never authority. A session loss
 // invalidates the current dialog even if an unlock arrives before its answer.
 type nativeAsksBridge struct {
+	// sessionSignal reports every lock, unlock and close.
+	sessionSignal
 	ctx        context.Context
 	out        io.Writer
 	outMu      sync.Mutex
@@ -109,6 +115,7 @@ type nativeAsksBridge struct {
 	// onNotificationClosed a closed notification's record ID (ASK-N7).
 	onNotification       func(args string)
 	onNotificationClosed func(id string)
+	notificationPost     *nativeNotificationPost
 }
 
 // servePanel routes the launcher's panel requests to server.
@@ -246,14 +253,19 @@ func (b *nativeAsksBridge) session(unlocked bool) {
 	if !unlocked {
 		b.dismiss(nativeAsksResponse{err: errPromptNotShown})
 	}
+	b.notify()
 }
 
 func (b *nativeAsksBridge) close(err error) {
 	b.mu.Lock()
 	b.closed, b.unlocked = err, false
 	b.revision++
+	if post := b.notificationPost; post != nil {
+		post.receive(errNotificationSurfaceUnavailable)
+	}
 	b.mu.Unlock()
 	b.dismiss(nativeAsksResponse{err: err})
+	b.notify()
 }
 
 // read accepts one bounded JSON object per line. The only commands are session
@@ -284,6 +296,9 @@ func (b *nativeAsksBridge) read(in io.Reader, openPanel func(string) error) erro
 }
 
 func (b *nativeAsksBridge) accept(reply nativeAsksReply, openPanel func(string) error) error {
+	if reply.Kind != "notification-confirmed" && reply.NotificationAttempt != "" {
+		return errors.New("unexpected native notification attempt")
+	}
 	switch reply.Kind {
 	case "owned-bootstrap", "owned-input", "owned-end", "owned-core-activation", "owned-core-output", "owned-core-completed":
 		if b.owned == nil {
@@ -342,6 +357,8 @@ func (b *nativeAsksBridge) accept(reply nativeAsksReply, openPanel func(string) 
 			go b.onNotificationClosed(reply.ID)
 		}
 		return nil
+	case "notification-result", "notification-confirmed":
+		return b.acceptNotificationResult(reply)
 	case "open-panel":
 		if reply.ID != "" || reply.Option != "" || reply.Error != "" || reply.Unlocked != nil || reply.Args != "" {
 			return errors.New("invalid native Panel request")

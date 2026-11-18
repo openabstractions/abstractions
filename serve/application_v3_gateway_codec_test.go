@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -278,7 +279,7 @@ func TestApplicationV3GatewayExpectedCanonicalAnswer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = appmodel.DecodeOne(encoded); err != nil {
+			if _, err = appmodel.Decode(encoded); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = applicationV3Answer(row.tool, appmodel.EncodeEnvelope(&appmodel.Envelope{Call: &appmodel.GatewayCall{Application: "app", Instance: "i", Tool: "app_describe", Arguments: appmodel.Raw("{}")}})); err == nil {
@@ -354,6 +355,46 @@ func TestApplicationV3GatewayNamesTheMissingField(t *testing.T) {
 		_, err := decodeApplicationV3Invocation(appmodel.GatewayCall{Application: "app", Instance: "i1", Tool: row.tool, Arguments: appmodel.Raw(row.arguments)})
 		if got := applicationV3CodecWord(err); got != row.want {
 			t.Errorf("%s %s: %q, want %q", row.tool, row.arguments, got, row.want)
+		}
+	}
+}
+
+func TestApplicationV3GatewayDetailScreensSecretValues(t *testing.T) {
+	d := &appmodel.Description{Kinds: []appmodel.Kind{{Name: "node", Fields: []appmodel.KindField{{Name: "api_key", Role: appmodel.FieldRoleSecret}}}}}
+	for _, tc := range []struct {
+		arguments string
+		want      []string
+	}{
+		{`{"api_key":"sk-direct","title":"open"}`, []string{"sk-direct"}},
+		{`{"ops":[{"op":"set","node":"7","widget":"api_key","value":"sk-named"}]}`, []string{"sk-named", "7", "set"}},
+		{`{"widget":"seed","value":"public"}`, nil},
+	} {
+		got := applicationV3SecretValues(d, tc.arguments)
+		slices.Sort(got)
+		want := slices.Clone(tc.want)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: held %q, want %q", tc.arguments, got, want)
+		}
+	}
+	var dropped []error
+	g := &applicationV3Gateway{report: func(err error) { dropped = append(dropped, err) }}
+	if kept := g.screenDetail("comfyui", "graph.edit", d, `{}`, "app:page_error", "The page threw a TypeError while editing the canvas."); kept == "" || len(dropped) != 0 {
+		t.Fatalf("a clean detail was dropped: %v", dropped)
+	}
+	if kept := g.screenDetail("comfyui", "graph.edit", d, `{"widget":"api_key","value":"sk-named"}`, "app:page_error", "The key sk-named was refused."); kept != "" || len(dropped) != 1 || strings.Contains(dropped[0].Error(), "sk-named") {
+		t.Fatalf("detail %q, log %v", kept, dropped)
+	}
+}
+
+// A malformed answer _meta is a display field: it reads as no detail.
+func TestOwnedApplicationDetailFailsOpen(t *testing.T) {
+	for raw, want := range map[string]string{
+		``: "", `{}`: "", `{"org.openabstractions/appmodel":"x"}`: "", `{"org.openabstractions/appmodel":{"detail":7}}`: "",
+		`{"org.openabstractions/appmodel":{"detail":"The page stopped answering."}}`: "The page stopped answering.",
+	} {
+		if got := ownedApplicationDetail(json.RawMessage(raw)); got != want {
+			t.Fatalf("%s: %q, want %q", raw, got, want)
 		}
 	}
 }

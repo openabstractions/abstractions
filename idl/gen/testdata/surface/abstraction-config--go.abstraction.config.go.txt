@@ -162,6 +162,13 @@ func (ObservationOutcomeV2) UnmarshalJSON(data []byte) error
 func ObservationOutcomeV2Values() []ObservationOutcomeV2
 func (ObservationOutcomeV2) IsKnown() bool
 func (ObservationOutcomeV2) Known() bool
+type Mechanism string
+const MechanismNative
+const MechanismPolled
+const MechanismNone
+func MechanismValues() []Mechanism
+func (Mechanism) IsKnown() bool
+func (Mechanism) Known() bool
 type ServiceErrorCode string
 const ServiceErrorCodeHandlerError
 const ServiceErrorCodeInvalidResult
@@ -169,6 +176,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 const ServiceErrorCodeStorageUnavailable
 const ServiceErrorCodeCallerUnavailable
 const ServiceErrorCodeIdentityRequired
@@ -393,10 +401,12 @@ type ConfigObservationV2 struct
   Refusal *oaImported0
   AgeMs *int64
   Cause string
+  Changed []string
 type DescribeResult struct
   Outcome ReadOutcome
   Descriptors []KeyDescriptor
   Refusal *oaImported0
+  Mechanism *Mechanism
 type EndpointRefusalDetail struct
   Source EndpointRefusalSource
   Decision EndpointRefusalDecision
@@ -442,6 +452,8 @@ type FrameWriter interface
   WriteFrame(frame []byte) error
 type DispatchError string
 func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 func ServiceName(frame []byte) (string, error)
 func ServiceMethod(frame []byte) (service string, method string, err error)
 type FrameExchanger interface
@@ -461,6 +473,7 @@ type ServedService interface
   ServiceContract() string
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
 type ConfigReader interface
@@ -471,6 +484,8 @@ type ConfigReaderClient struct
 func NewConfigReaderClient(t ConfigReaderTransport) *ConfigReaderClient
 type ConfigReaderDispatcher struct
   Handler ConfigReader
+  HandlerFor func(ctx context.Context) ConfigReader
+func (ConfigReaderClient) WithContext(ctx context.Context) *ConfigReaderClient
 func (ConfigReaderDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ConfigReaderClient) Read(overrides RunOverrides) (result Snapshot, err error)
 func (ConfigReaderDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -479,6 +494,7 @@ func (ConfigReaderDispatcher) ServiceContract() string
 func (ConfigReaderDispatcher) DescribeServiceDefinitionHash() string
 func (ConfigReaderDispatcher) WriteFrame(frame []byte) error
 func (ConfigReaderDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ConfigReaderDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type ConfigEditor interface
   ReadUser() (UserSnapshot, error)
   ReplaceUser(expectedRevision string, values UserSettings) (UserReplaceResult, error)
@@ -488,6 +504,8 @@ type ConfigEditorClient struct
 func NewConfigEditorClient(t ConfigEditorTransport) *ConfigEditorClient
 type ConfigEditorDispatcher struct
   Handler ConfigEditor
+  HandlerFor func(ctx context.Context) ConfigEditor
+func (ConfigEditorClient) WithContext(ctx context.Context) *ConfigEditorClient
 func (ConfigEditorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ConfigEditorClient) ReadUser() (result UserSnapshot, err error)
 func (ConfigEditorClient) ReplaceUser(expectedRevision string, values UserSettings) (result UserReplaceResult, err error)
@@ -497,6 +515,7 @@ func (ConfigEditorDispatcher) ServiceContract() string
 func (ConfigEditorDispatcher) DescribeServiceDefinitionHash() string
 func (ConfigEditorDispatcher) WriteFrame(frame []byte) error
 func (ConfigEditorDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ConfigEditorDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type ConfigObserver interface
   Observe(overrides RunOverrides, cursor string, waitMs int64) (ConfigObservation, error)
 type ConfigObserverTransport interface
@@ -505,6 +524,8 @@ type ConfigObserverClient struct
 func NewConfigObserverClient(t ConfigObserverTransport) *ConfigObserverClient
 type ConfigObserverDispatcher struct
   Handler ConfigObserver
+  HandlerFor func(ctx context.Context) ConfigObserver
+func (ConfigObserverClient) WithContext(ctx context.Context) *ConfigObserverClient
 func (ConfigObserverDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ConfigObserverClient) Observe(overrides RunOverrides, cursor string, waitMs int64) (result ConfigObservation, err error)
 func (ConfigObserverClient) ObservePages(overrides RunOverrides, cursor string, waitMs int64) func(func(ConfigObservation, error) bool)
@@ -514,6 +535,7 @@ func (ConfigObserverDispatcher) ServiceContract() string
 func (ConfigObserverDispatcher) DescribeServiceDefinitionHash() string
 func (ConfigObserverDispatcher) WriteFrame(frame []byte) error
 func (ConfigObserverDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ConfigObserverDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type ConfigReaderV2 interface
   Read(names []string) (ReadResult, error)
   Describe() (DescribeResult, error)
@@ -523,6 +545,8 @@ type ConfigReaderV2Client struct
 func NewConfigReaderV2Client(t ConfigReaderV2Transport) *ConfigReaderV2Client
 type ConfigReaderV2Dispatcher struct
   Handler ConfigReaderV2
+  HandlerFor func(ctx context.Context) ConfigReaderV2
+func (ConfigReaderV2Client) WithContext(ctx context.Context) *ConfigReaderV2Client
 func (ConfigReaderV2Dispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ConfigReaderV2Client) Read(names []string) (result ReadResult, err error)
 func (ConfigReaderV2Client) Describe() (result DescribeResult, err error)
@@ -532,6 +556,7 @@ func (ConfigReaderV2Dispatcher) ServiceContract() string
 func (ConfigReaderV2Dispatcher) DescribeServiceDefinitionHash() string
 func (ConfigReaderV2Dispatcher) WriteFrame(frame []byte) error
 func (ConfigReaderV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ConfigReaderV2Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type ConfigEditorV2 interface
   ReadUser() (UserReadResultV2, error)
   ReplaceUser(expectedRevision string, changes []Change) (UserReplaceResultV2, error)
@@ -541,6 +566,8 @@ type ConfigEditorV2Client struct
 func NewConfigEditorV2Client(t ConfigEditorV2Transport) *ConfigEditorV2Client
 type ConfigEditorV2Dispatcher struct
   Handler ConfigEditorV2
+  HandlerFor func(ctx context.Context) ConfigEditorV2
+func (ConfigEditorV2Client) WithContext(ctx context.Context) *ConfigEditorV2Client
 func (ConfigEditorV2Dispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ConfigEditorV2Client) ReadUser() (result UserReadResultV2, err error)
 func (ConfigEditorV2Client) ReplaceUser(expectedRevision string, changes []Change) (result UserReplaceResultV2, err error)
@@ -550,23 +577,32 @@ func (ConfigEditorV2Dispatcher) ServiceContract() string
 func (ConfigEditorV2Dispatcher) DescribeServiceDefinitionHash() string
 func (ConfigEditorV2Dispatcher) WriteFrame(frame []byte) error
 func (ConfigEditorV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ConfigEditorV2Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+func ParkedServiceMethod(frame []byte) (service, method string, parked bool, err error)
 type ConfigObserverV2 interface
   Observe(cursor string, waitMs int64) (ConfigObservationV2, error)
+  ObserveKeys(names []string, cursor string, waitMs int64) (ConfigObservationV2, error)
 type ConfigObserverV2Transport interface
   FrameExchanger
 type ConfigObserverV2Client struct
 func NewConfigObserverV2Client(t ConfigObserverV2Transport) *ConfigObserverV2Client
 type ConfigObserverV2Dispatcher struct
   Handler ConfigObserverV2
+  HandlerFor func(ctx context.Context) ConfigObserverV2
+  ParkedObserveKeys func(context.Context, *int64) (ConfigObserverV2, error)
+func (ConfigObserverV2Client) WithContext(ctx context.Context) *ConfigObserverV2Client
 func (ConfigObserverV2Dispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ConfigObserverV2Client) Observe(cursor string, waitMs int64) (result ConfigObservationV2, err error)
 func (ConfigObserverV2Client) ObservePages(cursor string, waitMs int64) func(func(ConfigObservationV2, error) bool)
+func (ConfigObserverV2Client) ObserveKeys(names []string, cursor string, waitMs int64) (result ConfigObservationV2, err error)
+func (ConfigObserverV2Client) ObserveKeysPages(names []string, cursor string, waitMs int64) func(func(ConfigObservationV2, error) bool)
 func (ConfigObserverV2Dispatcher) DescribeService() (contract string, ready bool, why string)
 func (ConfigObserverV2Dispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (ConfigObserverV2Dispatcher) ServiceContract() string
 func (ConfigObserverV2Dispatcher) DescribeServiceDefinitionHash() string
 func (ConfigObserverV2Dispatcher) WriteFrame(frame []byte) error
 func (ConfigObserverV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ConfigObserverV2Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 const ConfigCatalogueJSON
 func ValidateConfigValue(v *Value) error
 func ConfigKeyDescriptors() []KeyDescriptor

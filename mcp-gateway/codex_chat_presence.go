@@ -3,15 +3,13 @@ package main
 import (
 	"context"
 	"errors"
-	"io"
-	"net"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
-	"github.com/openabstractions/abstraction-facade/go/client"
 )
 
 var errChatSourceAdmissionUnavailable = errors.New("actual native source admission unavailable")
+var errAgentChatLegacyReplaced = errors.New("legacy native chat has a fresh inbox")
 
 func (b *messagesBackend) chatSourceUnavailableError() error {
 	if b.status == nil || b.status.admission == nil {
@@ -19,87 +17,85 @@ func (b *messagesBackend) chatSourceUnavailableError() error {
 	}
 	a := b.status.admission
 	a.mu.Lock()
-	cause := a.lost
+	// A source refused for version skew or a held context carries that
+	// refusal, so the chat receiver retries it as slowly and names it.
+	refused, lost := a.refused, a.lost
 	a.mu.Unlock()
-	return errors.Join(errChatSourceAdmissionUnavailable, cause)
-}
-
-func (b *messagesBackend) chatSourceRefusal() error {
-	if b.status == nil || b.status.admission == nil {
-		return nil
-	}
-	a := b.status.admission
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	var factory *agentNativeFactoryError
-	if a.refused == nil && errors.As(a.lost, &factory) && !chatFactoryAvailability(factory) && !agentVersionSkew(factory) {
-		return &agentPresenceTerminalError{cause: a.lost}
-	}
-	if a.refused == nil && a.lost != nil && (messagesWatchFailure(a.lost, "unavailable") == "invalid" || messagesWatchFailure(a.lost, "unavailable") == "forbidden") {
-		return a.lost
-	}
-	return a.refused
+	return errors.Join(errChatSourceAdmissionUnavailable, refused, lost)
 }
 
 // The canonical claim uses the original source's retained admission and its
 // transport context. It creates no new source or authority on re-admission.
+// chatSourceProof proves the source admission with one runtime call, waiting
+// briefly for a source that is re-admitting; chatSourceClient uses the source
+// admission as it stands. A source that is not admitted is a loss, unless its
+// own admission received a final verdict.
 func (b *messagesBackend) chatSourceProof(ctx context.Context) (nativeMessages, func(), wire.Outcome, error) {
+	return b.chatSource(ctx, true)
+}
+
+func (b *messagesBackend) chatSourceClient(ctx context.Context) (nativeMessages, func(), wire.Outcome, error) {
+	return b.chatSource(ctx, false)
+}
+
+func (b *messagesBackend) chatSource(ctx context.Context, prove bool) (nativeMessages, func(), wire.Outcome, error) {
 	if ctx.Err() != nil {
 		return nil, func() {}, wire.OutcomeUnavailable, ctx.Err()
 	}
-	call, finish, admitted := b.BeginNativeTool(ctx, "oa_messages_watch")
+	var call context.Context
+	var finish func()
+	var admitted bool
+	if prove {
+		call, finish, admitted = b.BeginNativeTool(ctx, "oa_messages_watch")
+	} else if b.status != nil {
+		call, finish, admitted = b.status.admission.begin(ctx)
+	} else {
+		call, finish, admitted = ctx, func() {}, true
+	}
 	if !admitted {
 		finish()
-		if codexReceivingRetired(b) {
-			return nil, func() {}, wire.OutcomeEnded, nil
-		}
-		if err := b.chatSourceRefusal(); err != nil {
-			err = establishedChatError(err)
-			var terminal *agentPresenceTerminalError
-			if errors.As(err, &terminal) {
-				b.status.admission.refuse(err, true)
+		// The source's own verdict is final here too; its supervisor has
+		// already ended the helper. A source whose connection is closing is
+		// a loss: the receiver's context ends with it.
+		if b.status != nil && b.status.admission != nil {
+			a := b.status.admission
+			a.mu.Lock()
+			final, closed := a.final, a.closed
+			a.mu.Unlock()
+			if final && !closed {
+				return nil, func() {}, wire.OutcomeUnavailable, a.finalError()
 			}
-			return nil, func() {}, wire.OutcomeInvalid, err
 		}
 		return nil, func() {}, wire.OutcomeUnavailable, b.chatSourceUnavailableError()
 	}
 	cancel := func() {}
 	if b.status != nil && b.status.admission != nil {
-		a := b.status.admission
-		a.mu.Lock()
-		deadline := a.deadline
-		a.mu.Unlock()
-		call, cancel = context.WithDeadline(call, deadline)
+		call, cancel = context.WithDeadline(call, b.status.admission.budget())
 	}
 	done := func() { cancel(); finish() }
 	client, err := b.native(call)
 	if err != nil {
-		ownedCanceled := call.Err() != nil && ctx.Err() == nil
 		done()
-		if ownedCanceled && agentPresenceCompletion(err, true) == nil && !codexReceivingRetired(b) {
-			return nil, func() {}, wire.OutcomeUnavailable, errors.Join(errChatSourceAdmissionUnavailable, err)
+		if agentVersionSkew(err) {
+			// Skew is retried slowly and named; it is no availability loss.
+			return nil, func() {}, wire.OutcomeUnavailable, err
 		}
-		if !agentVersionSkew(err) && !chatFactoryAvailability(err) {
-			err = &agentPresenceTerminalError{cause: err}
-		}
-		return nil, func() {}, wire.OutcomeUnavailable, establishedChatError(err)
+		return nil, func() {}, wire.OutcomeUnavailable, errors.Join(errChatSourceAdmissionUnavailable, err)
 	}
 	return client, done, wire.OutcomeOpened, nil
-}
-
-func chatFactoryAvailability(err error) bool {
-	if messagesWatchFailure(err, "unavailable") != "unavailable" {
-		return false
-	}
-	var resolution *client.ResolutionError
-	return errors.As(err, &resolution) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func (b *messagesBackend) bindChat(thread string) error {
 	if !codexQueueThread.MatchString(thread) {
 		return errors.New("native host chat metadata unavailable")
 	}
-	return b.bindChatID(thread)
+	if err := b.bindChatID(thread); err != nil {
+		return err
+	}
+	//unchecked: an unknown Codex folder reads as "", which names no rollout
+	home, _ := codexReceivingHome()
+	b.setChatPredecessor(codexRolloutPredecessor(home, thread))
+	return nil
 }
 
 func (b *messagesBackend) bindChatID(thread string) error {
@@ -117,7 +113,7 @@ func (b *messagesBackend) newChatReceiver(ctx context.Context, configure ...func
 		return nil, nil, ctx.Err()
 	}
 	b.chatMu.Lock()
-	priorContext, chatID, launch := b.chatContext, b.chatID, b.chatLaunch
+	priorContext, replacement, chatID, launch, predecessor := b.chatContext, b.chatReplacement, b.chatID, b.chatLaunch, b.chatPredecessor
 	b.chatMu.Unlock()
 	if chatID == "" || b.chatPresence == nil {
 		return nil, nil, errors.New("canonical chat receiving unavailable")
@@ -128,12 +124,6 @@ func (b *messagesBackend) newChatReceiver(ctx context.Context, configure ...func
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
-		if sourceOutcome == wire.OutcomeUnavailable && chatFactoryAvailability(err) {
-			return nil, nil, errors.Join(errChatSourceAdmissionUnavailable, err)
-		}
-		if class := messagesWatchFailure(err, "unknown"); class == "invalid" || class == "forbidden" {
-			return nil, nil, &agentPresenceTerminalError{cause: err}
-		}
 		return nil, nil, err
 	}
 	if sourceOutcome != wire.OutcomeOpened {
@@ -143,40 +133,68 @@ func (b *messagesBackend) newChatReceiver(ctx context.Context, configure ...func
 	// This lease occurrence is captured once per dispatch. Re-admission keeps
 	// b's original native process/source context and independently bound chat.
 	sourceInstance := b.inboxInstance()
-	allocated, err := native.InboxOpenChat(sourceInstance, b.contextName, "", wire.ChatBinding{ChatID: chatID, SourceInstance: sourceInstance, Launch: launch})
+	var generation uint64
+	if b.status != nil && b.status.recovery != nil {
+		generation = b.status.recovery.generation()
+	}
+	allocated, err := openChatInbox(native, sourceInstance, b.contextName, "", wire.ChatBinding{ChatID: chatID, SourceInstance: sourceInstance, Launch: launch}, predecessor)
 	if err != nil {
+		// Transport, decode and service errors are losses, never verdicts.
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
-		if messagesWatchFailure(err, "unknown") == "unknown" || errors.Is(err, context.Canceled) && agentPresenceCompletion(err, true) == nil && !codexReceivingRetired(b) {
-			return nil, nil, errors.Join(errChatSourceAdmissionUnavailable, err)
+		if agentVersionSkew(err) {
+			return nil, nil, err
 		}
-		return nil, nil, &agentPresenceTerminalError{cause: err}
+		return nil, nil, errors.Join(errChatSourceAdmissionUnavailable, err)
 	}
 	b.status.recordChatOpenOutcome(allocated.Outcome)
-	if allocated.Outcome == wire.OutcomeUnavailable || allocated.Outcome == wire.OutcomeUnknown {
+	switch allocated.Outcome {
+	case wire.OutcomePage, wire.OutcomeOpened:
+	case wire.OutcomeForbidden, wire.OutcomeEnded:
+		// The runtime's enrollment verdict on this chat.
+		return nil, nil, &agentPresenceTerminalError{cause: &agentInboxOutcomeError{outcome: allocated.Outcome}}
+	default:
 		return nil, nil, errors.Join(errChatSourceAdmissionUnavailable, &agentInboxOutcomeError{outcome: allocated.Outcome})
 	}
-	if allocated.Outcome != wire.OutcomePage && allocated.Outcome != wire.OutcomeOpened {
-		return nil, nil, &agentPresenceTerminalError{cause: &agentInboxOutcomeError{outcome: allocated.Outcome}}
-	}
 	if !agentRoutingContext.MatchString(allocated.Context) {
-		return nil, nil, &agentPresenceTerminalError{cause: errors.New("native chat allocation unavailable")}
+		return nil, nil, errors.Join(errChatSourceAdmissionUnavailable, errors.New("native chat allocation unavailable"))
 	}
 	contextName := allocated.Context
-	if priorContext != "" && priorContext != contextName {
-		return nil, nil, &agentPresenceTerminalError{cause: errors.New("native chat owner changed; reopen the connection")}
+	expected := priorContext
+	if replacement != "" {
+		expected = replacement
 	}
-	b.chatMu.Lock()
-	b.chatContext = contextName
-	b.chatMu.Unlock()
+	if expected != "" && expected != contextName {
+		return nil, nil, &agentPresenceTerminalError{cause: errAgentChatContextChanged}
+	}
 	status := &messagesInboxStatus{admission: new(agentToolAdmission), chatReceiver: true, routingBound: true, chatSource: true, chatID: chatID, chatSourceInstance: b.inboxInstance, chatSourceContext: b.contextName}
 	status.chatLaunch = launch
+	status.chatPredecessor = predecessor
 	status.chatSourceProof = b.chatSourceProof
+	status.chatSourceClient = b.chatSourceClient
+	if b.status != nil {
+		status.recovery = b.status.recovery
+		status.chatSourceAdmission = b.status.admission
+	}
+	if status.recovery != nil && ctx.Value(claudeColdBindingKey{}) == nil && replacement == "" {
+		status.admittedRuntime = generation
+		status.chatReplaced = make(chan struct{})
+		status.authorizeChatReplace = func(old, fresh string) bool {
+			b.chatMu.Lock()
+			defer b.chatMu.Unlock()
+			if b.chatContext != old || b.chatID != chatID || b.chatReplacement != "" ||
+				b.chatReceiver == nil || b.chatReceiver.status != status {
+				return false
+			}
+			b.chatReplacement = fresh
+			return true
+		}
+	}
 	b.chatMu.Lock()
 	adapter := b.adapter
 	b.chatMu.Unlock()
-	receiver := &messagesBackend{Backend: b.Backend, application: b.application, contextName: contextName, native: b.native, status: status, chatID: chatID, adapter: adapter, replyOnly: b.replyOnly, decideFullTools: b.decideFullTools}
+	receiver := &messagesBackend{Backend: b.Backend, application: b.application, contextName: contextName, native: b.native, codexHeaders: b.codexHeaders, status: status, chatID: chatID, adapter: adapter, replyOnly: b.replyOnly, decideFullTools: b.decideFullTools}
 	for _, prepare := range configure {
 		if err := prepare(receiver); err != nil {
 			return nil, nil, err
@@ -184,8 +202,21 @@ func (b *messagesBackend) newChatReceiver(ctx context.Context, configure ...func
 	}
 	receiving, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	// Its presence owner starts below. A tool call that finds the receiver
+	// first waits for that owner's admission instead of answering at once.
+	status.admission.supervise()
 	b.chatMu.Lock()
+	if b.chatContext != priorContext || b.chatReplacement != replacement || b.chatID != chatID {
+		b.chatMu.Unlock()
+		cancel()
+		return nil, nil, &agentPresenceTerminalError{cause: errAgentChatContextChanged}
+	}
+	b.chatContext = contextName
 	b.chatReceiver = receiver
+	if b.chatBound != nil {
+		close(b.chatBound)
+		b.chatBound = nil
+	}
 	b.chatMu.Unlock()
 	go func() {
 		defer close(done)
@@ -204,20 +235,114 @@ func (b *messagesBackend) newChatReceiver(ctx context.Context, configure ...func
 	}, nil
 }
 
+// followChatReceiver owns the Claude or OpenCode receiver for one host chat.
+// Each fresh inbox starts its own watches and wake receipts.
+func (b *messagesBackend) followChatReceiver(ctx context.Context, configure func(context.Context, *messagesBackend) error) (func(), error) {
+	lifetime, stop := context.WithCancel(ctx)
+	open := func() (*messagesBackend, func(), error) {
+		route, cancel := context.WithCancel(lifetime)
+		receiver, release, err := b.newChatReceiver(route, func(receiver *messagesBackend) error {
+			return configure(route, receiver)
+		})
+		if err != nil {
+			cancel()
+			return nil, nil, err
+		}
+		return receiver, func() { cancel(); release() }, nil
+	}
+	receiver, release, err := open()
+	if err != nil {
+		stop()
+		return nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-lifetime.Done():
+			release()
+			return
+		case <-receiver.status.chatReplaced:
+			release()
+		}
+		delay := agentReadmitFirstDelay
+		for lifetime.Err() == nil {
+			if _, waitErr := b.status.admission.waitAfterPark(lifetime); waitErr != nil {
+				return
+			}
+			_, release, err := open()
+			if err == nil {
+				defer release()
+				<-lifetime.Done()
+				return
+			}
+			if agentPresenceFinal(lifetime, err) || !errors.Is(err, errChatSourceAdmissionUnavailable) {
+				return
+			}
+			timer := time.NewTimer(delay)
+			select {
+			case <-lifetime.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			delay = min(delay*2, agentReadmitMaxDelay)
+		}
+	}()
+	return func() { stop(); <-done }, nil
+}
+
 func (b *messagesBackend) chatBodyBackend(ctx context.Context) (*messagesBackend, bool) {
-	b.chatMu.Lock()
-	required, receiver := b.requireChat, b.chatReceiver
-	b.chatMu.Unlock()
-	if !required {
-		return b, true
-	}
-	if receiver == nil {
-		return nil, false
-	}
+	return b.chatBody(ctx, false)
+}
+
+// chatBoundBackend is chatBodyBackend for a model's own tool call. A call
+// that arrives before the host has bound this connection's chat, as an
+// inbox open at the start of a chat can, waits for that binding under the
+// call's admission deadline. The host's watch keeps chatBodyBackend: an
+// unbound watch answers unavailable at once, and the host binds again.
+func (b *messagesBackend) chatBoundBackend(ctx context.Context) (*messagesBackend, bool) {
+	return b.chatBody(ctx, true)
+}
+
+func (b *messagesBackend) chatBody(ctx context.Context, awaitBinding bool) (*messagesBackend, bool) {
 	// A tool call carries its admission deadline: a chat receiver that is
 	// re-admitting its context, as after a runtime stall, gets the same
 	// bounded wait as the connection's own admission.
 	until, waits := ctx.Value(agentAdmissionUntilKey{}).(time.Time)
+	var receiver *messagesBackend
+	for {
+		b.chatMu.Lock()
+		required := b.requireChat
+		receiver = b.chatReceiver
+		var bound chan struct{}
+		if required && receiver == nil && awaitBinding && waits {
+			if b.chatBound == nil {
+				b.chatBound = make(chan struct{})
+			}
+			bound = b.chatBound
+		}
+		b.chatMu.Unlock()
+		if !required {
+			return b, true
+		}
+		if receiver != nil {
+			break
+		}
+		if bound == nil {
+			return nil, false
+		}
+		expired, stop := admissionTimer(until)
+		select {
+		case <-bound:
+			stop()
+		case <-expired:
+			return nil, false
+		case <-ctx.Done():
+			stop()
+			return nil, false
+		}
+	}
 	for chatReceivingPresence(ctx, receiver) != nil {
 		if ctx.Err() != nil || !waits || receiver.status == nil || !receiver.status.admission.awaitAdmission(ctx, until) {
 			return nil, false

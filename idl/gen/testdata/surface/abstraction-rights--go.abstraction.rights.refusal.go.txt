@@ -1,0 +1,56 @@
+type Raw string
+type RefusalSource string
+const RefusalSourceRights
+const RefusalSourceCredentials
+const RefusalSourceLicense
+const RefusalSourceTerms
+const RefusalSourceIdentity
+const RefusalSourceOS
+func RefusalSourceValues() []RefusalSource
+func (RefusalSource) IsKnown() bool
+func (RefusalSource) Known() bool
+type RefusalDecision uint32
+const RefusalDecisionDenied
+const RefusalDecisionNotGranted
+const RefusalDecisionPersonOnly
+func (RefusalDecision) String() string
+func (RefusalDecision) WireName() (string, bool)
+func ParseRefusalDecision(word string) (RefusalDecision, bool)
+func (RefusalDecision) MarshalText() ([]byte, error)
+func (RefusalDecision) UnmarshalText(text []byte) error
+func (RefusalDecision) MarshalJSON() ([]byte, error)
+func (RefusalDecision) UnmarshalJSON(data []byte) error
+func RefusalDecisionValues() []RefusalDecision
+func (RefusalDecision) IsKnown() bool
+func (RefusalDecision) Known() bool
+type RefusalAsk uint32
+const RefusalAskAvailable
+const RefusalAskNone
+func (RefusalAsk) String() string
+func (RefusalAsk) WireName() (string, bool)
+func ParseRefusalAsk(word string) (RefusalAsk, bool)
+func (RefusalAsk) MarshalText() ([]byte, error)
+func (RefusalAsk) UnmarshalText(text []byte) error
+func (RefusalAsk) MarshalJSON() ([]byte, error)
+func (RefusalAsk) UnmarshalJSON(data []byte) error
+func RefusalAskValues() []RefusalAsk
+func (RefusalAsk) IsKnown() bool
+func (RefusalAsk) Known() bool
+type RefusalDetail struct
+  Source RefusalSource
+  Decision RefusalDecision
+  Ask RefusalAsk
+  Action string
+  Question string
+  Credential string
+  RetryAfterMs int64
+type Refusal struct
+  Word string
+  Offset int
+func (Refusal) Error() string
+func ToJSON(v any) (out []byte, err error)
+func FromJSON(data []byte, v any) error
+func DecodeRefusalDetailAt(in []byte, depth, limit int) (*RefusalDetail, int, error)
+func EncodeRefusalDetailAt(v *RefusalDetail, depth int) []byte
+func EncodeRefusalDetail(v *RefusalDetail) []byte
+func DecodeRefusalDetail(in []byte) (*RefusalDetail, error)

@@ -23,12 +23,12 @@ const registrationReadSettle = 5 * time.Second
 // is then skipped, and the caller reuses the role projection made from that
 // state (readRoles). Message progress and every client call that checks an
 // agent's enrollment take this path.
-func (s *applicationV3Registrations) refreshLocked(ctx context.Context) (reused bool, err error) {
+func (s *applicationV3Registrations) refreshLocked(ctx context.Context, admit registryRepairAdmission) (reused bool, err error) {
 	stamp, settled := s.listingStamp(time.Now())
 	if settled && s.readStamp != "" && stamp == s.readStamp {
 		return true, nil
 	}
-	if err := s.readLocked(ctx); err != nil {
+	if err := s.readLocked(ctx, admit); err != nil {
 		return false, err
 	}
 	if settled {

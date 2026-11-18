@@ -33,8 +33,22 @@ func (r *applicationV3BoundReceiver) Call(string, appmodel.GatewayCall) (applica
 	return r.call, nil
 }
 
+type applicationOfferPlanProbe struct {
+	applications.ApplicationsOperator
+	plan applications.ModelOfferDownloadPlan
+	page applications.ModelOfferPage
+}
+
+func (r *applicationOfferPlanProbe) ReadModelOffer(string, string, string) (applications.ModelOfferDownloadPlan, error) {
+	return r.plan, nil
+}
+
+func (r *applicationOfferPlanProbe) ListModelOffers(string) (applications.ModelOfferPage, error) {
+	return r.page, nil
+}
+
 type applicationV3BoundTransport struct {
-	receiver *applications.ApplicationsDispatcher
+	receiver interface{ ExchangeFrame([]byte) ([]byte, error) }
 	size     int
 }
 
@@ -61,6 +75,12 @@ func measureApplicationV3Reply(v any) (int, error) {
 	case applications.CallResult:
 		r.call = value
 		_, err = c.Call("measure", appmodel.GatewayCall{Application: "measure", Instance: "measure", Tool: "app_describe", Arguments: appmodel.Raw("{}")})
+	case applications.ModelOfferDownloadPlan:
+		t.receiver = &applications.ApplicationsOperatorDispatcher{Handler: &applicationOfferPlanProbe{plan: value}}
+		_, err = applications.NewApplicationsOperatorClient(t).ReadModelOffer("measure", "measure", "measure")
+	case applications.ModelOfferPage:
+		t.receiver = &applications.ApplicationsOperatorDispatcher{Handler: &applicationOfferPlanProbe{page: value}}
+		_, err = applications.NewApplicationsOperatorClient(t).ListModelOffers("")
 	default:
 		return 0, errors.New("applications: unsupported reply measurement")
 	}

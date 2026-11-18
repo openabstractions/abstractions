@@ -69,6 +69,26 @@ pub enum DescriptionOutcome
   pub const ALL: [Self; 5]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub mod setting_kind
+  pub const BOOLEAN: &str
+  pub const INTEGER: &str
+  pub const BYTES: &str
+  pub const DURATION: &str
+  pub const TEXT: &str
+  pub const CHOICE: &str
+  pub const ALL: [&str; 6]
+pub mod panel_section_kind
+  pub const STATUS: &str
+  pub const COMMANDS: &str
+  pub const SETTINGS: &str
+  pub const FOLDERS: &str
+  pub const PANE: &str
+  pub const AGENT: &str
+  pub const ALL: [&str; 6]
+pub mod panel_input_source
+  pub const ENTITY: &str
+  pub const FOLDER: &str
+  pub const ALL: [&str; 2]
 pub enum CleanupState
   Done
   Pending
@@ -96,7 +116,8 @@ pub mod service_error_code
   pub const UNKNOWN_SERVICE: &str
   pub const UNKNOWN_METHOD: &str
   pub const WRONG_MODE: &str
-  pub const ALL: [&str; 6]
+  pub const INTERNAL: &str
+  pub const ALL: [&str; 7]
 pub struct ProducerCheck
   kind: ::std::string::String
   copy: ::std::string::String
@@ -132,6 +153,21 @@ pub struct ModelRecipe
   engine: ::std::string::String
   modalities: ::std::vec::Vec<::std::string::String>
   objects: ::std::vec::Vec<RecipeObject>
+pub struct OfferFile
+  role: ::std::string::String
+  name: ::std::string::String
+  artifact: OAImported2
+  sources: ::std::vec::Vec<OAImported3>
+pub struct ModelOffer
+  model: ::std::string::String
+  title: ::std::string::String
+  engine: ::std::string::String
+  modalities: ::std::vec::Vec<::std::string::String>
+  license: ::std::string::String
+  terms: ::std::string::String
+  files: ::std::vec::Vec<OfferFile>
+pub struct ModelOffers
+  offers: ::std::vec::Vec<ModelOffer>
 pub struct ScopedModel
   modality: ::std::string::String
   model: ::std::string::String
@@ -158,7 +194,7 @@ pub struct ServerFacet
   hosted: bool
   modalities: ::std::vec::Vec<::std::string::String>
   credential: ::std::string::String
-  ceiling: ::std::option::Option<OAImported2>
+  ceiling: ::std::option::Option<OAImported4>
 pub struct RemoteFacet
   name: ::std::string::String
   endpoint: ::std::string::String
@@ -171,7 +207,7 @@ pub struct HostRecipe
   readiness_deadline_ms: i32
 pub struct ActivationVerb
   name: ::std::string::String
-  class: OaImported3
+  class: OaImported5
   input_schema: Raw
 pub struct RequestedPermission
   action: ::std::string::String
@@ -186,19 +222,66 @@ pub struct ModelNeed
   placement: Placement
   reserve: i64
 pub struct Needs
-  files: ::std::vec::Vec<OAImported4>
+  files: ::std::vec::Vec<OAImported6>
   models: ::std::vec::Vec<ModelNeed>
 pub struct Chooser
   name: ::std::string::String
   modality: ::std::string::String
 pub struct Choosers
   entries: ::std::vec::Vec<Chooser>
+pub struct SettingDeclaration
+  key: ::std::string::String
+  kind: ::std::string::String
+  description: ::std::string::String
+  minimum: ::std::option::Option<i64>
+  maximum: ::std::option::Option<i64>
+  choices: ::std::vec::Vec<::std::string::String>
+  lockable: bool
+  default_boolean: bool
+  default_number: ::std::option::Option<i64>
+  default_text: ::std::string::String
+pub struct PanelInput
+  command: ::std::string::String
+  member: ::std::string::String
+  source: ::std::string::String
+pub struct PanelPane
+  bundle: ::std::string::String
+  sha256: ::std::string::String
+  api: ::std::string::String
+pub struct PanelSection
+  id: ::std::string::String
+  title: ::std::string::String
+  kind: ::std::string::String
+  context: ::std::string::String
+  keys: ::std::vec::Vec<::std::string::String>
+  setup: bool
+  pane: ::std::option::Option<PanelPane>
+  inputs: ::std::vec::Vec<PanelInput>
+  commands: ::std::vec::Vec<::std::string::String>
+pub struct PanelDeclaration
+  sections: ::std::vec::Vec<PanelSection>
+pub struct AgentHost
+  program: ::std::string::String
+  signer: ::std::string::String
+  uninstall_key: ::std::string::String
+pub struct BoxWidening
+  kind: ::std::string::String
+  reason: ::std::string::String
+pub struct BoxDeclaration
+  widenings: ::std::vec::Vec<BoxWidening>
+  host: ::std::option::Option<AgentHost>
+pub struct PanelManifest
+  name: ::std::string::String
+  settings: ::std::vec::Vec<SettingDeclaration>
+  panel: ::std::option::Option<PanelDeclaration>
+  agent_host: ::std::option::Option<AgentHost>
+  box_declaration: ::std::option::Option<BoxDeclaration>
 pub struct Manifest
   version: ::std::string::String
   name: ::std::string::String
   title: ::std::string::String
   description: ::std::string::String
-  offers: OAImported5
+  offers: OAImported7
   host: HostRecipe
   script_host: bool
   requests: ::std::vec::Vec<RequestedPermission>
@@ -224,7 +307,7 @@ pub struct Publisher
 pub struct ApplicationReading
   name: ::std::string::String
   manifest_digest: ::std::string::String
-  instances: ::std::vec::Vec<OAImported6>
+  instances: ::std::vec::Vec<OAImported8>
   owned_instances: ::std::vec::Vec<::std::string::String>
 pub struct FacetReference
   kind: FacetKind
@@ -272,6 +355,13 @@ pub struct Page
   removals: ::std::vec::Vec<RemovalReceipt>
   reason: ::std::string::String
   refusal: ::std::option::Option<OAImported1>
+pub struct ProviderOffers
+  provider: ::std::string::String
+  offers: ::std::vec::Vec<ModelOffer>
+pub struct OffersPage
+  outcome: Outcome
+  providers: ::std::vec::Vec<ProviderOffers>
+  next: ::std::string::String
 pub fn encode(v: &Manifest) -> ::std::vec::Vec<u8>
 pub struct Refusal
   word: &'static str
@@ -303,6 +393,8 @@ pub trait RegistryV3
   fn remove(&self, expected_revision: ::std::string::String, facet: FacetReference) -> ::std::result::Result<Change, Self::Error>
   fn set_enabled(&self, expected_revision: ::std::string::String, facet: FacetReference, enabled: bool) -> ::std::result::Result<Change, Self::Error>
   fn observe(&self, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<Page, Self::Error>
+  fn declare_offers(&self, provider: ::std::string::String, offers: ::std::vec::Vec<ModelOffer>) -> ::std::result::Result<Change, Self::Error>
+  fn list_offers(&self, cursor: ::std::string::String) -> ::std::result::Result<OffersPage, Self::Error>
 pub struct RegistryV3Client<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
@@ -318,6 +410,12 @@ pub fn encode_recipe_object_document(v: &RecipeObject) -> ::std::result::Result<
 pub fn decode_recipe_object_document(data: &[u8]) -> ::std::result::Result<RecipeObject, Refusal>
 pub fn encode_model_recipe_document(v: &ModelRecipe) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_model_recipe_document(data: &[u8]) -> ::std::result::Result<ModelRecipe, Refusal>
+pub fn encode_offer_file_document(v: &OfferFile) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_offer_file_document(data: &[u8]) -> ::std::result::Result<OfferFile, Refusal>
+pub fn encode_model_offer_document(v: &ModelOffer) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_model_offer_document(data: &[u8]) -> ::std::result::Result<ModelOffer, Refusal>
+pub fn encode_model_offers_document(v: &ModelOffers) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_model_offers_document(data: &[u8]) -> ::std::result::Result<ModelOffers, Refusal>
 pub fn encode_scoped_model_document(v: &ScopedModel) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_scoped_model_document(data: &[u8]) -> ::std::result::Result<ScopedModel, Refusal>
 pub fn encode_required_extension_document(v: &RequiredExtension) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -344,6 +442,24 @@ pub fn encode_chooser_document(v: &Chooser) -> ::std::result::Result<::std::vec:
 pub fn decode_chooser_document(data: &[u8]) -> ::std::result::Result<Chooser, Refusal>
 pub fn encode_choosers_document(v: &Choosers) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_choosers_document(data: &[u8]) -> ::std::result::Result<Choosers, Refusal>
+pub fn encode_setting_declaration_document(v: &SettingDeclaration) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_setting_declaration_document(data: &[u8]) -> ::std::result::Result<SettingDeclaration, Refusal>
+pub fn encode_panel_input_document(v: &PanelInput) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_panel_input_document(data: &[u8]) -> ::std::result::Result<PanelInput, Refusal>
+pub fn encode_panel_pane_document(v: &PanelPane) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_panel_pane_document(data: &[u8]) -> ::std::result::Result<PanelPane, Refusal>
+pub fn encode_panel_section_document(v: &PanelSection) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_panel_section_document(data: &[u8]) -> ::std::result::Result<PanelSection, Refusal>
+pub fn encode_panel_declaration_document(v: &PanelDeclaration) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_panel_declaration_document(data: &[u8]) -> ::std::result::Result<PanelDeclaration, Refusal>
+pub fn encode_agent_host_document(v: &AgentHost) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_agent_host_document(data: &[u8]) -> ::std::result::Result<AgentHost, Refusal>
+pub fn encode_box_widening_document(v: &BoxWidening) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_box_widening_document(data: &[u8]) -> ::std::result::Result<BoxWidening, Refusal>
+pub fn encode_box_declaration_document(v: &BoxDeclaration) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_box_declaration_document(data: &[u8]) -> ::std::result::Result<BoxDeclaration, Refusal>
+pub fn encode_panel_manifest_document(v: &PanelManifest) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_panel_manifest_document(data: &[u8]) -> ::std::result::Result<PanelManifest, Refusal>
 pub fn encode_manifest_document(v: &Manifest) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_manifest_document(data: &[u8]) -> ::std::result::Result<Manifest, Refusal>
 pub fn encode_application_facet_document(v: &ApplicationFacet) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -366,6 +482,10 @@ pub fn encode_change_document(v: &Change) -> ::std::result::Result<::std::vec::V
 pub fn decode_change_document(data: &[u8]) -> ::std::result::Result<Change, Refusal>
 pub fn encode_page_document(v: &Page) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_page_document(data: &[u8]) -> ::std::result::Result<Page, Refusal>
+pub fn encode_provider_offers_document(v: &ProviderOffers) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_provider_offers_document(data: &[u8]) -> ::std::result::Result<ProviderOffers, Refusal>
+pub fn encode_offers_page_document(v: &OffersPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_offers_page_document(data: &[u8]) -> ::std::result::Result<OffersPage, Refusal>
 pub mod internal
   pub fn micros_timestamp(text: &str) -> bool
   pub fn wide_timestamp(text: &str) -> bool
@@ -387,6 +507,15 @@ pub mod internal
   pub fn decode_model_recipe_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ModelRecipe, usize), super::Refusal>
   pub fn check_model_recipe(v: &super::ModelRecipe, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_model_recipe_at(v: &super::ModelRecipe, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_offer_file_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OfferFile, usize), super::Refusal>
+  pub fn check_offer_file(v: &super::OfferFile, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_offer_file_at(v: &super::OfferFile, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_model_offer_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ModelOffer, usize), super::Refusal>
+  pub fn check_model_offer(v: &super::ModelOffer, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_model_offer_at(v: &super::ModelOffer, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_model_offers_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ModelOffers, usize), super::Refusal>
+  pub fn check_model_offers(v: &super::ModelOffers, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_model_offers_at(v: &super::ModelOffers, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_scoped_model_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ScopedModel, usize), super::Refusal>
   pub fn check_scoped_model(v: &super::ScopedModel, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_scoped_model_at(v: &super::ScopedModel, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -426,6 +555,33 @@ pub mod internal
   pub fn decode_choosers_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Choosers, usize), super::Refusal>
   pub fn check_choosers(v: &super::Choosers, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_choosers_at(v: &super::Choosers, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_setting_declaration_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SettingDeclaration, usize), super::Refusal>
+  pub fn check_setting_declaration(v: &super::SettingDeclaration, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_setting_declaration_at(v: &super::SettingDeclaration, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_panel_input_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PanelInput, usize), super::Refusal>
+  pub fn check_panel_input(v: &super::PanelInput, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_panel_input_at(v: &super::PanelInput, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_panel_pane_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PanelPane, usize), super::Refusal>
+  pub fn check_panel_pane(v: &super::PanelPane, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_panel_pane_at(v: &super::PanelPane, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_panel_section_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PanelSection, usize), super::Refusal>
+  pub fn check_panel_section(v: &super::PanelSection, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_panel_section_at(v: &super::PanelSection, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_panel_declaration_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PanelDeclaration, usize), super::Refusal>
+  pub fn check_panel_declaration(v: &super::PanelDeclaration, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_panel_declaration_at(v: &super::PanelDeclaration, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_agent_host_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::AgentHost, usize), super::Refusal>
+  pub fn check_agent_host(v: &super::AgentHost, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_agent_host_at(v: &super::AgentHost, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_box_widening_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::BoxWidening, usize), super::Refusal>
+  pub fn check_box_widening(v: &super::BoxWidening, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_box_widening_at(v: &super::BoxWidening, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_box_declaration_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::BoxDeclaration, usize), super::Refusal>
+  pub fn check_box_declaration(v: &super::BoxDeclaration, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_box_declaration_at(v: &super::BoxDeclaration, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_panel_manifest_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PanelManifest, usize), super::Refusal>
+  pub fn check_panel_manifest(v: &super::PanelManifest, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_panel_manifest_at(v: &super::PanelManifest, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_manifest_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Manifest, usize), super::Refusal>
   pub fn check_manifest(v: &super::Manifest, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_manifest_at(v: &super::Manifest, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -459,3 +615,9 @@ pub mod internal
   pub fn decode_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Page, usize), super::Refusal>
   pub fn check_page(v: &super::Page, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_page_at(v: &super::Page, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_provider_offers_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ProviderOffers, usize), super::Refusal>
+  pub fn check_provider_offers(v: &super::ProviderOffers, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_provider_offers_at(v: &super::ProviderOffers, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_offers_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OffersPage, usize), super::Refusal>
+  pub fn check_offers_page(v: &super::OffersPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_offers_page_at(v: &super::OffersPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

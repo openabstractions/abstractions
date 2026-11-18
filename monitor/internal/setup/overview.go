@@ -24,11 +24,6 @@ func ReleaseVersion() (string, error) {
 // file, so the Setup page's read stays quick. A package without a portable
 // archive receipt reports an error.
 func InstalledSize(a Artifact) (folder string, bytes int64, err error) {
-	if a.NativeResources != nil {
-		// A native application's receipt names its front files; its backend
-		// expands beside them unrecorded, so the receipt's sum is no size.
-		return "", 0, errors.New("a native application's receipt records no size")
-	}
 	folder, err = installPath(a)
 	if err != nil {
 		return "", 0, err

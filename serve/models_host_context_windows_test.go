@@ -18,6 +18,7 @@ import (
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
+	hostdeclaration "github.com/openabstractions/abstraction-provider-modelhost/go/declaration"
 )
 
 // The model host Setup declares through `models host` names model_context,
@@ -60,7 +61,7 @@ func TestModelHostSetupDeclarationReadsModelContext(t *testing.T) {
 	if err := declareHost(w, writer, wire.DeclarationList{}, settings, []hostedModel{{Name: "qwen3.6-35b-a3b", Store: "store", Object: "object"}}, "models host", &out, false, "configured"); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.spec.Providers) != 1 || !slices.Equal(f.spec.Providers[0].ConfigKeys, []string{"model_context"}) {
+	if len(f.spec.Providers) != 1 || !slices.Equal(f.spec.Providers[0].ConfigKeys, hostdeclaration.ChatConfigKeys()) {
 		t.Fatalf("Setup's model host declaration names no model_context: %+v", f.spec.Providers)
 	}
 
@@ -75,7 +76,8 @@ func TestModelHostSetupDeclarationReadsModelContext(t *testing.T) {
 	}
 	d.programConfigKeep = r.keepProviderConfig
 	d.programConfigRemove = r.removeProviderConfig
-	d.programConfigReconcile = r.retireProviderConfig
+	d.programConfigReconcile = r.retireProviderConfigChecked
+	t.Cleanup(d.followProviderConfig(t.Context()))
 	candidate := registry3Candidate(t, "modelhost")
 	candidate.Key = f.spec.Program
 	candidate.Spec = f.spec
@@ -100,7 +102,10 @@ func TestModelHostSetupDeclarationReadsModelContext(t *testing.T) {
 	if err := read(t.Context(), peer, "model_context"); err != nil {
 		t.Fatalf("the kept model host is refused model_context: %v", err)
 	}
-	if err := read(t.Context(), peer, "prompt_cache_persist"); !errors.Is(err, configservice.ErrKeyNotDesignated) {
+	if err := read(t.Context(), peer, "prompt_cache_persist"); err != nil {
+		t.Fatalf("the kept model host is refused its Faster replies setting: %v", err)
+	}
+	if err := read(t.Context(), peer, "storage_app_budget"); !errors.Is(err, configservice.ErrKeyNotDesignated) {
 		t.Fatalf("a key the declaration does not name: %v, want the undesignated refusal", err)
 	}
 }
@@ -159,7 +164,8 @@ func TestKeptModelHostBeforeContextKeyIsUpgradedAtStart(t *testing.T) {
 	}
 	d.programConfigKeep = r.keepProviderConfig
 	d.programConfigRemove = r.removeProviderConfig
-	d.programConfigReconcile = r.retireProviderConfig
+	d.programConfigReconcile = r.retireProviderConfigChecked
+	t.Cleanup(d.followProviderConfig(t.Context()))
 	candidate := registry3Candidate(t, "modelhost")
 	candidate.Key = f.spec.Program
 	candidate.Spec = f.spec
@@ -198,16 +204,18 @@ func TestKeptModelHostBeforeContextKeyIsUpgradedAtStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, approval, ok := keptRecord(d, candidate.Key)
-	if !ok || !slices.Equal(after.Spec.Providers[0].ConfigKeys, []string{"model_context"}) {
+	if !ok || !slices.Equal(after.Spec.Providers[0].ConfigKeys, hostdeclaration.ChatConfigKeys()) {
 		t.Fatalf("upgraded record keys: %+v", after.Spec.Providers)
 	}
 	if after.Epoch != before.Epoch || after.State != registration.StateEnabled || approval.KeptGeneration != after.Epoch || approval.Revision != after.Revision {
 		t.Fatalf("the upgrade changed the generation or the Keep: before %+v after %+v %+v", before, after, approval)
 	}
-	if err := read(t.Context(), peer, "model_context"); err != nil {
-		t.Fatalf("the upgraded model host is refused model_context: %v", err)
+	for _, key := range hostdeclaration.ChatConfigKeys() {
+		if err := read(t.Context(), peer, key); err != nil {
+			t.Fatalf("the upgraded model host is refused %s: %v", key, err)
+		}
 	}
-	if err := read(t.Context(), peer, "prompt_cache_persist"); !errors.Is(err, configservice.ErrKeyNotDesignated) {
+	if err := read(t.Context(), peer, "logs_max_use"); !errors.Is(err, configservice.ErrKeyNotDesignated) {
 		t.Fatalf("a key the upgrade does not name: %v, want the undesignated refusal", err)
 	}
 	// A second start changes nothing.

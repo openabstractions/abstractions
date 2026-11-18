@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"image"
 	"image/png"
 	"io/fs"
@@ -34,7 +37,7 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	acceptance "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	bridge "github.com/openabstractions/abstraction-provider-modelbridge/go/bridge"
 	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
 	modelhostservice "github.com/openabstractions/abstraction-provider-modelhost/go/service"
@@ -127,8 +130,11 @@ func TestRuntimeComfyRegisteredHostDiscoversRecipeAndRunsGenericImage(t *testing
 	var posts atomic.Int64
 	var malformed atomic.Bool
 	var missing atomic.Bool
+	queued := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
+		case "/ws":
+			serveComfyExecuted(w, request, queued)
 		case "/models":
 			fmt.Fprint(w, `["checkpoints","diffusion_models","text_encoders","vae"]`)
 		case "/models/checkpoints":
@@ -168,6 +174,10 @@ func TestRuntimeComfyRegisteredHostDiscoversRecipeAndRunsGenericImage(t *testing
 				t.Error("generic prompt did not reach the declared recipe slot")
 			}
 			fmt.Fprint(w, `{"prompt_id":"fixture"}`)
+			select {
+			case queued <- "fixture":
+			default:
+			}
 		case "/history/fixture":
 			_ = json.NewEncoder(w).Encode(map[string]any{"fixture": map[string]any{"status": map[string]any{"completed": true}, "outputs": map[string]any{recipe["output_node"].(string): map[string]any{"images": []any{map[string]any{"filename": "out.png"}}}}}})
 		case "/view":
@@ -183,12 +193,15 @@ func TestRuntimeComfyRegisteredHostDiscoversRecipeAndRunsGenericImage(t *testing
 	}
 	providers := &runtimeProviders{dir: t.TempDir(), disabledPath: filepath.Join(t.TempDir(), "disabled.json"), supervisors: map[string]*providerSupervisor{}, changes: make(chan struct{}), report: func(err error) { t.Errorf("providers: %v", err) }}
 	routes := router.New()
+	providers.hostBindings = &runtimeHostBindings{rights: rightsState, router: routes, startedView: make(chan struct{})}
+	rightsState.policy.CurrentHostBinding = providers.hostBindings.currentHostBinding
 	ceilings, err := inference.OpenCeilings(filepath.Join(t.TempDir(), "ceilings.json"), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	operator := &inferenceOperator{credentials: &runtimeCredentials{runtimeRights: rightsState}, providers: providers, router: routes, ceilings: ceilings, report: func(err error) { t.Errorf("operator: %v", err) }}
-	provider, err := inference.New(inference.Config{Router: routes, HTTP: server.Client(), ValidateHostBinding: providers.currentHostBinding, Decide: rightsState.decideInference,
+	fixtureHTTP := func(context.Context, *router.Host) (*http.Client, error) { return server.Client(), nil }
+	provider, err := inference.New(inference.Config{Router: routes, LocalHTTP: fixtureHTTP, ValidateHostBinding: providers.currentHostBinding, Decide: rightsState.decideInference,
 		Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
 			return nil, "applied"
 		},
@@ -201,6 +214,15 @@ func TestRuntimeComfyRegisteredHostDiscoversRecipeAndRunsGenericImage(t *testing
 	defer provider.Close()
 	bindHostDiscovery(providers, provider)
 	providers.remotesChanged = operator.refreshHosts
+	ready, err := providers.adoptHostsBeforeReady(t.Context(), providers.report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ready:
+	default:
+		t.Fatal("fixture Registry and Rights did not publish the initial checked view")
+	}
 	caller := inference.Subject{Account: rightsState.owner, Program: rightsState.operators[0]}
 	_, revision, err := providers.read()
 	if err != nil {
@@ -208,7 +230,7 @@ func TestRuntimeComfyRegisteredHostDiscoversRecipeAndRunsGenericImage(t *testing
 	}
 	entry := iwire.HostEntry{Name: "comfyui", Kind: "comfyui", Base: server.URL}
 	change := operator.AddHost(context.Background(), caller, revision, entry)
-	if change.Outcome != iwire.EditOutcomeApplied {
+	if change.Outcome != iwire.EditOutcomeApplied || change.Reason != "" {
 		t.Fatalf("ordinary AddHost: %+v", change)
 	}
 	files := providers.hostFiles()
@@ -216,8 +238,12 @@ func TestRuntimeComfyRegisteredHostDiscoversRecipeAndRunsGenericImage(t *testing
 		t.Fatalf("files: %+v", files)
 	}
 	oldBinding := files[0].bindingID()
+	if current, known := rightsState.policy.CurrentHostBinding(entry.Name); !known || current == "" || current != oldBinding {
+		t.Fatal("the checked Rights binding must match the added Registry declaration")
+	}
 	request := iwire.ImageRequest{Model: recipe["model_alias"].(string), Mode: iwire.ImageModeGenerate, Prompt: "generic runtime caller", Size: "512x512", Count: 1, Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeLocalOnly}}
-	admission := provider.StartImage(context.Background(), caller, request)
+	// The serving runtime asks in process for its own program.
+	admission := provider.StartImage(asServing(context.Background()), caller, request)
 	if admission.Outcome != iwire.StartOutcomeAccepted {
 		t.Fatalf("generic image: %+v", admission)
 	}
@@ -291,7 +317,7 @@ func TestRuntimeComfyRegisteredHostDiscoversRecipeAndRunsGenericImage(t *testing
 		t.Fatal("restart lost existing registry binding")
 	}
 	restartRoutes := router.New()
-	restartProvider, err := inference.New(inference.Config{Router: restartRoutes, HTTP: server.Client(), ValidateHostBinding: restarted.currentHostBinding, Decide: rightsState.decideInference,
+	restartProvider, err := inference.New(inference.Config{Router: restartRoutes, LocalHTTP: fixtureHTTP, ValidateHostBinding: restarted.currentHostBinding, Decide: rightsState.decideInference,
 		Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
 			return nil, "applied"
 		}})
@@ -311,12 +337,36 @@ func TestRuntimeComfyRegisteredHostDiscoversRecipeAndRunsGenericImage(t *testing
 	}
 }
 
+// serveComfyExecuted is ComfyUI's /ws for one run: it upgrades the request
+// and, once the prompt is queued, sends the executed event (executing with
+// node null) for that prompt as one unmasked text frame.
+func serveComfyExecuted(w http.ResponseWriter, r *http.Request, queued <-chan string) {
+	sum := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	conn, buffered, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	buffered.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + base64.StdEncoding.EncodeToString(sum[:]) + "\r\n\r\n")
+	if buffered.Flush() != nil {
+		return
+	}
+	select {
+	case prompt := <-queued:
+		message, _ := json.Marshal(map[string]any{"type": "executing", "data": map[string]any{"prompt_id": prompt, "node": nil}})
+		conn.Write(append([]byte{0x81, byte(len(message))}, message...))
+		// The client closes the stream once it has read the run's end.
+		conn.Read(make([]byte, 1))
+	case <-r.Context().Done():
+	}
+}
+
 type failingInferenceDiagnosticSink struct {
 	writes atomic.Int64
 	called chan struct{}
 }
 
-func (s *failingInferenceDiagnosticSink) Write(logging.Record) error {
+func (s *failingInferenceDiagnosticSink) Write(logstore.Record) error {
 	s.writes.Add(1)
 	select {
 	case s.called <- struct{}{}:
@@ -330,13 +380,14 @@ func (s *failingInferenceDiagnosticSink) Write(logging.Record) error {
 // Authorization header of every chat request.
 type hostedUpstream struct {
 	*httptest.Server
-	mu   sync.Mutex
-	chat []string
+	mu               sync.Mutex
+	chat             []string
+	http11ClosePosts int
 }
 
 type chat3CompositionSink struct{}
 
-func (chat3CompositionSink) Write(logging.Record) error { return nil }
+func (chat3CompositionSink) Write(logstore.Record) error { return nil }
 
 // The older facade shape intentionally exposes no logical-owner binder.
 type legacyChat3Composition struct{ runtime *runtimeInference }
@@ -354,13 +405,22 @@ type chat3ComposedFixture struct {
 	facade    *facaderuntime.Host
 }
 
-func composeChat3Fixture(t *testing.T, legacy bool) *chat3ComposedFixture {
+func composeChat3Fixture(t *testing.T, legacy bool, productHome string) *chat3ComposedFixture {
+	t.Helper()
+	return composeChat3FixtureWithLog(t, legacy, productHome, nil, func(error) {})
+}
+
+func composeChat3FixtureWithLog(t *testing.T, legacy bool, productHome string, sink logstore.Sink, report func(error)) *chat3ComposedFixture {
 	t.Helper()
 	if !statusTransportProvesProgram(t) {
 		t.Skip("native Program proof unavailable")
 	}
 	options, _ := isolatedRuntime(t)
-	writeStateFile(t, filepath.Join(options.stateDir, "inference", inferenceHostsFile), `{"local":[],"declared":false}`)
+	if productHome != "" {
+		useGatewayProductRecord(t, productHome)
+	}
+	writeStateFile(t, filepath.Join(options.stateDir, "inference", inferenceHostsFile),
+		fmt.Sprintf(`{"local":[],"declared":%t}`, productHome != ""))
 	rights, err := composeRights(options)
 	if err != nil {
 		t.Fatal(err)
@@ -374,7 +434,7 @@ func composeChat3Fixture(t *testing.T, legacy bool) *chat3ComposedFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inferred, err := composeInference(options, credentials, nil, func(error) {})
+	inferred, err := composeInference(options, credentials, sink, report)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,6 +452,7 @@ func composeChat3Fixture(t *testing.T, legacy bool) *chat3ComposedFixture {
 	}
 	inferred.configure(&o, routerEndpoint, resourceEndpoint)
 	questions.configure(&o)
+	questions.useTierFacts(inferred.hosts(), inferred.managedHost(), nil)
 	rights.configure(&o, acceptance.ResourceActions)
 	if err := rights.install(o.RightsActions, installationRules(o, nil)); err != nil {
 		t.Fatal(err)
@@ -405,6 +466,14 @@ func composeChat3Fixture(t *testing.T, legacy bool) *chat3ComposedFixture {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
+	var hostBindingsReady <-chan struct{}
+	if productHome != "" {
+		hostBindingsReady, err = inferred.providers.adoptHostsBeforeReady(ctx, func(err error) { t.Error(err) })
+		if err != nil || hostBindingsReady == nil {
+			cancel()
+			t.Fatalf("host binding startup: ready signal present=%t, adoption=%v, close=%v", hostBindingsReady != nil, err, facade.Close())
+		}
+	}
 	done := make(chan error, 1)
 	go func() { done <- facade.Serve(ctx) }()
 	t.Cleanup(func() {
@@ -421,6 +490,16 @@ func composeChat3Fixture(t *testing.T, legacy bool) *chat3ComposedFixture {
 			t.Error("composed facade did not stop")
 		}
 	})
+	if hostBindingsReady != nil {
+		eventually(t, checkedHostPublicationObservationBudget, "checked first-use host binding publication", func() bool {
+			select {
+			case <-hostBindingsReady:
+				return true
+			default:
+				return false
+			}
+		})
+	}
 	return &chat3ComposedFixture{options: options, rights: rights, asks: questions, inference: inferred, facade: facade}
 }
 
@@ -445,7 +524,7 @@ func (f *chat3ComposedFixture) chat(t *testing.T, contract string, scope fwire.S
 func TestChat3ActualRuntimeCompositionBindsOnlyLocalAndKeepsOlderFacadeUnready(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
 		t.Run(fmt.Sprint(legacy), func(t *testing.T) {
-			f := composeChat3Fixture(t, legacy)
+			f := composeChat3Fixture(t, legacy, "")
 			binding, resolved := f.chat(t, "abstraction.inference/chat@3", fwire.ScopeLocal)
 			// Production composition serves and binds chat@3 for local
 			// applications; only an older facade without the binder withholds it.
@@ -483,14 +562,220 @@ func TestChat3ActualRuntimeCompositionBindsOnlyLocalAndKeepsOlderFacadeUnready(t
 	}
 }
 
+func TestChat3NativeInputSizeStaysOnTheExistingPrivateRow(t *testing.T) {
+	checkChat3NativeInputSizeRecord(t, true)
+}
+
+func TestChat3NativeInputSizeIsAbsentFromTheRawLog(t *testing.T) {
+	checkChat3NativeInputSizeRecord(t, false)
+}
+
+func checkChat3NativeInputSizeRecord(t *testing.T, attributed bool) {
+	t.Helper()
+	if !statusTransportProvesProgram(t) || !identity.LoopbackCeiling().Bindable {
+		t.Skip("native chat and engine loopback Program proof required")
+	}
+	path := filepath.Join(t.TempDir(), "records.jsonl")
+	var raw *logstore.FileSink
+	if attributed {
+		sink, _, err := runtimeLogSink(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = sink.(*logstore.FileSink)
+	} else {
+		var err error
+		raw, err = logstore.OpenFileSink(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		if err := raw.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	_, writer, err := runtimeLogWriters(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, callerWriter := writer.(runtimeCallerLogWriter); callerWriter != attributed {
+		t.Fatalf("fixture log writer attribution = %t, want %t", callerWriter, attributed)
+	}
+	engine := startGatewayEngine(t)
+	reports := make(chan error, 1)
+	report := func(err error) {
+		select {
+		case reports <- err:
+		default:
+		}
+	}
+	f := composeChat3FixtureWithLog(t, false, engine.home, writer, report)
+	gatewayProductReady(t, f.options, engine)
+	if current, known := f.rights.policy.CurrentHostBinding(router.DeclaredByLMStudio); current == "" || !known {
+		t.Fatal("native log fixture requires a checked host binding")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := identity.NormalizeSubjectProgram(self)
+	setCompleteRule(t, f.options.endpoint, program, router.DeclaredByLMStudio, true)
+	binding, resolved := f.chat(t, "abstraction.inference/chat@3", fwire.ScopeLocal)
+	if binding == nil {
+		t.Fatal(resolved)
+	}
+	const frameTimeout = 10 * time.Second
+	chat := iwire.NewChatV3Client(binding.WithDefaults(frameTimeout, 1<<20))
+	window, err := chat.GetHistoryWindow()
+	if err != nil || window.Window == nil {
+		t.Fatal(window, err)
+	}
+	const systemText = "private system text"
+	const userText = "hi"
+	admission, err := chat.Start(iwire.RequestV3{
+		Identity: acceptance.RequestIdentity{Key: "one-input-size", HistoryEpoch: window.Window.HistoryEpoch},
+		Target:   iwire.ChatTarget{Model: "fixture-chat:1b"},
+		Content: iwire.ChatContent{
+			Messages: []iwire.ChatMessage{
+				{Role: iwire.RoleSystem, Parts: []iwire.ChatInputPart{{Kind: iwire.PartKindText, Text: systemText}}},
+				{Role: iwire.RoleUser, Parts: []iwire.ChatInputPart{{Kind: iwire.PartKindText, Text: userText}}},
+			},
+			Guarantees: []iwire.ChatGuarantee{iwire.ChatGuaranteeLocalOnly},
+		},
+	})
+	var logScanned bool
+	var logRows, operationRows int
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		var firstReport error
+		select {
+		case firstReport = <-reports:
+		default:
+		}
+		t.Logf("native log sample: scanned=%t, rows=%d, operation rows=%d, first report type=%T",
+			logScanned, logRows, operationRows, firstReport)
+	}()
+	if err != nil || admission.Outcome != iwire.ChatStartOutcomeAccepted || admission.Request == "" {
+		t.Fatal(admission, err)
+	}
+	outer, stop := runtimeTestContext(t, t.Context())
+	defer stop()
+	ctx, cancel := context.WithTimeout(outer, runtimeWait)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	// Leave the native frame exchange its own full timeout. Zero-wait reads
+	// leave the server out of a long-poll when this fixture stops observing.
+	lastFrame := deadline.Add(-frameTimeout)
+	const observeInterval = 100 * time.Millisecond
+	ticker := time.NewTicker(observeInterval)
+	defer ticker.Stop()
+	var terminal *iwire.ChatResult
+	var lastPhase iwire.ChatProgressPhase
+	for cursor := int64(0); ; {
+		if ctx.Err() != nil || !time.Now().Before(lastFrame) {
+			t.Fatalf("accepted native request did not reach terminal within the observation budget: cursor=%d phase=%s", cursor, lastPhase)
+		}
+		page, err := chat.Observe(admission.Request, cursor, 256, 65536, 0)
+		if err != nil || page.Outcome != iwire.PageOutcomePage {
+			t.Fatalf("observe the accepted native request: %v, %v", page.Outcome, err)
+		}
+		for _, event := range page.Events {
+			if event.Progress != nil {
+				lastPhase = event.Progress.Phase
+			}
+			if event.End != nil {
+				if terminal != nil {
+					t.Fatal("one request returned multiple terminal events")
+				}
+				terminal = event.End
+			}
+		}
+		if page.AtEnd {
+			break
+		}
+		if page.Next == cursor {
+			select {
+			case <-ctx.Done():
+			case <-ticker.C:
+			}
+		}
+		cursor = page.Next
+	}
+	if terminal == nil {
+		t.Fatal("the native request ended without a terminal event")
+	}
+	if terminal.Outcome != iwire.ChatResultOutcomeCompleted {
+		t.Fatalf("native terminal: %v (%s)", terminal.Outcome, terminal.Cause)
+	}
+	if posts := engine.chats(t); posts != 1 {
+		t.Fatalf("sent %d fixture calls", posts)
+	}
+	eventually(t, runtimeWait, "native chat input-size record", func() bool {
+		var rows []logstore.HistoryRow
+		if attributed {
+			history, err := raw.ScanApplicationHistory("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows = history.Rows
+		} else {
+			page, err := raw.Read("", 64, 65536)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, record := range page.Records {
+				rows = append(rows, logstore.HistoryRow{Record: record})
+			}
+		}
+		logScanned, logRows, operationRows = true, len(rows), 0
+		for _, row := range rows {
+			attrs := row.Record.Attrs
+			if attrs["operation"] != admission.Request || row.Record.Msg != inference.ChatV3Contract {
+				continue
+			}
+			operationRows++
+			if attrs["outcome"] != "completed" {
+				t.Fatalf("missing completed terminal row: %+v", row)
+			}
+			got, present := attrs["oa.inference.chat_input_size"]
+			if attributed {
+				const size = `{"system":{"bytes":19,"estimated_tokens":3},"system_part_count":1,"system_parts":[{"bytes":19,"estimated_tokens":3}],"tool_count":0,"tool_bytes":0,"largest_tool_bytes":[],"non_system_message_count":1,"non_system_messages":{"bytes":2,"estimated_tokens":0}}`
+				if row.Emitter == nil || !logstore.SameCaller(row.Emitter.Subject, program) || got != size {
+					t.Fatalf("missing private numeric size or caller: %+v", row)
+				}
+			} else if present {
+				t.Fatalf("unattributed row carried numeric size: %q", got)
+			}
+			if attrs["gen_ai.usage.input_tokens"] != "6" || attrs["gen_ai.usage.output_tokens"] != "4" {
+				t.Fatalf("observed usage was modified: %v", attrs)
+			}
+		}
+		if operationRows > 1 {
+			t.Fatalf("found %d rows for one operation", operationRows)
+		}
+		return operationRows == 1
+	})
+}
+
 func TestChat3ActualCompositionFirstUseAllowsOneEffectAndRefusesBeforeEffect(t *testing.T) {
+	if !statusTransportProvesProgram(t) || !identity.LoopbackCeiling().Bindable {
+		t.Skip("native chat and engine loopback Program proof required")
+	}
 	for _, allow := range []bool{false, true} {
 		t.Run(fmt.Sprint(allow), func(t *testing.T) {
-			f := composeChat3Fixture(t, false)
-			upstream, posts := fakeOllama(t)
-			f.inference.router.SetHosts(router.OpenAICompatible("fixture", upstream.URL, "/v1", []string{"fixture-chat:1b"}))
-			f.inference.router.Survey()
-			binding, _ := f.chat(t, "abstraction.inference/chat@3", fwire.ScopeLocal)
+			engine := startGatewayEngine(t)
+			f := composeChat3Fixture(t, false, engine.home)
+			gatewayProductReady(t, f.options, engine)
+			if id, known := f.rights.policy.CurrentHostBinding(router.DeclaredByLMStudio); id == "" || !known {
+				t.Fatal("first use requires a checked published host binding")
+			}
+			binding, resolved := f.chat(t, "abstraction.inference/chat@3", fwire.ScopeLocal)
+			if binding == nil {
+				t.Fatal("composed chat unavailable", resolved)
+			}
 			chat := iwire.NewChatV3Client(binding.WithDefaults(10*time.Second, 1<<20))
 			window, err := chat.GetHistoryWindow()
 			if err != nil || window.Window == nil {
@@ -504,6 +789,7 @@ func TestChat3ActualCompositionFirstUseAllowsOneEffectAndRefusesBeforeEffect(t *
 			returned := make(chan response, 1)
 			go func() { out, err := chat.Start(request); returned <- response{out, err} }()
 			var id string
+			caller := f.rights.self()
 			deadline := time.Now().Add(5 * time.Second)
 			for id == "" && time.Now().Before(deadline) {
 				records, _, err := f.asks.book.ApplicationHistory()
@@ -511,30 +797,36 @@ func TestChat3ActualCompositionFirstUseAllowsOneEffectAndRefusesBeforeEffect(t *
 					t.Fatal(err)
 				}
 				for _, r := range records {
-					if !r.Pending() {
+					if !r.Pending() || r.Permission == nil || len(r.Permission.Targets) == 0 {
 						continue
 					}
+					target := r.Permission.Targets[0]
+					if target.Action != inference.ActionComplete || target.Resource != inference.ResourceHost(router.DeclaredByLMStudio) {
+						continue
+					}
+					if id != "" || len(r.Permission.Targets) != 1 || target.Account != caller.Account || !identity.SameSubjectProgram(target.Program, caller.Program) {
+						t.Fatal("expected one first-use question for the actual native caller and selected host")
+					}
 					id = r.ID
-					break
 				}
 				if id == "" {
 					time.Sleep(10 * time.Millisecond)
 				}
 			}
-			if id == "" || posts.Load() != 0 {
+			if posts := engine.chats(t); id == "" || posts != 0 {
 				select {
 				case got := <-returned:
 					t.Fatalf("first use returned before question: %+v %v", got.out, got.err)
 				default:
 				}
-				t.Fatal("first use escaped or missing", id, posts.Load())
+				t.Fatal("first use escaped or missing", id, posts)
 			}
 			option := "never"
 			if allow {
 				option = "allow"
 			}
-			if _, _, err := f.asks.book.AnswerApplication(id, option); err != nil {
-				t.Fatal(err)
+			if _, outcome, err := f.asks.book.AnswerApplication(id, option); err != nil || outcome != "answered" {
+				t.Fatal(outcome, err)
 			}
 			if allow {
 				snapshot, err := f.rights.policy.OperatorSnapshot()
@@ -552,8 +844,8 @@ func TestChat3ActualCompositionFirstUseAllowsOneEffectAndRefusesBeforeEffect(t *
 					t.Fatal(got.err)
 				}
 				if !allow {
-					if got.out.Outcome != iwire.ChatStartOutcomeNotPermitted || posts.Load() != 0 {
-						t.Fatal(got.out, posts.Load())
+					if posts := engine.chats(t); got.out.Outcome != iwire.ChatStartOutcomeNotPermitted || posts != 0 {
+						t.Fatal(got.out, posts)
 					}
 					return
 				}
@@ -571,8 +863,8 @@ func TestChat3ActualCompositionFirstUseAllowsOneEffectAndRefusesBeforeEffect(t *
 						break
 					}
 				}
-				if posts.Load() != 1 {
-					t.Fatal("upstream effects", posts.Load())
+				if posts := engine.chats(t); posts != 1 {
+					t.Fatal("upstream effects", posts)
 				}
 			case <-time.After(8 * time.Second):
 				t.Fatal("native admission did not settle")
@@ -676,7 +968,7 @@ func (f *chat3ComposedFixture) modelLeaf(t *testing.T) (*modelhost.Host, *chat3F
 		t.Skip("existing engine peer proof requires Windows")
 	}
 	engine := filepath.Join(t.TempDir(), "fakeengine.exe")
-	build := exec.Command("go", "-C", privateInput(t, "..", "openabstractions-flat", "abstraction-provider-modelhost", "go"), "build", "-o", engine, "./host/testdata/fakeengine")
+	build := exec.Command("go", "-C", privateInput(t, "..", "openabstractions-flat", "abstraction-provider-modelhost", "go"), "build", "-buildvcs=false", "-o", engine, "./host/testdata/fakeengine")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("existing fakeengine build: %v %s", err, out)
 	}
@@ -723,7 +1015,12 @@ func (f *chat3ComposedFixture) modelLeaf(t *testing.T) (*modelhost.Host, *chat3F
 	self = identity.NormalizeSubjectProgram(self)
 	name := fmt.Sprintf("chat3-leaf-%d", time.Now().UnixNano())
 	endpoint := mustProviderEndpoint(t, name)
-	leaf, err := modelhostservice.Listen(endpoint, provider, self)
+	leafRelease, err := listen.UseTestRuntimeLeaf(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(leafRelease)
+	leaf, err := modelhostservice.Listen(provider, self)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -797,12 +1094,21 @@ func (f *chat3ComposedFixture) openCode(t *testing.T, mode, model string) {
 		t.Fatal(err)
 	}
 	provider := stageOpenCodeProvider(t)
-	mcpfixture.CopyTree(t, filepath.Join(os.Getenv("OA_AI_SDK_PROVIDER_MODULES"), "jsonc-parser"), filepath.Join(filepath.Dir(provider), "node_modules", "jsonc-parser"))
+	modules := os.Getenv("OA_AI_SDK_PROVIDER_MODULES")
+	if modules == "" {
+		// Without a module directory the provider's own installed dependencies serve, as the fixture's do.
+		sources, err := findOpenCodeProviderSources("..")
+		if err != nil {
+			t.Fatal(err)
+		}
+		modules = filepath.Join(sources.provider, "node_modules")
+	}
+	mcpfixture.CopyTree(t, filepath.Join(modules, "jsonc-parser"), filepath.Join(filepath.Dir(provider), "node_modules", "jsonc-parser"))
 	fixture, err := json.Marshal(map[string]any{"endpoint": f.options.endpoint, "server": map[string]any{"principalKind": 1, "principal": account.Uid, "program": identity.NormalizeSubjectProgram(self)}, "config": filepath.Join(t.TempDir(), "opencode.json"), "mode": mode, "model": model})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := runtimeTestContext(t, t.Context())
 	defer cancel()
 	command := exec.CommandContext(ctx, node, "--test", "--test-name-pattern", "^native runtime composition uses the actual OpenCode adapter$", filepath.Join(filepath.Dir(provider), "test", "chat3.test.mjs"))
 	command.Env = append(os.Environ(), "OA_CHAT3_NATIVE_COMPOSITION="+string(fixture), "ABSTRACTION_RUNTIME_ENDPOINT="+f.options.endpoint)
@@ -827,7 +1133,7 @@ func TestChat3OpenCodeAdapterSessionMapping(t *testing.T) {
 
 func TestChat3OpenCodeRealLeafTitleAndSessionScopes(t *testing.T) {
 	requireIPCAddon(t)
-	f := composeChat3Fixture(t, false)
+	f := composeChat3Fixture(t, false, "")
 	model, leases, seen, name := f.modelLeaf(t)
 	if _, err := model.Ensure(t.Context(), "main:2b"); err != nil {
 		t.Fatal(err)
@@ -873,7 +1179,7 @@ func TestChat3OpenCodeRealLeafTitleAndSessionScopes(t *testing.T) {
 
 func TestChat3OpenCodeActualOlderFacadeFallsBackAndKeepsTitleDisabled(t *testing.T) {
 	requireIPCAddon(t)
-	f := composeChat3Fixture(t, true)
+	f := composeChat3Fixture(t, true, "")
 	upstream, posts := fakeOllama(t)
 	f.inference.router.SetHosts(router.OpenAICompatible("fixture", upstream.URL, "/v1", []string{"fixture-chat:1b"}))
 	f.inference.router.Survey()
@@ -892,7 +1198,7 @@ func TestChat3OpenCodeActualOlderFacadeFallsBackAndKeepsTitleDisabled(t *testing
 
 func TestChat3OpenCodeRemoteScopeNegotiatesOnlyChat2(t *testing.T) {
 	requireIPCAddon(t)
-	f := composeChat3Fixture(t, false)
+	f := composeChat3Fixture(t, false, "")
 	f.nodePolicy(t, "local", "fixture-chat:1b")
 	f.openCode(t, "remote", "fixture-chat:1b")
 }
@@ -905,6 +1211,9 @@ func newHostedUpstream(t *testing.T) *hostedUpstream {
 		if r.Method == http.MethodPost {
 			u.mu.Lock()
 			u.chat = append(u.chat, r.Header.Get("Authorization"))
+			if r.ProtoMajor == 1 && r.ProtoMinor == 1 && r.Close {
+				u.http11ClosePosts++
+			}
 			u.mu.Unlock()
 		}
 		if !authorized {
@@ -985,6 +1294,9 @@ func TestRuntimeInferenceDiagnosticSinkFailureDoesNotDuplicateWork(t *testing.T)
 	defer runtime.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if _, err := runtime.providers.adoptHostsBeforeReady(ctx, report); err != nil {
+		t.Fatal(err)
+	}
 	subject := inference.Subject{Account: rightsState.owner, Program: program}
 	admission := runtime.provider.Start(ctx, subject, iwire.Request{Model: "fixture-chat:1b", Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeLocalOnly}, Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "hello"}}}}})
 	if admission.Outcome != iwire.StartOutcomeAccepted {
@@ -1111,6 +1423,21 @@ func TestRuntimeInferenceAppliesAHostedCredential(t *testing.T) {
 	}
 	upstream := newHostedUpstream(t)
 	options, _ := isolatedRuntime(t)
+	// Give the fresh private state to the Rights owner before publishing the
+	// test registration, which creates evidence of prior provider use. A
+	// first start saves its policy before it publishes anything; a marker
+	// without that policy reads as missing permission state.
+	fixtureRights, err := composeRightsBeforeLoad(t.Context(), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fixtureRights.configure(&facaderuntime.Options{OnError: func(err error) { t.Error(err) }}, nil); err != nil {
+		t.Fatal(err)
+	}
+	fixtureRights.close()
+	if fixtureRights.automaticReceipts.adoptionPending.Load() {
+		t.Fatal("fresh private state did not complete Rights adoption")
+	}
 	config := fmt.Sprintf(`{"local":[],"hosted":[{"name":"openrouter","base":%q,"wire":"openai-compatible","credential":"openrouter"}],"ceilings":{"openrouter":{"tokens_per_day":100000}}}`, upstream.URL+"/api/v1")
 	for _, file := range []struct{ path, body string }{
 		{filepath.Join(options.stateDir, "credentials", credentialsBackendFile), "file-0600\n"},
@@ -1119,11 +1446,15 @@ func TestRuntimeInferenceAppliesAHostedCredential(t *testing.T) {
 		writeStateFile(t, file.path, file.body)
 	}
 	seedHostedCredentialRegistration(t, options)
-	_, _, namespace, err := credentialsEndpoints(options)
-	if err != nil {
-		t.Fatal(err)
+	if runtime.GOOS == "windows" {
+		// Fresh Windows state selects its private DPAPI files. A legacy directory,
+		// a saved backend choice or a pending migration can open Credential Manager.
+		for _, name := range []string{"credentials", "credentials-windows-backend", "credentials-windows-migrated"} {
+			if _, err := os.Lstat(filepath.Join(options.stateDir, name)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("Windows credentials fixture must start without %s: %v", name, err)
+			}
+		}
 	}
-	t.Cleanup(func() { removeStoreItems(t, namespace) })
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan struct{})
 	done := make(chan error, 1)
@@ -1150,12 +1481,17 @@ func TestRuntimeInferenceAppliesAHostedCredential(t *testing.T) {
 	}
 	exe = filepath.Clean(exe)
 	var transcript strings.Builder
-	out, diag, err := runCredentials(t, testCredentialSecret+"\n", "add", "openrouter", "--target", "127.0.0.1",
+	out, diag, err := runCredentialsWithRuntimeProof(t, testCredentialSecret+"\n", "add", "openrouter", "--target", "127.0.0.1",
 		"--for", inference.Contract, "--for", "abstraction.router/router@1", "--from-stdin", "--use-by", exe, "--endpoint", options.endpoint, "--timeout", "30s")
 	transcript.WriteString(out + diag)
 	requireUserScopeAdd(t, err, transcript.String())
+	if runtime.GOOS == "windows" || runtime.GOOS == "linux" {
+		if count := heldItemFiles(t, options); count != 1 {
+			t.Fatalf("private credential item files: got %d, want 1", count)
+		}
+	}
 
-	call, stop := context.WithTimeout(context.Background(), 30*time.Second)
+	call, stop := runtimeTestContext(t, context.Background())
 	defer stop()
 	resolver := resolution.NewUnverifiedClient(options.endpoint, 2*time.Second)
 	result, err := resolver.Resolve(call, fwire.ResolveRequest{Capability: "abstraction.inference", Contracts: []string{inference.Contract}, Guarantees: []string{inference.GuaranteeHosted}, Scope: fwire.ScopeRemote})
@@ -1235,6 +1571,12 @@ func TestRuntimeInferenceAppliesAHostedCredential(t *testing.T) {
 	if got := upstream.authorizations(); len(got) != 1 || got[0] != "Bearer "+testCredentialSecret {
 		t.Fatalf("upstream chat Authorization %q", got)
 	}
+	upstream.mu.Lock()
+	http11ClosePosts := upstream.http11ClosePosts
+	upstream.mu.Unlock()
+	if http11ClosePosts != 1 {
+		t.Fatalf("Serve's hosted chat used HTTP/1.1 with connection close for %d requests, want one", http11ClosePosts)
+	}
 	revokedOut, revokedDiag, err := runCredentials(t, "", "revoke", "openrouter", "--endpoint", options.endpoint, "--timeout", "30s")
 	transcript.WriteString(revokedOut + revokedDiag)
 	if err != nil {
@@ -1252,10 +1594,10 @@ func TestRuntimeInferenceAppliesAHostedCredential(t *testing.T) {
 	if bytes.Contains(replies, []byte(testCredentialSecret)) || strings.Contains(transcript.String(), testCredentialSecret) {
 		t.Fatal("a reply or command output carries the secret")
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := testWaitDeadline(t)
 	var log []byte
 	for time.Now().Before(deadline) {
-		log, _ = os.ReadFile(options.out)
+		log, _ = readStoredLog(options.out)
 		if bytes.Contains(log, []byte(`"outcome":"completed"`)) {
 			break
 		}

@@ -13,9 +13,9 @@ import (
 	"time"
 	"unsafe"
 
-	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	"github.com/openabstractions/abstraction-facade/go/resolution"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstractions/serve/internal/runtimehost"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -71,9 +71,9 @@ replaces the installation. Diagnostics go to
   --service   run under the service control manager; the registered per-user
               service template passes this
 
-Exit codes: 0 a clean stop, 1 the restart budget was used up, 3 an upgrade of
-this installation is in progress, 4 this process sees a packaged app's
-private copy of AppData.
+Exit codes: 0 done (a clean stop), 1 not now (the restart budget was used
+up, or an upgrade of this installation is in progress), 3 refused (this
+process sees a packaged app's private copy of AppData).
 `
 
 func serveHost(args []string) error {
@@ -150,10 +150,14 @@ func runUserHost(ctx context.Context, plan hostPlan, register func(string, uint3
 }
 
 func installedHostPlan(diagnostics *hostLog) hostPlan {
+	crash := newRuntimeCrashFiles(installedCrashDir(), diagnostics.logf)
 	return hostPlan{
 		start: func(ctx context.Context) (runtimeChild, error) {
-			return startInstalledRuntime(ctx, diagnostics)
+			args, handles := crash.launch()
+			defer handles.close()
+			return startInstalledRuntime(ctx, diagnostics, args, handles.inherit())
 		},
+		crash:  crash,
 		served: runtimeServed,
 		guard:  hostUpgradeGuard,
 		claim:  claimInstalledSupervisor,
@@ -172,8 +176,21 @@ func claimInstalledSupervisor(ctx context.Context) (func(), error) {
 	return claimExclusive(ctx, filepath.Join(filepath.Dir(path), "supervisor"), hostClaimWait)
 }
 
-func startInstalledRuntime(ctx context.Context, diagnostics *hostLog) (runtimeChild, error) {
-	return runtimehost.Start(ctx, installedRuntimeOptions(diagnostics))
+func startInstalledRuntime(ctx context.Context, diagnostics *hostLog, args []string, inherit []uintptr) (runtimeChild, error) {
+	o := installedRuntimeOptions(diagnostics)
+	o.Args = append(o.Args, args...)
+	o.Inherit = inherit
+	return runtimehost.Start(ctx, o)
+}
+
+// installedCrashDir holds the runtime's private crash files beside the host
+// log; empty when the host log has no place.
+func installedCrashDir() string {
+	path, err := hostLogPath()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(path), "crash")
 }
 
 func installedRuntimeOptions(diagnostics *hostLog) runtimehost.Options {
@@ -186,22 +203,27 @@ func installedRuntimeOptions(diagnostics *hostLog) runtimehost.Options {
 	return o
 }
 
-// runtimeServed asks the default resolver endpoint whether anything answers.
-// Any reply, a refusal included, means the endpoint already has its listener.
+// runtimeServed reports whether a listener already holds the default resolver
+// endpoint: its pipe opens, or every instance of it is busy. It sends no
+// request and waits for no answer, so a busy runtime counts as present
+// however late it would answer. The client side asks for identification
+// only, so whatever holds the pipe cannot act as this host.
 func runtimeServed(ctx context.Context) bool {
 	endpoint, err := resolution.CheckedDefaultEndpoint()
+	if err != nil || ctx.Err() != nil {
+		return false
+	}
+	name, err := windows.UTF16PtrFromString(listen.Endpoint(endpoint))
 	if err != nil {
 		return false
 	}
-	probe, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	contracts := runtimeContracts()
-	if len(contracts) == 0 {
-		return false
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
+	if err == nil {
+		//unchecked: the probe handle carried nothing; a failed close leaves only this host's own handle
+		windows.CloseHandle(h)
+		return true
 	}
-	_, err = resolution.NewClient(endpoint, time.Second).Resolve(probe, wire.ResolveRequest{Capability: contracts[0][0], Contracts: []string{contracts[0][1]}, Scope: wire.ScopeLocal})
-	var service *wire.ServiceError
-	return err == nil || errors.As(err, &service)
+	return errors.Is(err, windows.ERROR_PIPE_BUSY)
 }
 
 func registerForRestart(command string, flags uint32) error {

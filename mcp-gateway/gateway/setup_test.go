@@ -17,7 +17,7 @@ func TestSetupFitKeepsRankAndMarksThePick(t *testing.T) {
 		{Title: "Paired", Family: "paired", Fit: model.FitNo, Availability: model.AvailabilityServed, Machine: "studio", NeedBytes: 50e9, Context: 32768, Digest: "sha256:bb"},
 		{Title: "Middle", Family: "middle", Fit: model.FitFits, Availability: model.AvailabilityDownload, DownloadBytes: 23e9, NeedBytes: 25e9, Context: 32768, Digest: "sha256:cc"},
 		{Title: "Small", Family: "small", Fit: model.FitFits, Availability: model.AvailabilityDownload, DownloadBytes: 5e9, NeedBytes: 6e9, Context: 32768},
-	}})
+	}, Pick: fitIndex(2), Smallest: fitIndex(3)})
 	if out.Outcome != "fitted" || out.CatalogVersion != "2026.10" || out.PoolBytes != 30e9 || len(out.Entries) != 4 {
 		t.Fatalf("fit = %+v", out)
 	}
@@ -29,7 +29,7 @@ func TestSetupFitKeepsRankAndMarksThePick(t *testing.T) {
 		t.Fatalf("rank order = %v", titles)
 	}
 	// A paired machine serving an entry ranked above makes it ready there,
-	// never this computer's pick (model.LocalPick).
+	// never this computer's pick (the catalogue's FitResult.pick).
 	if !out.Entries[1].Ready || out.Entries[1].Machine != "studio" || out.Entries[1].Pick || !out.Entries[2].Pick || out.Entries[0].Pick || out.Entries[3].Pick {
 		t.Fatalf("pick = %+v", out.Entries)
 	}
@@ -64,7 +64,7 @@ func TestSetupFitRefusesAnUnknownUse(t *testing.T) {
 func TestSetupFitToolIsReadOnly(t *testing.T) {
 	b := &fixtureBackend{principal: "a", ledger: &fixtureLedger{owner: map[string]string{}, state: map[string]string{}}}
 	_, cs := connected(t, b, "client", "2025-11-25")
-	listed, err := cs.ListTools(context.Background(), nil)
+	listed, err := listAllTools(context.Background(), cs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,3 +94,5 @@ func TestSetupFitToolIsReadOnly(t *testing.T) {
 		t.Fatal("Fit caused a provider effect")
 	}
 }
+
+func fitIndex(i int64) *int64 { return &i }

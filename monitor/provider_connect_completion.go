@@ -88,7 +88,7 @@ func completeProviderConnection(ctx context.Context, shown askclient.RecordMetad
 	if err != nil {
 		return err
 	}
-	notifications, err := panelMachine().ResolveAsksNotifications(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	notifications, err := panelMachine().ResolveAsksNotification(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return err
 	}

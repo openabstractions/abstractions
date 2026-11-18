@@ -83,7 +83,7 @@ async function retryPause(){await until(()=>[...timers.values()].some(t=>t.ms===
  // Permissions in plain words; a content digest reads as stored content.
  let rows=el('app-permissions-list').children;
  assert.deepEqual(rows.map(r=>r.label.textContent),['Look up models','Inference: complete','Storage: content read','Download in the background','Say when it is running'],'its own rules, then the defaults that apply');
- assert.equal(rows[2].caption.textContent,'Stored content · Until removed');
+ assert.equal(rows[2].caption.textContent,'Stored content');
  // One control per permission (agent-ux 2026-11-22): the Allow switch and
  // Remove, with no separate state word beside them.
  for(const r of rows.slice(0,3)){const controls=r.children[1].children;assert.deepEqual(controls.map(c=>c.tag),['input','button'],'switch and Remove only');assert.equal(controls[1].textContent,'Remove')}
@@ -104,7 +104,7 @@ async function retryPause(){await until(()=>[...timers.values()].some(t=>t.ms===
  assert.strictEqual(el('app-activity-list').children[0],activityRow,'an unchanged reread leaves the activity rows alone');
  assert.equal(el('app-activity-status').textContent,'Showing all 7 recent events.','the Show more sentence survives the reread');
  const expiring=el('app-permissions-list').children[1];expiring.toggle.checked=true;await expiring.toggle.onchange();
- assert(writes[1].ttl_ms>3500000&&writes[1].ttl_ms<=3600000,'a switch keeps the rule\'s remaining lifetime');
+ assert.equal(writes[1].permit,true);assert(!('ttl_ms' in writes[1]),'the switch\'s Allow lasts until removed (ruling 31(b))');
  await el('app-permissions-list').children[0].remove.onclick();
  assert.equal(writes[2].edit,'revoke');assert.equal(el('app-permissions-list').children.length,4);
  assert.equal(el('app-permissions-status').textContent,'Look up models was removed.','Remove writes one sentence once its row is gone');
@@ -165,11 +165,14 @@ async function retryPause(){await until(()=>[...timers.values()].some(t=>t.ms===
  // The button follows the app: an agent opened it, then it stopped.
  factsRunning=true;await tick();assert(el('app-open').disabled&&el('app-open').textContent==='Running','a running app reads Running on the next read');
  factsRunning=false;await tick();assert(!el('app-open').disabled&&el('app-open').textContent==='Open'&&el('app-open').className==='oa-primary','a stopped app offers Open again');
- // A server OpenAbstractions started for an app shows its line and Stop
- // while it runs (ruling 2026-11-12 point 5); Stop asks once.
+ // A server OpenAbstractions started for an app shows its line while it
+ // runs (ruling 2026-11-12 point 5), with Stop only when the app declares a
+ // starter-only stop (ruling 2026-11-26); Stop asks once.
  assert(el('app-started').hidden!==false,'no started server, no line');
- factsStarted={line:'Example is running (started by OpenAbstractions for OpenCode)',occurrence:'41:77'};await tick();
- assert.equal(el('app-started').hidden,false);assert.equal(el('app-started-line').textContent,'Example is running (started by OpenAbstractions for OpenCode)');
+ factsStarted={line:'Example is running (started by OpenAbstractions for OpenCode)',occurrence:'41:77',stop:false};await tick();
+ assert.equal(el('app-started').hidden,false);assert.equal(el('app-started-stop').hidden,true,'an app that declares no stop has no Stop');
+ factsStarted={...factsStarted,stop:true};await tick();
+ assert.equal(el('app-started-stop').hidden,false);assert.equal(el('app-started-line').textContent,'Example is running (started by OpenAbstractions for OpenCode)');
  await el('app-started-stop').onclick();
  assert.deepEqual(actions.pop(),['/app/example/stop',{confirm:true,shown:'digest-1',start_occurrence:'41:77'}]);assert.equal(el('app-started-status').textContent,'Example stops once its current prompt ends.');
  await tick();assert(el('app-started-stop').disabled,'Stop stays pressed while the server stops');

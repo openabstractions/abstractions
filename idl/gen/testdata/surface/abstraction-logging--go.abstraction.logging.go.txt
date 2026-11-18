@@ -1,4 +1,19 @@
 type Raw string
+type CrashKind string
+const CrashKindPanic
+const CrashKindException
+const CrashKindFatal
+func CrashKindValues() []CrashKind
+func (CrashKind) IsKnown() bool
+func (CrashKind) Known() bool
+type CrashOutcome string
+const CrashOutcomeRecorded
+const CrashOutcomeUnavailable
+const CrashOutcomeForbidden
+const CrashOutcomeInvalid
+func CrashOutcomeValues() []CrashOutcome
+func (CrashOutcome) IsKnown() bool
+func (CrashOutcome) Known() bool
 type PageOutcome uint32
 const PageOutcomePage
 const PageOutcomeGap
@@ -68,6 +83,29 @@ func (ApplicationLogSelection) UnmarshalJSON(data []byte) error
 func ApplicationLogSelectionValues() []ApplicationLogSelection
 func (ApplicationLogSelection) IsKnown() bool
 func (ApplicationLogSelection) Known() bool
+type CompleteLogOutcome uint32
+const CompleteLogOutcomePage
+const CompleteLogOutcomeGap
+const CompleteLogOutcomeUnavailable
+const CompleteLogOutcomeInvalid
+const CompleteLogOutcomeRecordTooLarge
+const CompleteLogOutcomeCorrupt
+const CompleteLogOutcomeUnsupported
+const CompleteLogOutcomeForbidden
+const CompleteLogOutcomeNotPermitted
+const CompleteLogOutcomeOSAuthorizationRequired
+const CompleteLogOutcomeOSAuthorizationPending
+const CompleteLogOutcomeIncomplete
+func (CompleteLogOutcome) String() string
+func (CompleteLogOutcome) WireName() (string, bool)
+func ParseCompleteLogOutcome(word string) (CompleteLogOutcome, bool)
+func (CompleteLogOutcome) MarshalText() ([]byte, error)
+func (CompleteLogOutcome) UnmarshalText(text []byte) error
+func (CompleteLogOutcome) MarshalJSON() ([]byte, error)
+func (CompleteLogOutcome) UnmarshalJSON(data []byte) error
+func CompleteLogOutcomeValues() []CompleteLogOutcome
+func (CompleteLogOutcome) IsKnown() bool
+func (CompleteLogOutcome) Known() bool
 type SourceAvailability uint32
 const SourceAvailabilityAvailable
 const SourceAvailabilityPermissionDenied
@@ -108,6 +146,69 @@ func (SourceCatalogOutcome) UnmarshalJSON(data []byte) error
 func SourceCatalogOutcomeValues() []SourceCatalogOutcome
 func (SourceCatalogOutcome) IsKnown() bool
 func (SourceCatalogOutcome) Known() bool
+type ViewTier string
+const ViewTierMemory
+const ViewTierDisk
+const ViewTierNative
+func ViewTierValues() []ViewTier
+func (ViewTier) IsKnown() bool
+func (ViewTier) Known() bool
+type PackageOutcome uint32
+const PackageOutcomeAccepted
+const PackageOutcomeInvalid
+const PackageOutcomeBusy
+const PackageOutcomeUnavailable
+const PackageOutcomeForbidden
+func (PackageOutcome) String() string
+func (PackageOutcome) WireName() (string, bool)
+func ParsePackageOutcome(word string) (PackageOutcome, bool)
+func (PackageOutcome) MarshalText() ([]byte, error)
+func (PackageOutcome) UnmarshalText(text []byte) error
+func (PackageOutcome) MarshalJSON() ([]byte, error)
+func (PackageOutcome) UnmarshalJSON(data []byte) error
+func PackageOutcomeValues() []PackageOutcome
+func (PackageOutcome) IsKnown() bool
+func (PackageOutcome) Known() bool
+type PackageReadOutcome uint32
+const PackageReadOutcomeData
+const PackageReadOutcomePreparing
+const PackageReadOutcomeFailed
+const PackageReadOutcomeUnknown
+const PackageReadOutcomeInvalid
+const PackageReadOutcomeUnavailable
+const PackageReadOutcomeForbidden
+func (PackageReadOutcome) String() string
+func (PackageReadOutcome) WireName() (string, bool)
+func ParsePackageReadOutcome(word string) (PackageReadOutcome, bool)
+func (PackageReadOutcome) MarshalText() ([]byte, error)
+func (PackageReadOutcome) UnmarshalText(text []byte) error
+func (PackageReadOutcome) MarshalJSON() ([]byte, error)
+func (PackageReadOutcome) UnmarshalJSON(data []byte) error
+func PackageReadOutcomeValues() []PackageReadOutcome
+func (PackageReadOutcome) IsKnown() bool
+func (PackageReadOutcome) Known() bool
+type PackageItemState string
+const PackageItemStateIncluded
+const PackageItemStateRefused
+const PackageItemStateUnavailable
+func PackageItemStateValues() []PackageItemState
+func (PackageItemState) IsKnown() bool
+func (PackageItemState) Known() bool
+type ViewOutcome uint32
+const ViewOutcomePage
+const ViewOutcomeInvalid
+const ViewOutcomeUnavailable
+const ViewOutcomeForbidden
+func (ViewOutcome) String() string
+func (ViewOutcome) WireName() (string, bool)
+func ParseViewOutcome(word string) (ViewOutcome, bool)
+func (ViewOutcome) MarshalText() ([]byte, error)
+func (ViewOutcome) UnmarshalText(text []byte) error
+func (ViewOutcome) MarshalJSON() ([]byte, error)
+func (ViewOutcome) UnmarshalJSON(data []byte) error
+func ViewOutcomeValues() []ViewOutcome
+func (ViewOutcome) IsKnown() bool
+func (ViewOutcome) Known() bool
 type ServiceErrorCode string
 const ServiceErrorCodeHandlerError
 const ServiceErrorCodeInvalidResult
@@ -115,6 +216,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 const ServiceErrorCodeCallerUnavailable
 const ServiceErrorCodeIdentityRequired
 const ServiceErrorCodeWrongUser
@@ -210,11 +312,30 @@ const DefaultAsyncCapacity
 const DefaultInitialBackoffMs
 const DefaultMaxBackoffMs
 const DefaultWriteTimeoutMs
+const DefaultCloseTimeoutMs
+const MaxMessageBytes
+const NativeRecheckIntervalMs
+const HistoryMaxRecords
+const HistoryMaxBytes
+const HistoryMemoryMaxBytes
+const HistoryMaxWaitMs
 const WriterBackoffJitterPercent
 const WriterGapMessage
+const LevelDebug
+const LevelInfo
+const LevelWarn
+const LevelError
+const CrashLevel
+const CrashFlushTimeoutMs
+const CrashReportTimeoutMs
 var HistoryErrorCodes
 var HistoryCursorWords
 var HistoryIdentityErrorCodes
+const PackageFormat
+const PackageFormatVersion
+const PackageChunkBytes
+const PackageWindowMs
+const PackageKeptMs
 type Attestation struct
   By string
   Verified bool
@@ -236,6 +357,13 @@ type Record struct
   Identity []Attestation
   Job string
   Attrs map[string]string
+type Crash struct
+  Kind CrashKind
+  Stack string
+  Value string
+  Thread string
+  Program string
+  Time string
 type Page struct
   Outcome PageOutcome
   Records []Record
@@ -260,6 +388,17 @@ type ApplicationLogPage struct
   Records []Record
   Next string
   AtEnd bool
+type CompleteLogPage struct
+  Outcome CompleteLogOutcome
+  Records []Record
+  Next string
+  AtEnd bool
+type ApplicationMemoryPage struct
+  Outcome HistoryPageOutcome
+  Records []Record
+  Next string
+  AtEnd bool
+  Missed bool
 type SourceDescriptor struct
   ID string
   Availability SourceAvailability
@@ -284,6 +423,69 @@ type SourcePage struct
   Records []SourceRecord
   Next string
   AtEnd bool
+type ViewRow struct
+  Source string
+  Record Record
+  Producer *ProducerClaim
+  Tier ViewTier
+  Program string
+type PackageRequest struct
+  Programs []string
+  AllPrograms bool
+  Since string
+  Until string
+  Sources []string
+  PrivateValues bool
+type PackagePreparation struct
+  Outcome PackageOutcome
+  ID string
+type PackageChunk struct
+  Outcome PackageReadOutcome
+  Offset int64
+  Total int64
+  Data []byte
+  EOF bool
+type PackageItem struct
+  Name string
+  State PackageItemState
+  Count int64
+type PackageCount struct
+  Kind string
+  Count int64
+type PackageMember struct
+  Name string
+  Size int64
+  SHA256 string
+type PackageManifest struct
+  Format string
+  Version int64
+  Since string
+  Until string
+  Prepared string
+  RuntimeVersion string
+  OS string
+  Programs []PackageItem
+  Sources []PackageItem
+  Counts []PackageCount
+  Gaps []string
+  Redactions []PackageCount
+  Members []PackageMember
+type ViewSelection struct
+  Programs []string
+  Sources []string
+  IncludeOA bool
+  MinLevel *int64
+  Text string
+  Since string
+  Until string
+type ViewPage struct
+  Outcome ViewOutcome
+  Rows []ViewRow
+  Next string
+  Follow string
+  AtEnd bool
+  Gaps []string
+  Refused []string
 type EndpointRefusalDetail struct
   Source EndpointRefusalSource
   Decision EndpointRefusalDecision
@@ -329,6 +531,8 @@ type FrameWriter interface
   WriteFrame(frame []byte) error
 type DispatchError string
 func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 func ServiceName(frame []byte) (string, error)
 func ServiceMethod(frame []byte) (service string, method string, err error)
 type FrameExchanger interface
@@ -348,6 +552,7 @@ type ServedService interface
   ServiceContract() string
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
 type Sink interface
@@ -358,6 +563,8 @@ type SinkClient struct
 func NewSinkClient(t SinkTransport) *SinkClient
 type SinkDispatcher struct
   Handler Sink
+  HandlerFor func(ctx context.Context) Sink
+func (SinkClient) WithContext(ctx context.Context) *SinkClient
 func (SinkDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (SinkClient) Write(record Record) (err error)
 func (SinkDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -365,6 +572,26 @@ func (SinkDispatcher) DescribeServiceMetadata() (guarantees []string, capabiliti
 func (SinkDispatcher) ServiceContract() string
 func (SinkDispatcher) DescribeServiceDefinitionHash() string
 func (SinkDispatcher) WriteFrame(frame []byte) error
+type CrashReporter interface
+  Report(crash Crash) (CrashOutcome, error)
+type CrashReporterTransport interface
+  FrameExchanger
+type CrashReporterClient struct
+func NewCrashReporterClient(t CrashReporterTransport) *CrashReporterClient
+type CrashReporterDispatcher struct
+  Handler CrashReporter
+  HandlerFor func(ctx context.Context) CrashReporter
+func (CrashReporterClient) WithContext(ctx context.Context) *CrashReporterClient
+func (CrashReporterDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
+func (CrashReporterClient) Report(crash Crash) (result CrashOutcome, err error)
+func (CrashReporterClient) ReportPanic(program string, value interface{}, stack []byte) error
+func (CrashReporterDispatcher) DescribeService() (contract string, ready bool, why string)
+func (CrashReporterDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
+func (CrashReporterDispatcher) ServiceContract() string
+func (CrashReporterDispatcher) DescribeServiceDefinitionHash() string
+func (CrashReporterDispatcher) WriteFrame(frame []byte) error
+func (CrashReporterDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (CrashReporterDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type HistoryReader interface
   Usage() (HistoryUsageResult, error)
   Read(cursor string, maxRecords, maxBytes int64) (Page, error)
@@ -374,6 +601,8 @@ type HistoryReaderClient struct
 func NewHistoryReaderClient(t HistoryReaderTransport) *HistoryReaderClient
 type HistoryReaderDispatcher struct
   Handler HistoryReader
+  HandlerFor func(ctx context.Context) HistoryReader
+func (HistoryReaderClient) WithContext(ctx context.Context) *HistoryReaderClient
 func (HistoryReaderDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (HistoryReaderClient) Usage() (result HistoryUsageResult, err error)
 func (HistoryReaderClient) Read(cursor string, maxRecords, maxBytes int64) (result Page, err error)
@@ -383,6 +612,7 @@ func (HistoryReaderDispatcher) ServiceContract() string
 func (HistoryReaderDispatcher) DescribeServiceDefinitionHash() string
 func (HistoryReaderDispatcher) WriteFrame(frame []byte) error
 func (HistoryReaderDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (HistoryReaderDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type HistoryObserver interface
   Observe(cursor string, maxRecords, maxBytes, waitMs int64) (Page, error)
 type HistoryObserverTransport interface
@@ -391,6 +621,8 @@ type HistoryObserverClient struct
 func NewHistoryObserverClient(t HistoryObserverTransport) *HistoryObserverClient
 type HistoryObserverDispatcher struct
   Handler HistoryObserver
+  HandlerFor func(ctx context.Context) HistoryObserver
+func (HistoryObserverClient) WithContext(ctx context.Context) *HistoryObserverClient
 func (HistoryObserverDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (HistoryObserverClient) Observe(cursor string, maxRecords, maxBytes, waitMs int64) (result Page, err error)
 func (HistoryObserverDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -399,24 +631,35 @@ func (HistoryObserverDispatcher) ServiceContract() string
 func (HistoryObserverDispatcher) DescribeServiceDefinitionHash() string
 func (HistoryObserverDispatcher) WriteFrame(frame []byte) error
 func (HistoryObserverDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (HistoryObserverDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type ApplicationHistoryReader interface
   Read(target ApplicationLogTarget, cursor string, maxRecords, maxBytes int64) (ApplicationLogPage, error)
+  ReadComplete(target ApplicationLogTarget, cursor string, maxRecords, maxBytes int64) (CompleteLogPage, error)
   ReadAboutCaller(since, cursor string, maxRecords, maxBytes int64) (ApplicationLogPage, error)
+  ObserveAboutCaller(since, cursor string, maxRecords, maxBytes, waitMs int64) (ApplicationLogPage, error)
+  ReadMemory(target ApplicationLogTarget, cursor string, maxRecords, maxBytes int64, memoryOnly bool, waitMs int64) (ApplicationMemoryPage, error)
 type ApplicationHistoryReaderTransport interface
   FrameExchanger
 type ApplicationHistoryReaderClient struct
 func NewApplicationHistoryReaderClient(t ApplicationHistoryReaderTransport) *ApplicationHistoryReaderClient
 type ApplicationHistoryReaderDispatcher struct
   Handler ApplicationHistoryReader
+  HandlerFor func(ctx context.Context) ApplicationHistoryReader
+func (ApplicationHistoryReaderClient) WithContext(ctx context.Context) *ApplicationHistoryReaderClient
 func (ApplicationHistoryReaderDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ApplicationHistoryReaderClient) Read(target ApplicationLogTarget, cursor string, maxRecords, maxBytes int64) (result ApplicationLogPage, err error)
+func (ApplicationHistoryReaderClient) ReadComplete(target ApplicationLogTarget, cursor string, maxRecords, maxBytes int64) (result CompleteLogPage, err error)
 func (ApplicationHistoryReaderClient) ReadAboutCaller(since, cursor string, maxRecords, maxBytes int64) (result ApplicationLogPage, err error)
+func (ApplicationHistoryReaderClient) ObserveAboutCaller(since, cursor string, maxRecords, maxBytes, waitMs int64) (result ApplicationLogPage, err error)
+func (ApplicationHistoryReaderClient) ObserveAboutCallerPages(since, cursor string, maxRecords, maxBytes, waitMs int64) func(func(ApplicationLogPage, error) bool)
+func (ApplicationHistoryReaderClient) ReadMemory(target ApplicationLogTarget, cursor string, maxRecords, maxBytes int64, memoryOnly bool, waitMs int64) (result ApplicationMemoryPage, err error)
 func (ApplicationHistoryReaderDispatcher) DescribeService() (contract string, ready bool, why string)
 func (ApplicationHistoryReaderDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (ApplicationHistoryReaderDispatcher) ServiceContract() string
 func (ApplicationHistoryReaderDispatcher) DescribeServiceDefinitionHash() string
 func (ApplicationHistoryReaderDispatcher) WriteFrame(frame []byte) error
 func (ApplicationHistoryReaderDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ApplicationHistoryReaderDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type ApplicationHistoryObserver interface
   Observe(target ApplicationLogTarget, cursor string, maxRecords, maxBytes, waitMs int64) (ApplicationLogPage, error)
 type ApplicationHistoryObserverTransport interface
@@ -425,6 +668,8 @@ type ApplicationHistoryObserverClient struct
 func NewApplicationHistoryObserverClient(t ApplicationHistoryObserverTransport) *ApplicationHistoryObserverClient
 type ApplicationHistoryObserverDispatcher struct
   Handler ApplicationHistoryObserver
+  HandlerFor func(ctx context.Context) ApplicationHistoryObserver
+func (ApplicationHistoryObserverClient) WithContext(ctx context.Context) *ApplicationHistoryObserverClient
 func (ApplicationHistoryObserverDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ApplicationHistoryObserverClient) Observe(target ApplicationLogTarget, cursor string, maxRecords, maxBytes, waitMs int64) (result ApplicationLogPage, err error)
 func (ApplicationHistoryObserverDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -433,26 +678,75 @@ func (ApplicationHistoryObserverDispatcher) ServiceContract() string
 func (ApplicationHistoryObserverDispatcher) DescribeServiceDefinitionHash() string
 func (ApplicationHistoryObserverDispatcher) WriteFrame(frame []byte) error
 func (ApplicationHistoryObserverDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ApplicationHistoryObserverDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type SourceReader interface
   Sources() (SourceCatalog, error)
   Read(sourceID, cursor string, maxRecords, maxBytes int64) (SourcePage, error)
   StartAtEnd(sourceID string) (SourcePage, error)
+  FollowSource(cursor string, waitMs int64) (SourcePage, error)
 type SourceReaderTransport interface
   FrameExchanger
 type SourceReaderClient struct
 func NewSourceReaderClient(t SourceReaderTransport) *SourceReaderClient
 type SourceReaderDispatcher struct
   Handler SourceReader
+  HandlerFor func(ctx context.Context) SourceReader
+func (SourceReaderClient) WithContext(ctx context.Context) *SourceReaderClient
 func (SourceReaderDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (SourceReaderClient) Sources() (result SourceCatalog, err error)
 func (SourceReaderClient) Read(sourceID, cursor string, maxRecords, maxBytes int64) (result SourcePage, err error)
 func (SourceReaderClient) StartAtEnd(sourceID string) (result SourcePage, err error)
+func (SourceReaderClient) FollowSource(cursor string, waitMs int64) (result SourcePage, err error)
+func (SourceReaderClient) FollowSourcePages(cursor string, waitMs int64) func(func(SourcePage, error) bool)
 func (SourceReaderDispatcher) DescribeService() (contract string, ready bool, why string)
 func (SourceReaderDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (SourceReaderDispatcher) ServiceContract() string
 func (SourceReaderDispatcher) DescribeServiceDefinitionHash() string
 func (SourceReaderDispatcher) WriteFrame(frame []byte) error
 func (SourceReaderDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (SourceReaderDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+type Packager interface
+  Prepare(request PackageRequest) (PackagePreparation, error)
+  Read(id string, offset, waitMs int64) (PackageChunk, error)
+type PackagerTransport interface
+  FrameExchanger
+type PackagerClient struct
+func NewPackagerClient(t PackagerTransport) *PackagerClient
+type PackagerDispatcher struct
+  Handler Packager
+  HandlerFor func(ctx context.Context) Packager
+func (PackagerClient) WithContext(ctx context.Context) *PackagerClient
+func (PackagerDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
+func (PackagerClient) Prepare(request PackageRequest) (result PackagePreparation, err error)
+func (PackagerClient) Read(id string, offset, waitMs int64) (result PackageChunk, err error)
+func (PackagerDispatcher) DescribeService() (contract string, ready bool, why string)
+func (PackagerDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
+func (PackagerDispatcher) ServiceContract() string
+func (PackagerDispatcher) DescribeServiceDefinitionHash() string
+func (PackagerDispatcher) WriteFrame(frame []byte) error
+func (PackagerDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (PackagerDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+type ViewReader interface
+  Read(selection ViewSelection, cursor string, maxRows int64) (ViewPage, error)
+  Observe(selection ViewSelection, cursor string, maxRows, waitMs int64) (ViewPage, error)
+type ViewReaderTransport interface
+  FrameExchanger
+type ViewReaderClient struct
+func NewViewReaderClient(t ViewReaderTransport) *ViewReaderClient
+type ViewReaderDispatcher struct
+  Handler ViewReader
+  HandlerFor func(ctx context.Context) ViewReader
+func (ViewReaderClient) WithContext(ctx context.Context) *ViewReaderClient
+func (ViewReaderDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
+func (ViewReaderClient) Read(selection ViewSelection, cursor string, maxRows int64) (result ViewPage, err error)
+func (ViewReaderClient) Observe(selection ViewSelection, cursor string, maxRows, waitMs int64) (result ViewPage, err error)
+func (ViewReaderDispatcher) DescribeService() (contract string, ready bool, why string)
+func (ViewReaderDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
+func (ViewReaderDispatcher) ServiceContract() string
+func (ViewReaderDispatcher) DescribeServiceDefinitionHash() string
+func (ViewReaderDispatcher) WriteFrame(frame []byte) error
+func (ViewReaderDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ViewReaderDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 func DecodeAttestationAt(in []byte, depth, limit int) (*Attestation, int, error)
 func EncodeAttestationAt(v *Attestation, depth int) []byte
 func EncodeAttestation(v *Attestation) []byte
@@ -461,6 +755,10 @@ func DecodeRecordAt(in []byte, depth, limit int) (*Record, int, error)
 func EncodeRecordAt(v *Record, depth int) []byte
 func EncodeRecord(v *Record) []byte
 func DecodeRecord(in []byte) (*Record, error)
+func DecodeCrashAt(in []byte, depth, limit int) (*Crash, int, error)
+func EncodeCrashAt(v *Crash, depth int) []byte
+func EncodeCrash(v *Crash) []byte
+func DecodeCrash(in []byte) (*Crash, error)
 func DecodePageAt(in []byte, depth, limit int) (*Page, int, error)
 func EncodePageAt(v *Page, depth int) []byte
 func EncodePage(v *Page) []byte
@@ -485,6 +783,14 @@ func DecodeApplicationLogPageAt(in []byte, depth, limit int) (*ApplicationLogPag
 func EncodeApplicationLogPageAt(v *ApplicationLogPage, depth int) []byte
 func EncodeApplicationLogPage(v *ApplicationLogPage) []byte
 func DecodeApplicationLogPage(in []byte) (*ApplicationLogPage, error)
+func DecodeCompleteLogPageAt(in []byte, depth, limit int) (*CompleteLogPage, int, error)
+func EncodeCompleteLogPageAt(v *CompleteLogPage, depth int) []byte
+func EncodeCompleteLogPage(v *CompleteLogPage) []byte
+func DecodeCompleteLogPage(in []byte) (*CompleteLogPage, error)
+func DecodeApplicationMemoryPageAt(in []byte, depth, limit int) (*ApplicationMemoryPage, int, error)
+func EncodeApplicationMemoryPageAt(v *ApplicationMemoryPage, depth int) []byte
+func EncodeApplicationMemoryPage(v *ApplicationMemoryPage) []byte
+func DecodeApplicationMemoryPage(in []byte) (*ApplicationMemoryPage, error)
 func DecodeSourceDescriptorAt(in []byte, depth, limit int) (*SourceDescriptor, int, error)
 func EncodeSourceDescriptorAt(v *SourceDescriptor, depth int) []byte
 func EncodeSourceDescriptor(v *SourceDescriptor) []byte
@@ -505,3 +811,43 @@ func DecodeSourcePageAt(in []byte, depth, limit int) (*SourcePage, int, error)
 func EncodeSourcePageAt(v *SourcePage, depth int) []byte
 func EncodeSourcePage(v *SourcePage) []byte
 func DecodeSourcePage(in []byte) (*SourcePage, error)
+func DecodeViewRowAt(in []byte, depth, limit int) (*ViewRow, int, error)
+func EncodeViewRowAt(v *ViewRow, depth int) []byte
+func EncodeViewRow(v *ViewRow) []byte
+func DecodeViewRow(in []byte) (*ViewRow, error)
+func DecodePackageRequestAt(in []byte, depth, limit int) (*PackageRequest, int, error)
+func EncodePackageRequestAt(v *PackageRequest, depth int) []byte
+func EncodePackageRequest(v *PackageRequest) []byte
+func DecodePackageRequest(in []byte) (*PackageRequest, error)
+func DecodePackagePreparationAt(in []byte, depth, limit int) (*PackagePreparation, int, error)
+func EncodePackagePreparationAt(v *PackagePreparation, depth int) []byte
+func EncodePackagePreparation(v *PackagePreparation) []byte
+func DecodePackagePreparation(in []byte) (*PackagePreparation, error)
+func DecodePackageChunkAt(in []byte, depth, limit int) (*PackageChunk, int, error)
+func EncodePackageChunkAt(v *PackageChunk, depth int) []byte
+func EncodePackageChunk(v *PackageChunk) []byte
+func DecodePackageChunk(in []byte) (*PackageChunk, error)
+func DecodePackageItemAt(in []byte, depth, limit int) (*PackageItem, int, error)
+func EncodePackageItemAt(v *PackageItem, depth int) []byte
+func EncodePackageItem(v *PackageItem) []byte
+func DecodePackageItem(in []byte) (*PackageItem, error)
+func DecodePackageCountAt(in []byte, depth, limit int) (*PackageCount, int, error)
+func EncodePackageCountAt(v *PackageCount, depth int) []byte
+func EncodePackageCount(v *PackageCount) []byte
+func DecodePackageCount(in []byte) (*PackageCount, error)
+func DecodePackageMemberAt(in []byte, depth, limit int) (*PackageMember, int, error)
+func EncodePackageMemberAt(v *PackageMember, depth int) []byte
+func EncodePackageMember(v *PackageMember) []byte
+func DecodePackageMember(in []byte) (*PackageMember, error)
+func DecodePackageManifestAt(in []byte, depth, limit int) (*PackageManifest, int, error)
+func EncodePackageManifestAt(v *PackageManifest, depth int) []byte
+func EncodePackageManifest(v *PackageManifest) []byte
+func DecodePackageManifest(in []byte) (*PackageManifest, error)
+func DecodeViewSelectionAt(in []byte, depth, limit int) (*ViewSelection, int, error)
+func EncodeViewSelectionAt(v *ViewSelection, depth int) []byte
+func EncodeViewSelection(v *ViewSelection) []byte
+func DecodeViewSelection(in []byte) (*ViewSelection, error)
+func DecodeViewPageAt(in []byte, depth, limit int) (*ViewPage, int, error)
+func EncodeViewPageAt(v *ViewPage, depth int) []byte
+func EncodeViewPage(v *ViewPage) []byte
+func DecodeViewPage(in []byte) (*ViewPage, error)

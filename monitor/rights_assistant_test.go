@@ -36,7 +36,7 @@ func TestAssistantQuietEligibilityCoversHiddenRuleHistoryAndOutages(t *testing.T
 		t.Fatal(err)
 	}
 	// No visible registration: a rule-history program still asks the runtime.
-	p := &servicePanel{comfyApps: &setupApplicationsFake{page: fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomeForbidden}}}
+	p := &servicePanel{setupApps: &setupApplicationsFake{page: fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomeForbidden}}}
 	rules := []rightsclient.PolicyRule{{Subject: rightsclient.Subject{Account: probe.Self().Account, Program: program}}}
 	for _, outcome := range []rwire.DecisionOutcome{rwire.DecisionOutcomeForbidden, rwire.DecisionOutcomeUnavailable, rwire.DecisionOutcomeDenied, rwire.DecisionOutcomeNotGranted, rwire.DecisionOutcomePermitted} {
 		assistantQuietFixture(t, func(string) rwire.DecisionOutcome { return outcome })
@@ -87,7 +87,7 @@ func TestAssistantChooserAndEnrollmentShareEligibility(t *testing.T) {
 			apps = entries
 			candidateRules = nil
 		}
-		p := &servicePanel{comfyApps: &setupApplicationsFake{page: fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomePage, Applications: apps}}}
+		p := &servicePanel{setupApps: &setupApplicationsFake{page: fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomePage, Applications: apps}}}
 		if got := p.assistantCandidates(context.Background(), candidateRules); len(got) != 1 || got[0] != app {
 			t.Errorf("registered=%t: candidates %q, want only %q", registered, got, app)
 		}
@@ -120,12 +120,12 @@ func TestAssistantCandidatesComeFromRegisteredApplications(t *testing.T) {
 		{Descriptor: fwire.ApplicationDescriptor{Name: "remote", Program: remote}, Scope: fwire.ScopeRemote},
 		{Descriptor: fwire.ApplicationDescriptor{Name: "host", Program: host}, Scope: fwire.ScopeLocal},
 	}}}
-	p := &servicePanel{comfyApps: apps}
+	p := &servicePanel{setupApps: apps}
 	rules := []rightsclient.PolicyRule{{Subject: rightsclient.Subject{Account: "alice", Program: ruled}}, {Subject: rightsclient.Subject{Account: "alice", Program: registered}}}
 	if got := p.assistantCandidates(context.Background(), rules); strings.Join(got, "|") != registered+"|"+ruled {
 		t.Fatalf("candidates %q", got)
 	}
-	unreadable := &servicePanel{comfyApps: &setupApplicationsFake{page: fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomeForbidden}}}
+	unreadable := &servicePanel{setupApps: &setupApplicationsFake{page: fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomeForbidden}}}
 	if got := unreadable.assistantCandidates(context.Background(), rules); strings.Join(got, "|") != ruled+"|"+registered {
 		t.Fatalf("an unreadable directory changed the rule candidates: %q", got)
 	}

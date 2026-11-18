@@ -75,16 +75,24 @@ type applicationV3ReceiptOutcome struct {
 	State   string
 	Reply   []byte
 	Expires int64
+	// Unanswered is true for a complete receipt this runtime settled with a
+	// reply it built itself (finishUnanswered).
+	Unanswered bool
 }
 
 // A token is private to the creating live store and cannot be reconstructed by
 // reopening its index. Equality/recovery never returns another dispatch token.
 type applicationV3ReceiptToken struct{ id, owner, body string }
 type applicationV3Receipts struct {
-	dir, owner              string
-	now                     func() time.Time
-	mu                      sync.Mutex
-	live                    map[string]applicationV3ReceiptToken
+	dir, owner string
+	now        func() time.Time
+	mu         sync.Mutex
+	live       map[string]applicationV3ReceiptToken
+	// unanswered names the settled receipts whose reply holds no answer of the
+	// application: the runtime built it. A receipt replays only within its
+	// runtime generation (the binding names it), so this record lasts as
+	// long as the replay can.
+	unanswered              map[string]bool
 	indexStore, resultStore cas.BoundedFileStore
 	initialize              bool
 	// collected is when expired receipts were last removed (collect).
@@ -172,7 +180,7 @@ func openApplicationV3Receipts(state string) (*applicationV3Receipts, error) {
 	if _, e := rand.Read(token[:]); e != nil {
 		return nil, e
 	}
-	s := &applicationV3Receipts{dir: filepath.Join(state, "applications-v3", "receipts"), owner: hex.EncodeToString(token[:]), now: time.Now, live: map[string]applicationV3ReceiptToken{}, indexStore: cas.BoundedFileStore{MaxBytes: applicationV3ReceiptIndexLimit}, resultStore: cas.BoundedFileStore{MaxBytes: applicationV3ReceiptFileLimit}}
+	s := &applicationV3Receipts{dir: filepath.Join(state, "applications-v3", "receipts"), owner: hex.EncodeToString(token[:]), now: time.Now, live: map[string]applicationV3ReceiptToken{}, unanswered: map[string]bool{}, indexStore: cas.BoundedFileStore{MaxBytes: applicationV3ReceiptIndexLimit}, resultStore: cas.BoundedFileStore{MaxBytes: applicationV3ReceiptFileLimit}}
 	if e := rawcas.LocalPath(s.dir); e != nil {
 		return nil, e
 	}
@@ -288,8 +296,9 @@ func (s *applicationV3Receipts) validate(i *applicationV3ReceiptIndex, fresh boo
 		if d.Name() != "index.json" && d.Name() != "index.json.lock" && d.Name() != "results" {
 			return errApplicationV3ReceiptCorrupt
 		}
+		// Go reports a junction as irregular, never as a symbolic link.
 		info, e := d.Info()
-		if e != nil || info.Mode()&os.ModeSymlink != 0 {
+		if e != nil || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || (d.Name() == "results") != info.IsDir() {
 			return errApplicationV3ReceiptCorrupt
 		}
 	}
@@ -449,6 +458,7 @@ func (s *applicationV3Receipts) admit(ctx context.Context, r applicationV3Receip
 					return e
 				}
 				out.Reply = reply
+				out.Unanswered = s.unanswered[id]
 			} else if old.Phase == "pending" {
 				raw, reply, e := s.result(old, id)
 				if e != nil {
@@ -508,6 +518,16 @@ func (s *applicationV3Receipts) admit(ctx context.Context, r applicationV3Receip
 // finish receives the exact encoded native reply after the actual handler has
 // returned. It publishes no domain effect and cannot mint a new dispatch token.
 func (s *applicationV3Receipts) finish(ctx context.Context, t applicationV3ReceiptToken, reply []byte) error {
+	return s.settle(ctx, t, reply, false)
+}
+
+// finishUnanswered is finish for a reply the runtime built itself, holding
+// no answer of the application; a replay reads Unanswered with it.
+func (s *applicationV3Receipts) finishUnanswered(ctx context.Context, t applicationV3ReceiptToken, reply []byte) error {
+	return s.settle(ctx, t, reply, true)
+}
+
+func (s *applicationV3Receipts) settle(ctx context.Context, t applicationV3ReceiptToken, reply []byte, unanswered bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	live, ok := s.live[t.id]
@@ -581,6 +601,9 @@ func (s *applicationV3Receipts) finish(ctx context.Context, t applicationV3Recei
 	if unknown {
 		return errApplicationV3ReceiptUnknown
 	}
+	if unanswered {
+		s.unanswered[t.id] = true
+	}
 	return nil
 }
 
@@ -615,6 +638,7 @@ func (s *applicationV3Receipts) gc(ctx context.Context) error {
 					return err
 				}
 			}
+			delete(s.unanswered, id)
 			delete(i.Entries, id)
 		}
 		return nil

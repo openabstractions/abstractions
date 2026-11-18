@@ -13,8 +13,8 @@ int main(int argc,char**argv){try{
  const std::string mode=argv[2];
  abstraction::facade::Machine machine(argv[1]);
  const auto deadline=abstraction::ipc::Clock::now()+std::chrono::seconds(10);
- auto history=machine.resolve_log_reader({},abstraction::facade::Scope::Local,deadline);
- auto model=machine.resolve_model({},abstraction::facade::Scope::Local,deadline);
+ auto history=machine.resolve_logging_reader({},abstraction::facade::Scope::Local,deadline);
+ auto model=machine.resolve_model_resolver({},abstraction::facade::Scope::Local,deadline);
  auto router=machine.resolve_router({},abstraction::facade::Scope::Local,deadline);
  abstraction::model::api::Ref ref;ref.registry="fixture";ref.repo="weights";
  abstraction::router::PickRequest pick;pick.model="qwen2.5";

@@ -69,7 +69,7 @@ interfaces; fixture composition owns provider directories and engine lifecycle.
 The wrapper rejects an unsupported downstream-recovery promise before issuing
 HTTP. A supported operation remains accepted by its original owner while an
 isolated production runtime and resolver become available. A new binding selects
-that service for future work through JobsClient.WithContext, retaining facade
+that service for future work through the test's boundJobs wrapper over JobsClient, retaining facade
 owner and guarantee validation behind the generated interfaces. Both results reproduce loopback HTTP bytes, with
 exactly one HTTP request per accepted operation and an unchanged original receipt.
 The test uses temporary data and endpoints. This exercises provider availability,

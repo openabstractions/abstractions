@@ -15,9 +15,8 @@ import (
 // ReconcilePrior settles one unfinished step of an approved plan from an
 // earlier release, on the person's explicit request. Nothing of the old plan
 // resumes: an open download is cancelled, an interrupted installation is
-// inspected and recorded as installed or not, and a staged update that was
-// never activated is removed while the version it would have replaced stays
-// active. Afterwards the current release's plan can replace the old one.
+// inspected and recorded, and the files of a staged update stay on disk.
+// Afterwards the current release's plan can replace the old one.
 func (r Runner) ReconcilePrior(ctx context.Context, componentID string) (Status, error) {
 	state, err := r.Journal.Load(ctx)
 	if err != nil {
@@ -37,13 +36,19 @@ func (r Runner) ReconcilePrior(ctx context.Context, componentID string) (Status,
 		return Status{}, errors.New("component is not part of the earlier plan")
 	}
 	effect := state.Effects[componentID]
+	if isCheckedEngine(componentID) {
+		if component.Artifact != nil {
+			return r.priorStatus(ctx, state), checkedStepRefusal(*component.Artifact)
+		}
+		return r.priorStatus(ctx, state), errCheckedEngineOff
+	}
 	next := Effect{Phase: Failed}
 	var retire *Artifact
 	switch effect.Phase {
 	case Requested:
 		reason, err := r.closePriorDownload(ctx, effect)
 		if err != nil {
-			return r.priorStatus(state), err
+			return r.priorStatus(ctx, state), err
 		}
 		next.Reason = reason
 	case Installing, Uncertain, Staged, Checked:
@@ -54,29 +59,29 @@ func (r Runner) ReconcilePrior(ctx context.Context, componentID string) (Status,
 		a := *component.Artifact
 		root, err := installPath(a)
 		if err != nil {
-			return r.priorStatus(state), err
+			return r.priorStatus(ctx, state), err
 		}
 		installed, err := ArchiveInstalled(a, root)
 		if err != nil {
-			return r.priorStatus(state), err
+			return r.priorStatus(ctx, state), err
 		}
 		switch {
 		case installed && effect.Retained == nil && (effect.Phase == Installing || effect.Phase == Uncertain):
 			next = Effect{Phase: Installed, Reason: "the earlier release's installation had finished"}
 		case installed:
 			retire = &a
-			next.Reason = "the earlier release's staged package was never activated and is removed"
+			next.Reason = "the earlier release's staged package was never activated"
 			if effect.Retained != nil {
 				next.Reason += "; the installed version stays active"
 			}
 		case absent(root) == nil:
 			next.Reason = "the earlier release's installation left nothing behind"
 		default:
-			return r.priorStatus(state), fmt.Errorf("the folder %s differs from the earlier release's package and was preserved; move it elsewhere, then reconcile again", root)
+			return r.priorStatus(ctx, state), fmt.Errorf("the folder %s differs from the earlier release's package and was preserved; move it elsewhere, then reconcile again", root)
 		}
 	default:
 		if len(effect.Retired) == 0 {
-			return r.priorStatus(state), errors.New("this step of the earlier plan has nothing to reconcile")
+			return r.priorStatus(ctx, state), errors.New("this step of the earlier plan has nothing to reconcile")
 		}
 	}
 	if slices.Contains([]Phase{Requested, Installing, Uncertain, Staged, Checked}, effect.Phase) {
@@ -84,17 +89,8 @@ func (r Runner) ReconcilePrior(ctx context.Context, componentID string) (Status,
 			return Status{}, err
 		}
 	}
-	if len(state.Effects[componentID].Retired) > 0 {
-		// The status the retire step builds would observe old downloads;
-		// an earlier plan's status never does.
-		if _, err := r.retire(ctx, state, componentID); err != nil {
-			return r.priorStatus(state), err
-		}
-		if state, err = r.Journal.Load(ctx); err != nil {
-			return Status{}, err
-		}
-	}
-	return r.priorStatus(state), nil
+
+	return r.priorStatus(ctx, state), nil
 }
 
 // closePriorDownload ends the old plan's public job. A job the service already

@@ -18,6 +18,7 @@ import (
 	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
+	"github.com/openabstractions/abstractions/mcp-gateway/cacheproducer"
 	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
 )
 
@@ -157,8 +158,7 @@ func applyAgentTransition(ctx context.Context, o agentTransitionOptions, self st
 			return errors.New("selected Claude CLI unavailable")
 		}
 		oldEntry := marker.Entry
-		newEntry := oldEntry
-		newEntry.Command = newImage.FileID().Path()
+		newEntry := cacheproducer.NewClaudeMCPEntry(newImage.FileID().Path(), state.FileID().Path())
 		oldValue, newValue = oldEntry, newEntry
 		marker.Self, marker.CLI, marker.Entry, marker.Previous = newID, cliID, newEntry, &o.previous
 		next, err = json.Marshal(marker)
@@ -175,8 +175,11 @@ func applyAgentTransition(ctx context.Context, o agentTransitionOptions, self st
 		write = func(value any) error {
 			args := []string{"mcp", "remove", "--scope", "user", "OpenAbstractions"}
 			if value != nil {
-				e := value.(claudeEntry)
-				args = []string{"mcp", "add", "--scope", "user", "--transport", "stdio", "OpenAbstractions", "--", e.Command, "--state-dir", e.Args[1]}
+				var err error
+				args, err = claudeAddJSONArguments("user", marker.Name, value.(claudeEntry))
+				if err != nil {
+					return err
+				}
 			}
 			_, err := claudeRun(ctx, o.cli, scope.FileID().Path(), args)
 			return err

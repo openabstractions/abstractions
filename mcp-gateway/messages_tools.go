@@ -19,9 +19,11 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-facade/go/grants"
+	"github.com/openabstractions/abstraction-identity/listen"
 	jobwire "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
+	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
 )
 
 type nativeMessages interface {
@@ -35,8 +37,13 @@ type nativeMessages interface {
 	SendChat(string, string, wire.ChatSendRequest) (wire.SendResult, error)
 	Wait(string, string, wire.View, string, string, int64) (wire.Page, error)
 	TurnWake(string, string, string) (wire.TurnWakeResult, error)
+	PersonTurn(string, string) (wire.TurnWakeResult, error)
 }
 type messagesClientFactory func(context.Context) (nativeMessages, error)
+
+// messagesWatchBudget is the ordinary Messages Watch operation budget. It
+// covers resolution and transport around the bounded receiver wait.
+const messagesWatchBudget = 35 * time.Second
 
 type messagePermissionClient interface {
 	RequestContext(context.Context, askswire.PermissionIntent) (askswire.PermissionObservation, error)
@@ -61,6 +68,19 @@ func (b *messagesBackend) JobsFollowWork(ctx context.Context, id jobwire.Request
 	return owner.JobsFollowWork(ctx, id, after, waitMS)
 }
 
+// LogsFollow preserves the caller-bound reader on a kept agent connection.
+// Application log targets never reach the wrapped backend from this route.
+func (b *messagesBackend) LogsFollow(ctx context.Context, in gateway.LogsFollowInput) (gateway.LogsFollowOutput, error) {
+	if in.App != "" || in.About != "my_requests" {
+		return gateway.LogsFollowOutput{Outcome: "not_permitted", Records: []any{}, Message: "This agent connection can follow only records about its own requests. Use about my_requests."}, nil
+	}
+	owner, ok := b.Backend.(gateway.LogsBackend)
+	if !ok {
+		return gateway.LogsFollowOutput{Outcome: "unavailable", Records: []any{}, Message: "OpenAbstractions could not open this agent's request logs."}, nil
+	}
+	return owner.LogsFollow(ctx, in)
+}
+
 // GenerateImage makes the picture through the same native backend, under
 // this agent connection's admitted identity.
 func (b *messagesBackend) GenerateImage(ctx context.Context, in gateway.ImageInput) (gateway.ImageOutput, error) {
@@ -81,6 +101,18 @@ func (b *messagesBackend) ServesPictures(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	return owner.ServesPictures(ctx)
+}
+
+// FollowStatus keeps the runtime's job cursor and wait on the agent connection.
+func (b *messagesBackend) FollowStatus(ctx context.Context, in gateway.JobHandleInput, after string, wait time.Duration) (gateway.JobStatusOutput, string, bool, error) {
+	if owner, ok := b.Backend.(interface {
+		FollowStatus(context.Context, gateway.JobHandleInput, string, time.Duration) (gateway.JobStatusOutput, string, bool, error)
+	}); ok {
+		return owner.FollowStatus(ctx, in, after, wait)
+	}
+	// An absent cursor keeps the original one-shot Status for other backends.
+	out, err := b.Backend.Status(ctx, in)
+	return out, "", err == nil, err
 }
 
 // VideoModel forwards the quiet read of the person's video model, so
@@ -107,9 +139,11 @@ type messagesInboxStatus struct {
 	chatID             string
 	chatSourceInstance func() string
 	chatSourceProof    func(context.Context) (nativeMessages, func(), wire.Outcome, error)
+	chatSourceClient   func(context.Context) (nativeMessages, func(), wire.Outcome, error)
 	chatSourceContext  string
 	chatTitle          string
 	chatLaunch         *wire.ChatLaunch
+	chatPredecessor    string
 	mu                 sync.Mutex
 	confirmed          string
 	unknown            bool
@@ -123,6 +157,19 @@ type messagesInboxStatus struct {
 	wakeUnconfirmed string
 	renewalPending  string
 	admission       *agentToolAdmission
+	recovery        agentRuntimeRecovery
+	// An authenticated migration retires this receiver and starts a fresh one.
+	admittedRuntime      uint64
+	authorizeChatReplace func(string, string) bool
+	chatReplaced         chan struct{}
+	// Canonical admission follows the retained source across a runtime change.
+	chatSourceAdmission *agentToolAdmission
+	// openSeq numbers each open; recordedSeq is the latest whose answer is
+	// recorded in the fields above. gate admits one open at a time.
+	openSeq, recordedSeq uint64
+	gate                 chan struct{}
+	// wakeOpens counts wake status opens running in the background.
+	wakeOpens sync.WaitGroup
 
 	// instance is the current presence instance. Re-admission in place keeps
 	// the context and replaces the instance; every call re-derives it here.
@@ -201,6 +248,15 @@ func (s *messagesInboxStatus) recordChatOpenOutcome(outcome wire.Outcome) {
 	}
 }
 
+func (s *messagesInboxStatus) openGate() chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gate == nil {
+		s.gate = make(chan struct{}, 1)
+	}
+	return s.gate
+}
+
 func (s *messagesInboxStatus) openContext(ctx context.Context, c nativeMessages, instance, contextName string, requested *string) (wire.InboxChange, error) {
 	if s == nil {
 		value := ""
@@ -209,8 +265,14 @@ func (s *messagesInboxStatus) openContext(ctx context.Context, c nativeMessages,
 		}
 		return c.InboxOpen(instance, contextName, value)
 	}
-	if s.chatReceiver && s.chatSourceProof != nil {
-		sourceClient, finish, outcome, err := s.chatSourceProof(ctx)
+	if s.chatReceiver && (s.chatSourceClient != nil || s.chatSourceProof != nil) {
+		// The source admission is the renewal's own proof (beforeAnnounce);
+		// InboxOpenChat checks the source again in the runtime.
+		source := s.chatSourceClient
+		if source == nil {
+			source = s.chatSourceProof
+		}
+		sourceClient, finish, outcome, err := source(ctx)
 		defer finish()
 		if err != nil || outcome != wire.OutcomeOpened {
 			if err == nil {
@@ -220,24 +282,30 @@ func (s *messagesInboxStatus) openContext(ctx context.Context, c nativeMessages,
 		}
 		c = sourceClient
 	}
-	for !s.mu.TryLock() {
-		timer := time.NewTimer(5 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return wire.InboxChange{}, ctx.Err()
-		case <-timer.C:
-		}
-	}
-	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return wire.InboxChange{}, err
 	}
+	// Opens run one at a time, in the order the runtime applies them, so a
+	// person's explicit Open and its reconciliation are never overtaken by a
+	// renewal. The gate waits only as long as this call's own deadline. mu
+	// guards the status fields only and is never held across the runtime
+	// call, so recording watch health or a wake status never waits for one.
+	gate := s.openGate()
+	select {
+	case gate <- struct{}{}:
+	case <-ctx.Done():
+		return wire.InboxChange{}, ctx.Err()
+	}
+	defer func() { <-gate }()
+	s.mu.Lock()
 	// A lost explicit Open blocks changes to its own lease until reconciled.
 	// A fresh Announce can reopen the chat with its last confirmed status.
 	if s.unknown && !s.renewalUnknown && s.pendingInstance == instance && (requested == nil || *requested != s.pending) {
+		s.mu.Unlock()
 		return wire.InboxChange{Outcome: wire.OutcomeUnknown}, errMessagesInboxStatusUnknown
 	}
+	s.openSeq++
+	seq := s.openSeq
 	base := s.confirmed
 	if requested != nil {
 		base = *requested
@@ -258,11 +326,17 @@ func (s *messagesInboxStatus) openContext(ctx context.Context, c nativeMessages,
 	if requested == nil && s.unknown && s.renewalUnknown {
 		value = s.renewalPending
 	}
+	s.mu.Unlock()
 	var out wire.InboxChange
 	var err error
+	var runtimeGeneration uint64
+	if s.recovery != nil && s.chatReceiver {
+		runtimeGeneration = s.recovery.generation()
+	}
 	s.routingMu.Lock()
 	typed := s.chatSource
 	claim := wire.ChatBinding{ChatID: s.chatID, ChatTitle: s.chatTitle}
+	predecessor := s.chatPredecessor
 	if s.chatLaunch != nil {
 		copy := *s.chatLaunch
 		claim.Launch = &copy
@@ -280,19 +354,22 @@ func (s *messagesInboxStatus) openContext(ctx context.Context, c nativeMessages,
 			InboxOpenChat(string, string, string, wire.ChatBinding) (wire.ChatInboxChange, error)
 		}); ok {
 			var opened wire.ChatInboxChange
-			opened, err = client.InboxOpenChat(instance, sourceContext, value, claim)
-			err = establishedChatError(err)
-			var terminal *agentPresenceTerminalError
-			if errors.As(err, &terminal) {
-				s.admission.refuse(err, true)
-			}
+			// A transport, decode or service error is a loss; the outcome
+			// carries the runtime's enrollment verdict.
+			opened, err = openChatInbox(client, instance, sourceContext, value, claim, predecessor)
 			if err == nil && (opened.Outcome == wire.OutcomeOpened || opened.Outcome == wire.OutcomePage) {
 				expectedContext := ""
 				if s.chatReceiver {
 					expectedContext = contextName
 				}
 				if opened.Context != expectedContext {
-					err := &agentPresenceTerminalError{cause: errors.New("native chat context changed; reopen the connection")}
+					if ctx.Err() == nil && s.acceptLegacyReplacement(expectedContext, opened, runtimeGeneration) {
+						err := &agentPresenceTerminalError{cause: errAgentChatLegacyReplaced}
+						close(s.chatReplaced)
+						s.admission.refuse(err, true)
+						return wire.InboxChange{Outcome: wire.OutcomeUnavailable}, err
+					}
+					err := &agentPresenceTerminalError{cause: errAgentChatContextChanged}
 					s.admission.refuse(err, true)
 					return wire.InboxChange{Outcome: wire.OutcomeUnavailable}, err
 				}
@@ -307,6 +384,13 @@ func (s *messagesInboxStatus) openContext(ctx context.Context, c nativeMessages,
 	} else {
 		out, err = c.InboxOpen(instance, contextName, value)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if seq < s.recordedSeq {
+		// A later open already recorded its answer.
+		return out, err
+	}
+	s.recordedSeq = seq
 	if err != nil || out.Outcome == wire.OutcomeUnknown {
 		s.unknown = true
 		s.renewalUnknown = requested == nil
@@ -319,6 +403,7 @@ func (s *messagesInboxStatus) openContext(ctx context.Context, c nativeMessages,
 		}
 	}
 	if err == nil && out.Outcome == wire.OutcomeOpened {
+		s.admittedRuntime = max(s.admittedRuntime, runtimeGeneration)
 		s.confirmed = base
 		s.unknown = false
 		s.renewalUnknown = false
@@ -329,11 +414,24 @@ func (s *messagesInboxStatus) openContext(ctx context.Context, c nativeMessages,
 	return out, err
 }
 
+func (s *messagesInboxStatus) acceptLegacyReplacement(old string, opened wire.ChatInboxChange, generation uint64) bool {
+	if s.authorizeChatReplace == nil || opened.Outcome != wire.OutcomePage || opened.Context == "" ||
+		opened.Context != nativecli.LegacyChatReplacement(old) {
+		return false
+	}
+	s.mu.Lock()
+	advanced := s.admittedRuntime > 0 && generation > s.admittedRuntime
+	s.mu.Unlock()
+	return advanced && s.authorizeChatReplace(old, opened.Context)
+}
+
 type messagesBackend struct {
 	claudeTitleRefresh time.Duration
 	gateway.Backend
 	application, instance, contextName string
 	native                             messagesClientFactory
+	codexHeaders                       codexHeadersFactory
+	openHeaders                        func(context.Context) (*listen.FrameSession, error)
 	status                             *messagesInboxStatus
 	requestAccess                      func(context.Context, askswire.PermissionIntent) (askswire.PermissionObservation, error)
 	permission                         func(context.Context) (messagePermissionClient, error)
@@ -343,27 +441,44 @@ type messagesBackend struct {
 	asksAccess                         func(context.Context) (string, error)
 	chatMu                             sync.Mutex
 	chatContext                        string
+	chatReplacement                    string
 	chatID                             string
 	chatLaunch                         *wire.ChatLaunch
+	chatPredecessor                    string
 	chatReceiver                       *messagesBackend
-	requireChat                        bool
-	chatPresence                       func(context.Context, string, *messagesInboxStatus, func(string), bool) error
-	wakeConfirm                        func(context.Context, string) (string, bool, error)
-	wakeReserve                        func(context.Context, string, string) (string, error)
-	wakePointer                        func(context.Context, string, string) (string, error)
+	// chatBound is closed and replaced each time a chat receiver is set; a
+	// tool call that arrived before the host bound its chat waits on it.
+	chatBound    chan struct{}
+	requireChat  bool
+	chatPresence func(context.Context, string, *messagesInboxStatus, func(string), bool) error
+	wakeConfirm  func(context.Context, string) (string, bool, error)
+	wakeReserve  func(context.Context, string, string) (string, error)
+	wakePointer  func(context.Context, string, string) (string, error)
 	// wakeHeld reports a Codex pointer queued to the host and not yet read
 	// with its ticket (S5 ruling, 2026-11-22).
 	wakeHeld func(context.Context) (bool, error)
 	// wakeIssued reports a Codex ticket the wake ledger handed to the host
 	// for this chat's thread (security review 2026-11-22).
 	wakeIssued func(context.Context, string) (bool, error)
+	// wakePending and wakeWithdrawn reach the Codex wake ledger, and
+	// hostQueue the thread's host queue, so a read withdraws queued wakes
+	// it covered (codex_wake_withdraw.go). They are nil for other hosts.
+	wakePending   func(context.Context) (string, error)
+	wakeWithdrawn func(context.Context, string, string) (bool, error)
+	hostQueue     *codexHostQueue
 	// adapter holds the host adapter's key; a chat receiver shares its
 	// launcher's (messages_adapter.go).
 	adapter *messagesAdapter
 	// asksWake keeps this connection's answerable Asks wake key (ASK-R14).
-	asksObservation sync.Mutex
-	asksWake        asksWakeState
-	asksWaitingWake asksWakeState
+	// asksFlight is the Asks observation in progress, under asksFlightMu.
+	asksFlightMu         sync.Mutex
+	asksFlight           *asksWakeFlight
+	asksWake             asksWakeState
+	asksWaitingWake      asksWakeState
+	openResponderObserve func(context.Context, context.Context) (*openCodeAsksObserver, error)
+	// asksAnswering records the private launcher binding for the responder
+	// wait read. It does not expose answering tools.
+	asksAnswering bool
 	// replyOnly marks a turn another agent's message started (S5 ruling,
 	// 2026-11-22); a chat receiver shares its launcher's (messages_reply_only.go).
 	replyOnly *replyOnlyTurn
@@ -382,13 +497,6 @@ func (b *messagesBackend) MessagesContext() string {
 	return b.contextName
 }
 
-// Called only by the dedicated launcher after native presence and InboxOpen
-// both succeeded. The caller cancels and joins this server before withdrawing.
-// These retained labels select the owned association; they grant no authority.
-func newMessagesBackend(base gateway.Backend, machine *client.Machine, application, instance, contextName string) (gateway.Backend, error) {
-	return newMessagesBackendWithStatus(base, machine, application, instance, contextName, nil)
-}
-
 func newMessagesBackendWithStatus(base gateway.Backend, machine *client.Machine, application, instance, contextName string, status *messagesInboxStatus) (gateway.Backend, error) {
 	if machine == nil {
 		return nil, errors.New("messages: native machine required")
@@ -400,11 +508,23 @@ func newMessagesBackendWithStatus(base gateway.Backend, machine *client.Machine,
 	}
 	if err == nil {
 		owned := b.(*messagesBackend)
+		owned.codexHeaders = newCodexHeadersFactory(machine)
+		owned.openHeaders = func(ctx context.Context) (*listen.FrameSession, error) {
+			transport, err := nativeMessagesTransport(ctx, machine)
+			if err != nil {
+				return nil, err
+			}
+			return transport.OpenSession(ctx)
+		}
 		owned.chatPresence = func(ctx context.Context, contextName string, status *messagesInboxStatus, ready func(string), readmit bool) error {
 			return runNativeAgentPresenceAttempt(ctx, machine, application, contextName, ready, status, readmit)
 		}
 		owned.asksAccess = asksWatchAccess(machine)
+		owned.asksAnswering = launcherHeld()
 		owned.waitingAsks = nativeWaitingAsks(machine)
+		owned.openResponderObserve = func(setup, lifetime context.Context) (*openCodeAsksObserver, error) {
+			return openNativeOpenCodeAsksObserver(setup, lifetime, machine)
+		}
 		owned.responder = func(ctx context.Context) (gateway.AsksResponder, error) {
 			return machine.ResolveAsksResponder(ctx, client.Requirements{Scope: client.ScopeLocal})
 		}
@@ -412,7 +532,7 @@ func newMessagesBackendWithStatus(base gateway.Backend, machine *client.Machine,
 			return machine.ResolveAsksPermission(ctx, client.Requirements{Scope: client.ScopeLocal})
 		}
 		owned.decideFullTools = func(ctx context.Context, resource string) (rightswire.Decision, error) {
-			rights, err := machine.ResolveRights(ctx, client.Requirements{Scope: client.ScopeLocal})
+			rights, err := machine.ResolveRightsAuthorization(ctx, client.Requirements{Scope: client.ScopeLocal})
 			if err != nil {
 				return rightswire.Decision{}, err
 			}
@@ -420,7 +540,7 @@ func newMessagesBackendWithStatus(base gateway.Backend, machine *client.Machine,
 		}
 		owned.checkAccess = func(ctx context.Context, receiver string) (askswire.PermissionObservation, error) {
 			return owned.checkMessageAccess(ctx, receiver, owned.resolveMessageReceiver, func(ctx context.Context, resource string) (rightswire.Decision, error) {
-				rights, err := machine.ResolveRights(ctx, client.Requirements{Scope: client.ScopeLocal})
+				rights, err := machine.ResolveRightsAuthorization(ctx, client.Requirements{Scope: client.ScopeLocal})
 				if err != nil {
 					return rightswire.Decision{}, err
 				}
@@ -490,6 +610,7 @@ func (b *messagesBackend) confirmMessageAccess(ctx context.Context, receiver str
 			return askswire.PermissionObservation{}, err
 		}
 		cursor := ""
+		relisted := false
 		for {
 			page, err := c.InboxesList(wire.InboxQuery{Cursor: cursor})
 			if err != nil {
@@ -498,9 +619,14 @@ func (b *messagesBackend) confirmMessageAccess(ctx context.Context, receiver str
 			if page.Outcome == wire.OutcomeGap {
 				// The listing changed between the runtime's two reads, as the
 				// rule just saved changes it (journey J-MSG, 2026-11-10: the
-				// first listing after the Allow answered gap). Pending without
-				// a revision: the caller lists again within its bound.
-				return askswire.PermissionObservation{Outcome: askswire.PermissionOutcomePending}, nil
+				// first listing after the Allow answered gap). The listing
+				// is read again from its start, once.
+				if relisted {
+					return askswire.PermissionObservation{Outcome: askswire.PermissionOutcomePending}, nil
+				}
+				relisted = true
+				cursor = ""
+				continue
 			}
 			if page.Outcome != wire.OutcomePage {
 				return askswire.PermissionObservation{Outcome: askswire.PermissionOutcomeUnavailable}, nil
@@ -532,23 +658,16 @@ func (b *messagesBackend) confirmMessageAccess(ctx context.Context, receiver str
 	}
 }
 
-// messageAccessWait bounds how long one call waits for the person's answer.
-const messageAccessWait = 4 * time.Second
-
-// messageAccessConfirm bounds how long one call waits, after it observes the
-// person's Allow, for the runtime to save that rule and for the confirmation
-// to read it. The answer and its rule are separate commits; under load the
-// rule lands up to a second after the answer (journey J-MSG, 2026-11-10: an
-// Allow near the end of the person's wait read "not saved yet").
-var messageAccessConfirm = 10 * time.Second
+// messageAccessAdmissionBudget bounds the native Request and its renewals.
+const messageAccessAdmissionBudget = 2 * time.Minute
 
 // messageAccessRenewals bounds fresh questions after changed parties within one call.
 const messageAccessRenewals = 3
 
 // MessagesRequestAccess never reports a recorded Allow as an answer: only a
-// saved and confirmed permission reads permitted. An Allow whose rule is not
-// saved reads unavailable; the runtime releases it, and the same receiver and
-// key ask the person afresh.
+// saved and confirmed permission reads permitted. Observe holds an Allow as
+// pending until its rule stands (ASK-A15); the same receiver and key observe
+// that question again.
 func (b *messagesBackend) MessagesRequestAccess(ctx context.Context, in gateway.MessagesAccessInput) (askswire.PermissionObservation, error) {
 	out, _, err := b.MessagesRequestAccessReport(ctx, in)
 	return out, err
@@ -595,13 +714,13 @@ func (b *messagesBackend) requestMessageAccess(ctx context.Context, in gateway.M
 	if b.permission == nil {
 		return b.requestAccess(ctx, intent)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	permission, err := b.permission(ctx)
+	admission, cancelAdmission := context.WithTimeout(ctx, messageAccessAdmissionBudget)
+	defer cancelAdmission()
+	permission, err := b.permission(admission)
 	if err != nil {
 		return askswire.PermissionObservation{}, err
 	}
-	out, err := permission.RequestContext(ctx, intent) // Admit exactly once.
+	out, err := permission.RequestContext(admission, intent) // Admit exactly once.
 	// A conflict means this key's recorded question names parties that have
 	// since changed, as after an OA connector update; that answer decides
 	// nothing about the current parties. Continue under a key derived from
@@ -610,108 +729,96 @@ func (b *messagesBackend) requestMessageAccess(ctx context.Context, in gateway.M
 	for renewal := 1; err == nil && out.Outcome == askswire.PermissionOutcomeConflict && renewal <= messageAccessRenewals; renewal++ {
 		renewed := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00renewal-%d", b.contextName, in.IdempotencyKey, renewal)))
 		intent.RequestKey = "message-access:" + hex.EncodeToString(renewed[:20])
-		out, err = permission.RequestContext(ctx, intent)
+		out, err = permission.RequestContext(admission, intent)
 	}
 	if err != nil {
 		return out, err
 	}
-	// Bound observation after the one Request returns. Ending this wait leaves
-	// the admitted question and the original request key available to the caller.
-	outer := ctx
-	ctx, stopWaiting := context.WithTimeout(outer, messageAccessWait)
-	defer func() { stopWaiting() }()
-	confirming := false
-	// Once the person has allowed (or the rule is already saved), the
-	// confirmation has its own bound: the person's wait no longer applies.
-	confirm := func() {
-		if !confirming {
-			stopWaiting()
-			ctx, stopWaiting = context.WithTimeout(outer, messageAccessConfirm)
-		}
-		confirming = true
+	allowed := func(o askswire.PermissionObservation) bool {
+		return o.Outcome == askswire.PermissionOutcomeAnswered && o.Answer != nil && o.Answer.Option == "allow"
 	}
-	for {
-		if out.Outcome == askswire.PermissionOutcomePermitted {
-			// A policy witness alone proves no live receiver. If confirmation
-			// cannot finish, there is no pending question to report here.
-			out = askswire.PermissionObservation{Outcome: askswire.PermissionOutcomeUnavailable}
-			confirm()
+	recorded := out
+	if allowed(out) && b.checkAccess != nil {
+		// A repeated Request replays the recorded Allow. Observe holds it
+		// until its rule stands and then reads permitted (ASK-A15).
+		out = askswire.PermissionObservation{Outcome: askswire.PermissionOutcomePending, Answer: &askswire.Answer{ID: out.Answer.ID, Pending: true}}
+	}
+	if out.Outcome == askswire.PermissionOutcomePending {
+		// Ending observation leaves the admitted question and request key available.
+		out, err = gateway.WaitForAnswer(ctx, out, func(ctx context.Context, waitMS int64) (askswire.PermissionObservation, error) {
+			return permission.ObserveContext(ctx, intent.RequestKey, waitMS)
+		})
+		if err != nil {
+			return askswire.PermissionObservation{}, err
 		}
-		if ctx.Err() != nil {
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return out, nil
-			}
-			return out, ctx.Err()
-		}
-		if confirming {
-			if b.checkAccess == nil {
-				return out, nil
-			}
-			current, err := b.checkAccess(ctx, confirmationReceiver)
-			if ctx.Err() != nil {
-				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-					return out, nil
-				}
-				return out, ctx.Err()
-			}
-			if err != nil {
-				if errors.Is(err, context.DeadlineExceeded) {
-					return out, nil
-				}
-				return askswire.PermissionObservation{}, err
-			}
-			if current.Outcome == askswire.PermissionOutcomePending && current.PolicyRevision != "" {
-				*saved = current.PolicyRevision
-			}
-			if current.Outcome == askswire.PermissionOutcomeUnavailable && out.Outcome == askswire.PermissionOutcomeAnswered {
-				return out, nil
-			}
-			if current.Outcome != askswire.PermissionOutcomePending {
-				return current, nil
-			}
-			// Answer and effect are separate commits. Quietly wait for the
-			// enforcing owner, without another Request or a new operation key.
-			timer := time.NewTimer(250 * time.Millisecond)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-			case <-timer.C:
-			}
-			continue
-		}
-		switch out.Outcome {
-		case askswire.PermissionOutcomePending:
-			next, err := gateway.WaitForAnswer(ctx, out, func(ctx context.Context, waitMS int64) (askswire.PermissionObservation, error) {
-				return permission.ObserveContext(ctx, intent.RequestKey, waitMS)
-			})
-			if err != nil {
-				return askswire.PermissionObservation{}, err
-			}
-			if next.Outcome == askswire.PermissionOutcomePending {
-				return next, nil
-			}
-			out = next
-		case askswire.PermissionOutcomeAnswered:
-			if out.Answer == nil || out.Answer.Option != "allow" || b.checkAccess == nil {
-				return out, nil
-			}
-			confirm()
-		default:
-			return out, nil
+		if out.Outcome == askswire.PermissionOutcomePending && allowed(recorded) {
+			// The person allowed and the rule did not stand within this
+			// wait: the recorded Allow is the result.
+			return recorded, nil
 		}
 	}
+	// fallback is the result when the confirmation finds no live receiver.
+	// A policy witness alone proves no live receiver, so a permitted
+	// observation without one reads unavailable. An Allow read as answered
+	// comes from a runtime whose Observe returns it before its rule stands.
+	fallback := out
+	switch {
+	case out.Outcome == askswire.PermissionOutcomePermitted:
+		fallback = askswire.PermissionObservation{Outcome: askswire.PermissionOutcomeUnavailable}
+	case allowed(out):
+	default:
+		return out, nil
+	}
+	if b.checkAccess == nil {
+		return fallback, nil
+	}
+	// One enforcing read decides, within the caller's budget.
+	current, err := b.checkAccess(ctx, confirmationReceiver)
+	if ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fallback, nil
+		}
+		return fallback, ctx.Err()
+	}
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fallback, nil
+		}
+		return askswire.PermissionObservation{}, err
+	}
+	switch current.Outcome {
+	case askswire.PermissionOutcomePending:
+		// A policy revision witnesses a saved rule whose receiver has no
+		// live inbox now; the caller reports that the receiver reads its
+		// messages when its chat is open.
+		if current.PolicyRevision != "" {
+			*saved = current.PolicyRevision
+		}
+		return fallback, nil
+	case askswire.PermissionOutcomeUnavailable:
+		return fallback, nil
+	}
+	return current, nil
 }
 func nativeMessagesFactory(machine *client.Machine) messagesClientFactory {
 	return func(ctx context.Context) (nativeMessages, error) {
-		if machine == nil {
-			return nil, errors.New("messages: native machine required")
-		}
-		binding, err := machine.ResolveService(ctx, "abstraction.facade/messages@1", client.Requirements{Scope: client.ScopeLocal})
+		transport, err := nativeMessagesTransport(ctx, machine)
 		if err != nil {
 			return nil, err
 		}
-		return wire.NewMessagesClient(binding.Transport().WithDefaults(35*time.Second, 1<<20).WithContext(ctx)), nil
+		return newNativeMessagesClient(ctx, transport), nil
 	}
+}
+
+func nativeMessagesTransport(ctx context.Context, machine *client.Machine) (listen.FrameClient, error) {
+	if machine == nil {
+		return listen.FrameClient{}, errors.New("messages: native machine required")
+	}
+	binding, err := machine.ResolveService(ctx, client.MessagesContract, client.Requirements{Scope: client.ScopeLocal})
+	if err != nil {
+		return listen.FrameClient{}, err
+	}
+	return binding.Transport().WithDefaults(0, 1<<20), nil
 }
 func bindMessagesBackend(base gateway.Backend, application, instance, contextName string, native messagesClientFactory) (gateway.Backend, error) {
 	return bindMessagesBackendStatus(base, application, instance, contextName, native, false)
@@ -727,7 +834,7 @@ func bindMessagesBackendStatus(base gateway.Backend, application, instance, cont
 	return &messagesBackend{Backend: base, application: application, instance: instance, contextName: contextName, native: native, status: new(messagesInboxStatus), replyOnly: new(replyOnlyTurn)}, nil
 }
 func (b *messagesBackend) MessagesInboxOpen(ctx context.Context, in gateway.MessagesOpenInput) (wire.InboxChange, error) {
-	if receiver, ok := b.chatBodyBackend(ctx); !ok {
+	if receiver, ok := b.chatBoundBackend(ctx); !ok {
 		return wire.InboxChange{Outcome: wire.OutcomeUnavailable}, nil
 	} else if receiver != b {
 		return receiver.MessagesInboxOpen(ctx, in)
@@ -769,7 +876,30 @@ func (b *messagesBackend) MessagesInboxOpen(ctx context.Context, in gateway.Mess
 		}
 		return wire.InboxChange{Outcome: wire.OutcomeUnknown}, nil
 	}
+	if out.Outcome == wire.OutcomeOpened {
+		b.withdrawWhenAllRead(ctx, c)
+	}
 	return out, nil
+}
+
+// withdrawWhenAllRead withdraws the queued Codex wakes after an inbox open or
+// a reply once the inbox holds no unread incoming message.
+func (b *messagesBackend) withdrawWhenAllRead(ctx context.Context, c nativeMessages) {
+	b.chatMu.Lock()
+	pending, q := b.wakePending, b.hostQueue
+	b.chatMu.Unlock()
+	if pending == nil || q == nil {
+		return
+	}
+	ticket, err := pending(ctx)
+	if err != nil || ticket == "" {
+		return
+	}
+	page, err := c.Wait("", b.contextName, wire.ViewHeaders, "", "", 0)
+	if err != nil || page.Outcome != wire.OutcomePage || page.Wake != "" {
+		return
+	}
+	b.withdrawReadWakes(ctx, ticket, "")
 }
 func (b *messagesBackend) MessagesInboxesList(ctx context.Context, in gateway.MessagesListInput) (wire.InboxPage, error) {
 	c, err := b.native(ctx)
@@ -793,6 +923,11 @@ func (b *messagesBackend) MessagesSend(ctx context.Context, in gateway.MessagesS
 	if err != nil {
 		return wire.SendResult{Outcome: wire.OutcomeInvalid, Reason: messageSendShapeReason(in)}, nil
 	}
+	// A reply-only turn sends only to its sender's chat in that thread, now
+	// that the exact chat is known (S5 ruling, 2026-11-22).
+	if reason := b.replyOnlySendRefusal(ctx, in); reason != "" {
+		return wire.SendResult{Outcome: wire.OutcomeForbidden, Reason: reason}, nil
+	}
 	ctx, cancel, ok := messagesEffectContext(ctx)
 	defer cancel()
 	if !ok {
@@ -806,6 +941,9 @@ func (b *messagesBackend) MessagesSend(ctx context.Context, in gateway.MessagesS
 	var out wire.SendResult
 	b.chatMu.Lock()
 	required, returnContext, chatID := b.requireChat, b.chatContext, b.chatID
+	if b.chatReplacement != "" && b.chatReplacement != returnContext {
+		returnContext = ""
+	}
 	b.chatMu.Unlock()
 	if required && (returnContext != "" || chatID != "") {
 		chat, ok := c.(interface {
@@ -835,7 +973,7 @@ func (b *messagesBackend) MessagesSend(ctx context.Context, in gateway.MessagesS
 	return out, nil
 }
 func (b *messagesBackend) MessagesWait(ctx context.Context, in gateway.MessagesWaitInput) (wire.Page, error) {
-	if receiver, ok := b.chatBodyBackend(ctx); !ok {
+	if receiver, ok := b.chatBoundBackend(ctx); !ok {
 		return wire.Page{Outcome: wire.OutcomeUnavailable, Messages: []wire.Message{}, Headers: []wire.Header{}}, nil
 	} else if receiver != b {
 		return receiver.MessagesWait(ctx, in)
@@ -847,21 +985,25 @@ func (b *messagesBackend) MessagesWait(ctx context.Context, in gateway.MessagesW
 	if err != nil {
 		return wire.Page{Outcome: wire.OutcomeUnavailable}, nil
 	}
+	heldAtRead, readWake := b.wakeHeldAtRead(ctx, c)
 	out, err := c.Wait(b.inboxInstance(), b.contextName, wire.ViewBody, in.After, "", in.WaitMs)
 	if err != nil {
 		// Page carries no reason; the cause goes to this server's log.
 		messageReplyCause("Wait", err)
 		return wire.Page{Outcome: wire.OutcomeUnknown}, nil
 	}
-	if out.Outcome == wire.OutcomePage {
+	// A gap carries the live page and settles a wake as a page does
+	// (architect ruling 2026-11-28, 5).
+	if out.Outcome == wire.OutcomePage || out.Outcome == wire.OutcomeGap {
 		// The chat owner's confirmation applies the host's wake ticket rules.
 		b.chatMu.Lock()
 		confirm := b.wakeConfirm
 		b.chatMu.Unlock()
 		incoming := b.incomingMessages(out.Messages)
-		woken := false
+		woken, released := false, false
 		if confirm != nil {
 			if wake, confirmed, err := confirm(ctx, in.WakeTicket); err == nil && confirmed {
+				released = true
 				// The turn this read belongs to was woken by that key; every
 				// message it sends carries the key's chain (AB-1s ruling
 				// 2026-11-09). A refusal still returns the page.
@@ -900,19 +1042,62 @@ func (b *messagesBackend) MessagesWait(ctx context.Context, in gateway.MessagesW
 		} else {
 			b.replyOnly.read(incoming)
 		}
+		// The read covered the messages of every wake queued before it.
+		if !released {
+			b.withdrawReadWakes(ctx, heldAtRead, readWake)
+		}
 	}
 	return out, nil
 }
 
+// wakeHeldAtRead returns, before a body read, the Codex wake ticket still
+// unconsumed and the newest incoming wake key the read will cover. Both are
+// empty when no Codex pointer is held.
+func (b *messagesBackend) wakeHeldAtRead(ctx context.Context, c nativeMessages) (string, string) {
+	b.chatMu.Lock()
+	pending, q := b.wakePending, b.hostQueue
+	b.chatMu.Unlock()
+	if pending == nil || q == nil {
+		return "", ""
+	}
+	ticket, err := pending(ctx)
+	if err != nil || ticket == "" {
+		return "", ""
+	}
+	page, err := c.Wait("", b.contextName, wire.ViewHeaders, "", "", 0)
+	if err != nil || page.Outcome != wire.OutcomePage || !validMessageWake(page.Wake) {
+		return ticket, ""
+	}
+	return ticket, page.Wake
+}
+
 // turnWake states which wake started this inbox's current turn, or ends the
 // turn's chain with an empty key. A refusal or failure is logged only.
-func (b *messagesBackend) turnWake(c nativeMessages, wake string) {
+func (b *messagesBackend) turnWake(c nativeMessages, wake string) bool {
 	out, err := c.TurnWake(b.inboxInstance(), b.contextName, wake)
 	if err != nil {
 		messageReplyCause("TurnWake", err)
-		return
+		return false
 	}
 	if out.Outcome != wire.OutcomePage {
 		fmt.Fprintf(messagesCauseLog, "OA_MESSAGES TurnWake %s %s\n", out.Outcome, out.Reason)
+	}
+	return out.Outcome == wire.OutcomePage
+}
+
+func (b *messagesBackend) personTurn(c nativeMessages) {
+	out, err := c.PersonTurn(b.inboxInstance(), b.contextName)
+	if err != nil {
+		var service *wire.ServiceError
+		var dispatch wire.DispatchError
+		if errors.As(err, &service) && service.Code == wire.ServiceErrorCodeUnknownMethod ||
+			errors.As(err, &dispatch) && dispatch == "unknown_method" {
+			return
+		}
+		messageReplyCause("PersonTurn", err)
+		return
+	}
+	if out.Outcome != wire.OutcomePage {
+		fmt.Fprintf(messagesCauseLog, "OA_MESSAGES PersonTurn %s %s\n", out.Outcome, out.Reason)
 	}
 }

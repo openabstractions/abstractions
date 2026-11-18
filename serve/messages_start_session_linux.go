@@ -6,8 +6,8 @@ import (
 )
 
 func messageStartNativeSession() (string, error) {
-	session, ok := linuxAuditSession("/proc/self/sessionid")
-	if !ok {
+	session, set, read := linuxAuditSession("/proc/self/sessionid")
+	if !set || !read {
 		return "", errors.New("message start: native session unavailable")
 	}
 	return "linux:" + strconv.FormatUint(session, 10), nil

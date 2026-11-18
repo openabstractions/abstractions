@@ -18,26 +18,26 @@ import (
 	configservice "github.com/openabstractions/abstraction-config/go/service"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
 
 type unavailableLogConfigStore struct {
 	casapi.Store
 	unavailable atomic.Bool
+	failedReads atomic.Uint64
 }
 
 func (s *unavailableLogConfigStore) Read(path string) (casapi.Value, error) {
 	if s.unavailable.Load() {
+		s.failedReads.Add(1)
 		return casapi.Value{}, errors.New("inert config read outage")
 	}
 	return s.Store.Read(path)
 }
 
 func TestConfigNativeLoggingContinuesAfterStableUnavailable(t *testing.T) {
-	previous := runtimeLogSettingsWait
-	runtimeLogSettingsWait = 2 * time.Second
-	t.Cleanup(func() { runtimeLogSettingsWait = previous })
-	options := runtimeFlags{stateDir: t.TempDir(), configEndpoint: listen.Endpoint(fmt.Sprintf("log-config-outage-%d-%d", os.Getpid(), runtimeNASConfigSerial.Add(1)))}
+	options := runtimeFlags{stateDir: t.TempDir(), configEndpoint: listen.Endpoint(fmt.Sprintf("log-config-outage-%d-%d", os.Getpid(), runtimeConfigFixtureSerial.Add(1)))}
 	path := filepath.Join(t.TempDir(), "config.json")
 	write := func(size int) {
 		t.Helper()
@@ -58,8 +58,9 @@ func TestConfigNativeLoggingContinuesAfterStableUnavailable(t *testing.T) {
 		host.Close()
 		t.Fatal(err)
 	}
+	var forbidSize atomic.Bool
 	if err := host.EnableTypedConfig(configservice.TypedOptions{ReadPolicy: func(_ context.Context, _ *identity.Peer, key string) error {
-		if key == "logs_max_use" || key == "logs_max_retention" {
+		if key == "logs_max_retention" || key == "logs_max_use" && !forbidSize.Load() {
 			return nil
 		}
 		return errors.New("outside logging grant")
@@ -71,6 +72,10 @@ func TestConfigNativeLoggingContinuesAfterStableUnavailable(t *testing.T) {
 		host.Close()
 		t.Fatal(err)
 	}
+	if !host.PrepareObservation() {
+		host.Close()
+		t.Fatal("could not arm native Config observation")
+	}
 	served := make(chan error, 1)
 	go func() { served <- host.Serve(context.Background()) }()
 	t.Cleanup(func() {
@@ -79,14 +84,19 @@ func TestConfigNativeLoggingContinuesAfterStableUnavailable(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	sink, err := logging.OpenResolvedRetainedFileSink(filepath.Join(t.TempDir(), "records"), logging.ResolvedLogsRetention{})
+	sink, err := logstore.OpenResolvedRetainedFileSink(filepath.Join(t.TempDir(), "records"), logstore.ResolvedLogsRetention{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sink.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	errorsSeen := make(chan error, 8)
-	join := followRuntimeLogSettings(ctx, options, sink, func(err error) { errorsSeen <- err })
+	rights := make(chan func(), 1)
+	onRightsChange := func(changed func()) func() {
+		rights <- changed
+		return func() {}
+	}
+	join := followRuntimeLogSettings(ctx, options, sink, host.Invalidated, onRightsChange, func(err error) { errorsSeen <- err })
 	defer func() { cancel(); join() }()
 	waitPolicy := func(size int64) {
 		t.Helper()
@@ -107,23 +117,49 @@ func TestConfigNativeLoggingContinuesAfterStableUnavailable(t *testing.T) {
 	}
 	waitPolicy(64)
 	store.unavailable.Store(true)
-	write(64)
+	write(512)
 	select {
 	case <-errorsSeen:
 	case <-time.After(4 * time.Second):
 		t.Fatal("initial outage not observed")
 	}
-	// The second unavailable is the actual controller's native wait
-	// (runtimeLogSettingsWait) expiring at the same error cursor. Repair must
-	// keep this follower alive.
-	select {
-	case <-errorsSeen:
-	case <-time.After(35 * time.Second):
-		t.Fatal("stable unavailable wait did not return")
+	// Retry is confined to the actual transient outage. The fixture repairs
+	// it after the second failed read, with no second file notification.
+	bound := time.Now().Add(4 * time.Second)
+	for store.failedReads.Load() < 2 && time.Now().Before(bound) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if store.failedReads.Load() < 2 {
+		t.Fatal("the real transient Config read did not retry")
 	}
 	store.unavailable.Store(false)
-	write(512)
 	waitPolicy(512)
+
+	// A refused typed read cannot replace the retained limit. A rights
+	// notification asks again with no further edit to the Config file.
+	var notifyRights func()
+	select {
+	case notifyRights = <-rights:
+	case <-testWait(t):
+		t.Fatal("notification callback was not installed")
+	}
+	forbidSize.Store(true)
+	write(2048)
+	select {
+	case err := <-errorsSeen:
+		if err.Error() != "logging config: logging: config keys not admitted" {
+			t.Fatal("expected current authentication followed by an exact key refusal", err)
+		}
+	case <-testWait(t):
+		t.Fatal("typed read ignored the refused key")
+	}
+	usage, err := sink.Usage()
+	if err != nil || usage.Usage == nil || usage.Usage.MaxUse == nil || *usage.Usage.MaxUse != 512 {
+		t.Fatal("refusal changed the last applied settings", usage, err)
+	}
+	forbidSize.Store(false)
+	notifyRights()
+	waitPolicy(2048)
 }
 
 func TestConfigNativeRetentionDurationChecksBeforeConversion(t *testing.T) {
@@ -155,15 +191,18 @@ func TestConfigNativeLoggingFollowsZeroUnlimitedAndCorruptRepair(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"logs_max_use":1048576}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	serveRuntimeNASConfig(t, &options, path)
-	sink, err := logging.OpenResolvedRetainedFileSink(filepath.Join(t.TempDir(), "records"), logging.ResolvedLogsRetention{})
+	host := serveRuntimeConfigFixture(t, &options, path)
+	if !host.PrepareObservation() {
+		t.Fatal("could not arm native Config observation")
+	}
+	sink, err := logstore.OpenResolvedRetainedFileSink(filepath.Join(t.TempDir(), "records"), logstore.ResolvedLogsRetention{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sink.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	errorsSeen := make(chan error, 8)
-	join := followRuntimeLogSettings(ctx, options, sink, func(err error) { errorsSeen <- err })
+	join := followRuntimeLogSettings(ctx, options, sink, host.Invalidated, nil, func(err error) { errorsSeen <- err })
 	defer func() { cancel(); join() }()
 	wait := func(unlimited bool, max int64) {
 		t.Helper()
@@ -201,7 +240,7 @@ func TestConfigNativeLoggingFollowsZeroUnlimitedAndCorruptRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait(false, 0)
-	record := logging.Record{Schema: 1, Time: logging.Timestamp{Time: time.Now().UTC()}, Msg: "bounded"}
+	record := logstore.Record{Schema: 1, Time: logstore.Timestamp{Time: time.Now().UTC()}, Msg: "bounded"}
 	if err := sink.Write(record); err != nil {
 		t.Fatal("zero retention refused a write", err)
 	}

@@ -14,17 +14,18 @@ import (
 	runtimehost "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	logservice "github.com/openabstractions/abstraction-logging/go/service"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
 
-type sink struct{ *logging.FileSink }
+type sink struct{ *logstore.FileSink }
 
-func privateRuntimeOptions(endpoint, dir string, log logging.Sink) runtimehost.Options {
+func privateRuntimeOptions(endpoint, dir string, log logstore.Sink) runtimehost.Options {
 	key := filepath.Join(dir, "config", "user.json")
 	return runtimehost.Options{Endpoint: endpoint, LogEndpoint: endpoint + "-log", ConfigEndpoint: endpoint + "-config", Sink: log,
 		ConfigStore: casapi.BoundedFileStore{MaxBytes: config.MaxUserFileBytes}, ConfigUserKey: key,
@@ -32,7 +33,7 @@ func privateRuntimeOptions(endpoint, dir string, log logging.Sink) runtimehost.O
 		OnError: func(err error) { fmt.Fprintln(os.Stderr, err) }}
 }
 
-func (s sink) Write(record logging.Record) error {
+func (s sink) Write(record logstore.Record) error {
 	if err := s.FileSink.Write(record); err != nil {
 		return err
 	}
@@ -112,7 +113,7 @@ func main() {
 		panic(err)
 	}
 	defer os.RemoveAll(dir)
-	file, err := logging.OpenFileSink(filepath.Join(dir, "records"))
+	file, err := logstore.OpenFileSink(filepath.Join(dir, "records"))
 	if err != nil {
 		panic(err)
 	}

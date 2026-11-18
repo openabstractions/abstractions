@@ -59,7 +59,7 @@ func TestFactoryResetInactiveProfileMovesUnderExclusiveLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := moveSettings(context.Background(), roots, "profile-held", os.Rename, io.Discard); err != nil {
+	if err := moveSettings(t.Context(), roots, "profile-held", os.Rename, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	resetRead(t, filepath.Join(profile+".oa-reset-profile-held", "EBWebView", "Default", "Preferences"), "profile")

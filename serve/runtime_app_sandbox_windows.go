@@ -3,139 +3,216 @@
 package main
 
 import (
+	"context"
 	"errors"
-	"io"
-	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
-	"golang.org/x/sys/windows"
+	"github.com/openabstractions/abstraction-provider-kit/go/box"
 )
 
 // installedOpenCode is the official installation the launch named
-// (--program, --plugin, --config) with the identities the session checks.
+// (--program, --plugin, --config) with the program identity the session
+// checks on every call from the box.
 type installedOpenCode struct {
-	Profile, SID, Program, ProgramID, Plugin, Config, Root, RootID string
+	Program, ProgramID, Plugin, Config, Root string
 }
 
-// The caller holds the containing namespace and has checked its ID-D1
-// descriptor. The read handle prevents writes and replacement during decode.
-func readOpenCodeControlFile(path string, limit int64) ([]byte, error) {
-	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return nil, err
-	}
-	handle, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_SEQUENTIAL_SCAN, 0)
-	if err != nil {
-		return nil, err
-	}
-	file := os.NewFile(uintptr(handle), path)
-	defer file.Close()
-	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
-		return nil, err
-	}
-	if info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DEVICE) != 0 || info.NumberOfLinks != 1 {
-		return nil, errors.New("OpenCode authority record must be a regular single-name file")
-	}
-	if size := uint64(info.FileSizeHigh)<<32 | uint64(info.FileSizeLow); size > uint64(limit) {
-		return nil, errors.New("OpenCode authority record exceeds its bound")
-	}
-	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil || int64(len(raw)) > limit {
-		return nil, errors.Join(errors.New("OpenCode authority record exceeds its bound"), err)
-	}
-	return raw, nil
-}
-
+// openCodeAuthorityDir held the fixed OpenCode profile's manifest and launch
+// records of earlier releases; the box launch reads only its manifest, to
+// retire it (KIT-S7).
 func openCodeAuthorityDir(state string) string { return filepath.Join(state, "apps", "opencode") }
 
-// runtimeAppEndpoints selects the same exact names the existing constructors
-// serve. Companion OA service admission changes no rights decision.
-func runtimeAppEndpoints(options runtimeFlags) ([]string, error) {
-	var endpoints []string
-	add := func(endpoint string, err error) error {
-		if err != nil {
-			return err
-		}
-		for _, existing := range endpoints {
-			if existing == endpoint {
-				return nil
-			}
-		}
-		endpoints = append(endpoints, endpoint)
-		return nil
-	}
-	for _, item := range []struct {
-		value, service string
-		enabled        bool
-	}{
-		{options.endpoint, "runtime-v1", true}, {options.logEndpoint, "logging-v1", true},
-		{options.configEndpoint, "config-v1", true}, {options.jobEndpoint, "job-acceptance-v1", !options.withoutJobs || options.jobRoot != ""},
-	} {
-		if !item.enabled {
-			continue
-		}
-		if item.value != "" {
-			if err := add(item.value, nil); err != nil {
-				return nil, err
-			}
-		} else if err := add(options.defaultEndpoint(item.service)); err != nil {
-			return nil, err
-		}
-	}
-	if !options.withoutModels {
-		if err := add(runtimeModelEndpoint(options)); err != nil {
-			return nil, err
-		}
-	}
-	credentials, rights, _, err := credentialsEndpoints(options)
-	if err != nil {
-		return nil, err
-	}
-	for _, endpoint := range []string{credentials, rights} {
-		if err := add(endpoint, nil); err != nil {
-			return nil, err
-		}
-	}
-	for _, derive := range []func(runtimeFlags) (string, error){inferenceEndpoint, inferenceRemoteEndpoint, asksEndpoint, runtimeRouterEndpoint, resourceTableEndpoint,
-		registryEndpoint, lendingEndpoint, runtimeApplicationsEndpoint, runtimeContentEndpoint} {
-		if err := add(derive(options)); err != nil {
-			return nil, err
-		}
-	}
-	return endpoints, nil
-}
-
-// configureRuntimeAppSandbox reserves connectivity for this runtime's one
-// supported application profile before any listener constructor. Installation,
-// code qualification and operation authority remain the launch and rights
-// owners' decisions. Its release follows every listener, including partial
-// startup cleanup.
+// configureRuntimeAppSandbox reserves connectivity for this runtime's
+// contained applications before any listener constructor: every OA box
+// recorded under the runtime's box root, from the start and as each new
+// box's first session makes its folder (KIT-B7). Each pipe admits exactly
+// these AppContainers, never ALL APPLICATION PACKAGES; the fixed OpenCode
+// profile of earlier releases is admitted nowhere (box admission ruling §1).
+// Installation, code qualification and operation authority remain the
+// launch and rights owners' decisions; a boxed caller is its box subject to
+// every service (identity ID-O1). Its release follows every listener,
+// including partial startup cleanup.
 func configureRuntimeAppSandbox(options runtimeFlags) (func() error, error) {
-	profile, err := sandbox.ApplicationProfileName("opencode", "")
-	if err != nil {
-		return nil, err
-	}
-	sid, err := sandbox.ProfileSID(profile)
-	if err != nil {
-		return nil, err
-	}
 	endpoints, err := runtimeAppEndpoints(options)
 	if err != nil {
 		return nil, err
 	}
-	release, err := listen.ConfigureAdmission(endpoints, []string{sid})
+	admission, err := listen.OpenAdmission(endpoints, nil)
 	if err != nil {
 		return nil, err
 	}
-	restore, err := identity.AdmitServerQueries(sid)
+	boxes := admitRuntimeBoxes(options, admission)
+	return func() error {
+		err := boxes()
+		admission.Close()
+		return err
+	}, nil
+}
+
+// boxAdmissionLog writes the box admission's log lines; tests capture them.
+var boxAdmissionLog = complain
+
+// The box admission's steps; tests replace them to make one fail.
+var (
+	admitServerQueries = identity.AdmitServerQueries
+	revokeBox          = func(a *listen.Admission, sid string) error { return a.Revoke(sid) }
+	stopBox            = box.StopSession
+)
+
+// admitRuntimeBoxes admits every box under the runtime's box root and each
+// new one while the runtime runs, and records them for a box's start to wait
+// on (box.WaitForAdmission). A root it cannot hold leaves boxes unadmitted,
+// with one log line: a boxed program then reaches no OA service, and every
+// other caller is unaffected. It returns the release.
+func admitRuntimeBoxes(options runtimeFlags, admission *listen.Admission) func() error {
+	root, err := boxRoot(options.stateDir)
 	if err != nil {
-		release()
-		return nil, err
+		boxAdmissionLog("box admission: the box root:", err)
+		return func() error { return nil }
 	}
-	return func() error { err := restore(); release(); return err }, nil
+	var mu sync.Mutex
+	leases := map[string]func() error{}
+	subjects := map[string]string{}
+	full := map[string]bool{}
+	admit := func(hold *box.AdmissionHold) {
+		known, err := box.Boxes(root)
+		if err != nil {
+			// A listing that failed removes nothing: a box keeps its
+			// admission until its folder is seen gone.
+			boxAdmissionLog("box admission: listing boxes:", err)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		present := map[string]bool{}
+		for _, b := range known {
+			present[b.SID] = true
+		}
+		// A removed box's folder is gone: its container reaches no endpoint
+		// any more (KIT-B7).
+		for sid, restore := range leases {
+			if present[sid] {
+				continue
+			}
+			if err := admission.Revoke(sid); err != nil {
+				boxAdmissionLog("box admission: dropping a removed box:", err)
+			}
+			if err := restore(); err != nil {
+				boxAdmissionLog("box admission: dropping a removed box:", err)
+			}
+			delete(leases, sid)
+			// The removed box's chats leave every listing.
+			boxRemovals.publish(subjects[sid])
+			delete(subjects, sid)
+		}
+		for sid := range full {
+			if !present[sid] {
+				delete(full, sid)
+			}
+		}
+		for _, b := range known {
+			if leases[b.SID] != nil {
+				continue
+			}
+			// A peer with the box's AppContainer SID is the box only as a
+			// member of the job its running session's launch created
+			// (ruling 40's second addendum, KIT-B8). The check is admitted
+			// before the endpoints admit the box, so no connection of the box
+			// is bound without it.
+			members := identity.AdmitBoxMembers(b.SID, box.JobMembers(root, b))
+			if err := admission.Admit(b.SID); errors.Is(err, listen.ErrAdmissionFull) {
+				members()
+				if !full[b.SID] {
+					boxAdmissionLog("box admission: "+b.Subject+" cannot reach OA's services: the runtime admits at most 1024 boxes; remove boxes no longer used:", err)
+				}
+				full[b.SID] = true
+				continue
+			} else if err != nil {
+				boxAdmissionLog("box admission: "+b.Subject+":", err)
+			}
+			// The box's processes check this runtime's identity before
+			// they trust it, as every client does.
+			restore, err := admitServerQueries(b.SID)
+			if err != nil {
+				boxAdmissionLog("box admission: "+b.Subject+":", err)
+				members()
+				// A box the endpoints still admit, with no lease, is stopped:
+				// none of its processes keeps a connection the runtime
+				// cannot account for (ruling 49.2).
+				if err := revokeBox(admission, b.SID); err != nil {
+					boxAdmissionLog("box admission: withdrawing "+b.Subject+" failed, stopping the box:", err)
+					if err := stopBox(root, b); err != nil {
+						boxAdmissionLog("box admission: stopping "+b.Subject+":", err)
+					}
+				}
+				continue
+			}
+			delete(full, b.SID)
+			leases[b.SID] = func() error { members(); return restore() }
+			subjects[b.SID] = b.Subject
+		}
+		admitted := make([]string, 0, len(leases))
+		for sid := range leases {
+			admitted = append(admitted, sid)
+		}
+		slices.Sort(admitted)
+		refused := make([]string, 0, len(full))
+		for sid := range full {
+			refused = append(refused, sid)
+		}
+		slices.Sort(refused)
+		if err := hold.Publish(admitted, refused); err != nil {
+			boxAdmissionLog("box admission: recording admitted boxes:", err)
+		}
+	}
+	// The root is the first box's start's to make; until then the runtime
+	// makes nothing under its state and waits for it.
+	ctx, stop := context.WithCancel(context.Background())
+	var holdMu sync.Mutex
+	var current *box.AdmissionHold
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if !box.WaitForRoot(ctx, root) {
+			if ctx.Err() == nil {
+				boxAdmissionLog("box admission: the box root cannot be watched; boxes reach no OA service:", root)
+			}
+			return
+		}
+		hold, err := box.HoldAdmission(root)
+		if err != nil {
+			boxAdmissionLog("box admission: boxes reach no OA service:", err)
+			return
+		}
+		holdMu.Lock()
+		if ctx.Err() != nil {
+			holdMu.Unlock()
+			hold.Release()
+			return
+		}
+		current = hold
+		holdMu.Unlock()
+		hold.Watch(func() { admit(hold) })
+		hold.Release()
+	}()
+	return func() error {
+		stop()
+		holdMu.Lock()
+		if current != nil {
+			current.Close()
+		}
+		holdMu.Unlock()
+		<-done
+		mu.Lock()
+		defer mu.Unlock()
+		var errs []error
+		for _, restore := range leases {
+			errs = append(errs, restore())
+		}
+		return errors.Join(errs...)
+	}
 }

@@ -1,4 +1,5 @@
 namespace * abstraction.credentials.api
+include "../abstraction-rights/rights.thrift"
 
 // Secrets an account's programs register by name and reference afterwards.
 // The original holder/applier profiles retain metadata/service-mediated use.
@@ -27,7 +28,8 @@ refusal {
  10: missing_field(stage="structure")
  11: bad_binary(stage="structure")
  12: bad_enum(stage="structure")
- 13: trailing_bytes(stage="document")
+ 13: bad_value(stage="structure")
+ 14: trailing_bytes(stage="document")
 }
 typedef string timestamp(write="rfc3339-micros",read="rfc3339-wide")
 
@@ -77,7 +79,7 @@ enum State {
 struct Scope {
  1: required list<string> targets
  2: required list<string> consumers
-}(unknown_fields="refuse",doc="[Scope](https://openabstractions.github.io/reference.html#concept-credentials.credential-scope) constrains credential use. targets: 1..16 lowercase host names, each covering itself and its subdomains; no scheme, port, path or wildcard characters. consumers: 1..8 wire contract names of services that may apply the credential. Both lists are exact; a host or contract outside them is refused at Apply.")
+}(unknown_fields="refuse",doc="[Scope](https://openabstractions.github.io/reference.html#concept-credentials.credential-scope) constrains credential use. targets: 1..16 exact lowercase host names; no scheme, port, path or wildcard characters. consumers: 1..8 exact wire contract names of services that may apply the credential. Apply refuses a host or contract outside those lists.")
 
 struct Metadata {
  1: required string name
@@ -282,3 +284,233 @@ service ScopedApplier {
  CheckResult Check(1:Use usage)(readonly="true",doc="Check one use through the explicit named-use@2 selector route; no secret is read. Same designated enforcer, bound subject, current saved-app-secret membership, consumer/target and expiry checks as Apply.")
  ApplyResult Apply(1:Use usage)(doc="Apply one saved app secret through the explicit named-use@2 route. Only a designated receiving enforcer may assert the submitting subject. Recheck every request, redirect and resumed range; headers leave only to that service. No fallback to the legacy named-use@1 route.")
 }(wire_name="abstraction.credentials/applier@2",doc="Explicit selector-aware service-mediated Use for the saved-app-secret collection. Old applier@1 requests retain their selected authority route; current explicit equivalent blocks apply through the shared Rights owner. Missing scoped policy configuration is unavailable. Runtime-managed keys read unsupported_kind. All support is profile-specific and disclosed; Apply conveys no raw requester Read or management authority.")
+
+// The next versions (ruling 2026-11-24 item 32 and its addendum): manager@1
+// replaces holder@1 and holder@2, applier@3 replaces applier@1 and applier@2,
+// and reader@2 replaces reader@1. Each carries D86's not_permitted, the shared
+// rights.Subject (P13) and the store's availability on unavailable. The
+// versions they replace are served beside them until 0.10.0.
+enum AvailabilityCause {
+ 1: locked
+ 2: other
+}(unknown="grant",reader="display")
+struct MetadataV2 {
+ 1: required string name(length="1..64")
+ 2: required string kind(length="1..136")
+ 3: required string revision(length="1..128")
+ 4: required State state
+ 5: required Scope scope
+ 6: required rights.Subject registered_by
+ 7: required timestamp registered
+ 8: optional timestamp expires(omit="absent")
+ 9: optional string header(omit="absent",length="1..64")
+ 10: optional timestamp last_applied(omit="absent")
+}(unknown_fields="refuse",doc="Metadata with the shared rights.Subject as registered_by. Metadata only: no field derives from the secret bytes, and registered_by is provenance that carries no proof.")
+enum StoreOutcomeV2 {
+ 1: stored
+ 2: conflict
+ 3: invalid
+ 4: unsupported_kind
+ 5: no_secure_store
+ 6: exhausted
+ 7: forbidden
+ 8: unavailable
+ 9: not_permitted
+}(unknown="refuse",reader="act")
+enum RotateOutcomeV2 {
+ 1: rotated
+ 2: unknown
+ 3: conflict
+ 4: invalid
+ 5: no_secure_store
+ 6: forbidden
+ 7: unavailable
+ 8: not_permitted
+}(unknown="refuse",reader="act")
+enum RevokeOutcomeV2 {
+ 1: revoked
+ 2: unknown
+ 3: conflict
+ 4: invalid
+ 5: forbidden
+ 6: unavailable
+ 7: not_permitted
+}(unknown="refuse",reader="act")
+enum PageOutcomeV2 {
+ 1: page
+ 2: gap
+ 3: invalid
+ 4: forbidden
+ 5: unavailable
+ 6: not_permitted
+}(unknown="refuse",reader="act")
+enum MetadataReadOutcomeV2 {
+ 1: found
+ 2: unknown
+ 3: invalid
+ 4: forbidden
+ 5: unavailable
+ 6: conflict
+ 7: not_permitted
+}(unknown="refuse",reader="act")
+enum SecretReadOutcomeV2 {
+ 1: read
+ 2: unknown
+ 3: expired
+ 4: revoked
+ 5: lost
+ 6: invalid
+ 7: forbidden
+ 8: unavailable
+ 9: conflict
+ 10: unsupported_kind
+ 11: not_permitted
+}(unknown="refuse",reader="act")
+struct StoreResultV2 {
+ 1: required StoreOutcomeV2 outcome
+ 2: required string revision(length="..128")
+ 3: optional MetadataV2 current(omit="absent")
+ 4: optional AvailabilityCause availability_cause(omit="absent")
+ 5: optional bool unlock_prompt(omit="zero")
+ 6: optional i64 retry_after_ms(omit="absent",range="1..86400000")
+ 7: optional rights.RefusalDetail refusal(omit="absent")
+}(unknown_fields="refuse",doc="StoreResult of manager@1. not_permitted is an evaluated rights refusal of the bound caller; forbidden is a caller the receiving boundary could not bind. availability_cause, unlock_prompt and retry_after_ms are set only with unavailable (CRED-B4): availability_cause is locked when the configured platform store is locked and other otherwise; unlock_prompt is true while the OS unlock prompt shows, so the person can answer it; retry_after_ms is the calling program's remaining unlock backoff. Refusal carries the evaluated Rights decision and a pending question when one is known. They carry no secret, store path or backend text.")
+struct RotateResultV2 {
+ 1: required RotateOutcomeV2 outcome
+ 2: required string revision(length="..128")
+ 3: optional MetadataV2 current(omit="absent")
+ 4: optional AvailabilityCause availability_cause(omit="absent")
+ 5: optional bool unlock_prompt(omit="zero")
+ 6: optional i64 retry_after_ms(omit="absent",range="1..86400000")
+ 7: optional rights.RefusalDetail refusal(omit="absent")
+}(unknown_fields="refuse",doc="RotateResult of manager@1, with not_permitted as StoreResultV2 has it. availability_cause, unlock_prompt and retry_after_ms are set only with unavailable (CRED-B4): availability_cause is locked when the configured platform store is locked and other otherwise; unlock_prompt is true while the OS unlock prompt shows, so the person can answer it; retry_after_ms is the calling program's remaining unlock backoff. Refusal carries the evaluated Rights decision and a pending question when one is known. They carry no secret, store path or backend text.")
+struct RevokeResultV2 {
+ 1: required RevokeOutcomeV2 outcome
+ 2: required string revision(length="..128")
+ 3: optional AvailabilityCause availability_cause(omit="absent")
+ 4: optional bool unlock_prompt(omit="zero")
+ 5: optional i64 retry_after_ms(omit="absent",range="1..86400000")
+ 6: optional rights.RefusalDetail refusal(omit="absent")
+}(unknown_fields="refuse",doc="RevokeResult of manager@1, with not_permitted as StoreResultV2 has it. availability_cause, unlock_prompt and retry_after_ms are set only with unavailable (CRED-B4): availability_cause is locked when the configured platform store is locked and other otherwise; unlock_prompt is true while the OS unlock prompt shows, so the person can answer it; retry_after_ms is the calling program's remaining unlock backoff. Refusal carries the evaluated Rights decision and a pending question when one is known. They carry no secret, store path or backend text.")
+struct MetadataPageV2 {
+ 1: required PageOutcomeV2 outcome
+ 2: required Limits limits
+ 3: required list<MetadataV2> records(length="..64")
+ 4: required string next(length="..256")
+ 5: required bool complete
+ 6: optional AvailabilityCause availability_cause(omit="absent")
+ 7: optional bool unlock_prompt(omit="zero")
+ 8: optional i64 retry_after_ms(omit="absent",range="1..86400000")
+ 9: optional rights.RefusalDetail refusal(omit="absent")
+}(unknown_fields="refuse",doc="MetadataPage of manager@1, with MetadataV2 records and not_permitted as StoreResultV2 has it. availability_cause, unlock_prompt and retry_after_ms are set only with unavailable (CRED-B4): availability_cause is locked when the configured platform store is locked and other otherwise; unlock_prompt is true while the OS unlock prompt shows, so the person can answer it; retry_after_ms is the calling program's remaining unlock backoff. Refusal carries the evaluated Rights decision and a pending question when one is known. They carry no secret, store path or backend text.")
+struct AuditEntryV2 {
+ 1: required i64 sequence
+ 2: required timestamp time
+ 3: required string event(length="1..64")
+ 4: required string name(length="..64")
+ 5: required string revision(length="..128")
+ 6: optional rights.Subject subject(omit="absent")
+ 7: optional string consumer(omit="absent",length="1..136")
+ 8: optional string target(omit="absent",length="1..253")
+ 9: optional string outcome(omit="absent",length="1..64")
+}(unknown_fields="refuse",doc="AuditEntry with the shared rights.Subject. Entries carry names and never values.")
+struct AuditPageV2 {
+ 1: required PageOutcomeV2 outcome
+ 2: required list<AuditEntryV2> entries(length="..256")
+ 3: required string next(length="..256")
+ 4: required bool at_end
+ 5: optional AvailabilityCause availability_cause(omit="absent")
+ 6: optional bool unlock_prompt(omit="zero")
+ 7: optional i64 retry_after_ms(omit="absent",range="1..86400000")
+ 8: optional rights.RefusalDetail refusal(omit="absent")
+}(unknown_fields="refuse",doc="AuditPage of manager@1, with AuditEntryV2 entries and not_permitted as StoreResultV2 has it. availability_cause, unlock_prompt and retry_after_ms are set only with unavailable (CRED-B4): availability_cause is locked when the configured platform store is locked and other otherwise; unlock_prompt is true while the OS unlock prompt shows, so the person can answer it; retry_after_ms is the calling program's remaining unlock backoff. Refusal carries the evaluated Rights decision and a pending question when one is known. They carry no secret, store path or backend text.")
+struct MetadataReadResultV2 {
+ 1: required MetadataReadOutcomeV2 outcome
+ 2: optional MetadataV2 current(omit="absent")
+ 3: optional AvailabilityCause availability_cause(omit="absent")
+ 4: optional bool unlock_prompt(omit="zero")
+ 5: optional i64 retry_after_ms(omit="absent",range="1..86400000")
+ 6: optional rights.RefusalDetail refusal(omit="absent")
+}(unknown_fields="refuse",doc="MetadataReadResult of manager@1, with not_permitted as StoreResultV2 has it. availability_cause, unlock_prompt and retry_after_ms are set only with unavailable (CRED-B4): availability_cause is locked when the configured platform store is locked and other otherwise; unlock_prompt is true while the OS unlock prompt shows, so the person can answer it; retry_after_ms is the calling program's remaining unlock backoff. Refusal carries the evaluated Rights decision and a pending question when one is known. They carry no secret, store path or backend text.")
+service Manager {
+ StoreResultV2 Store(1:string expected_revision(length="..128"),2:Registration registration,3:i64 wait_ms)(idempotent="true",doc="Conditionally register one secret, as holder@1 and holder@2 Store do. A caller holder@1 admits under holder.manage runs holder@1's Store; any other caller runs holder@2's under its secret.create grant. On a locked store the admitted call asks the OS to unlock and waits for the person's answer until wait_ms less one second; wait_ms is 0..120000, 0 keeps the call budget, and any other value reads invalid (CRED-B4).")
+ RotateResultV2 Rotate(1:string expected_revision(length="..128"),2:Rotation rotation,3:i64 wait_ms)(idempotent="true",doc="Conditionally replace one record's bytes and expiry, admitted as Store is, under holder.manage or secret.rotate. wait_ms is Store's.")
+ RevokeResultV2 Revoke(1:string expected_revision(length="..128"),2:string name(length="..64"))(idempotent="true",doc="Conditionally destroy one record's bytes and keep a tombstone, under holder.manage or secret.revoke. Revoke never asks the OS to unlock.")
+ MetadataReadResultV2 Metadata(1:string name(length="..64"))(readonly="true",result_present="current",result_when="outcome",result_is="found",doc="Inspect one saved app name under secret.metadata.read, as holder@2 Metadata does.")
+ MetadataPageV2 List(1:string cursor(length="..256"),2:i64 limit)(readonly="true",doc="Read the receiving account's records and limits under holder.read, as holder@1 List does.")
+ AuditPageV2 Audit(1:string cursor(length="..256"),2:i64 max_entries)(readonly="true",doc="Read the receiving account's credential events under holder.read, as holder@1 Audit does.")
+}(wire_name="abstraction.credentials/manager@1",doc="The credential manager: the next version of holder@1 and holder@2. Each method admits exactly the callers one of its predecessors admits for that method; nothing else is admitted. No call returns secret bytes.")
+
+typedef string HeaderName(length="1..64")
+typedef string HeaderValue(length="1..8192")
+struct UseV2 {
+ 1: required rights.Subject subject
+ 2: required string consumer(length="..136")
+ 3: required string name(length="..64")
+ 4: required string target(length="..253")
+ 5: optional string challenge(omit="absent",length="..4096")
+ 6: required string resource_profile(length="..128")
+}(unknown_fields="refuse",doc="Use with the shared rights.Subject. subject is the submitting caller as the authorized enforcer bound it; serialization conveys no proof. resource_profile selects exactly abstraction.credentials/named-use@1 or abstraction.credentials/named-use@2. An unknown profile is invalid.")
+struct CheckResultV2 {
+ 1: required ApplyOutcome outcome
+ 2: required string revision(length="..128")
+ 3: optional AvailabilityCause availability_cause(omit="absent")
+ 4: optional bool unlock_prompt(omit="zero")
+ 5: optional i64 retry_after_ms(omit="absent",range="1..86400000")
+ 6: optional rights.RefusalDetail refusal(omit="absent")
+}(unknown_fields="refuse",doc="CheckResult of applier@3. availability_cause, unlock_prompt and retry_after_ms are set only with unavailable (CRED-B4): availability_cause is locked when the configured platform store is locked and other otherwise; unlock_prompt is true while the OS unlock prompt shows, so the person can answer it; retry_after_ms is the calling program's remaining unlock backoff. Refusal carries the evaluated Rights decision and a pending question when one is known. They carry no secret, store path or backend text.")
+struct ApplyResultV2 {
+ 1: required ApplyOutcome outcome
+ 2: required string revision(length="..128")
+ 3: optional map<HeaderName,HeaderValue> headers(secret="true",omit="zero",length="..8")
+ 4: optional AvailabilityCause availability_cause(omit="absent")
+ 5: optional bool unlock_prompt(omit="zero")
+ 6: optional i64 retry_after_ms(omit="absent",range="1..86400000")
+ 7: optional rights.RefusalDetail refusal(omit="absent")
+}(unknown_fields="refuse",doc="ApplyResult of applier@3. headers is present exactly for applied and is sent once by the designated service. availability_cause, unlock_prompt and retry_after_ms are set only with unavailable (CRED-B4): availability_cause is locked when the configured platform store is locked and other otherwise; unlock_prompt is true while the OS unlock prompt shows, so the person can answer it; retry_after_ms is the calling program's remaining unlock backoff. Refusal carries the evaluated Rights decision and a pending question when one is known. They carry no secret, store path or backend text.")
+service ApplierV3 {
+ CheckResultV2 Check(1:UseV2 usage)(readonly="true",doc="Evaluate whether Apply would succeed on the selected route. Reads no secret.")
+ ApplyResultV2 Apply(1:UseV2 usage)(idempotent="true",doc="Read the secret for one outgoing request. Only a designated enforcer is accepted. resource_profile selects one predecessor's authorization route. Its refusal or outage is final.")
+}(wire_name="abstraction.credentials/applier@3",doc="Enforcer-only application of a named credential to one request: the next version of applier@1 and applier@2, executing the route selected by the request. Headers cross only to a designated service.")
+
+struct SecretReadResultV2 {
+ 1: required SecretReadOutcomeV2 outcome
+ 2: optional SecretValue value(omit="absent")
+ 3: optional AvailabilityCause availability_cause(omit="absent")
+ 4: optional bool unlock_prompt(omit="zero")
+ 5: optional i64 retry_after_ms(omit="absent",range="1..86400000")
+ 6: optional rights.RefusalDetail refusal(omit="absent")
+}(unknown_fields="refuse",doc="SecretReadResult of reader@2. not_permitted is an evaluated refusal of the bound requester's Read authority; forbidden is a requester the receiving boundary could not bind. availability_cause, unlock_prompt and retry_after_ms are set only with unavailable (CRED-B4): availability_cause is locked when the configured platform store is locked and other otherwise; unlock_prompt is true while the OS unlock prompt shows, so the person can answer it; retry_after_ms is the calling program's remaining unlock backoff. Refusal carries the evaluated Rights decision and a pending question when one is known. They carry no secret, store path or backend text.")
+service SecretReaderV2 {
+ SecretReadResultV2 Read(1:string name(length="..64"))(readonly="true",result_present="value",result_when="outcome",result_is="read",doc="Read one current saved application secret for the native Program-bound requester under secret.read, as reader@1 Read does.")
+}(wire_name="abstraction.credentials/reader@2",doc="The next version of reader@1: raw value disclosure to the bound requester under its distinct Read permission.")
+
+// Key wrapping for the model host's persisted prompt cache (ruling 13 of
+// 2026-11-24, CRED-W1). The model host seals each cache envelope with its own
+// 32-byte data key; this service wraps that key under the account's wrapping
+// key, which never leaves the credentials service. Only 32-byte keys cross.
+enum WrapKeyOutcome {
+ 1: wrapped
+ 2: invalid
+ 3: forbidden
+ 4: unavailable
+}(unknown="refuse",reader="act")
+struct WrapKeyResult {
+ 1: required WrapKeyOutcome outcome
+ 2: optional binary wrapped(omit="absent",length="1..128")
+}(unknown_fields="refuse",doc="wrapped is present exactly for wrapped: the key sealed under the account's wrapping key with scope and aad bound to it. It is opaque to the caller, which stores it in its envelope.")
+enum UnwrapKeyOutcome {
+ 1: unwrapped
+ 2: mismatch
+ 3: invalid
+ 4: forbidden
+ 5: unavailable
+}(unknown="refuse",reader="act")
+struct UnwrapKeyResult {
+ 1: required UnwrapKeyOutcome outcome
+ 2: optional binary key(secret="true",omit="absent",length="32..32")
+}(unknown_fields="refuse",doc="key is present exactly for unwrapped. mismatch is a wrapped key that fails authentication under the account's current wrapping key, scope and aad: a changed scope or aad, a damaged envelope, or a wrapping key deleted since. The caller reads mismatch as a cache miss.")
+service Wrap {
+ WrapKeyResult WrapKey(1:string scope(length="1..256"),2:binary key(secret="true",length="32..32"),3:binary aad(length="0..1024"))(idempotent="true",doc="Wrap one 32-byte data key for scope, the account and app the envelope binds, with aad as associated data. The first call creates the account's wrapping key, kind openabstractions/wrap-key@1, in the platform's credential store.")
+ UnwrapKeyResult UnwrapKey(1:string scope(length="1..256"),2:binary wrapped(length="1..128"),3:binary aad(length="0..1024"))(readonly="true",doc="Return the data key WrapKey wrapped with the same scope and aad, or mismatch.")
+}(wire_name="abstraction.credentials/wrap@1",doc="Runtime-internal key wrapping (CRED-W1). Only the program the runtime designates as its model host, bound by native Program proof, may call it; every other caller reads forbidden. No call returns the wrapping key, and Store, Check, Apply and Read never reach it.")

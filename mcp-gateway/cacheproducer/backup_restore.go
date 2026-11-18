@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -156,7 +157,11 @@ func restoreCompanionBackup(ctx context.Context, priorRaw, currentRaw, goalRaw [
 			return err
 		}
 	}
-	if reading, err := observeCompanionDeclaration(ctx, goalRaw, cr, dr); err != nil || reading.State != CopyCurrent {
+	reading, err := observeCompanionDeclaration(ctx, goalRaw, cr, dr)
+	if err != nil {
+		return errors.Join(backupRefused("restore-readback"), err)
+	}
+	if reading.State != CopyCurrent {
 		return backupRefused("restore-readback")
 	}
 	return guard()
@@ -183,11 +188,13 @@ func (s *companionRestoreState) admitNative(ctx context.Context, prior, current 
 	if err != nil {
 		return err
 	}
-	if sameNative(native, current.Native) || sameNative(native, prior.Native) {
-		return nil
+	if known, err := nativeMatchesEither(native, current.Native, prior.Native); err != nil || known {
+		return err
 	}
-	if s.member.Owner == CodexProducer && len(native.Plugin) == 0 && nativeMarketEqual(native, current.Native) && bytes.Equal(s.expected[s.member.Root+".json"], s.receiptIntermediate) {
-		return nil
+	if s.member.Owner == CodexProducer && len(native.Plugin) == 0 && bytes.Equal(s.expected[s.member.Root+".json"], s.receiptIntermediate) {
+		if marketSame, err := nativeMarketEqual(native, current.Native); err != nil || marketSame {
+			return err
+		}
 	}
 	return backupRefused("person-changed-native-entry")
 }
@@ -461,9 +468,10 @@ func equivalentCodexRestoreReceipt(actual, goal []byte) bool {
 		delete(fields, "Cache")
 		delete(fields, "CacheFiles")
 	}
-	x, _ := canonicalCompanion(a)
-	y, _ := canonicalCompanion(b)
-	return bytes.Equal(x, y)
+	// Both maps came from json.Unmarshal, so they canonicalise; a value that
+	// does not is not equivalent.
+	same, err := canonicalEqual(a, b)
+	return err == nil && same
 }
 
 func (s *companionRestoreState) restoreClaude(ctx context.Context, goal companionDeclaration, prior, current companionBackupMember, run ClaudeRunner) error {
@@ -479,13 +487,21 @@ func (s *companionRestoreState) restoreClaude(ctx context.Context, goal companio
 	if err != nil {
 		return err
 	}
-	if !sameNative(native, current.Native) && !sameNative(native, prior.Native) {
+	known, err := nativeMatchesEither(native, current.Native, prior.Native)
+	if err != nil {
+		return err
+	}
+	if !known {
 		return backupRefused("person-changed-native-entry")
 	}
 	if err = s.source(ctx); err != nil {
 		return err
 	}
-	if !sameNative(native, prior.Native) {
+	atPrior, err := sameNative(native, prior.Native)
+	if err != nil {
+		return err
+	}
+	if !atPrior {
 		if err = s.replace(ctx, s.member.Root+".json", s.receiptIntermediate); err != nil {
 			return err
 		}
@@ -512,9 +528,8 @@ func (s *companionRestoreState) restoreClaude(ctx context.Context, goal companio
 			return err
 		}
 	}
-	native, err = read()
-	if err != nil || !sameNative(native, prior.Native) {
-		return backupRefused("native-old-version-unconfirmed")
+	if native, err = confirmNative(read, prior.Native); err != nil {
+		return err
 	}
 	if err = s.replace(ctx, s.member.Root+".json", s.receiptGoal); err != nil {
 		return err
@@ -579,13 +594,26 @@ func (s *companionRestoreState) restoreCodex(ctx context.Context, goal companion
 		return err
 	}
 	intermediate := bytes.Equal(s.expected[s.member.Root+".json"], s.receiptIntermediate)
-	if !sameNative(native, current.Native) && !sameNative(native, prior.Native) && !(intermediate && len(native.Plugin) == 0 && nativeMarketEqual(native, current.Native)) {
+	known, err := nativeMatchesEither(native, current.Native, prior.Native)
+	if err != nil {
+		return err
+	}
+	if !known && intermediate && len(native.Plugin) == 0 {
+		if known, err = nativeMarketEqual(native, current.Native); err != nil {
+			return err
+		}
+	}
+	if !known {
 		return backupRefused("person-changed-native-entry")
 	}
 	if err = s.source(ctx); err != nil {
 		return err
 	}
-	if !sameNative(native, prior.Native) {
+	atPrior, err := sameNative(native, prior.Native)
+	if err != nil {
+		return err
+	}
+	if !atPrior {
 		if len(native.Plugin) > 0 {
 			if err = s.check(ctx); err != nil {
 				return err
@@ -598,7 +626,14 @@ func (s *companionRestoreState) restoreCodex(ctx context.Context, goal companion
 				return backupRefused("native-remove-unknown")
 			}
 			native, err = read()
-			if err != nil || len(native.Plugin) != 0 || !nativeMarketEqual(native, current.Native) {
+			if err != nil {
+				return errors.Join(backupRefused("native-remove-unconfirmed"), err)
+			}
+			marketSame, err := nativeMarketEqual(native, current.Native)
+			if err != nil {
+				return err
+			}
+			if len(native.Plugin) != 0 || !marketSame {
 				return backupRefused("native-remove-unconfirmed")
 			}
 		}
@@ -616,9 +651,8 @@ func (s *companionRestoreState) restoreCodex(ctx context.Context, goal companion
 			return backupRefused("native-add-unknown")
 		}
 	}
-	native, err = read()
-	if err != nil || !sameNative(native, prior.Native) {
-		return backupRefused("native-old-version-unconfirmed")
+	if native, err = confirmNative(read, prior.Native); err != nil {
+		return err
 	}
 	// The vendor may recreate its directory or normalize JSON. Record only
 	// actual cache identity/digests after checking the retained source recipe.
@@ -657,10 +691,35 @@ func (s *companionRestoreState) restoreCodex(ctx context.Context, goal companion
 	}
 	return s.replace(ctx, s.member.Root+".json", raw)
 }
-func nativeMarketEqual(a, b companionNative) bool {
-	x, _ := canonicalCompanion(a.Market)
-	y, _ := canonicalCompanion(b.Market)
-	return bytes.Equal(x, y)
+
+// nativeMarketEqual compares the marketplace rows of two native snapshots.
+func nativeMarketEqual(a, b companionNative) (bool, error) {
+	return canonicalEqual(a.Market, b.Market)
+}
+
+// nativeMatchesEither reports whether native equals snapshot a or b.
+func nativeMatchesEither(native, a, b companionNative) (bool, error) {
+	if same, err := sameNative(native, a); err != nil || same {
+		return same, err
+	}
+	return sameNative(native, b)
+}
+
+// confirmNative reads the native snapshot again and returns it when it is
+// want; a read or comparison failure refuses with its cause.
+func confirmNative(read func() (companionNative, error), want companionNative) (companionNative, error) {
+	native, err := read()
+	if err != nil {
+		return native, errors.Join(backupRefused("native-old-version-unconfirmed"), err)
+	}
+	same, err := sameNative(native, want)
+	if err != nil {
+		return native, errors.Join(backupRefused("native-old-version-unconfirmed"), err)
+	}
+	if !same {
+		return native, backupRefused("native-old-version-unconfirmed")
+	}
+	return native, nil
 }
 func readCodexNativeSnapshot(ctx context.Context, run CodexRunner, cli, state, market string) (companionNative, error) {
 	var out companionNative

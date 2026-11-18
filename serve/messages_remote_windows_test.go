@@ -24,6 +24,7 @@ import (
 	mwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/machines"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-facade/go/grants"
+	identityapi "github.com/openabstractions/abstraction-identity/go/abstraction/identity/api"
 	"github.com/openabstractions/abstraction-identity/remote"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
@@ -394,12 +395,21 @@ func TestSleepingPeerReadsUnreachable(t *testing.T) {
 	instance, ctx := f.sender(t, 0)
 	f.permit(t, 0, "app:other-agent")
 	f.listeners[1].Close()
+	// A refused connection answers on the connect error, even for a caller
+	// whose long deadline would give the authenticated dial a long budget.
+	started := time.Now()
 	out, _ := f.nodes[0].reader.Send(instance, ctx, f.request(0, "offline"))
-	if out.Outcome != msg.OutcomeUnavailable || out.Reason != "unreachable" {
-		t.Fatal(out)
+	if out.Outcome != msg.OutcomeUnavailable || out.Reason != "unreachable" || time.Since(started) > 5*time.Second {
+		t.Fatal("refused connection", out, time.Since(started))
 	}
 	// A TCP endpoint that never completes authentication also proves that no
-	// application frame was dispatched. The connect budget covers handshake.
+	// application frame was dispatched. The authenticated dial's budget covers
+	// the handshake and derives from the native caller; this caller carries
+	// the default native call budget, as a framed call without its own does.
+	call, end := context.WithTimeout(f.nodes[0].reader.ctx, time.Duration(identityapi.IPCDefaultCallBudgetMs)*time.Millisecond)
+	defer end()
+	caller := *f.nodes[0].reader
+	caller.ctx = call
 	_, port, err := net.SplitHostPort(f.listeners[1].Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -428,8 +438,8 @@ func TestSleepingPeerReadsUnreachable(t *testing.T) {
 		}
 	}
 	t.Cleanup(cleanup)
-	started := time.Now()
-	out, _ = f.nodes[0].reader.Send(instance, ctx, f.request(0, "handshake-offline"))
+	started = time.Now()
+	out, _ = caller.Send(instance, ctx, f.request(0, "handshake-offline"))
 	cleanup()
 	if out.Outcome != msg.OutcomeUnavailable || out.Reason != "unreachable" || time.Since(started) > 5*time.Second {
 		t.Fatal("connect/handshake budget or pre-dispatch result", out, time.Since(started))
@@ -466,6 +476,9 @@ func TestMessagesRemoteLeafKeepsBodyAndNativeOwnershipLocal(t *testing.T) {
 	}
 	if _, err = client.ReadForPerson("forged"); err == nil {
 		t.Fatal("remote person reader entered local operator owner")
+	}
+	if _, err = client.PersonTurn("forged", "target"); err == nil {
+		t.Fatal("remote person turn entered local native owner")
 	}
 	page, err := client.InboxesList(msg.InboxQuery{PeerKey: f.keys[0]})
 	if err != nil || page.Outcome != msg.OutcomeForbidden || len(page.Inboxes) != 0 {
@@ -989,7 +1002,7 @@ func TestMessagesPairedInboxStripsPeerSuppliedDiscovery(t *testing.T) {
 			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) {
 				t.Error(err)
 			}
-		case <-time.After(3 * time.Second):
+		case <-testWait(t):
 			t.Error("discovery-supplying peer did not join")
 		}
 	})

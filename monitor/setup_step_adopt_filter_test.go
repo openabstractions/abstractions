@@ -12,6 +12,7 @@ import (
 	"time"
 
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-model/go/releasefiles"
 	storage "github.com/openabstractions/abstraction-storage/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
@@ -82,7 +83,7 @@ func serveInventory(t *testing.T, source storageservice.InventorySourceReader, r
 			t.Error("the storage service did not drain")
 		}
 	})
-	return storageclient.NewInventory(endpoint)
+	return storageclient.NewInventoryWithTransport(listen.FrameClient{Endpoint: endpoint})
 }
 
 // readDigests is the read decision installation leaves the Panel with:

@@ -99,6 +99,13 @@ class ApplicationsClient(Applications)
   observe(cursor: str, wait_ms: int) -> ApplicationPage
   activate(application: str) -> ApplicationActivationResult
   list_starts(cursor: str, limit: int) -> ApplicationStartPage
+class ApplicationsDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass BootstrapObservation
   state: BootstrapState | None
   detail: str
@@ -108,6 +115,11 @@ enum BootstrapState
   STARTING = 'starting'
   RUNNING = 'running'
   UNAVAILABLE = 'unavailable'
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
 class Caller
   observe() -> CallerObservation
 dataclass CallerAttribute
@@ -117,6 +129,13 @@ dataclass CallerAttribute
 class CallerClient(Caller)
   __init__(transport)
   observe() -> CallerObservation
+class CallerDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass CallerObservation
   outcome: CallerOutcome | None
   mechanism: str
@@ -251,6 +270,13 @@ class Endpoint
 class EndpointClient(Endpoint)
   __init__(transport)
   describe() -> Description
+class EndpointDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass HostReading
   up: bool
   why: str
@@ -288,13 +314,22 @@ class Registry
   declarations() -> DeclarationList
   declare(expected_revision: str, declaration: Declaration) -> DeclarationChange
   withdraw(expected_revision: str, name: str) -> DeclarationChange
+  turn_on_declaration(name: str, revision: str) -> DeclarationChange
   observe(cursor: str, wait_ms: int) -> DeclarationObservation
 class RegistryClient(Registry)
   __init__(transport)
   declarations() -> DeclarationList
   declare(expected_revision: str, declaration: Declaration) -> DeclarationChange
   withdraw(expected_revision: str, name: str) -> DeclarationChange
+  turn_on_declaration(name: str, revision: str) -> DeclarationChange
   observe(cursor: str, wait_ms: int) -> DeclarationObservation
+class RegistryDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class RegistryV2
   declarations() -> DeclarationListV2
   declare(expected_revision: str, declaration: DeclarationWithExtensions) -> DeclarationChange
@@ -316,6 +351,13 @@ class RegistryV2Client(RegistryV2)
   replace_pinned(expected_revision: str, declaration: PinnedDeclaration) -> DeclarationChange
   observe_pinned(cursor: str, wait_ms: int) -> PinnedDeclarationObservation
   standings() -> ProviderStandingList
+class RegistryV2Dispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass RemoteTrust
   server_name: str
   roots: str
@@ -345,6 +387,13 @@ class ResolverClient(Resolver)
   __init__(transport)
   resolve(request: ResolveRequest) -> ResolveResult
   resolve_on_machine(request: ResolveRequest, binding_name: str) -> ResolveResult
+class ResolverDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass RuntimeObservation
   bootstrap: BootstrapObservation
   capabilities: list[CapabilityObservation]
@@ -361,6 +410,7 @@ enum ServiceErrorCode
   UNKNOWN_SERVICE = 'unknown_service'
   UNKNOWN_METHOD = 'unknown_method'
   WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
 enum ServiceReadiness
   READY = 'ready'
   NOT_READY = 'not_ready'
@@ -379,6 +429,7 @@ dataclass ServiceState
   why: str
   guarantees: list[str]
   capabilities: dict[str, str]
+def call_context()
 def decode(data)
 def decode_application_activation_recipe(data)
 def decode_application_activation_result(data)
@@ -466,5 +517,6 @@ def encode_runtime_observation(v)
 def encode_service_reference(v)
 def encode_service_state(v)
 def from_json(kind, data)
+def serve_endpoint(frame, program, version, *services, closed)
 def service_name(frame)
 def to_json(value)

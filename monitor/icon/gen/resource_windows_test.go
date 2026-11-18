@@ -32,20 +32,6 @@ func TestCompiledNativeResourceNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	comfy := filepath.Join(filepath.Dir(monitor), "adopters/comfyui/installer/backendlaunch")
-	connector := filepath.Join(filepath.Dir(monitor), "adopters/comfyui/connector")
-	// The charter carries only the canonical inputs used by this proof.
-	projected := filepath.Join(monitor, "icon", "gen", "testdata", "comfy-native-resources")
-	if _, err := os.Stat(projected); err == nil {
-		comfy = filepath.Join(projected, "launcher")
-		connector = filepath.Join(projected, "connector")
-	} else if !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	comfyRC, err := os.ReadFile(filepath.Join(comfy, "native_resources.rc"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, fixture := range []struct {
 		name, source string
 		recipe       []byte
@@ -60,10 +46,6 @@ func TestCompiledNativeResourceNames(t *testing.T) {
 		// resource is checked by scripts/train_version.py.
 		{"PresenterTrackedObject", monitor, nil, nil, nil, filepath.Join("internal", "presenterres", "rsrc_windows_amd64.syso")},
 		{"PresenterTrackedARM64Object", monitor, nil, nil, nil, filepath.Join("internal", "presenterres", "rsrc_windows_arm64.syso")},
-		// The ComfyUI connector's tracked object carries its manifest; the
-		// registration service reads it from the connector's image.
-		{"ComfyConnectorTrackedObject", connector, nil, map[string]string{"OA_APPLICATION_MANIFEST": "application-manifest.json"}, nil, "rsrc_windows_amd64.syso"},
-		{"Comfy", comfy, comfyRC, map[string]string{"OA_APPLICATION_MANIFEST": "application-manifest.json", "OA_BACKEND_PIN": "backend-pin.json", "OA_BACKEND_MANIFEST": "backend-manifest.json", "OA_CONTROL_PIN": "control-pin.json"}, nil, ""},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			dir := t.TempDir()

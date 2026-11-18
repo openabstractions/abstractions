@@ -18,6 +18,7 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	mwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/machines"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
@@ -78,7 +79,7 @@ func (r *runtimeRegistry) Declarations(ctx context.Context, caller inference.Sub
 	if word := r.operator.gate(ctx, caller, ActionProviderManage); word != "" {
 		return wire.DeclarationList{Outcome: declarationListRefusal(word), Declarations: []wire.DeclarationState{}}
 	}
-	list, revision, err := r.providers.list()
+	list, revision, err := r.providers.listContext(ctx)
 	if err != nil {
 		r.providers.report(err)
 		return wire.DeclarationList{Outcome: wire.DeclarationListOutcomeUnavailable, Declarations: []wire.DeclarationState{}}
@@ -90,7 +91,7 @@ func (r *runtimeRegistry) DeclarationsV2(ctx context.Context, caller inference.S
 	if word := r.operator.gate(ctx, caller, ActionProviderManage); word != "" {
 		return wire.DeclarationListV2{Outcome: declarationListRefusal(word), Declarations: []wire.DeclarationStateV2{}}
 	}
-	list, revision, err := r.providers.listV2()
+	list, revision, err := r.providers.listV2(ctx)
 	if err != nil {
 		r.providers.report(err)
 		return wire.DeclarationListV2{Outcome: wire.DeclarationListOutcomeUnavailable, Declarations: []wire.DeclarationStateV2{}}
@@ -102,7 +103,7 @@ func (r *runtimeRegistry) DeclarationsPinned(ctx context.Context, caller inferen
 	if word := r.operator.gate(ctx, caller, ActionProviderManage); word != "" {
 		return wire.PinnedDeclarationList{Outcome: declarationListRefusal(word), Declarations: []wire.PinnedDeclarationState{}}
 	}
-	list, revision, err := r.providers.listPinned()
+	list, revision, err := r.providers.listPinnedContext(ctx)
 	if err != nil {
 		r.providers.report(err)
 		return wire.PinnedDeclarationList{Outcome: wire.DeclarationListOutcomeUnavailable, Declarations: []wire.PinnedDeclarationState{}}
@@ -142,12 +143,37 @@ func (r *runtimeRegistry) ReplacePinned(ctx context.Context, caller inference.Su
 	return r.declare(ctx, caller, expected, declaration.Declaration, declaration.SupportedExtensions, declaration.RemoteServerKeySHA256, true, true)
 }
 
+// boxedDeclarationFiles reports whether a caller inside an OA box (identity
+// ID-O1) declares a provider that names a local file: a program the runtime
+// starts outside the box, or a remote trust's roots, certificate and key the
+// runtime reads. A box reaches files only through its grants, and such a
+// declaration is refused whatever rights say (box admission ruling §3
+// condition 3).
+func boxedDeclarationFiles(caller inference.Subject, d wire.Declaration) bool {
+	if !identity.ValidOneBoxSubject(caller.Program) {
+		return false
+	}
+	if d.Program != "" || len(d.Arguments) > 0 {
+		return true
+	}
+	return d.Remote != nil && (d.Remote.Roots != "" || d.Remote.Certificate != "" || d.Remote.Key != "")
+}
+
 func (r *runtimeRegistry) declare(ctx context.Context, caller inference.Subject, expected string, declaration wire.Declaration, extensions []wire.DeclarationExtension, remotePin string, pinned, replace bool) wire.DeclarationChange {
+	if boxedDeclarationFiles(caller, declaration) {
+		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeForbidden, Reason: "box"}
+	}
 	if word := r.operator.gate(ctx, caller, ActionProviderManage); word != "" {
 		return wire.DeclarationChange{Outcome: declarationEditRefusal(word)}
 	}
 	d := declarationOf(declaration)
 	d.SupportedExtensions = extensionsOf(extensions)
+	// An engine package by path runs only on engine check's own runtime
+	// until the kit box and the "Developer engines" switch land (architect
+	// rulings 48.4 and 48a.2); a WARN alone does not keep it in the box.
+	if r.providers.refusesByPath(d) {
+		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeForbidden, Reason: enginePackageByPathReason}
+	}
 	if d.remote() && !pinned {
 		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeInvalid, Reason: "remote:registry@2"}
 	}
@@ -158,6 +184,9 @@ func (r *runtimeRegistry) declare(ctx context.Context, caller inference.Subject,
 		d.Remote.ServerKeySHA256 = remotePin
 	}
 	if field := validProviderDeclaration(d); field != "" {
+		if field == "endpoint" && runtimeServiceEndpoint(d) {
+			r.providers.report(fmt.Errorf("providers: %s refused: %s declares endpoint %q, a service this runtime serves", d.Name, caller.Program, d.Endpoint))
+		}
 		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeInvalid, Reason: field}
 	}
 	if d.remote() {
@@ -171,6 +200,7 @@ func (r *runtimeRegistry) declare(ctx context.Context, caller inference.Subject,
 		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeInvalid, Reason: "program:self"}
 	}
 	file := providerFile{Version: providerFileVersion, Declaration: d, DeclaredBy: caller.Program, DeclaredAt: time.Now().UnixMilli()}
+	person, _ := ctx.Value(declarationPersonKey{}).(func() error)
 	// The declaration and the exact rules it writes (providerRuleList) apply
 	// together: at once for the Panel window, a product-standing pair and an
 	// exempt elevated caller, and otherwise only on the person's Allow of one
@@ -183,29 +213,43 @@ func (r *runtimeRegistry) declare(ctx context.Context, caller inference.Subject,
 		request.Address = d.Endpoint
 	}
 	changes := r.operator.changes()
-	route, pending := changes.declarationRoute(ctx, boundPeer(ctx, by), by, r.providers.shippedProvider(providerFile{Version: providerFileVersion, Source: declarationSourceOperator, Declaration: d, DeclaredBy: caller.Program}))
-	apply := func(ctx context.Context, expected string) wire.DeclarationChange {
-		before := r.hostedBefore(d.Name)
-		var change wire.DeclarationChange
-		if replace {
-			change = r.providers.replaceAdmitted(ctx, expected, file, r.operator.providerEditAdmission(ctx, caller, ActionProviderManage))
-		} else {
-			change = r.providers.addAdmitted(ctx, expected, file, r.operator.providerEditAdmission(ctx, caller, ActionProviderManage))
+	declared := providerFile{Version: providerFileVersion, Source: declarationSourceOperator, Declaration: d, DeclaredBy: caller.Program}
+	route, pending, deliberate := changes.declarationRoute(ctx, boundPeer(ctx, by), by, r.providers.shippedProvider(declared))
+	if r.providers.declarerComponent(declared) == "oa:presenter" {
+		// The Presenter's start duty writes its rules as automatic grants
+		// alone: a rule the person removed stays removed, an elevated
+		// Presenter included (RULING-2026-12-06-presenter-declarer item 3).
+		deliberate = false
+	}
+	// A third-party Catalog engine package is declared only on the person's
+	// Install, whatever the caller's standing (ruling 46.4, batch-2 ruling
+	// 4.1 of 2026-12-05).
+	var asked *changeQuestion
+	if entry, ok := thirdPartyEngineInstall(d); ok {
+		if changes == nil {
+			return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable, Reason: "engine.install"}
 		}
-		if change.Outcome != wire.DeclarationEditOutcomeApplied {
+		asked, pending, route, deliberate = engineInstallQuestion(entry), true, routeAllowed, false
+	}
+	apply := func(ctx context.Context, expected string, deliberate bool) wire.DeclarationChange {
+		ctx = context.WithValue(ctx, declarationMaskKey{}, declarationMaskEdit{person: person})
+		before := r.hostedBefore(d.Name)
+		change, binding := r.providers.declareAdmitted(ctx, expected, file, r.operator.providerEditAdmission(ctx, caller, ActionProviderManage), replace)
+		if change.Outcome != wire.DeclarationEditOutcomeApplied || change.Reason == "disabled" {
 			return change
 		}
 		r.recordHosted(ctx, d.Name, before, hostedIn(d))
-		if err := r.operator.writeDeclaredRules(rules); err != nil {
+		if err := r.operator.writeDeclaredRules(ctx, rules, deliberate, binding); err != nil {
 			r.providers.report(err)
 			change.Reason = "rules:" + err.Error()
 		}
 		return change
 	}
 	if pending {
-		state := changes.requestDeclaration(by, request, func(ctx context.Context) bool {
-			_, current, err := r.providers.listPinned()
-			return err == nil && apply(ctx, current).Outcome == wire.DeclarationEditOutcomeApplied
+		state := changes.requestDeclaration(by, request, asked, func(ctx context.Context) bool {
+			_, current, err := r.providers.listPinnedContext(ctx)
+			// The answered request names each exact rule the person allowed.
+			return err == nil && apply(ctx, current, true).Outcome == wire.DeclarationEditOutcomeApplied
 		})
 		if state.ID == "" {
 			return wire.DeclarationChange{Outcome: declarationEditRefusal(state.Outcome.String())}
@@ -214,7 +258,7 @@ func (r *runtimeRegistry) declare(ctx context.Context, caller inference.Subject,
 	}
 	var change wire.DeclarationChange
 	changes.applyDeclaration(by, request, route, func() bool {
-		change = apply(ctx, expected)
+		change = apply(ctx, expected, deliberate && !replace)
 		return change.Outcome == wire.DeclarationEditOutcomeApplied
 	})
 	return change
@@ -304,7 +348,7 @@ func (r *runtimeRegistry) observe(ctx context.Context, caller inference.Subject,
 	outcome, err := r.providers.observers().Wait(ctx, time.Duration(waitMS)*time.Millisecond, watch.Probe{
 		Read: func() (bool, error) {
 			var err error
-			list, _, err = r.providers.listPinned()
+			list, _, err = r.providers.listPinnedContext(ctx)
 			if err != nil {
 				r.providers.report(err)
 				return false, err
@@ -503,7 +547,9 @@ func (r *registryReceiver) Declarations() (wire.DeclarationList, error) {
 }
 
 func (r *registryReceiver) Declare(expectedRevision string, declaration wire.Declaration) (wire.DeclarationChange, error) {
-	return r.host.registry.Declare(r.peerContext(), r.caller(), expectedRevision, declaration), nil
+	ctx, caller, release := r.declarationContext(declaration.Name)
+	defer release()
+	return r.host.registry.Declare(ctx, caller, expectedRevision, declaration), nil
 }
 
 func (r *registryReceiver) Withdraw(expectedRevision, name string) (wire.DeclarationChange, error) {
@@ -554,7 +600,9 @@ func (r *registryV2Receiver) Declarations() (wire.DeclarationListV2, error) {
 }
 
 func (r *registryV2Receiver) Declare(expectedRevision string, declaration wire.DeclarationWithExtensions) (wire.DeclarationChange, error) {
-	return r.host.registry.DeclareV2(r.peerContext(), r.caller(), expectedRevision, declaration), nil
+	ctx, caller, release := r.declarationContext(declaration.Declaration.Name)
+	defer release()
+	return r.host.registry.DeclareV2(ctx, caller, expectedRevision, declaration), nil
 }
 
 func (r *registryV2Receiver) Observe(cursor string, waitMs int64) (wire.DeclarationObservationV2, error) {
@@ -565,7 +613,9 @@ func (r *registryV2Receiver) DeclarationsPinned() (wire.PinnedDeclarationList, e
 	return r.host.registry.DeclarationsPinned(r.ctx, r.caller()), nil
 }
 func (r *registryV2Receiver) DeclarePinned(expected string, declaration wire.PinnedDeclaration) (wire.DeclarationChange, error) {
-	return r.host.registry.DeclarePinned(r.peerContext(), r.caller(), expected, declaration), nil
+	ctx, caller, release := r.declarationContext(declaration.Declaration.Name)
+	defer release()
+	return r.host.registry.DeclarePinned(ctx, caller, expected, declaration), nil
 }
 func (r *registryV2Receiver) ReplacePinned(expected string, declaration wire.PinnedDeclaration) (wire.DeclarationChange, error) {
 	return r.host.registry.ReplacePinned(r.peerContext(), r.caller(), expected, declaration), nil

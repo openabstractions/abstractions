@@ -1,4 +1,4 @@
-#include <abstraction/facade/jobs.hpp>
+#include <abstraction/facade/client.hpp>
 #include <abstraction/download/request/rec.h>
 #include <algorithm>
 #include <cstdlib>
@@ -85,7 +85,7 @@ int main(int argc, char** argv) {
                 require(e.status == "unmet_requirements");
             }
             // Admission independently checks the submitted requirement.
-            auto jobs = f::resolve_jobs(resolver, {}, abstraction::facade::Scope::Local, deadline);
+            auto jobs = f::resolve_job_acceptance(resolver, {}, abstraction::facade::Scope::Local, deadline);
             auto history = jobs.get_history_window();
             f::job_api::Submission submission;
             submission.identity = {argv[3], history.history_epoch};

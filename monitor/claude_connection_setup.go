@@ -53,11 +53,11 @@ func (p *servicePanel) registerClaudeImage(ctx context.Context, image claudePane
 		set: applications.NewApplicationsClient(binding.Transport().WithContext(ctx)).SetAgentEnrollment,
 	}
 	return requestClaudeEnrollmentWithWait(ctx, image, client, func(ctx context.Context, descriptor fwire.ApplicationDescriptor) (fwire.ApplicationChange, error) {
-		directory, err := panelMachine().ResolveApplications(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+		directory, err := panelMachine().ResolveApplicationsV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 		if err != nil {
 			return fwire.ApplicationChange{}, err
 		}
-		return directory.Register(ctx, descriptor)
+		return directory.WithContext(ctx).Register(descriptor)
 	}, true)
 }
 

@@ -9,7 +9,7 @@ import (
 )
 
 func typedPermissionValidators() typedpermission.Validators {
-	return typedpermission.Validators{NativeProgram: fileid.ValidSubjectProgram, RemoteProgram: remote.ValidSubjectProgram, PackagedProgramPrefix: identity.PackagedProgramPrefix}
+	return typedpermission.Validators{NativeProgram: fileid.ValidSubjectProgram, RemoteProgram: remote.ValidSubjectProgram, PackagedProgramPrefix: identity.PackagedProgramPrefix, BoxTarget: fileid.ValidBoxAppSubject}
 }
 func validTypedPermissionDisplay(p asks.TypedPermission) bool {
 	return typedpermission.ValidPermission(typedpermission.Permission(p), typedPermissionValidators())

@@ -4,17 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"sync"
-	"syscall"
 	"time"
 	"unsafe"
 
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
+	"github.com/openabstractions/abstraction-facade/go/supervision"
 	"golang.org/x/sys/windows"
 )
 
@@ -29,8 +27,12 @@ type ownedApplicationProcess struct {
 // TOKEN_INFORMATION_CLASS, winnt.h; x/sys does not currently name this value.
 const ownedApplicationTokenIsAppContainer = 29
 
-// Uses the ordinary os/exec process/explicit pipe owner. Breakaway is required:
-// unlike the old detached runtime start, access denied has no retry fallback.
+// The launch starts through supervision in a job of its own (StartRetained,
+// FAC-P5): it breaks away from the runtime's job, so it outlives a runtime
+// restart, and the job holds no kill-on-close and allows no breakaway, so
+// every process the launch starts stays in it. Access denied has no retry
+// fallback. The session keeps the job (ownedLaunch), through which a woken
+// turn's revoke waits for the launch and stops it.
 func startOwnedApplication(ctx context.Context, image ownedApplicationImage, binding ownedApplicationBinding, args []string, authority func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
 	transferred := false
 	defer func() {
@@ -50,61 +52,58 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 	if err := authority(ctx, binding); err != nil {
 		return nil, err
 	}
-	command := exec.Command(image.program, args...)
-	command.Dir = filepath.Dir(image.program)
-	command.Env = childEnvironment(os.Environ(), nil)
-	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createBreakawayFromJob | createNewProcessGroup}
-	command.Stderr = io.Discard
-	command.WaitDelay = time.Second
-	in, err := command.StdinPipe()
+	// The child's ends of its standard pipes; the runtime keeps in and out.
+	childIn, in, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	out, err := command.StdoutPipe()
+	out, childOut, err := os.Pipe()
 	if err != nil {
+		childIn.Close()
 		in.Close()
 		return nil, err
 	}
 	cleanup := func() { in.Close(); out.Close() }
 	// Recheck the live held image immediately before the one launch attempt.
-	if err := image.admit(ctx); err != nil {
+	err = image.admit(ctx)
+	if err == nil {
+		err = authority(ctx, binding)
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	var process *supervision.RetainedProcess
+	if err == nil {
+		process, err = supervision.StartRetained(ctx, supervision.Options{Executable: image.program, Args: args, Dir: filepath.Dir(image.program),
+			Env: childEnvironment(os.Environ(), nil), Stdin: childIn, Stdout: childOut})
+	}
+	childIn.Close()
+	childOut.Close()
+	if err != nil {
 		cleanup()
 		return nil, err
 	}
-	if err := authority(ctx, binding); err != nil {
-		cleanup()
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		cleanup()
-		return nil, err
-	}
-	if err := command.Start(); err != nil {
-		cleanup()
-		return nil, err
-	}
+	launch := newOwnedLaunch(process)
 	pin := &ownedApplicationProcess{image: image, binding: binding}
-	var duplicateErr error
-	err = command.Process.WithHandle(func(handle uintptr) {
-		duplicateErr = windows.DuplicateHandle(windows.CurrentProcess(), windows.Handle(handle), windows.CurrentProcess(), &pin.handle, windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, 0)
-	})
-	err = errors.Join(err, duplicateErr)
-	if err == nil && pin.handle == 0 {
-		err = errors.New("application host: no retained child handle")
-	}
+	// The process is opened by its id and proven the one started by its
+	// creation time, so a reused id is refused.
+	pin.handle, err = windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, uint32(process.PID()))
 	if err == nil {
 		var created, exited, kernel, user windows.Filetime
 		err = windows.GetProcessTimes(pin.handle, &created, &exited, &kernel, &user)
+		if err == nil && !time.Unix(0, created.Nanoseconds()).Equal(process.Started()) {
+			err = errors.New("application host: the started process ended and its id was reused")
+		}
 		if err == nil {
-			pin.binding.pid = command.Process.Pid
-			pin.binding.started = time.Unix(0, created.Nanoseconds())
+			pin.binding.pid = process.PID()
+			pin.binding.started = process.Started()
 			err = pin.check(ctx, pin.binding)
 		}
 	}
 	if err != nil {
 		cleanup()
 		pin.close()
-		go func() { _ = command.Wait() }()
+		go func() { _, _ = process.Wait(); launch.drop() }()
 		return nil, errors.Join(errOwnedApplicationUncertain, err)
 	}
 	guard := func(ctx context.Context, b ownedApplicationBinding) error {
@@ -117,16 +116,19 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 	if err != nil {
 		cleanup()
 		pin.close()
-		go func() { _ = command.Wait() }()
+		go func() { _, _ = process.Wait(); launch.drop() }()
 		return nil, errors.Join(errOwnedApplicationUncertain, err)
 	}
+	session.launch = launch
 	go func() {
-		_ = command.Wait()
-		if command.ProcessState != nil {
+		if _, err := process.Wait(); err == nil {
 			_ = session.processExited()
 		} else {
 			_ = session.Close()
 		}
+		// The launch owner's hold ends with the launcher; a woken turn that
+		// still settles keeps its own.
+		launch.drop()
 	}()
 	transferred = true
 	return session, nil

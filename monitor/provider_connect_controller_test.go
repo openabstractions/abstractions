@@ -435,3 +435,28 @@ func TestProviderConnectControllerRequiresValidKeyAndExplicitOwnedBudget(t *test
 		})
 	}
 }
+
+// hostListFailing answers the host list with an error.
+type hostListFailing struct{ *presetFakeOperator }
+
+var errHostListFixture = errors.New("router: pipe closed")
+
+func (hostListFailing) Hosts(context.Context) (iclient.HostList, error) {
+	return iclient.HostList{}, errHostListFixture
+}
+
+// A failed host list keeps its cause: the person reads the plain sentence,
+// and the log and errors.Is read the cause.
+func TestProviderHostFailureKeepsItsCause(t *testing.T) {
+	err := configureProviderHost(t.Context(), hostListFailing{&presetFakeOperator{}}, "deepseek")
+	if !errors.Is(err, errProviderHost) || !errors.Is(err, errHostListFixture) {
+		t.Fatalf("cause lost: %v", err)
+	}
+	native, ok := err.(interface{ NativeCredentialMessage() string })
+	if !ok || native.NativeCredentialMessage() != string(errProviderHost) {
+		t.Fatalf("person sentence: %v", err)
+	}
+	if !strings.Contains(err.Error(), errHostListFixture.Error()) {
+		t.Fatalf("log text lacks the cause: %v", err)
+	}
+}

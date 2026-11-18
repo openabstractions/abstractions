@@ -74,7 +74,7 @@ func TestMessagesHeldChatSendProfile(t *testing.T) {
 	accepted := make(map[string]bool)
 	measure := func(label string) {
 		// Three cases share one program pair, with 20 fresh Sends per hour.
-		const samples = messageBudgetPerHour / 3
+		const samples = 6
 		var prep, send, before, after []time.Duration
 		cpu, start := mailboxBaselineCPU(t), time.Now()
 		for range samples {

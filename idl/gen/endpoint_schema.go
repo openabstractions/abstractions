@@ -1,5 +1,20 @@
 package main
 
+// usesIntrinsicEndpoint selects the canonical endpoint records for a backend.
+// Suppression lets verification attribute refusals to the target schema alone.
+func usesIntrinsicEndpoint(s *Definition, lang string) bool {
+	if s.NoIPC || s.SuppressIntrinsicEndpoint || !hasReplies(s) {
+		return false
+	}
+	switch lang {
+	case "go", "cpp":
+		return true
+	case "javascript", "python", "rust":
+		return hasServiceExtension(s)
+	}
+	return false
+}
+
 // endpointTypes lowers the canonical base-service closure through the ordinary
 // record codec owners. The compiler carries its derived source so standalone
 // binaries need no checkout and emitted packages need no reverse module edge.

@@ -359,8 +359,8 @@ func TestMessagesNativeWatchNestedAdmissionRetainsActualCallerCancellation(t *te
 	}
 }
 
-func TestMessagesNativeWatchReservesOnlyCurrentOwnedWakeForBothHosts(t *testing.T) {
-	for _, application := range []string{"oa-codex-integration", "oa-claude-integration"} {
+func TestMessagesNativeWatchReservesOnlyCurrentOwnedWakeForAdapters(t *testing.T) {
+	for _, application := range []string{"oa-opencode-integration", "oa-claude-integration"} {
 		t.Run(application, func(t *testing.T) {
 			p := &messagesProbe{page: wire.Page{Outcome: wire.OutcomePage, Wake: "0002"}}
 			calls := 0

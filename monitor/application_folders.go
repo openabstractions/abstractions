@@ -95,7 +95,7 @@ func (f manifestFolders) place(value string, program bool) (path, root string, l
 }
 
 // officialProgram is the official program OA's compiled Setup catalog names
-// for the app a manifest registers (setup.OfficialProgramOf): its path for
+// for the app a manifest registers (catalogOfficialProgram): its path for
 // this account and the signer its file must carry. It is the only trust
 // anchor for a program outside {app}; an install record is no anchor, since
 // any process of the account can write one.
@@ -152,7 +152,7 @@ func (f manifestFolders) resolveProgram(value string, official officialProgram) 
 
 // refuseSharedInterpreter refuses a script host as an app's program: one
 // identity reads as a shared interpreter by its names or signature (identity
-// ID-I1, SharedInterpreterProgram: PowerShell, cmd, Node, Python and the
+// ID-I1, ScriptHostProgram: PowerShell, cmd, Node, Python, curl and the
 // rest), or by the pyvenv.cfg rule (SharedInterpreterVenv). Registering one
 // would make one grant cover every script it runs; an application's own
 // interpreter is a copy inside its folder (VISION 2026-10-07: interpreters
@@ -162,7 +162,7 @@ func refuseSharedInterpreter(program string) error {
 	if err := identity.SharedInterpreterVenv(program); err != nil {
 		return err
 	}
-	if identity.SharedInterpreterProgram(program, identity.Code{}) {
+	if identity.ScriptHostProgram(program, identity.Code{}) {
 		return fmt.Errorf("%s runs scripts for any program, so it cannot be registered as an app", program)
 	}
 	return nil

@@ -39,11 +39,15 @@ type upgradeLibraryLedger struct {
 	path  string
 }
 
-func (l upgradeLibraryLedger) proofPath(record string) (string, error) {
+func validUpgradeAsideRecord(record string) bool {
 	pid, stamp, ok := strings.Cut(record, "-")
 	p, pidErr := strconv.ParseUint(pid, 10, 32)
 	n, stampErr := strconv.ParseInt(stamp, 10, 64)
-	if !ok || p == 0 || pidErr != nil || stampErr != nil || fmt.Sprintf("%d-%d", p, n) != record {
+	return ok && p != 0 && pidErr == nil && stampErr == nil && fmt.Sprintf("%d-%d", p, n) == record
+}
+
+func (l upgradeLibraryLedger) proofPath(record string) (string, error) {
+	if !validUpgradeAsideRecord(record) {
 		return "", errors.New("invalid upgrade library record name")
 	}
 	return filepath.Join(filepath.Dir(l.path), "libraries-"+record+".json"), nil
@@ -156,6 +160,96 @@ func (l upgradeLibraryLedger) ownsDirectories(toolsPath string, aside *os.File) 
 	}
 	defer release()
 	return proof.matchDirectories(tools, aside) == nil
+}
+
+// Runtime rollback needs to prove the old DLLs are back before it can start
+// either runtime program. A retained v1 intent is not an empty transaction.
+func (l upgradeLibraryLedger) checkRollbackLibraries(record *upgradeExclusion, mover processIdentity) (func() error, error) {
+	name := upgradeAsideName(record)
+	proof, err := l.load(name)
+	if err != nil || proof != nil && (proof.Installer != record.Installer || proof.Mover != mover ||
+		!proof.Begun.Equal(record.Begun) || proof.Committed) {
+		return nil, errors.New("the current staged library record could not be verified for rollback")
+	}
+	var restored string
+	for _, folder := range record.Folders {
+		path := filepath.Join(upgradeAsideRoot(folder), name)
+		aside, release, err := holdUpgradeDirectory(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, errors.New("a rollback library staging folder could not be verified")
+		}
+		if proof == nil || restored != "" {
+			release()
+			return nil, errors.New("a rollback library staging folder has no exact record")
+		}
+		toolsPath := filepath.Join(folder, "tools")
+		err = proof.checkRollbackLibraryFiles(toolsPath, aside)
+		release()
+		if err != nil {
+			return nil, err
+		}
+		restored = toolsPath
+	}
+	if proof == nil {
+		return nil, nil
+	}
+	if restored == "" {
+		return nil, errors.New("the recorded rollback library staging folder is missing")
+	}
+	return func() error {
+		remaining, err := l.load(name)
+		if err != nil || remaining != nil {
+			return errors.New("the rollback library record is still unsettled")
+		}
+		if _, err := os.Lstat(filepath.Join(restored, upgradeAsideFolder, name)); !errors.Is(err, fs.ErrNotExist) {
+			return errors.New("the rollback library staging folder is still unsettled")
+		}
+		return proof.checkRollbackLibraryFiles(restored, nil)
+	}, nil
+}
+
+func (p upgradeLibraryProof) checkRollbackLibraryFiles(toolsPath string, aside *os.File) error {
+	tools, release, err := holdUpgradeDirectory(toolsPath)
+	if err != nil {
+		return errors.New("the rollback library tools folder could not be verified")
+	}
+	defer release()
+	key, err := fileid.FileKeyOf(tools)
+	if err != nil || key != p.Tools || aside != nil && p.matchDirectories(tools, aside) != nil {
+		return errors.New("the rollback library custody directories changed")
+	}
+	for _, name := range upgradeAsideLibraries {
+		expected, exists := p.Libraries[name]
+		if !exists {
+			continue
+		}
+		if err := checkRollbackLibraryOccurrence(name, expected, tools, aside); err != nil {
+			return fmt.Errorf("%s could not be verified for rollback", name)
+		}
+	}
+	return nil
+}
+
+func checkRollbackLibraryOccurrence(name, expected string, tools, aside *os.File) error {
+	var held *os.File
+	err := fs.ErrNotExist
+	if aside != nil {
+		held, err = openUpgradeLibrary(filepath.Join(aside.Name(), name), windows.FILE_READ_ATTRIBUTES)
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		held, err = openUpgradeLibrary(filepath.Join(tools.Name(), name), windows.FILE_READ_ATTRIBUTES)
+	}
+	if err != nil {
+		return err
+	}
+	actual, err := fileid.FileKeyOf(held)
+	if actual != expected {
+		err = errors.Join(err, errors.New("rollback library occurrence changed"))
+	}
+	return errors.Join(err, held.Close())
 }
 
 // Upgrade activation may ignore an unverifiable holder after its deadline.

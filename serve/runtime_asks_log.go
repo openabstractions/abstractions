@@ -1,12 +1,12 @@
 package main
 
 import (
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"strconv"
 	"strings"
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
-	logging "github.com/openabstractions/abstraction-logging/go"
 )
 
 // questionLogMessage names the Asks records in OA logging: one when a
@@ -14,26 +14,32 @@ import (
 const questionLogMessage = "abstraction.asks/question"
 
 // logQuestions writes one record for each question the runtime's Book
-// raises and one for each it settles. A write failure is reported; the
-// question stands.
-func (a *runtimeAsks) logQuestions(sink logging.Sink) {
-	if a == nil || a.book == nil || sink == nil {
+// raises and one for each it settles, and hands each box.folder.change
+// question to its folder pin and each settled one to its effect. A write failure is reported;
+// the question stands.
+func (a *runtimeAsks) logQuestions(sink logstore.Sink) {
+	if a == nil || a.book == nil {
 		return
 	}
 	write := func(r asks.Record, attrs map[string]string, at time.Time) {
+		if sink == nil {
+			return
+		}
 		attrs["question_id"] = r.ID
 		attrs["kind"] = r.Key
 		attrs["app"] = questionApp(r)
 		attrs["program"] = r.Asker
-		if err := sink.Write(logging.Record{Schema: logging.SchemaVersion, Time: logging.At(at), Level: logging.LevelInfo, Msg: questionLogMessage, Attrs: attrs}); err != nil && a.report != nil {
+		if err := sink.Write(logstore.Record{Schema: logstore.SchemaVersion, Time: logstore.At(at), Level: logstore.LevelInfo, Msg: questionLogMessage, Attrs: attrs}); err != nil && a.report != nil {
 			a.report(err)
 		}
 	}
 	a.book.SetQuestionEvents(asks.QuestionEvents{
 		Raised: func(r asks.Record) {
+			a.raisedBoxFolder(r)
 			write(r, map[string]string{"event": "raised", "title": r.Text}, r.Asked)
 		},
 		Settled: func(r asks.Record, outcome string, at time.Time) {
+			a.settledBoxFolder(r)
 			attrs := map[string]string{"event": "settled", "outcome": outcome, "settled_at": at.UTC().Format(time.RFC3339Nano)}
 			if !r.Asked.IsZero() && !at.Before(r.Asked) {
 				attrs["took_ms"] = strconv.FormatInt(at.Sub(r.Asked).Milliseconds(), 10)

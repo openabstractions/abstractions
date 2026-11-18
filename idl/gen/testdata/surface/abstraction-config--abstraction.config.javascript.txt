@@ -24,6 +24,8 @@ object ConfigObserverService {wireName, Client}
 class ConfigObserverV2Client
   observe(cursor, waitMs)
   observePages(cursor, waitMs)
+  observeKeys(names, cursor, waitMs)
+  observeKeysPages(names, cursor, waitMs)
 object ConfigObserverV2Service {wireName, Client}
 class ConfigReaderClient
   read(overrides)
@@ -49,6 +51,10 @@ enum Location
   Machine
   User
   Process
+enum Mechanism
+  Native
+  Polled
+  None
 enum ObservationOutcomeV2
   Changed
   Unchanged
@@ -84,6 +90,7 @@ enum ServiceErrorCode
   UnknownService
   UnknownMethod
   WrongMode
+  Internal
   StorageUnavailable
   CallerUnavailable
   IdentityRequired
@@ -104,7 +111,13 @@ enum ValueKind
   TextList
   TextMap
   Unlimited
+string configEditorContract
+string configEditorV2Contract
 function configKeyDescriptors()
+string configObserverContract
+string configObserverV2Contract
+string configReaderContract
+string configReaderV2Contract
 function decode(data)
 function decodeChange(data)
 function decodeConfigObservation(data)
@@ -174,6 +187,7 @@ function newConfigObservationV2()
   refusal
   ageMs
   cause
+  changed
 function newConfigSource()
   location
   path
@@ -181,6 +195,7 @@ function newDescribeResult()
   outcome
   descriptors
   refusal
+  mechanism
 function newEntry()
   key
   value
@@ -293,6 +308,12 @@ function newValueRange()
   max
 function overlayConfigProcess(entries, changes)
 const readerErrorCodes
+function resolveConfigEditor(machine, options)
+function resolveConfigEditorV2(machine, options)
+function resolveConfigObserver(machine, options)
+function resolveConfigObserverV2(machine, options)
+function resolveConfigReader(machine, options)
+function resolveConfigReaderV2(machine, options)
 const resourceActions
 function toJson(kind, value)
 function validateConfigValue(v)

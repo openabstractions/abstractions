@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -18,15 +17,17 @@ import (
 
 // The setup step (research/first-run/DECISION.md §4): one native question,
 // then work that reports through notifications and resumes from journals.
-// Which registered app gets which use, and the engine its pictures run in,
-// come from Setup's catalog (Catalog.StepChoices) through StepApp; every
-// question and notice names the apps by their registered titles. Step owns
-// the order and the per-account step journal; every effect goes through an
-// existing owner bound in StepOwners.
+// The step sets up the account's models and names no app of its own choice
+// (ruling 2026-11-28 adopters-declared-only 1.7). An app asks for a use
+// through applications@3 RequestSetup, which the runtime admits from the
+// app's kept ModelNeed declaration; the question and notices name that app
+// by its registered title (StepRequester). Step owns the order and the
+// per-account step journal; every effect goes through an existing owner
+// bound in StepOwners.
 
-// The uses the step sets up for an integrated app: a coding model as the
-// chat default, or pictures through a local picture engine. They are the
-// use words of applications@3 RequestSetup.
+// The uses the step sets up: a coding model as the chat default, or
+// pictures through a local picture engine. They are the use words of
+// applications@3 RequestSetup.
 const (
 	UseCode  = "code"
 	UseImage = "image"
@@ -56,6 +57,9 @@ const (
 type StepState struct {
 	Progress stepPhase `json:"phase"`
 	Use      string    `json:"use,omitempty"`
+	// ApprovalOccurrence is a locator for the runtime's answer. The local
+	// journal cannot prove the answer or its scope.
+	ApprovalOccurrence string `json:"approval_occurrence,omitempty"`
 	// The approved pick, as the question showed it.
 	Title          string `json:"title,omitempty"`
 	Family         string `json:"family,omitempty"`
@@ -63,9 +67,8 @@ type StepState struct {
 	CatalogVersion string `json:"catalog_version,omitempty"`
 	// ModelPlanID is the reviewed download plan the answer approved; empty
 	// when the pick was already served.
-	ModelPlanID string   `json:"model_plan_id,omitempty"`
-	Apps        []string `json:"apps,omitempty"`
-	Hosted      bool     `json:"hosted,omitempty"`
+	ModelPlanID string `json:"model_plan_id,omitempty"`
+	Hosted      bool   `json:"hosted,omitempty"`
 	// Adopted is the copy already on this computer the answer adopted, in
 	// place of the download; nil when the model was downloaded or served.
 	Adopted  *StepLocal `json:"adopted,omitempty"`
@@ -74,10 +77,6 @@ type StepState struct {
 	// Models page writes it, RecordRemoval). Setup's Finish then leaves the
 	// model removed; hosting it again clears the record.
 	RemovedFromOA bool `json:"removed_from_oa,omitempty"`
-	// ChatGrants are the chat permissions the answer covered (owner,
-	// 2026-11-01): for each app it set up, the program and rules the
-	// question stated, and whether they were written.
-	ChatGrants []StepChatGrant `json:"chat_grants,omitempty"`
 	// Announced is the job operation the download's start notice named, so
 	// a resumed job posts nothing new and a new download posts its own; a
 	// notice posted before the job had an operation records "plan:" and the
@@ -85,15 +84,11 @@ type StepState struct {
 	// boolean, which a reader of this field ignores.
 	Announced string `json:"announced_operation,omitempty"`
 	// Pictures records that the answer included the picture part, and for
-	// exactly which offer: the picture-model plan, Setup's engine package
-	// plan, the rules' digest and the program they name.
+	// exactly which offer: the picture-model plan and Setup's engine
+	// package plan.
 	Pictures        bool   `json:"pictures,omitempty"`
 	PicturePlanID   string `json:"picture_plan_id,omitempty"`
 	PicturePackages string `json:"picture_packages,omitempty"`
-	PictureRules    string `json:"picture_rules,omitempty"`
-	PictureProgram  string `json:"picture_program,omitempty"`
-	// Granted records that the picture rules were written once.
-	Granted bool `json:"granted,omitempty"`
 	// PicturesStopped records a picture part that stopped while the chat
 	// part was set up: the step reads Ready for chat, and Settings offers to
 	// try pictures again.
@@ -111,55 +106,6 @@ type StepState struct {
 	Build string `json:"build,omitempty"`
 }
 
-// StepChatGrant is one app's chat permission an answer covered: the app's
-// registered name and program, and the digest of the rules (RulesDigest).
-// Granted records that the rules are settled: written by Setup, or already
-// held by a rule of the person's own, which Setup leaves as it is. Written
-// lists the rules Setup itself wrote, the only ones it may remove later.
-type StepChatGrant struct {
-	App     string         `json:"app"`
-	Program string         `json:"program"`
-	Rules   string         `json:"rules"`
-	Granted bool           `json:"granted,omitempty"`
-	Written []ApprovedRule `json:"written,omitempty"`
-}
-
-// StepChat binds the chat permission (owner, 2026-11-01: "yes setup should
-// also grant model that we included"): the one answered question grants
-// each app the step sets up the use of the coding model Setup included for
-// it, and nothing beyond it. Nil grants nothing; each app then asks at
-// first use.
-type StepChat struct {
-	// Offer reads the rules app gets for the pick and the sentence that
-	// states them; Reason says why app gets none here.
-	Offer func(ctx context.Context, app StepApp, pick StepPick) (StepChatOffer, error)
-	// Grant settles offer.Rules for app's confirmed registration of
-	// offer.Program: it writes each rule no rule holds yet and leaves any
-	// existing rule, permit or deny, as the person set it. previous are the
-	// rules Setup wrote for the same answer before (StepChatGrant.Written);
-	// one the offer no longer names is removed while it is still Setup's.
-	// written are the rules Setup holds now. settled false: the registration
-	// is not confirmed yet, and a later run settles the rules.
-	Grant func(ctx context.Context, offer StepChatOffer, previous []ApprovedRule) (written []ApprovedRule, settled bool, err error)
-}
-
-// StepChatOffer is one app's chat permission as Offer read it.
-type StepChatOffer struct {
-	App     string
-	Program string
-	Rules   []ApprovedRule
-	// Permission is the one sentence the question states: the app's catalogue
-	// title, "can use", the model's title and "on this computer".
-	Permission string
-	// Reason says why the app gets no permission here; empty when it does.
-	Reason string
-}
-
-// grant is the journal's record of offer before it is written.
-func (o StepChatOffer) grant() StepChatGrant {
-	return StepChatGrant{App: o.App, Program: o.Program, Rules: RulesDigest(o.Rules)}
-}
-
 // StepStopped is one stopped run: the stage it stopped at, the sentence its
 // notice gave and the error behind it. Detail is for diagnosis; no
 // question, notice or page shows it.
@@ -173,18 +119,15 @@ type StepStopped struct {
 // The stages a run stops at. Each has its own sentence (stoppedReason).
 const (
 	stageJournal  = "journal"
-	stageApps     = "apps"
 	stageFit      = "fit"
 	stagePlan     = "plan"
 	stageQuestion = "question"
 	stageAnswer   = "answer"
-	stageConfirm  = "confirm"
 	stageDownload = "download"
 	stageHost     = "host"
 	stageAdopt    = "adopt"
 	stageSelect   = "select"
 	stagePictures = "pictures"
-	stageGrant    = "grant"
 	stageUpdate   = "update"
 )
 
@@ -228,8 +171,6 @@ func stoppedReason(stage string) string {
 	switch stage {
 	case stageJournal:
 		return "Setup progress couldn't be read. Try again."
-	case stageApps:
-		return "OpenAbstractions could not read which apps are installed."
 	case stageFit:
 		return "OpenAbstractions cannot tell now which model fits this computer."
 	case stagePlan:
@@ -238,8 +179,6 @@ func stoppedReason(stage string) string {
 		return "The setup question could not be shown."
 	case stageAnswer:
 		return "Your answer couldn't be saved. Try again."
-	case stageConfirm:
-		return "OpenAbstractions could not ask whether to keep the app."
 	case stageDownload:
 		return "The model download stopped before it finished."
 	case stageHost:
@@ -250,8 +189,6 @@ func stoppedReason(stage string) string {
 		return "The model could not be made the default chat model."
 	case stagePictures:
 		return "Pictures could not be set up."
-	case stageGrant:
-		return "The app could not be given the use of the model."
 	case stageUpdate:
 		return "Setup paused while OpenAbstractions updated. Choose Set up to continue."
 	case stageVideo:
@@ -350,48 +287,26 @@ type StepNotice struct {
 	Operation string
 }
 
-// StepApp is one integrated app the bundle installed, read through
-// Applications, with the use and engine its catalog entry gives it.
-// Unconfirmed is a registration the person has not confirmed yet.
-type StepApp struct {
-	Name        string
-	Title       string
-	Unconfirmed bool
-	Revision    string
-	// Program is the registered program; the picture rules name it. No
-	// question or notice shows it.
-	Program string
-	// Use is UseCode or UseImage; Engine is the picture engine choice of a
-	// UseImage app.
-	Use    string
-	Engine AppID
-	// Manifest is the application manifest an app's OpenAbstractions Setup
-	// package installed, for an app that is installed but not registered
-	// yet: its registration waits in Apps as Not connected. The answer
-	// registers it from this manifest (Confirm), and the picture part waits
-	// for the registration its rules name.
-	Manifest string
-}
-
-// StepPictures binds the picture part (slice 2): the app whose use is
-// UseImage makes pictures through the reviewed picture plan on its engine.
-// Each function is the existing owner One Install drives. Every function
-// honours ctx and is idempotent; only Offer runs before the person's
-// answer. The part is offered only while Applications lists such an app
-// whose engine is the reviewed plan's (ModelPlan.PictureEngine).
+// StepPictures binds the picture part: the reviewed picture model on the
+// picture engine this computer fits (Runner.StepPictureEngine), made the
+// account's default picture model. Each function is the existing owner One
+// Install drives. Every function honours ctx and is idempotent; only Offer
+// and Selected run before the person's answer.
 type StepPictures struct {
-	// Offer reads what the part needs on this computer for app.
-	Offer func(ctx context.Context, app StepApp) (StepPictureOffer, error)
+	// Offer reads the picture part on this computer.
+	Offer func(ctx context.Context) (StepPictureOffer, error)
+	// Engine makes one transition of the engine package and its feature
+	// through Setup's runner and answers true once both are installed. nil
+	// installs nothing: the part is offered only on an installed engine.
+	Engine func(ctx context.Context, offer StepPictureOffer) (bool, error)
+	// Selected and Select read and write the account's picture chooser.
+	Selected func(ctx context.Context, model string) (bool, error)
+	Select   func(ctx context.Context, model string) error
 	// Model is the picture-model controller: download journal and public
 	// jobs for the reviewed picture plan.
 	Model StepModel
-	// Engine makes one transition of the engine package and its feature
-	// through Setup's runner and answers true once both are installed.
-	Engine func(ctx context.Context, offer StepPictureOffer) (bool, error)
 	// Configure prepares the verified picture model in the engine.
 	Configure func(ctx context.Context) error
-	// Grant writes exactly offer.Rules for the app's confirmed program.
-	Grant func(ctx context.Context, offer StepPictureOffer) error
 }
 
 // StepPictureOffer is the picture part on this computer, as Offer read it.
@@ -400,9 +315,7 @@ type StepPictureOffer struct {
 	Reason string
 	// Title names the picture model in sentences.
 	Title string
-	// App is the registered app the rules are written for; Engine is its
-	// picture engine choice.
-	App    string
+	// Engine is the picture engine that makes the pictures.
 	Engine AppID
 	// PlanID is Setup's package plan for the engine, Packages its choices.
 	PlanID   string
@@ -416,11 +329,6 @@ type StepPictureOffer struct {
 	// the engine holds the reviewed picture model.
 	EngineReady bool
 	Configured  bool
-	// Rules are what the app gets; Permissions words each as a sentence.
-	Rules       []ApprovedRule
-	Permissions []string
-	// Program is the app's registered program the rules name.
-	Program string
 	// Fallback is the one sentence Show details gives when this computer's
 	// card fits a faster engine the step cannot use yet
 	// (Runner.StepPictureEngine).
@@ -429,31 +337,23 @@ type StepPictureOffer struct {
 
 // stepPictureWork is the offered picture part with its reviewed plan.
 type stepPictureWork struct {
-	app   StepApp
 	offer StepPictureOffer
 	plan  ModelPlan
 }
 
 // StepOwners binds the step to the owners it reuses. Every function honours
-// ctx. None is called before the person's answer except Fit, Apps and the
-// already-set-up check.
+// ctx. None is called before the person's answer except Fit, the picture
+// offer and the already-set-up check.
 type StepOwners struct {
 	// Fit reads abstraction.model/catalog@1 Fit for the use.
 	Fit func(ctx context.Context, use string) (StepFit, error)
-	// Apps reads the registered integrated apps the step serves, each with
-	// its catalog use.
-	Apps func(ctx context.Context) ([]StepApp, error)
 	// Ask shows the one native question and answers true for Set up.
 	Ask func(ctx context.Context, q StepQuestion) (bool, error)
+	// ApprovalOccurrence is the runtime occurrence of the answer Ask read.
+	// It is a continuation display and scheduling hint.
+	ApprovalOccurrence func() string
 	// Notify posts or replaces one notification.
 	Notify func(ctx context.Context, n StepNotice) error
-	// Confirm registers each named app that is installed but not registered
-	// (StepApp.Manifest) through the Applications owner, as its installer's
-	// request does; the runtime's reconciler then turns sign-in start on. An
-	// app that added itself is kept by the runtime on the person's answer;
-	// Confirm returns once those Keeps are written, and Ready waits for it.
-	// The step writes no sign-in entry itself.
-	Confirm func(ctx context.Context, apps []StepApp) error
 	// Model is the existing coding-model controller (download journal and
 	// public jobs).
 	Model StepModel
@@ -461,7 +361,7 @@ type StepOwners struct {
 	// already on this computer (storage inventory Find by its SHA-256, size
 	// checked), and whether a file of the pinned size is still being hashed;
 	// nil, or an answer with neither, plans the download.
-	Local func(ctx context.Context, plan ModelPlan) (StepLookup, error)
+	Local func(ctx context.Context, plan ModelPlan, prior *StepLocal) (StepLookup, error)
 	// Adopt hosts that inventory object where it lies (ModelHost), in place
 	// of the download and of Host, under hosting's name and context. It is
 	// idempotent.
@@ -491,9 +391,6 @@ type StepOwners struct {
 	// Video is the video part an app's request for use video sets up; nil
 	// answers such a request with one sentence and no question.
 	Video *StepVideo
-	// Chat grants each app the use of the coding model the answer set up;
-	// nil grants nothing.
-	Chat *StepChat
 	// Failure words an outcome the owners know (Fit unavailable or refused,
 	// the Keep question unavailable, the question closed by a lock) as one
 	// notice for the person about the apps titled who (empty when no app was
@@ -527,6 +424,8 @@ const (
 	stepAnsweredNotNow stepOutcome = "declined"
 	stepCannotRun      stepOutcome = "cannot_run"
 	stepNoApp          stepOutcome = "no_app"
+	// stepDeferredByFinish leaves the next setup choice to Models or an app request.
+	stepDeferredByFinish stepOutcome = "deferred_by_finish"
 	// stepStoppedByUpdate: the installer's Finish found approved work and
 	// left it stopped for the person's Set up.
 	stepStoppedByUpdate stepOutcome = "stopped_by_update"
@@ -537,12 +436,13 @@ type SetupStep struct {
 	JournalPath string
 	Owners      StepOwners
 	// Requester is the app whose applications@3 RequestSetup started this
-	// run, as the runtime handed it to the presenter; nil for the finish
-	// page, Settings and sign-in.
+	// run, as the runtime handed it to the presenter.
 	Requester *StepRequester
-	// Finish is a run Setup's Finish started: when there is nothing to ask
-	// or resume (already set up, or no app to set up) it posts no notice,
-	// and its caller opens the Panel instead.
+	// AccountDefaults runs the title-only RequestSetup relay. Its requester
+	// gives the question context; it confers no target authority.
+	AccountDefaults bool
+	// Finish opens the Panel from the core installer. It leaves new setup
+	// choices to an explicit action and pauses unfinished approved work.
 	Finish bool
 	// Update is the installer's explicit upgrade fact. Older bundles omit it;
 	// their recorded removal remains the fallback for an update's Finish.
@@ -580,6 +480,21 @@ func DefaultStepJournal() (string, error) {
 		return "", err
 	}
 	return filepath.Join(home.Config, "step.json"), nil
+}
+
+// AccountStepJournal keeps request continuation apart from Settings' app
+// setup approvals. Each use has its own reviewed offer and work.
+func AccountStepJournal(use string) (string, error) {
+	switch use {
+	case UseCode, UseImage, UseVideo:
+	default:
+		return "", errors.New("unknown account setup use")
+	}
+	home, err := CurrentHome()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home.Config, "step-account-"+use+".json"), nil
 }
 
 const maxStepBytes = 8192
@@ -657,7 +572,7 @@ func (s SetupStep) RecordRemoval(ctx context.Context) error {
 // up (owner, 2026-11-09).
 func (s SetupStep) Pending(ctx context.Context) (bool, error) {
 	state, err := s.Load(ctx)
-	return state.Progress == stepApproved && state.Build == PanelBuild(), err
+	return state.Approved() && state.Build == PanelBuild() && state.ApprovalOccurrence != "", err
 }
 
 // stopForUpdate is the installer's Finish finding earlier answered work
@@ -723,32 +638,12 @@ var errStepDownload = errors.New("the download did not finish")
 // the picture app and pictures.
 var errStepPictures = errors.New("the picture part did not finish")
 
-// StepTitles names the apps the step serves by registered title: Chat
-// joins the titles of the apps that get the coding model, Pictures is the
-// title of the app that gets pictures. Every question, notice and the
-// Settings row name the apps this way.
+// StepTitles names the app whose request the step serves, by its
+// registered title: Chat for a request for code, Pictures for one for
+// pictures. Both are empty for a run the person started.
 type StepTitles struct {
 	Chat     string
 	Pictures string
-}
-
-// TitlesOf words apps by their uses.
-func TitlesOf(apps []StepApp) StepTitles {
-	var chat []string
-	var subject StepTitles
-	for _, app := range apps {
-		switch app.Use {
-		case UseCode:
-			chat = append(chat, app.Title)
-		case UseImage:
-			if subject.Pictures == "" {
-				subject.Pictures = app.Title
-			}
-		}
-	}
-	slices.Sort(chat)
-	subject.Chat = joinWords(chat, "and")
-	return subject
 }
 
 // All joins every app the subject names.
@@ -768,20 +663,6 @@ func stoppedTitle(who string) string {
 		return "Couldn't finish setup"
 	}
 	return "Couldn't finish setting up " + who
-}
-
-// severalApps reports whether who names more than one app: joinWords output
-// with "and", or no title at all, which reads as "apps".
-func severalApps(who string) bool {
-	return who == "" || strings.Contains(who, " and ")
-}
-
-// verbFor picks the singular or plural verb for who.
-func verbFor(who, one, many string) string {
-	if severalApps(who) {
-		return many
-	}
-	return one
 }
 
 // lowerFirst lowercases a clause that follows a semicolon.
@@ -828,10 +709,8 @@ func (s SetupStep) failureNotice(err error, subject StepTitles) StepNotice {
 
 // Run is one run of the step. A set-up account hears "Already set up" and
 // nothing is downloaded. Otherwise Fit, this Setup's reviewed plans and the
-// picture offer decide the work now: approved work resumes without a
-// question only while the journal records an answer to exactly that work.
-// The journal is a record of the person's answer and never its authority,
-// since any program of this account can write it.
+// picture offer decide the work now. A new run obtains a fresh answer
+// before any effects. Model owners still reuse verified files and jobs.
 func (s SetupStep) Run(ctx context.Context) (stepOutcome, error) {
 	outcome, _, err := s.run(ctx)
 	return outcome, err
@@ -840,7 +719,8 @@ func (s SetupStep) Run(ctx context.Context) (stepOutcome, error) {
 // run is Run that also answers who the work served, for its failure notice.
 func (s SetupStep) run(ctx context.Context) (stepOutcome, StepTitles, error) {
 	var subject StepTitles
-	if r := s.Requester; r != nil && r.Use == UseVideo {
+	r := s.Requester
+	if r != nil && r.Use == UseVideo {
 		// Notices and the stop record name the requesting app.
 		subject.Chat = r.App
 		outcome, err := s.runVideo(ctx)
@@ -850,67 +730,53 @@ func (s SetupStep) run(ctx context.Context) (stepOutcome, StepTitles, error) {
 	if err != nil {
 		return "", subject, atStage(stageJournal, err)
 	}
-	if s.Finish && state.Approved() {
-		outcome, err := s.stopForUpdate(ctx)
-		return outcome, subject, err
-	}
-	apps, err := s.Owners.Apps(ctx)
-	if err != nil {
-		return "", subject, atStage(stageApps, err)
-	}
-	subject = TitlesOf(apps)
-	code, pictures, err := s.pictureWork(ctx, apps)
-	if err != nil {
-		return "", subject, err
-	}
-	// held: a picture part that stopped while chat was set up waits for the
-	// person. Settings' Try pictures again and a run the person starts retry
-	// it; an app's request leaves it as it is and posts nothing about it, so
-	// a repeated failure never sends a notice per request.
-	held := false
-	if r := s.Requester; r != nil {
-		// The runtime owns whether an app request may reach this question.
-		// The app hears asked, never the person's native answer.
-		// A request with no approved or finished work asks about the use
-		// it named only; with no offer for that use the step says so in
-		// one sentence and asks about nothing else.
-		if state.Progress != stepApproved && state.Progress != stepReady {
-			switch r.Use {
-			case UseImage:
-				if pictures == nil {
-					return stepCannotRun, subject, s.notify(ctx, StepNotice{Title: r.App + " cannot get pictures here yet", Body: r.App + " asked for pictures, which this computer cannot set up yet.", Tag: "setup"})
-				}
-				code = nil
-			case UseCode:
-				pictures = nil
-			}
+	if s.Finish {
+		if state.Approved() {
+			outcome, err := s.stopForUpdate(ctx)
+			return outcome, subject, err
 		}
-		if state.Ready() && state.PicturesStopped {
-			held, pictures = true, nil
+		if !state.Ready() {
+			return stepDeferredByFinish, subject, nil
 		}
+	}
+	// The work: the one use an app's request names, or for a run the person
+	// started the coding model and, where a picture engine is installed,
+	// pictures.
+	code := r == nil || r.Use == UseCode
+	var pictures *stepPictureWork
+	if r != nil && r.Use == UseCode {
+		subject.Chat = r.App
+	}
+	if r == nil || r.Use == UseImage {
+		if r != nil {
+			subject.Pictures = r.App
+		}
+		if pictures, err = s.pictureWork(ctx); err != nil {
+			return "", subject, err
+		}
+	}
+	if r != nil && r.Use == UseImage && pictures == nil {
+		return stepCannotRun, subject, s.notify(ctx, StepNotice{Title: "Pictures are unavailable", Body: r.App + " asked for pictures. Install a reviewed picture engine from Setup first.", Tag: "setup"})
 	}
 	// removed: the person took the coding model this computer hosted out of
 	// OA (the Models page's Remove from OA). ModelHost's list decides, not
 	// the journal. Nothing runs the step for it at sign-in (Pending), so the
-	// removal holds until a run starts. An app's request for a coding model
-	// hosts it again with no question (owner, 2026-11-01): the answer the
-	// journal records covers it, and a copy of the pinned file found on this
-	// computer is used where it lies, never downloaded again.
+	// removal holds until a new Set up answer. An existing copy of the
+	// pinned file can be used where it lies.
 	checked, hostedNow, err := s.hostState(ctx, state)
 	if err != nil {
 		return "", subject, atStage(stageSelect, err)
 	}
 	removed, ours := checked && !hostedNow, checked && hostedNow
-	rehost := removed && s.Requester != nil && s.Requester.Use == UseCode
+	rehost := removed && r != nil && r.Use == UseCode
 	// keep: the removed model stays out of this run. Setup's Finish after
 	// an explicit upgrade or the person's recorded removal is an update's
-	// Finish (the latter supports older bundles), and a picture
-	// app's request hosts only pictures (coordinator, 2026-11-01). Settings
-	// and a Finish with no recorded removal host it again.
-	keep := removed && (s.Finish && (s.Update || state.RemovedFromOA) || s.Requester != nil && s.Requester.Use == UseImage ||
-		state.Approved() && state.RemovedFromOA && s.Requester == nil)
+	// Finish (the latter supports older bundles), and approved picture work
+	// that kept the removal resumes without it. Settings and a Finish with
+	// no recorded removal host it again.
+	keep := removed && (s.Finish && (s.Update || state.RemovedFromOA) || state.Approved() && state.RemovedFromOA && r == nil)
 	if keep {
-		code = nil
+		code = false
 	}
 	if state.RemovedFromOA && !removed {
 		// Hosted again outside the step (the Models page's Set up).
@@ -920,64 +786,59 @@ func (s SetupStep) run(ctx context.Context) (stepOutcome, StepTitles, error) {
 	}
 	// misnamed: ModelHost hosts the coding model under another name than the
 	// catalogue's family, as an earlier Setup hosted its download under the
-	// file's SHA-256. The run hosts the same copy again under the family,
-	// with no question: the journal's answer covers it.
+	// file's SHA-256. With a new answer the same verified copy can be
+	// hosted under the family.
 	misnamed, err := s.misnamed(ctx, state, removed)
 	if err != nil {
 		return "", subject, atStage(stageHost, err)
 	}
 	if state.Progress == stepReady {
-		if done, err := s.inPlace(ctx, state, code, pictures, held, removed, misnamed, keep); err != nil {
+		if done, err := s.inPlace(ctx, state, code, pictures, removed, misnamed, keep); err != nil {
 			return "", subject, atStage(stageSelect, err)
-		} else if done && (held || s.Finish) {
+		} else if done && s.AccountDefaults {
+			return stepAlreadySetUp, subject, s.notify(ctx, accountReadyNotice(state, pictures))
+		} else if done && s.Finish {
 			return stepAlreadySetUp, subject, nil
-		} else if done && keep && !state.Pictures {
-			r := s.Requester
-			return stepCannotRun, subject, s.notify(ctx, StepNotice{Title: r.App + " cannot get pictures here yet", Body: r.App + " asked for pictures, which this computer cannot set up yet.", Tag: "setup"})
 		} else if done {
 			title := state.Title
 			if keep {
 				title = ""
 			}
-			return stepAlreadySetUp, subject, s.notify(ctx, StepNotice{Title: "Already set up", Body: readySentence(title, subject, state.Pictures), Tag: "setup"})
+			return stepAlreadySetUp, subject, s.notify(ctx, StepNotice{Title: "Already set up", Body: readySentence(title, state.Pictures), Tag: "setup"})
 		}
 	}
-	if len(code) == 0 && pictures == nil && s.Finish {
-		return stepNoApp, subject, nil
-	}
-	if len(code) == 0 && pictures == nil {
-		return stepNoApp, subject, s.notify(ctx, StepNotice{Title: "Nothing to set up", Body: "Install an app from the Catalog, then open Models and choose Set up.", Tag: "setup"})
+	if !code && pictures == nil {
+		if s.Finish {
+			return stepNoApp, subject, nil
+		}
+		return stepNoApp, subject, s.notify(ctx, StepNotice{Title: "Nothing to set up", Body: "The coding model was removed from OpenAbstractions. Open Models and choose Set up to add it again.", Tag: "setup"})
 	}
 	var pick *StepPick
 	var plan ModelPlan
-	download := false // a removed model that only a new download hosts again
-	if len(code) > 0 {
+	if code {
 		fit, err := s.Owners.Fit(ctx, UseCode)
 		if err != nil {
 			return "", subject, atStage(stageFit, err)
 		}
 		if pick = localPick(fit); pick == nil {
 			body := asks.SetupCannotRunSentence(fit.PoolBytes, fit.SmallestTitle, fit.SmallestNeed)
-			return stepCannotRun, subject, s.notify(ctx, StepNotice{Title: subject.Chat + " cannot run a model here", Body: body, Tag: "setup"})
+			title := "This computer cannot run a coding model"
+			if subject.Chat != "" {
+				title = subject.Chat + " cannot run a model here"
+			}
+			return stepCannotRun, subject, s.notify(ctx, StepNotice{Title: title, Body: body, Tag: "setup"})
 		}
 		plan = s.Owners.Model.ReviewedPlan()
 		// Fit reads the model the answer set up as served once ModelHost
 		// hosts it. It stays Setup's own model, with nothing to download.
-		if pick.Served && ours && pick.Family == state.Family {
+		if pick.Served && ours && !misnamed && pick.Family == state.Family {
 			pick.Served, pick.Hosted, pick.DownloadBytes = false, true, plan.DownloadBytes
-			if state.Adopted != nil {
-				adopted := *state.Adopted
-				pick.Local = &adopted
-			}
 		}
 		if !pick.Served && !planDownloads(plan, *pick) {
 			return "", subject, atStage(stagePlan, errors.New("the catalogue's pick has no reviewed download plan in this Setup"))
 		}
-		if misnamed && !pick.Served && !pick.Hosted && pick.Family == state.Family {
-			// The copy the journal records is the one hosted again.
-			pick.Local = state.Adopted
-		} else if !pick.Served && !pick.Hosted && s.Owners.Local != nil {
-			found, err := s.findLocal(ctx, plan, subject)
+		if !pick.Served && (!pick.Hosted || state.Adopted != nil) && s.Owners.Local != nil {
+			found, err := s.findLocal(ctx, plan, subject, state.Adopted)
 			if err != nil {
 				return "", subject, atStage(stageAdopt, err)
 			}
@@ -993,77 +854,25 @@ func (s SetupStep) run(ctx context.Context) (stepOutcome, StepTitles, error) {
 			if err != nil {
 				return "", subject, atStage(stageHost, err)
 			}
-			switch {
-			case verified:
+			if verified {
 				pick.Local = nil
-			case pick.Local == nil:
-				download = true
 			}
 		}
 	}
-	chat, err := s.chatOffers(ctx, code, pick)
-	if err != nil {
-		return "", subject, atStage(stageGrant, err)
-	}
-	askedNow := false
-	if (state.Progress != stepApproved && state.Progress != stepReady) || download || !answered(state, pick, plan, pictures, held, rehost, keep, chat) {
-		var outcome stepOutcome
-		askedNow = true
-		state, outcome, err = s.ask(ctx, apps, code, pick, plan, pictures, keep, chat)
-		if err != nil || outcome != "" {
+	if s.Finish {
+		if state.Ready() && (s.Update || removed || misnamed) {
+			outcome, err := s.stopForUpdate(ctx)
 			return outcome, subject, err
 		}
+		return stepDeferredByFinish, subject, nil
 	}
-	// The installer's Finish runs work only for the answer the person gave
-	// in this run (owner, 2026-11-09). Earlier answered work that is left,
-	// approved or Ready but no longer complete, waits for their Set up.
-	if s.Finish && !askedNow {
-		outcome, err := s.stopForUpdate(ctx)
+	var outcome stepOutcome
+	state, outcome, err = s.ask(ctx, pick, plan, pictures, keep)
+	if err != nil || outcome != "" {
 		return outcome, subject, err
 	}
-	outcome, err := s.finish(ctx, state, subject, pick, plan, pictures, chat)
+	outcome, err = s.finish(ctx, state, subject, pick, plan, pictures)
 	return outcome, subject, err
-}
-
-// chatOffers reads the chat permission of each app the pick serves: none for
-// a model this computer already serves another way, since Setup included no
-// model for it, and none without Owners.Chat.
-func (s SetupStep) chatOffers(ctx context.Context, code []StepApp, pick *StepPick) ([]StepChatOffer, error) {
-	if s.Owners.Chat == nil || pick == nil || pick.Served {
-		return nil, nil
-	}
-	var offers []StepChatOffer
-	for _, app := range code {
-		offer, err := s.Owners.Chat.Offer(ctx, app, *pick)
-		if err != nil {
-			return nil, err
-		}
-		if offer.Reason == "" {
-			offers = append(offers, offer)
-		}
-	}
-	return offers, nil
-}
-
-// chatAnswered reports whether the journal's answer covered exactly the
-// apps and programs offered a chat permission now. The person approved that
-// each app can use the model; the rules that carry it follow the model's
-// host, so a changed rule set is renewed without a question (grantChat).
-func chatAnswered(granted []StepChatGrant, offers []StepChatOffer) bool {
-	if len(granted) != len(offers) {
-		return false
-	}
-	for _, offer := range offers {
-		if !slices.ContainsFunc(granted, func(g StepChatGrant) bool { return g.App == offer.App && g.Program == offer.Program }) {
-			return false
-		}
-	}
-	return true
-}
-
-// chatCurrent reports whether g holds offer's rules as written.
-func chatCurrent(g StepChatGrant, offer StepChatOffer) bool {
-	return g.Granted && g.Rules == RulesDigest(offer.Rules)
 }
 
 // StepLookup is the model inventory's answer for a plan's pinned file.
@@ -1096,7 +905,7 @@ func localCheckBound(size int64) time.Duration {
 // one notice; the step never offers the download while it may be the file.
 // A store that cannot be read, or no candidate, leaves the download: the
 // person loses only the saved time.
-func (s SetupStep) findLocal(ctx context.Context, plan ModelPlan, subject StepTitles) (StepLookup, error) {
+func (s SetupStep) findLocal(ctx context.Context, plan ModelPlan, subject StepTitles, prior *StepLocal) (StepLookup, error) {
 	clock := time.Now
 	if s.Owners.Now != nil {
 		clock = s.Owners.Now
@@ -1104,7 +913,7 @@ func (s SetupStep) findLocal(ctx context.Context, plan ModelPlan, subject StepTi
 	deadline := clock().Add(localCheckBound(plan.DownloadBytes))
 	announced := false
 	for {
-		found, err := s.Owners.Local(ctx, plan)
+		found, err := s.Owners.Local(ctx, plan, prior)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return StepLookup{}, ctxErr
@@ -1129,38 +938,21 @@ func (s SetupStep) findLocal(ctx context.Context, plan ModelPlan, subject StepTi
 	}
 }
 
-// pictureWork splits the apps into those the chat part serves and the
-// picture part. The part serves the first app whose use is pictures; it is
-// offered only while that app's engine is the reviewed picture plan's and
-// its owners can prepare it here.
-func (s SetupStep) pictureWork(ctx context.Context, apps []StepApp) ([]StepApp, *stepPictureWork, error) {
+// pictureWork is the picture part on this computer: the reviewed picture
+// model on an installed picture engine, or nil when none is installed.
+func (s SetupStep) pictureWork(ctx context.Context) (*stepPictureWork, error) {
 	p := s.Owners.Pictures
-	var code []StepApp
-	var found *StepApp
-	for _, app := range apps {
-		switch {
-		case app.Use == UseCode:
-			code = append(code, app)
-		case app.Use == UseImage && found == nil && app.Manifest == "":
-			app := app
-			found = &app
-		}
+	if p == nil || p.Offer == nil {
+		return nil, nil
 	}
-	if found == nil || p == nil {
-		return code, nil, nil
-	}
-	plan := p.Model.ReviewedPlan()
-	if found.Engine != plan.PictureEngine() {
-		return code, nil, nil
-	}
-	offer, err := p.Offer(ctx, *found)
+	offer, err := p.Offer(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %w", errStepPictures, err)
+		return nil, fmt.Errorf("%w: %w", errStepPictures, err)
 	}
 	if offer.Reason != "" {
-		return code, nil, nil
+		return nil, nil
 	}
-	return code, &stepPictureWork{app: *found, offer: offer, plan: plan}, nil
+	return &stepPictureWork{offer: offer, plan: p.Model.ReviewedPlan()}, nil
 }
 
 // localPick is Fit's pick when this computer runs or serves it. Slice 1
@@ -1174,62 +966,14 @@ func localPick(fit StepFit) *StepPick {
 	return &pick
 }
 
-// answered reports whether the journal records an answer to exactly this
-// pick, reviewed plan and picture offer. A held picture part keeps its
-// answer. With rehost (an app's request for a removed coding model), a copy
-// the inventory found also answers: it holds the reviewed plan's pinned file
-// byte for byte, so using it downloads nothing the answer did not approve.
-// With keep, the removed coding model is left out of the run and its answer
-// stands. The answer must also have covered exactly the chat permissions
-// offered now (chat): another app or program asks again.
-func answered(state StepState, pick *StepPick, plan ModelPlan, pictures *stepPictureWork, held, rehost, keep bool, chat []StepChatOffer) bool {
-	if pick == nil {
-		if !keep && (state.Family != "" || state.Title != "") {
-			return false
-		}
-	} else {
-		if !chatAnswered(state.ChatGrants, chat) {
-			return false
-		}
-		if state.Family != pick.Family || state.Title != pick.Title || state.Served != pick.Served {
-			return false
-		}
-		if pick.Served && state.ModelPlanID != "" || !pick.Served && state.ModelPlanID != plan.ID {
-			return false
-		}
-		if !(rehost && pick.Local != nil) && ((state.Adopted == nil) != (pick.Local == nil) || pick.Local != nil && *state.Adopted != *pick.Local) {
-			return false
-		}
-	}
-	if pictures == nil {
-		return !state.Pictures || held
-	}
-	return state.Pictures && state.PicturePlanID == pictures.plan.ID && state.PicturePackages == pictures.offer.PlanID &&
-		state.PictureRules == RulesDigest(pictures.offer.Rules) && state.PictureProgram == pictures.offer.Program
-}
-
 // ask asks the one question for the work and records the answer. A new
 // answer replaces whatever the journal held, so a changed plan asks once
 // and resumes from the new answer. With keep, a Set up to the picture part
-// keeps the answer for the removed coding model, so an app's later request
-// hosts it again without a question.
-// The answer records the chat permissions the question stated (chat); they
-// are written after the model is in place, never on Not now.
-func (s SetupStep) ask(ctx context.Context, apps, code []StepApp, pick *StepPick, plan ModelPlan, pictures *stepPictureWork, keep bool, chat []StepChatOffer) (StepState, stepOutcome, error) {
-	q := stepQuestion(code, pick, plan, pictures, chat)
+// keeps the removed model's record so it remains out of that picture run.
+func (s SetupStep) ask(ctx context.Context, pick *StepPick, plan ModelPlan, pictures *stepPictureWork, keep bool) (StepState, stepOutcome, error) {
+	q := stepQuestionForRequester(pick, plan, pictures, s.Requester)
 	if q.renderErr != nil {
 		return StepState{}, "", atStage(stageQuestion, q.renderErr)
-	}
-	if s.Requester != nil && s.Requester.App != "" {
-		facts, err := asks.SetupFactsFromSlots(q.Facts)
-		if err != nil {
-			return StepState{}, "", atStage(stageQuestion, err)
-		}
-		facts.Requester, facts.RequestUse = s.Requester.App, s.Requester.Use
-		q, err = stepQuestionFromFacts(facts)
-		if err != nil {
-			return StepState{}, "", atStage(stageQuestion, err)
-		}
 	}
 	yes, err := s.Owners.Ask(ctx, q)
 	if err != nil {
@@ -1243,56 +987,38 @@ func (s SetupStep) ask(ctx context.Context, apps, code []StepApp, pick *StepPick
 		})
 		return StepState{}, stepAnsweredNotNow, atStage(stageAnswer, err)
 	}
-	// The answer names every listed app except a picture app whose part was
-	// not offered.
-	names := make([]string, 0, len(apps))
-	for _, app := range apps {
-		if app.Use != UseImage || pictures != nil && app.Name == pictures.app.Name {
-			names = append(names, app.Name)
-		}
+	var occurrence string
+	if s.Owners.ApprovalOccurrence != nil {
+		occurrence = s.Owners.ApprovalOccurrence()
 	}
 	state, err := s.save(ctx, func(st *StepState) error {
 		prior := *st
-		*st = StepState{Progress: stepApproved, Use: UseCode, Apps: names, At: s.now()}
+		*st = StepState{Progress: stepApproved, Use: UseCode, At: s.now(), ApprovalOccurrence: occurrence}
 		if keep {
 			st.Title, st.Family, st.Served, st.CatalogVersion = prior.Title, prior.Family, prior.Served, prior.CatalogVersion
 			// The kept model was removed: the resumed run leaves it out too.
 			st.ModelPlanID, st.Adopted, st.Hosted, st.Selected, st.RemovedFromOA = prior.ModelPlanID, prior.Adopted, prior.Hosted, prior.Selected, true
-			st.ChatGrants = prior.ChatGrants
 		}
 		if pick != nil {
 			st.Title, st.Family, st.Served, st.CatalogVersion = pick.Title, pick.Family, pick.Served, pick.CatalogVersion
 			if !pick.Served {
 				st.ModelPlanID, st.Adopted = plan.ID, pick.Local
-			}
-			for _, offer := range chat {
-				st.ChatGrants = append(st.ChatGrants, offer.grant())
+				st.Hosted = pick.Hosted
 			}
 		}
 		if pictures != nil {
 			st.Pictures, st.PicturePlanID, st.PicturePackages = true, pictures.plan.ID, pictures.offer.PlanID
-			st.PictureRules, st.PictureProgram = RulesDigest(pictures.offer.Rules), pictures.offer.Program
+			if prior.PicturePlanID == st.PicturePlanID && prior.PicturePackages == st.PicturePackages {
+				st.PicturesStopped = prior.PicturesStopped
+			}
+		}
+		if st.ModelPlanID == prior.ModelPlanID && st.PicturePlanID == prior.PicturePlanID {
+			st.Announced = prior.Announced
 		}
 		return nil
 	})
 	if err != nil {
 		return StepState{}, "", atStage(stageAnswer, err)
-	}
-	// An app that added itself is confirmed only when the question named it
-	// as a target: the runtime keeps exactly those on this answer.
-	targeted := func(name string) bool {
-		return slices.ContainsFunc(code, func(app StepApp) bool { return app.Name == name }) || pictures != nil && pictures.app.Name == name
-	}
-	var pending []StepApp
-	for _, app := range apps {
-		if (app.Unconfirmed && targeted(app.Name) || app.Manifest != "") && slices.Contains(names, app.Name) {
-			pending = append(pending, app)
-		}
-	}
-	if len(pending) > 0 {
-		if err := s.Owners.Confirm(ctx, pending); err != nil {
-			return StepState{}, "", atStage(stageConfirm, err)
-		}
 	}
 	return state, "", nil
 }
@@ -1300,7 +1026,7 @@ func (s SetupStep) ask(ctx context.Context, apps, code []StepApp, pick *StepPick
 // finish runs the approved work in order for the work this run computed:
 // the chat part, then the picture part. Each owner's journal decides what
 // is already done, so a rerun after sign-out continues the same jobs.
-func (s SetupStep) finish(ctx context.Context, state StepState, subject StepTitles, pick *StepPick, plan ModelPlan, pictures *stepPictureWork, chat []StepChatOffer) (stepOutcome, error) {
+func (s SetupStep) finish(ctx context.Context, state StepState, subject StepTitles, pick *StepPick, plan ModelPlan, pictures *stepPictureWork) (stepOutcome, error) {
 	var err error
 	// This build drives the approved work now; sign-in resumes it only for
 	// this build (Pending).
@@ -1312,9 +1038,6 @@ func (s SetupStep) finish(ctx context.Context, state StepState, subject StepTitl
 	if pick != nil {
 		if state, err = s.finishChat(ctx, state, subject, *pick, plan); err != nil {
 			return "", err
-		}
-		if state, err = s.grantChat(ctx, state, chat); err != nil {
-			return "", atStage(stageGrant, err)
 		}
 	}
 	if pictures != nil {
@@ -1337,12 +1060,13 @@ func (s SetupStep) finish(ctx context.Context, state StepState, subject StepTitl
 			if err := s.recordStopped(ctx, picturesErr, stopped, subject); err != nil {
 				return "", errors.Join(picturesErr, err)
 			}
-			return stepSetUp, s.notify(ctx, StepNotice{Title: orApps(subject.Chat) + verbFor(subject.Chat, " is", " are") + " ready; " + lowerFirst(stoppedTitle(subject.Pictures)),
-				Body: readySentence(state.Title, subject, false) + " " + stopped.Body, Tag: "setup"})
+			return stepSetUp, s.notify(ctx, StepNotice{Title: readyTitle + "; " + lowerFirst(stoppedTitle(subject.Pictures)),
+				Body: readySentence(state.Title, false) + " " + stopped.Body, Tag: "setup"})
 		}
 	}
 	state, err = s.save(ctx, func(st *StepState) error {
-		// A held picture part keeps its stopped state for the person's retry.
+		// A picture part this run did not offer keeps its stopped state for
+		// the person's retry.
 		st.Progress, st.PicturesStopped, st.At = stepReady, st.PicturesStopped && pictures == nil, s.now()
 		if !st.PicturesStopped {
 			st.Stopped = nil
@@ -1352,24 +1076,28 @@ func (s SetupStep) finish(ctx context.Context, state StepState, subject StepTitl
 	if err != nil {
 		return "", err
 	}
+	if s.AccountDefaults {
+		return stepSetUp, s.notify(ctx, accountReadyNotice(state, pictures))
+	}
 	// A run that left a removed coding model out names pictures alone.
 	title := state.Title
 	if pick == nil {
 		title = ""
 	}
-	return stepSetUp, s.notify(ctx, StepNotice{Title: readyTitle(subject, pick != nil, pictures != nil),
-		Body: readySentence(title, subject, state.Pictures && !state.PicturesStopped), Tag: "setup"})
+	return stepSetUp, s.notify(ctx, StepNotice{Title: readyTitle, Body: readySentence(title, state.Pictures && !state.PicturesStopped), Tag: "setup"})
 }
 
-// finishChat downloads and hosts the coding model unless it is served
-// here, then makes it the chat default. Hosting runs on every pass: Adopt
-// and Host are idempotent, and a model the person removed from OA is
-// hosted again.
+// finishChat acquires and hosts the approved coding model when necessary,
+// then updates the chat chooser. A model already served or hosted needs
+// no acquisition.
 func (s SetupStep) finishChat(ctx context.Context, state StepState, subject StepTitles, pick StepPick, plan ModelPlan) (StepState, error) {
 	var err error
-	if !pick.Served {
+	if !pick.Served && !pick.Hosted {
 		switch {
-		case pick.Local != nil && s.Owners.Adopt != nil:
+		case pick.Local != nil:
+			if s.Owners.Adopt == nil {
+				return state, atStage(stageAdopt, errors.New("the local model owner is unavailable"))
+			}
 			// The copy the inventory found is hosted where it lies. The
 			// journal records it, so Hosting checks the copy hosted now
 			// (an app's request may host another copy than the answer did).
@@ -1405,48 +1133,11 @@ func (s SetupStep) finishChat(ctx context.Context, state StepState, subject Step
 	return state, atStage(stageSelect, err)
 }
 
-// grantChat writes each chat permission the answer covered, once the model
-// is in place: the rules of the offer for that app and program. Rules once
-// written are not written again while they stay the same, so a person's
-// later change to them in Saved permissions stands, and hosting the model
-// again after a removal keeps them. Rules that changed with the model's host
-// are written again: the answer approved the use, which follows the host.
-// An app whose registration is not confirmed yet waits for a later run.
-func (s SetupStep) grantChat(ctx context.Context, state StepState, chat []StepChatOffer) (StepState, error) {
-	if s.Owners.Chat == nil {
-		return state, nil
-	}
-	for _, offer := range chat {
-		i := slices.IndexFunc(state.ChatGrants, func(g StepChatGrant) bool { return g.App == offer.App && g.Program == offer.Program })
-		if i < 0 || chatCurrent(state.ChatGrants[i], offer) {
-			continue
-		}
-		written, settled, err := s.Owners.Chat.Grant(ctx, offer, state.ChatGrants[i].Written)
-		if err != nil {
-			return state, err
-		}
-		if !settled {
-			continue
-		}
-		if state, err = s.save(ctx, func(st *StepState) error {
-			for j := range st.ChatGrants {
-				if st.ChatGrants[j].App == offer.App && st.ChatGrants[j].Program == offer.Program {
-					st.ChatGrants[j].Rules, st.ChatGrants[j].Granted, st.ChatGrants[j].Written = RulesDigest(offer.Rules), true, written
-				}
-			}
-			return nil
-		}); err != nil {
-			return state, err
-		}
-	}
-	return state, nil
-}
-
-// finishPictures installs the engine package and feature, downloads and
-// prepares the picture model, and writes the app's picture rules once.
+// finishPictures installs the engine the answer approved, prepares the
+// reviewed model in it and makes it the account's default picture model.
 func (s SetupStep) finishPictures(ctx context.Context, state StepState, work stepPictureWork) (StepState, error) {
 	p := s.Owners.Pictures
-	for {
+	for !work.offer.EngineReady && p.Engine != nil {
 		done, err := p.Engine(ctx, work.offer)
 		if err != nil {
 			return state, err
@@ -1462,26 +1153,19 @@ func (s SetupStep) finishPictures(ctx context.Context, state StepState, work ste
 		var err error
 		// A run the person started after the picture part stopped is their
 		// retry: a download the job service ended as failed starts again.
-		// An app's request holds the stopped part before it gets here.
 		if state.PicturesStopped && s.Requester == nil {
 			if err := retryFailed(ctx, p.Model); err != nil {
 				return state, err
 			}
 		}
-		if state, err = s.download(ctx, state, p.Model, work.plan, "Setting up "+work.app.Title, work.offer.Title); err != nil {
+		if state, err = s.download(ctx, state, p.Model, work.plan, "Setting up the default picture model", work.offer.Title); err != nil {
 			return state, err
 		}
 		if err := p.Configure(ctx); err != nil {
 			return state, err
 		}
 	}
-	if state.Granted {
-		return state, nil
-	}
-	if err := p.Grant(ctx, work.offer); err != nil {
-		return state, err
-	}
-	return s.save(ctx, func(st *StepState) error { st.Granted = true; return nil })
+	return state, p.Select(ctx, work.plan.Model)
 }
 
 // retryFailed resubmits each download of model the job service ended as
@@ -1587,24 +1271,32 @@ func (s SetupStep) download(ctx context.Context, state StepState, model StepMode
 
 // inPlace re-reads the owners: the chat download is verified (or the pick
 // is served here already) and the chat default still selects it; the
-// picture part, when offered, is answered, installed, prepared and granted.
-// A held picture part is left out. removed is the run's read of ModelHost's
-// list (SetupStep.hostState), and misnamed its read of the hosted name
-// (SetupStep.misnamed); with keep the removed coding model is left out. The
-// chat permissions the answer covered for code's apps are written for
-// every app whose registration is confirmed.
-func (s SetupStep) inPlace(ctx context.Context, state StepState, code []StepApp, pictures *stepPictureWork, held, removed, misnamed, keep bool) (bool, error) {
+// picture part, when offered, is answered, prepared and the account's
+// picture default. removed is the run's read of ModelHost's list
+// (SetupStep.hostState), and misnamed its read of the hosted name
+// (SetupStep.misnamed); with keep the removed coding model is left out.
+func (s SetupStep) inPlace(ctx context.Context, state StepState, code bool, pictures *stepPictureWork, removed, misnamed, keep bool) (bool, error) {
 	if pictures != nil {
-		if !state.Pictures || !state.Granted || !pictures.offer.EngineReady || !pictures.offer.Configured ||
-			state.PicturePlanID != pictures.plan.ID || state.PictureRules != RulesDigest(pictures.offer.Rules) || state.PictureProgram != pictures.offer.Program {
+		if !state.Pictures || !pictures.offer.EngineReady || !pictures.offer.Configured ||
+			state.PicturePlanID != pictures.plan.ID || state.PicturePackages != pictures.offer.PlanID {
 			return false, nil
 		}
+		if selected, err := s.Owners.Pictures.Selected(ctx, pictures.plan.Model); err != nil || !selected {
+			return false, err
+		}
 	}
-	if keep {
+	if keep || !code {
 		return true, nil
 	}
 	if state.Family == "" {
-		return !held && (pictures != nil || state.Pictures), nil
+		return pictures != nil || state.Pictures, nil
+	}
+	if s.AccountDefaults && state.Served {
+		fit, err := s.Owners.Fit(ctx, UseCode)
+		pick := localPick(fit)
+		if err != nil || pick == nil || !pick.Served || pick.Family != state.Family {
+			return false, err
+		}
 	}
 	// An adopted copy has no download job; Host and the chat default are
 	// its record.
@@ -1617,22 +1309,6 @@ func (s SetupStep) inPlace(ctx context.Context, state StepState, code []StepApp,
 	// decides, not the journal.
 	if removed || misnamed {
 		return false, nil
-	}
-	if !state.Served {
-		offers, err := s.chatOffers(ctx, code, &StepPick{Title: state.Title, Family: state.Family})
-		if err != nil {
-			return false, err
-		}
-		if !chatAnswered(state.ChatGrants, offers) {
-			return false, nil
-		}
-		for _, offer := range offers {
-			confirmed := slices.ContainsFunc(code, func(app StepApp) bool { return app.Name == offer.App && !app.Unconfirmed && app.Manifest == "" })
-			i := slices.IndexFunc(state.ChatGrants, func(g StepChatGrant) bool { return g.App == offer.App && g.Program == offer.Program })
-			if confirmed && !chatCurrent(state.ChatGrants[i], offer) {
-				return false, nil
-			}
-		}
 	}
 	return s.Owners.Selected(ctx, state.Family)
 }
@@ -1706,51 +1382,32 @@ func planDownloads(plan ModelPlan, pick StepPick) bool {
 	return len(plan.Assets) == 1 && "sha256:"+plan.Assets[0].Download.SHA256 == pick.Digest && plan.DownloadBytes == pick.DownloadBytes
 }
 
-// readyTitle and readySentence word the end of the step and a rerun with
-// the apps' registered titles.
-func readyTitle(subject StepTitles, chat, pictures bool) string {
-	var open []string
-	if chat {
-		open = append(open, orApps(subject.Chat))
-	}
-	if pictures && (!chat || orApps(subject.Pictures) != orApps(subject.Chat)) {
-		open = append(open, orApps(subject.Pictures))
-	}
-	if len(open) == 1 && open[0] != "apps" {
-		return open[0] + " is ready"
-	}
-	return upperFirst(joinWords(open, "and")) + " are ready"
-}
+// readyTitle and readySentence word the end of the person's run and a
+// rerun: the models serve every app on this account.
+const readyTitle = "Apps are ready"
 
-// readySentence names the chat model the apps use, by its display title.
-func readySentence(title string, subject StepTitles, pictures bool) string {
-	uses := subject.Chat + verbFor(subject.Chat, " uses ", " use ")
-	if subject.Chat == "" {
-		uses = "Apps use "
-	}
-	makes := verbFor(subject.Pictures, " makes", " make")
+// readySentence names the chat model apps use, by its display title, and
+// pictures when the run set them up.
+func readySentence(title string, pictures bool) string {
 	switch {
 	case title != "" && pictures:
-		return uses + title + " and " + orApps(subject.Pictures) + makes + " pictures on this computer."
+		return "Apps use " + title + " and make pictures on this computer."
 	case pictures:
-		return upperFirst(orApps(subject.Pictures)) + makes + " pictures on this computer."
+		return "Apps make pictures on this computer."
 	}
-	return uses + title + " on this computer."
+	return "Apps use " + title + " on this computer."
 }
 
-// upperFirst capitalizes a sentence that starts with a plain word.
-func upperFirst(s string) string {
-	if s == "" {
-		return s
+func accountReadyNotice(state StepState, pictures *stepPictureWork) StepNotice {
+	if pictures != nil {
+		return StepNotice{Title: "Picture default is ready", Body: pictures.offer.Title + " is the default picture model on this account.", Tag: "setup"}
 	}
-	return strings.ToUpper(s[:1]) + s[1:]
+	return StepNotice{Title: "Chat default is ready", Body: state.Title + " is the default chat model on this account.", Tag: "setup"}
 }
 
-// stepQuestion words the one question: what each app gets, the download and
-// the free space it needs. When every app gets the chat permission (chat),
-// the question says each can use the model: the answer grants that use.
-// Licences, sources and the picture app's permissions sit behind Show
-// details.
+// stepQuestionFromFacts words the one question: what the account gets, the
+// download and the free space it needs. Licences and sources sit behind
+// Show details.
 func stepQuestionFromFacts(f asks.SetupQuestionFacts) (StepQuestion, error) {
 	slots, err := asks.SetupFactSlots(f)
 	if err != nil {
@@ -1763,15 +1420,10 @@ func stepQuestionFromFacts(f asks.SetupQuestionFacts) (StepQuestion, error) {
 	return StepQuestion{Title: body.Title, Instruction: body.Instruction, Details: body.Details, Facts: slots}, nil
 }
 
-func stepQuestion(code []StepApp, pick *StepPick, plan ModelPlan, pictures *stepPictureWork, chat []StepChatOffer) StepQuestion {
+func stepQuestionForRequester(pick *StepPick, plan ModelPlan, pictures *stepPictureWork, requester *StepRequester) StepQuestion {
 	f := asks.SetupQuestionFacts{}
-	offers := map[string]StepChatOffer{}
-	for _, offer := range chat {
-		offers[offer.App] = offer
-	}
-	for _, app := range code {
-		offer, ok := offers[app.Name]
-		f.Targets = append(f.Targets, asks.SetupTargetFact{Name: app.Name, Title: app.Title, Program: app.Program, Revision: app.Revision, Rules: RulesDigest(offer.Rules), Use: UseCode, Chat: ok})
+	if requester != nil && requester.App != "" {
+		f.Requester, f.RequestUse = requester.App, requester.Use
 	}
 	if pick != nil {
 		state := "download"
@@ -1781,7 +1433,7 @@ func stepQuestion(code []StepApp, pick *StepPick, plan ModelPlan, pictures *step
 		if pick.Hosted {
 			state = "hosted"
 		}
-		if pick.Local != nil {
+		if pick.Local != nil && !pick.Hosted {
 			state = "local"
 		}
 		f.Code = &asks.SetupCodeFact{Title: pick.Title, License: pick.License, Source: plan.Source, State: state, Untrusted: pick.Untrusted, DownloadBytes: plan.DownloadBytes, PeakBytes: plan.PeakBytes, Ref: asks.SetupModelFact{Family: pick.Family, CatalogVersion: pick.CatalogVersion, Digest: pick.Digest, Plan: plan.ID, Context: pick.Context}}
@@ -1791,32 +1443,13 @@ func stepQuestion(code []StepApp, pick *StepPick, plan ModelPlan, pictures *step
 		if err != nil {
 			return StepQuestion{renderErr: err}
 		}
-		var permissions []string
-		for _, sentence := range p.offer.Permissions {
-			found := ""
-			for _, kind := range []string{"make_pictures", "write_pictures", "read_pictures"} {
-				if asks.SetupPermissionWords(kind) == sentence {
-					found = kind
-					break
-				}
-			}
-			if found == "" {
-				return StepQuestion{renderErr: errors.New("setup: unknown picture permission")}
-			}
-			permissions = append(permissions, found)
-		}
-		f.Targets = append(f.Targets, asks.SetupTargetFact{Name: p.app.Name, Title: p.app.Title, Program: p.app.Program, Revision: p.app.Revision, Rules: RulesDigest(p.offer.Rules), Use: UseImage})
-		f.Picture = &asks.SetupPictureFact{Title: p.offer.Title, Configured: p.offer.Configured, Fallback: fallback, DownloadBytes: p.plan.DownloadBytes, PeakBytes: p.plan.PeakBytes, PackageBytes: p.offer.PackageBytes, PackagePeakBytes: p.offer.PackagePeakBytes, Licenses: p.plan.Licenses, PackageLicenses: p.offer.PackageLicenses, Permissions: permissions, Ref: asks.SetupModelFact{Family: p.plan.Model, Plan: p.plan.ID, Packages: p.offer.PlanID}}
+		f.Picture = &asks.SetupPictureFact{Title: p.offer.Title, Configured: p.offer.Configured, Fallback: fallback, DownloadBytes: p.plan.DownloadBytes, PeakBytes: p.plan.PeakBytes, PackageBytes: p.offer.PackageBytes, PackagePeakBytes: p.offer.PackagePeakBytes, Licenses: p.plan.Licenses, PackageLicenses: p.offer.PackageLicenses, Ref: asks.SetupModelFact{Family: p.plan.Model, Plan: p.plan.ID, Packages: p.offer.PlanID}}
 	}
 	q, err := stepQuestionFromFacts(f)
 	if err != nil {
 		q.renderErr = err
 	}
 	return q
-}
-
-func pictureDetails(work *stepPictureWork) string {
-	return stepQuestion(nil, nil, ModelPlan{}, work, nil).Details
 }
 
 func joinWords(words []string, conj string) string {

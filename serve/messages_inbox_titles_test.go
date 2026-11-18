@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
-	"github.com/openabstractions/abstraction-facade/go/client"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 )
 
 const (
@@ -123,7 +123,7 @@ func TestMessagesInboxListingSuffixStaysPreparable(t *testing.T) {
 		{Program: "app:a", Context: titleContextTwo, ChatTitle: long},
 	}, starts, titleNow)
 	for _, inbox := range listed {
-		normalized, ok := client.NormalizeChatTitle(inbox.ChatTitle)
+		normalized, ok := appservice.NormalizeChatTitle(inbox.ChatTitle)
 		if !ok || normalized != inbox.ChatTitle || utf8.RuneCountInString(inbox.ChatTitle) != 200 || !strings.Contains(inbox.ChatTitle, " · 12:4") {
 			t.Fatal(len(inbox.ChatTitle), utf8.RuneCountInString(inbox.ChatTitle), ok)
 		}
@@ -158,7 +158,7 @@ func TestMessagesPrepareSelectsByListedTitle(t *testing.T) {
 	rows, starts := titleRows()
 	list := namedList(rows, starts)
 	request := msg.PrepareRequest{Receiver: titleClaude, ContextTitle: "AI abstractions · 14:02"}
-	if normalized, ok := client.NormalizeChatTitle(request.ContextTitle); !ok || normalized != request.ContextTitle {
+	if normalized, ok := appservice.NormalizeChatTitle(request.ContextTitle); !ok || normalized != request.ContextTitle {
 		t.Fatal("listed title is not a valid context_title")
 	}
 	candidates, choose, outcome, reason := messagePrepareCandidates(t.Context(), request, list)

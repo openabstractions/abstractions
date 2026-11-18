@@ -17,12 +17,16 @@ import (
 // that keeps file IDs (durabletemp.Enter): the runtime's pairing and message
 // peer state, and the fixtures, pin folders by stored file ID.
 func TestMain(m *testing.M) {
+	if mode := os.Getenv(crashChildVariable); mode != "" {
+		// runtime_crash_test.go: crash with this process's output captured.
+		crashChild(mode)
+	}
 	temp, err := durabletemp.Enter()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "durabletemp:", err)
 		os.Exit(2)
 	}
-	code := withInstalledStoresPinned(func() int { return personfolders.Main(m) })
+	code := xpcMain(func() int { return withInstalledStoresPinned(func() int { return personfolders.Main(m) }) })
 	durabletemp.Leave(temp)
 	os.Exit(code)
 }

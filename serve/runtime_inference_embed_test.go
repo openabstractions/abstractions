@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -87,7 +91,7 @@ func TestRuntimeEmbedsThroughAHostedHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	exe = filepath.Clean(exe)
-	out, diag, err := runCredentials(t, testCredentialSecret+"\n", "add", "openrouter", "--target", "127.0.0.1",
+	out, diag, err := runCredentialsWithRuntimeProof(t, testCredentialSecret+"\n", "add", "openrouter", "--target", "127.0.0.1",
 		"--for", inference.EmbedContract, "--for", "abstraction.router/router@1", "--from-stdin", "--use-by", exe, "--endpoint", options.endpoint, "--timeout", "30s")
 	requireUserScopeAdd(t, err, out+diag)
 
@@ -121,7 +125,7 @@ func TestRuntimeEmbedsThroughAHostedHost(t *testing.T) {
 	if err != nil || reply.Outcome != iwire.EmbedOutcomeCompleted || reply.Host != "openrouter" || reply.Dimensions != 2 || reply.Usage.Input != 4 {
 		t.Fatalf("embed with a complete rule: %+v %v", reply, err)
 	}
-	vectors, err := inferenceclient.Vectors(reply)
+	vectors, err := decodeEmbedVectors(reply)
 	if err != nil || len(vectors) != 2 || vectors[0][0] != 1.5 || vectors[0][1] != 0 || vectors[1][0] != 0.25 || vectors[1][1] != -2 {
 		t.Fatalf("vectors %v %v", vectors, err)
 	}
@@ -135,4 +139,22 @@ func TestRuntimeEmbedsThroughAHostedHost(t *testing.T) {
 	if strings.Contains(string(raw), testCredentialSecret) {
 		t.Fatal("a reply carries the secret")
 	}
+}
+
+// decodeEmbedVectors decodes a completed embed@1 reply's base64 little-endian
+// float32 vectors.
+func decodeEmbedVectors(r iwire.Embeddings) ([][]float32, error) {
+	out := make([][]float32, len(r.Vectors))
+	for i, v := range r.Vectors {
+		packed, err := base64.StdEncoding.DecodeString(v)
+		if err != nil || int64(len(packed)) != 4*r.Dimensions {
+			return nil, errors.New("malformed embedding vector")
+		}
+		values := make([]float32, r.Dimensions)
+		for k := range values {
+			values[k] = math.Float32frombits(binary.LittleEndian.Uint32(packed[4*k:]))
+		}
+		out[i] = values
+	}
+	return out, nil
 }

@@ -40,6 +40,7 @@ func TestUploadHeldForItsInputQuestionThenSucceeds(t *testing.T) {
 	if err := r.install(slices.Concat(firstUseActions, []string{contentReadAction, contentWriteAction}), nil); err != nil {
 		t.Fatal(err)
 	}
+	serveFixtureHostBinding(t, r.policy)
 	a, book := firstUseBook(t)
 	a.rights = r
 	r.firstUse, r.pendingQuestions, r.pairedInput, r.awaitQuestions = a.admitFirstUse, a.pendingQuestions, a.admitPairedInput, a.awaitQuestions
@@ -67,7 +68,9 @@ func TestUploadHeldForItsInputQuestionThenSucceeds(t *testing.T) {
 		}
 	}))
 	t.Cleanup(upstream.Close)
-	routes := router.New(router.NewHosted("openai", upstream.URL, router.WireOpenAICompatible, "openai"))
+	route := router.NewHosted("openai", upstream.URL, router.WireOpenAICompatible, "openai")
+	route.BindingID = fixtureHostBinding
+	routes := router.New(route)
 	routes.UseCredentials(func(context.Context, string, string, string) (map[string]string, error) {
 		return map[string]string{"Authorization": "Bearer fixture"}, nil
 	})

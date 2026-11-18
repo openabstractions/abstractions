@@ -24,9 +24,10 @@ func (p *recordedAccessIntents) RequestContext(_ context.Context, intent askswir
 	return p.answer, nil
 }
 
-func (p *recordedAccessIntents) ObserveContext(ctx context.Context, _ string, _ int64) (askswire.PermissionObservation, error) {
-	<-ctx.Done()
-	return askswire.PermissionObservation{}, ctx.Err()
+// ObserveContext answers as the runtime does when its observation's wait
+// ends before the rule stands.
+func (p *recordedAccessIntents) ObserveContext(context.Context, string, int64) (askswire.PermissionObservation, error) {
+	return askswire.PermissionObservation{}, context.DeadlineExceeded
 }
 
 // Owner R10, 2026-11-08: prepare named "oa-opencode-integration" and the

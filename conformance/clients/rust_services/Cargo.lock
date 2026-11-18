@@ -6,7 +6,9 @@ version = 4
 name = "abstraction-facade-logging"
 version = "0.0.0"
 dependencies = [
+ "abstraction-facade-native",
  "abstraction-facade-service",
+ "abstraction-ipc",
  "abstraction-logging-api",
 ]
 

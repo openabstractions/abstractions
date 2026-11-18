@@ -24,6 +24,21 @@ from scripts import package_comfyui_app as app
 from scripts.git_env import source_git_environment
 
 
+def caller_wait():
+    """Seconds a wait for an event this test caused may take.
+
+    The bound is what remains of the invoking runner's deadline
+    (OA_CHECK_TEST_DEADLINE), or five minutes without one. A loaded machine
+    delays the event, and the wait ends when the event arrives.
+    """
+    import os
+    import time
+    deadline = os.environ.get("OA_CHECK_TEST_DEADLINE")
+    if deadline is None:
+        return 300.0
+    return max(float(deadline) - time.time(), 0.0)
+
+
 class LocalNativeSnapshotTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -263,7 +278,7 @@ class LocalOASiteReplacementTests(unittest.TestCase):
             self.assertEqual((self.old/component.relative_to(self.new)).read_bytes(),b'current component')
 
     def test_missing_historical_base_distribution_is_not_an_optional_upgrade(self):
-        with mock.patch.object(app,'_integration_distributions',return_value={'abstraction_test','abstraction_facade_native','abstraction_config_protocol'}):
+        with mock.patch.object(app,'_integration_distributions',return_value={'abstraction_test','abstraction_facade_native','abstraction_config'}):
             with self.assertRaisesRegex(ValueError,'incomplete'):self.replace()
         self.assertEqual((self.old/'abstraction/test.py').read_bytes(),b'old')
 
@@ -922,19 +937,19 @@ print(json.dumps(dict(executable=sys.executable,prefix=sys.prefix,images=[native
 
 
 class NativeControlAssemblyTests(unittest.TestCase):
-    def test_control_probe_requires_facade_abi_two(self):
+    def test_control_probe_requires_facade_abi_three(self):
         proof=dict(library_sha256='f'*64,**{key:True for key in
             ('describe','read','apply','replay','refusal','restore','closed')})
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary).resolve()
-            for abi in (1,2):
+            for abi in (2,3):
                 result=subprocess.CompletedProcess([],0,json.dumps(dict(proof,abi=abi)),'')
                 with mock.patch.object(app.subprocess,'run',return_value=result) as run:
-                    if abi==1:
+                    if abi==2:
                         with self.assertRaisesRegex(ValueError,'incomplete'):
                             app._native_control_appmodel_check(root/'python.exe',root,root)
-                    else:self.assertEqual(app._native_control_appmodel_check(root/'python.exe',root,root)['abi'],2)
-                    self.assertIn('assert registry._lib.abi_version() == 2',run.call_args.args[0][5])
+                    else:self.assertEqual(app._native_control_appmodel_check(root/'python.exe',root,root)['abi'],3)
+                    self.assertIn('assert registry._lib.abi_version() == 3',run.call_args.args[0][5])
 
     def test_graph_bridge_is_whole_and_pins_no_frontend(self):
         manifest=dict(wrapper_files={name:{} for name in app._GRAPH_FILES})
@@ -977,7 +992,7 @@ class NativeControlAssemblyTests(unittest.TestCase):
                 (portable/'python_embeded/empty/nested').mkdir(parents=True)
             def seal(portable,work,**options):
                 app._require_owned_stage(portable,work)
-                calls.append('seal');self.assertEqual(options,dict(embedded=False,backend_bootstrap=True));return {}
+                calls.append('seal');self.assertEqual(options,dict(embedded=False,backend_bootstrap=True,bootstrap_psf=False));return {}
             def probe(python, selected, work):
                 calls.append('AppModel-probe')
                 self.assertTrue((selected/'oa_native_host.py').is_file())
@@ -1441,8 +1456,9 @@ class SourceCapacityTests(unittest.TestCase):
         self.assertLess(target.stat().st_size,plan['bound'])
         with zipfile.ZipFile(target) as archive:self.assertEqual(len(archive.infolist()),65536)
 
-    def capture_fixture(self,code,*,limit=1024,timeout=2):
+    def capture_fixture(self,code,*,limit=1024,timeout=None):
         import sys
+        if timeout is None:timeout=caller_wait()
         original=subprocess.Popen;children=[]
         def launch(command,**kwargs):
             self.assertEqual(command[0],'git');self.assertNotIn('-o',command)
@@ -1455,14 +1471,14 @@ class SourceCapacityTests(unittest.TestCase):
                     self.assertIsNotNone(child.poll());self.assertTrue(child.stdout.closed);self.assertTrue(child.stderr.closed)
 
     def test_capture_drains_stderr_while_copying_and_handles_success(self):
-        path=self.capture_fixture("import sys;sys.stderr.buffer.write(b'e'*900000);sys.stderr.flush();sys.stdout.buffer.write(b'x'*1024)",timeout=10)
+        path=self.capture_fixture("import sys;sys.stderr.buffer.write(b'e'*900000);sys.stderr.flush();sys.stdout.buffer.write(b'x'*1024)")
         self.assertEqual(path.read_bytes(),b'x'*1024)
 
     def test_capture_overrun_error_stderr_limit_timeout_and_existing_path(self):
-        cases=[("import sys;sys.stdout.buffer.write(b'x'*1025)",ValueError,2),
-               ("import sys;sys.stderr.buffer.write(b'e'*1100000)",ValueError,2),
-               ("import sys;sys.exit(7)",ValueError,2),
-               ("import time;time.sleep(10)",subprocess.TimeoutExpired,.05)]
+        cases=[("import sys;sys.stdout.buffer.write(b'x'*1025)",ValueError,None),
+               ("import sys;sys.stderr.buffer.write(b'e'*1100000)",ValueError,None),
+               ("import sys;sys.exit(7)",ValueError,None),
+               ("import time;time.sleep(10)",subprocess.TimeoutExpired,.05)]  # the capture's own timeout is under test
         for code,error,timeout in cases:
             with self.subTest(code=code),self.assertRaises(error):self.capture_fixture(code,timeout=timeout)
             self.assertFalse((self.root/'fixture.zip').exists())
@@ -1743,6 +1759,8 @@ class BackendRecipeTests(unittest.TestCase):
         raw=record.getvalue().encode();self.put('python/Lib/site-packages/pip-26.2.2.dist-info/RECORD',raw)
         bootstrap=mock.patch.object(app,'BACKEND_BOOTSTRAP_RECORD_SHA256',hashlib.sha256(raw).hexdigest())
         bootstrap.start();self.addCleanup(bootstrap.stop)
+        history=mock.patch.object(app,'BACKEND_LEGACY_DESCRIPTOR_SHA256','')
+        history.start();self.addCleanup(history.stop)
         self.source_names = ['sources/source.txt', 'sources/LICENSE', 'sources/provenance.json']
         # ComfyUI-side wheels only: torch comes from the shared PyTorch component.
         for dist, version, requires in (('kornia', '0.8.3', 'Requires-Dist: torch>=2.0\nRequires-Dist: kornia-rs>=0.1\n'),
@@ -1786,6 +1804,7 @@ class BackendRecipeTests(unittest.TestCase):
             'sha256': hashlib.sha256(path.read_bytes()).hexdigest()} for name, path in self.files.items()]
         self.descriptor.write_text(json.dumps(self.value), encoding='utf-8')
         self.digest = hashlib.sha256(self.descriptor.read_bytes()).hexdigest()
+        app.BACKEND_LEGACY_DESCRIPTOR_SHA256 = self.digest
 
     def test_exact_upstream_patch_uses_only_frozen_offline_amd_lock(self):
         builder = app._backend_builder(self.files['builder/scripts/build_local.py'], self.root)
@@ -2271,15 +2290,29 @@ class BackendRecipeTests(unittest.TestCase):
             child.assert_not_called()
 
     def test_actual_input_receiver_preserves_genuine_empty_python_module_bytes(self):
-        name='python/Lib/email/mime/__init__.py';self.put(name,b'');self.value['python_files'].append(name);self.pin()
+        name = 'python/Lib/email/mime/__init__.py'
+        self.put(name, b'')
+        self.value['python_files'].append(name)
+        self.pin()
         with mock.patch.object(app.subprocess,'run') as child:
-            observed,files=app.backend_inputs(self.descriptor,self.digest)
-            self.assertIn(name,observed['python_files']);self.assertEqual(files[name].read_bytes(),b'')
-            self.assertEqual(next(row for row in observed['files'] if row['name']==name)['sha256'],hashlib.sha256(b'').hexdigest())
-            changed=json.loads(self.descriptor.read_bytes())
-            next(row for row in changed['files'] if row['name']==name)['sha256']='0'*64
-            self.descriptor.write_text(json.dumps(changed));digest=hashlib.sha256(self.descriptor.read_bytes()).hexdigest()
-            with self.assertRaisesRegex(ValueError,'differs from frozen closure'):app.backend_inputs(self.descriptor,digest)
+            observed, files = app.backend_inputs(self.descriptor, self.digest)
+            self.assertIn(name, observed['python_files'])
+            self.assertEqual(files[name].read_bytes(), b'')
+            row = next(row for row in observed['files'] if row['name'] == name)
+            self.assertEqual(row['sha256'], hashlib.sha256(b'').hexdigest())
+
+            retained_descriptor = self.descriptor.read_bytes()
+            changed = json.loads(retained_descriptor)
+            next(row for row in changed['files'] if row['name'] == name)['sha256'] = '0' * 64
+            self.descriptor.write_bytes(json.dumps(changed).encode('utf-8'))
+            changed_digest = hashlib.sha256(self.descriptor.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(ValueError, 'legacy PBS Python requires its exact retained descriptor'):
+                app.backend_inputs(self.descriptor, changed_digest)
+
+            self.descriptor.write_bytes(retained_descriptor)
+            files[name].write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'differs from frozen closure'):
+                app.backend_inputs(self.descriptor, self.digest)
             child.assert_not_called()
 
     def _nest_wheels(self):
@@ -3226,6 +3259,30 @@ class StageTests(_Stage):
         raw=stream.getvalue().encode();(info/'RECORD').write_bytes(raw)
         return portable,tools,hashlib.sha256(raw).hexdigest()
 
+    def test_psf_bootstrap_removes_pip_without_launcher_exceptions(self):
+        work = self.root / 'psf-bootstrap'
+        portable, tools, _ = self._bootstrap_python(work, present=False)
+        root = portable / 'python_embeded'
+        site = root / 'Lib/site-packages'
+        record = site / 'pip-26.2.2.dist-info/RECORD'
+        old_rows = record.read_bytes().splitlines(keepends=True)
+        rows = [row for row in old_rows if row.partition(b',')[0].decode() not in tools]
+        self.assertEqual(len(old_rows) - len(rows), 3)
+        raw = b''.join(rows)
+        record.write_bytes(raw)
+        with mock.patch.object(app, 'BACKEND_PSF_BOOTSTRAP_RECORD_SHA256', hashlib.sha256(raw).hexdigest()):
+            self.assertEqual(app._backend_bootstrap_omissions(root, psf=True), {})
+            script = root / 'Scripts/pip.exe'
+            script.parent.mkdir(exist_ok=True)
+            script.write_bytes(b'inert unwanted wrapper')
+            with self.assertRaisesRegex(ValueError, 'must not carry generated pip launchers'):
+                app._seal_private_python(portable, work, embedded=False, backend_bootstrap=True, bootstrap_psf=True)
+            self.assertTrue(script.exists())
+            script.unlink()
+            proof = app._seal_private_python(portable, work, embedded=False, backend_bootstrap=True, bootstrap_psf=True)
+            self.assertTrue(proof['removed_installers'])
+            self.assertFalse((site / 'pip').exists())
+
     def test_selected_bootstrap_omissions_are_scoped_and_present_tools_are_removed(self):
         for present in (False,True):
             with self.subTest(present=present):
@@ -3578,7 +3635,6 @@ class RepackSourceTests(_Stage):
         subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, env=env)
         subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"], check=True, env=env)
         return subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True, env=env).strip()
-
 
     def test_git_fixture_isolates_incomplete_config_and_preserves_caller_environment(self):
         foreign = self.root / 'foreign'
@@ -3965,20 +4021,6 @@ class ArchiveToolPhysicalReceivingTests(unittest.TestCase):
                 if path.is_file(): actual[path.relative_to(target).as_posix()] = path.read_bytes()
             self.actual_hashes = {name:hashlib.sha256(raw).hexdigest() for name,raw in actual.items()}
             self.assertEqual(actual, expected)
-            if multipart:
-                owner_path=Path(__file__).resolve().parents[1]/'research/org-edits/redist/app_assets.py'
-                spec=app.importlib.util.spec_from_file_location('actual_backend_api_receiver',owner_path)
-                assets=app.importlib.util.module_from_spec(spec);spec.loader.exec_module(assets)
-                artifact={'id':14,'name':'oa-backend-comfyui-1','sha256':'e'*64}
-                intake={'schema':1,'kind':'windows-artifact-intake','source':'a'*40,'run_id':1,'run_attempt':1,
-                    'artifact':artifact,'files':[dict(name=path.name,bytes=path.stat().st_size,
-                        sha256=hashlib.sha256(path.read_bytes()).hexdigest()) for path in out.iterdir()]}
-                metadata={}
-                with mock.patch.dict('sys.modules',{'app_pair_receipt':app.app_pair_receipt}):
-                    self.assertEqual(assets.receive_backend(out,intake,expected_artifact=artifact,
-                        expected_input={key:input_pin[key] for key in ('bytes','sha256')},candidate_source='a'*40,
-                        run_id=1,run_attempt=1,archive_owner=app,archive_tool=tool,metadata=metadata),produced)
-                self.assertEqual(metadata,{'descriptor':raw_input,'manifest':expected['manifest.json']})
             self.assertTrue((root/'backend.7z').is_file())
             self.receiving_result = produced
             self.fixture_root = str(root)

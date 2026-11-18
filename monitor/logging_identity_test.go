@@ -23,20 +23,19 @@ import (
 	logging "github.com/openabstractions/abstraction-logging/go"
 	wire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	logservice "github.com/openabstractions/abstraction-logging/go/service"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
 
 // panelLoggingRuntime hosts a runtime whose logging service keeps a file
 // history, optionally narrowed by a history policy.
 func panelLoggingRuntime(t *testing.T, policy logservice.HistoryPolicy) string {
 	t.Helper()
-	if runtime.GOOS == "darwin" {
-		t.Skip("logging history requires Program-bound IPC; native macOS proof remains unavailable")
-	}
+	skipWithoutProgramProof(t, "Program proof on macOS needs XPC (ruling 11)")
 	path := filepath.Join(t.TempDir(), "history", "records.jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sink, err := logging.OpenFileSink(path)
+	sink, err := logstore.OpenFileSink(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +51,7 @@ func panelLoggingRuntime(t *testing.T, policy logservice.HistoryPolicy) string {
 func newTestPanel(t *testing.T) *servicePanel {
 	p := &servicePanel{}
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), testWait(t))
 		defer cancel()
 		p.log.close(ctx)
 	})
@@ -134,7 +133,7 @@ func TestPanelLoggingShowsHopsGapsAndFilters(t *testing.T) {
 	h := newTestPanel(t).handler("test-key")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	writer, err := panelMachine().ResolveLog(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	writer, err := panelMachine().ResolveLoggingSink(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +147,7 @@ func TestPanelLoggingShowsHopsGapsAndFilters(t *testing.T) {
 		{Schema: 1, Time: at(3 * time.Millisecond), Level: 4, Msg: logging.GapMessage, Identity: []wire.Attestation{claim("gap-writer")},
 			Attrs: map[string]string{"dropped": "3", "since": at(-time.Second), "until": at(3 * time.Millisecond)}},
 	} {
-		if err := writer.WriteContext(ctx, record); err != nil {
+		if err := writer.WithContext(ctx).Write(record); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -230,7 +229,7 @@ func TestPanelLoggingShowsHopsGapsAndFilters(t *testing.T) {
 	if v := decodePanel[logView](t, r.Code, r.Body.Bytes()); v.Mode != "follow" || v.Outcome != "page" || len(v.Records) != 0 || v.Next != end || !v.AtEnd {
 		t.Fatalf("follow at end %+v", v)
 	}
-	if err := writer.LogContext(ctx, 8, "later record", nil); err != nil {
+	if err := writer.WithContext(ctx).Write(logRecord(8, "later record", nil)); err != nil {
 		t.Fatal(err)
 	}
 	r = panelRequest(t, h, "/logging?follow=1&wait=5000&cursor="+url.QueryEscape(end), nil)

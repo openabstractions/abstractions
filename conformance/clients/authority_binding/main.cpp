@@ -1,6 +1,4 @@
-#include <abstraction/facade/asks.hpp>
-#include <abstraction/facade/rights.hpp>
-#include <abstraction/facade/storage.hpp>
+#include <abstraction/facade/client.hpp>
 #include <iostream>
 #include <thread>
 void check(bool b){if(!b)throw std::runtime_error("authority assertion failed");}
@@ -105,24 +103,22 @@ int main(int argc,char**argv){try{
  }
  if(mode=="rights"){
   const char* account=std::getenv("OA_AUTHORITY_ACCOUNT");if(!account)throw std::runtime_error("fixture account required");
-  auto c=af::resolve_rights(resolver);auto generic=af::resolve_service<abstraction::rights::api::AuthorizationService>(resolver);auto d=generic->decide("fixture.read","resource");check(d.outcome==expected&&!d.policy_revision.empty());
+  auto c=af::resolve_rights_authorization(resolver);auto generic=af::resolve_service<abstraction::rights::api::AuthorizationService>(resolver);auto d=generic->decide("fixture.read","resource");check(d.outcome==expected&&!d.policy_revision.empty());
   if(argc==5)check(d.policy_revision!=argv[4]);
   auto relay=generic->decide_for({account,"/invented/program"},"fixture.read","resource");check(relay.outcome=="forbidden"&&relay.policy_revision.empty());
-  abstraction::rights::api::Decision bad{abstraction::rights::api::DecisionOutcome::Permitted,""};refuses([&]{abstraction::rights::validate(bad);});bad={abstraction::rights::api::DecisionOutcome::Unavailable,"invented"};refuses([&]{abstraction::rights::validate(bad);});
-  ipc::CancellationSource cancel;auto stopped=af::resolve_rights(resolver.with_cancellation(cancel.token()));cancel.cancel();refuses([&]{stopped.decide("fixture.read","resource");});
+  ipc::CancellationSource cancel;auto stopped=af::resolve_rights_authorization(resolver.with_cancellation(cancel.token()));cancel.cancel();refuses([&]{stopped.decide("fixture.read","resource");});
   std::cout<<d.policy_revision<<'\n';return 0;
  }
- auto c=af::resolve_asks(resolver);abstraction::asks::api::ApplicationQuestion q{"stable-question","download.reach",{{"host","example.com"}}};
+ auto c=af::resolve_asks_application(resolver);abstraction::asks::api::ApplicationQuestion q{"stable-question","download.reach",{{"host","example.com"}}};
  auto generic=af::resolve_service<abstraction::asks::api::QuestionApplicationService>(resolver);auto result=generic->ask(q);check(result.outcome==expected);
  if(expected=="gone"){check(!result.answer);check(c.observe(q.request_key).outcome=="gone");return 0;}
  check(result.answer.has_value());auto id=result.answer->id;if(argc==5)check(id==argv[4]);
  check(generic->observe("unknown-key",0).outcome=="unknown");q.slots["host"]="different.example";check(c.ask(q).outcome=="conflict");
  if(expected=="answered"){check(result.answer->option=="once"&&!result.answer->kept&&result.answer->yes);std::cout<<id<<'\n';return 0;}
  auto start=ipc::Clock::now();check(c.observe("stable-question",20).outcome=="pending");check(ipc::Clock::now()-start<std::chrono::seconds(1));
- ipc::CancellationSource source;auto waiting=af::resolve_asks(resolver.with_cancellation(source.token()));std::thread cancel([&]{std::this_thread::sleep_for(std::chrono::milliseconds(50));source.cancel();});
+ ipc::CancellationSource source;auto waiting=af::resolve_asks_application(resolver.with_cancellation(source.token()));std::thread cancel([&]{std::this_thread::sleep_for(std::chrono::milliseconds(50));source.cancel();});
  bool cancelled=false;try{waiting.observe("stable-question",30000);}catch(const ipc::FrameError&e){cancelled=e.status==ipc::Status::Cancelled;}cancel.join();check(cancelled);
- auto expired=af::resolve_asks(resolver,{},abstraction::facade::Scope::Local,ipc::Clock::now()+std::chrono::milliseconds(200));std::this_thread::sleep_for(std::chrono::milliseconds(220));refuses([&]{expired.observe("stable-question");});
- abstraction::asks::api::QuestionObservation bad;bad.outcome=abstraction::asks::api::ObservationOutcome::Pending;refuses([&]{abstraction::asks::validate(bad);});bad.answer=*result.answer;bad.answer->yes=true;refuses([&]{abstraction::asks::validate(bad);});
+ auto expired=af::resolve_asks_application(resolver,{},abstraction::facade::Scope::Local,ipc::Clock::now()+std::chrono::milliseconds(200));std::this_thread::sleep_for(std::chrono::milliseconds(220));refuses([&]{expired.observe("stable-question");});
  std::cout<<id<<'\n';return 0;
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
 

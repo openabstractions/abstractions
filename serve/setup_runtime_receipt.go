@@ -25,6 +25,8 @@ var errSetupReceiptCaller = errors.New("setup: presenter authority changed")
 var errSetupReceiptRequest = errors.New("setup: unknown app request")
 
 // Presenter state names a Book occurrence; it never contains a person's answer.
+// Requester is the verified subject of the app request the occurrence
+// answers, retained for its chat permission (setup_request_chat.go).
 type setupRuntimeReceipt struct {
 	Version    int                    `json:"version"`
 	Occurrence string                 `json:"occurrence"`
@@ -32,13 +34,27 @@ type setupRuntimeReceipt struct {
 	Started    time.Time              `json:"started"`
 	Key        string                 `json:"key,omitempty"`
 	Request    string                 `json:"request,omitempty"`
+	Requester  *setupRequester        `json:"requester,omitempty"`
 	Admission  *setupRuntimeAdmission `json:"admission,omitempty"`
 }
 
 type setupRuntimeAdmission struct {
-	Key     string `json:"key"`
-	Digest  string `json:"digest"`
-	Request string `json:"request,omitempty"`
+	Key       string          `json:"key"`
+	Digest    string          `json:"digest"`
+	Request   string          `json:"request,omitempty"`
+	Requester *setupRequester `json:"requester,omitempty"`
+}
+
+// setupRequester is the subject RequestSetup verified for the request.
+type setupRequester struct {
+	Account string `json:"account"`
+	Program string `json:"program"`
+}
+
+// validSetupRequester is a retained requester of request: a full subject,
+// present only with a request.
+func validSetupRequester(requester *setupRequester, request string) bool {
+	return requester == nil || request != "" && requester.Account != "" && requester.Program != ""
 }
 
 func decodeSetupRuntimeReceipt(raw []byte) (*setupRuntimeReceipt, error) {
@@ -66,11 +82,11 @@ func decodeSetupRuntimeReceipt(raw []byte) (*setupRuntimeReceipt, error) {
 	if applicationV3Strict(raw, &v) != nil || v.Version != 3 {
 		return nil, errors.New("setup: invalid runtime receipt")
 	}
-	if v.Admission != nil && (!agentHex(v.Admission.Key, 24) || !agentHex(v.Admission.Digest, 32)) {
+	if v.Admission != nil && (!agentHex(v.Admission.Key, 24) || !agentHex(v.Admission.Digest, 32) || !validSetupRequester(v.Admission.Requester, v.Admission.Request)) {
 		return nil, errors.New("setup: invalid admission identity")
 	}
-	current := agentHex(v.Occurrence, 16) && !v.Started.IsZero() && (v.Phase == "started" || v.Phase == "completed")
-	admitting := v.Admission != nil && v.Occurrence == "" && v.Started.IsZero() && v.Phase == "" && v.Key == "" && v.Request == ""
+	current := agentHex(v.Occurrence, 16) && !v.Started.IsZero() && (v.Phase == "started" || v.Phase == "completed") && validSetupRequester(v.Requester, v.Request)
+	admitting := v.Admission != nil && v.Occurrence == "" && v.Started.IsZero() && v.Phase == "" && v.Key == "" && v.Request == "" && v.Requester == nil
 	if !current && !admitting {
 		return nil, errors.New("setup: invalid runtime receipt")
 	}
@@ -152,6 +168,9 @@ func (q *setupRequests) report(ctx context.Context, d *applicationDirectory, s r
 		if err != nil || facts.Occurrence != "" {
 			return refuse(applications.OutcomeInvalid, "facts")
 		}
+		if receipt.Request != "" && len(facts.Targets) != 0 {
+			return refuse(applications.OutcomeInvalid, "request facts")
+		}
 		if err := q.validateFacts(ctx, d, facts); err != nil {
 			return refuse(applications.OutcomeConflict, "plan")
 		}
@@ -220,22 +239,25 @@ func (q *setupRequests) report(ctx context.Context, d *applicationDirectory, s r
 						}
 					}
 					v.Occurrence, v.Phase, v.Started = unfinished.ID, "started", unfinished.Asked
-					v.Key, v.Request = v.Admission.Key, v.Admission.Request
+					v.Key, v.Request, v.Requester = v.Admission.Key, v.Admission.Request, v.Admission.Requester
 				}
 			}
+			var requester *setupRequester
 			if receipt.Request != "" {
-				pending := q.currentLocked()
+				pending, subject := q.currentLocked(), q.subject
 				if pending == nil || pending.ID != receipt.Request {
-					pending = q.lastRequest
+					pending, subject = q.lastRequest, q.lastSubject
 				}
-				if pending == nil || pending.ID != receipt.Request || facts.Requester != pending.Application || facts.RequestUse != pending.Use {
+				if pending == nil || pending.ID != receipt.Request || facts.Requester != pending.Application || facts.RequestUse != pending.Use ||
+					subject.Account == "" || subject.Program == "" {
 					return nil, errSetupReceiptRequest
 				}
+				requester = &setupRequester{Account: subject.Account, Program: subject.Program}
 			}
 			if v == nil {
 				v = &setupRuntimeReceipt{Version: 3}
 			}
-			v.Admission = &setupRuntimeAdmission{Key: receipt.Key, Digest: digest, Request: receipt.Request}
+			v.Admission = &setupRuntimeAdmission{Key: receipt.Key, Digest: digest, Request: receipt.Request, Requester: requester}
 			return json.Marshal(v)
 		})
 	}
@@ -298,7 +320,7 @@ func (q *setupRequests) report(ctx context.Context, d *applicationDirectory, s r
 						return nil, err
 					}
 				}
-				v = &setupRuntimeReceipt{Version: 3, Occurrence: r.ID, Phase: "started", Started: r.Asked, Key: receipt.Key, Request: receipt.Request}
+				v = &setupRuntimeReceipt{Version: 3, Occurrence: r.ID, Phase: "started", Started: r.Asked, Key: receipt.Key, Request: receipt.Request, Requester: v.Admission.Requester}
 				changed = true
 			} else {
 				if v == nil || v.Occurrence != receipt.Occurrence {
@@ -313,6 +335,12 @@ func (q *setupRequests) report(ctx context.Context, d *applicationDirectory, s r
 				}
 				if v.Phase == "completed" {
 					return raw, nil
+				}
+				// The rule is written before the receipt says completed: a
+				// failed write leaves the receipt started for the presenter's
+				// next completed report.
+				if err := d.grantSetupRequesterChat(ctx, r, v.Requester, recheck); err != nil {
+					return nil, err
 				}
 				v.Phase = "completed"
 				changed = true
@@ -334,10 +362,10 @@ func (q *setupRequests) report(ctx context.Context, d *applicationDirectory, s r
 	}
 	if changed {
 		q.pending, q.lastReceived = nil, ""
-		q.lastRequest = nil
+		q.lastRequest, q.subject, q.lastSubject = nil, rights.Subject{}, rights.Subject{}
 		q.signalLocked()
 	}
-	if started && occurrence != "" {
+	if started && occurrence != "" && receipt.Request == "" {
 		// The person's Set up answer keeps the apps this occurrence names.
 		q.followSetupKeep(d, a.book, occurrence)
 	}

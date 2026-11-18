@@ -16,7 +16,7 @@ import (
 // OpenCode is a Bun standalone executable that runs any script under
 // BUN_BE_BUN and keeps Bun's version resource; it runs foreign code, so it
 // never answers for other applications, whatever its enrollment. A plain
-// enrolled program answers the same question.
+// enrolled program passes the caller check.
 func TestGatewayRequesterEnrolledOpenCodeAnswererReadsForbidden(t *testing.T) {
 	f := newAnswererFixture(t)
 	dir := filepath.Dir(f.cli.Program)
@@ -44,8 +44,8 @@ func TestGatewayRequesterEnrolledOpenCodeAnswererReadsForbidden(t *testing.T) {
 	}
 	plain := newAnswererFixture(t)
 	plain.enroll(t, plain.answerer)
-	if !plain.answerable(plain.me(), plain.ask(t, gateway, inference.ActionComplete, "host:lemonade"), "allow") {
-		t.Fatal("a plain enrolled answerer is refused the same question")
+	if enrolled, _, err := plain.a.answererGate(t.Context(), plain.me()); err != nil || !enrolled {
+		t.Fatal("a plain enrolled answerer failed the caller check", enrolled, err)
 	}
 	// The same binary is no shared interpreter: the account-wide defaults
 	// still reach it (RIGHTS-R22).

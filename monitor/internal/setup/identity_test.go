@@ -71,7 +71,7 @@ func withTheNoisePin(c Catalog) Catalog {
 	c.Components = slices.Clone(c.Components)
 	for i := range c.Components {
 		if c.Components[i].ID == "thenoise-engine" {
-			pin := theNoiseArtifact()
+			pin := checkedEngineArtifact()
 			c.Components[i].Artifact, c.Components[i].Pending = &pin, ""
 		}
 	}
@@ -100,7 +100,7 @@ func TestAnEarlierPlanKeepsItsPackagesWhenLemonadeIsOffered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a, ok := installed["thenoise-engine"]; !ok || a != theNoiseArtifact() {
+	if a, ok := installed["thenoise-engine"]; !ok || a != checkedEngineArtifact() {
 		t.Fatalf("installed under the new catalogue: %+v", installed)
 	}
 	again := mustPlan(t, current, TheNoise)

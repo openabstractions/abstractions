@@ -130,6 +130,9 @@ func (r *messagesReceiver) Reply(instance, sourceContext, id, body string) (msg.
 	if err != nil {
 		return result(msg.OutcomeUnavailable)
 	}
+	if (original.Kind == msg.KindNote || original.Kind == msg.KindReply) && original.Context == sourceContext {
+		return r.replyToNote(actor, instance, sourceContext, body, question, original, info)
+	}
 	if original.Kind != msg.KindQuestion || original.Context != sourceContext {
 		return result(msg.OutcomeForbidden)
 	}
@@ -166,6 +169,10 @@ func (r *messagesReceiver) Reply(instance, sourceContext, id, body string) (msg.
 		}
 		return out, nil
 	}
+	// The reply's intent is pinned: its send finishes even when the caller
+	// leaves now, or the question stays fenced by a reply never sent.
+	r, finished := r.finishing()
+	defer finished()
 	if request.PeerKey != "" {
 		return r.sendPairedMessageWithReceipt(instance, sourceContext, request, true, pin.Instance != instance), nil
 	}
@@ -179,6 +186,61 @@ func (r *messagesReceiver) Reply(instance, sourceContext, id, body string) (msg.
 		return result(msg.OutcomeUnknown)
 	}
 	return r.Send(instance, sourceContext, request)
+}
+
+// replyToNote answers a note addressed to this chat (S5 ruling 2026-11-22: a
+// turn a peer's note started replies in that thread). The answer is a note to
+// the sender's chat, threaded to the note: it carries the note's ID as
+// reply_to and its thread ID. A note has no task state, so nothing is pinned
+// or completed; the derived idempotency key makes the same body one message.
+// A paired computer's note is answered with a paired note to its chat, which
+// carries no local thread.
+func (r *messagesReceiver) replyToNote(actor messageActor, instance, sourceContext, body string, note *messageRecord, original *msg.SendRequest, info applicationAgentAdmission) (msg.SendResult, error) {
+	request := msg.SendRequest{To: "app:" + note.Actor.Application, Context: note.Actor.returnContext(), Kind: msg.KindNote,
+		Subject: messageReplySubject(original.Subject), Body: body, IdempotencyKey: simpleReplyKey(actor, instance, note.ID, body),
+		ExpiresUnixMs: messageNoteReplyExpiry(note)}
+	if remote := note.Actor.Remote; remote != nil {
+		if remote.ReceiverKey != info.Image.Key {
+			return msg.SendResult{Outcome: msg.OutcomeForbidden}, nil
+		}
+		request.PeerKey = remote.PeerKey
+		return r.sendPairedMessage(instance, sourceContext, request), nil
+	}
+	request.ReplyTo = note.ID
+	return r.Send(instance, sourceContext, request)
+}
+
+// noteReplyThread checks the parent of a reply that asks for no answer.
+// It must belong to this chat and return to its exact sender chat. It
+// returns the note's thread ID with sent, or the refusal outcome.
+func (r *messagesReceiver) noteReplyThread(actor messageActor, sourceContext string, request msg.SendRequest, receiver applicationAgentImage) (string, msg.Outcome) {
+	if request.Kind != msg.KindNote {
+		return "", msg.OutcomeInvalid
+	}
+	note, _, err := r.host.messages.readByID(r.ctx, request.ReplyTo)
+	if err != nil {
+		return "", msg.OutcomeUnavailable
+	}
+	if note == nil || note.Actor.Remote != nil || note.Actor.Account != actor.Account || !samePrograms(note.Receiver, actor.Program) {
+		return "", msg.OutcomeForbidden
+	}
+	original, err := decodeRetainedMessageRequest(note.Spec)
+	if err != nil {
+		return "", msg.OutcomeUnavailable
+	}
+	if (original.Kind != msg.KindNote && original.Kind != msg.KindReply) || original.Context != sourceContext || request.To != "app:"+note.Actor.Application ||
+		request.Context != note.Actor.returnContext() || !samePrograms(receiver.Program, note.Actor.Program) {
+		return "", msg.OutcomeForbidden
+	}
+	return note.ContextID, msg.OutcomeSent
+}
+
+// messageNoteReplyExpiry keeps a reply to a note for the sender as a reply to
+// a question waits for its asker: until the note's own expiry or 24 hours
+// after its acceptance, whichever is later, within the seven-day lifetime. It
+// reads only the note, so a retried reply carries the same request.
+func messageNoteReplyExpiry(note *messageRecord) int64 {
+	return min(max(note.ExpiresUnixMs, note.AcceptedAt+messageReplyGrace.Milliseconds()), note.AcceptedAt+messageSendLifetimeMs)
 }
 
 // The question can expire before its accepted reply. Use its retained route

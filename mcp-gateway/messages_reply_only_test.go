@@ -80,7 +80,8 @@ func toolText(out *mcp.CallToolResult) string {
 	return strings.Join(text, "\n")
 }
 
-const replyOnlyRefusal = "This turn was started by a message from Peer. Ask the person to allow more for this conversation."
+const replyOnlyRefusal = "This turn was started by a message from Peer. Ask the person to allow more for this conversation. Call oa_messages_request_full_tools to ask."
+const codexReplyOnlyRefusal = "OpenAbstractions is limiting this chat after a message from Peer. To do more, call oa_messages_request_full_tools to ask the person."
 
 // S5 ruling 2026-11-22, Codex test: an OA commit-class app command from a
 // wake-started turn is refused with the ruling's reason; reading and
@@ -145,11 +146,11 @@ func TestReplyOnlyCodexWakeStartedTurnRefusesCommitCommand(t *testing.T) {
 
 	// The commit-class command is refused before it reaches OA.
 	out := call(gateway.ToolApplicationsCall, commit)
-	if !out.IsError || toolText(out) != replyOnlyRefusal || len(oa.calls) != 1 {
+	if !out.IsError || toolText(out) != codexReplyOnlyRefusal || len(oa.calls) != 1 {
 		t.Fatal("commit-class command from a woken turn", out.IsError, toolText(out), oa.calls)
 	}
-	for _, name := range []string{"oa_messages_send", "oa_image_generate", gateway.ToolApplicationsOpen, "oa_messages_request_access", "oa_asks_answer"} {
-		if out := call(name, map[string]any{}); !out.IsError || toolText(out) != replyOnlyRefusal {
+	for _, name := range []string{"oa_messages_send", "oa_image_generate", gateway.ToolApplicationsOpen, "oa_messages_request_access"} {
+		if out := call(name, map[string]any{}); !out.IsError || toolText(out) != codexReplyOnlyRefusal {
 			t.Fatal(name, "was not refused", toolText(out))
 		}
 	}
@@ -161,7 +162,7 @@ func TestReplyOnlyCodexWakeStartedTurnRefusesCommitCommand(t *testing.T) {
 	if out := call("oa_messages_reply", map[string]any{"message_id": "m1", "body": "Done reading."}); out.IsError || probe.replyID != "m1" {
 		t.Fatal("reply in the thread", toolText(out), probe.replyID)
 	}
-	if out := call("oa_messages_reply", map[string]any{"message_id": "older", "body": "x"}); !out.IsError || toolText(out) != replyOnlyRefusal || probe.replyID != "m1" {
+	if out := call("oa_messages_reply", map[string]any{"message_id": "older", "body": "x"}); !out.IsError || toolText(out) != replyOnlyEarlierMessage || probe.replyID != "m1" {
 		t.Fatal("a reply outside the woken thread passed", toolText(out), probe.replyID)
 	}
 	// The watch result tells the adapter the live answer.
@@ -208,7 +209,7 @@ func TestReplyOnlyCodexWakeStartedTurnRefusesCommitCommand(t *testing.T) {
 	probe.page = wire.Page{Outcome: wire.OutcomePage, Messages: []wire.Message{question}}
 	call("oa_messages_wait", map[string]any{"wait_ms": 0})
 	probe.page = wire.Page{Outcome: wire.OutcomePage}
-	if out := call(gateway.ToolApplicationsCall, commit); !out.IsError || toolText(out) != replyOnlyRefusal {
+	if out := call(gateway.ToolApplicationsCall, commit); !out.IsError || toolText(out) != codexReplyOnlyRefusal {
 		t.Fatal("a ticketless read of a held Codex pointer was not reply-only", toolText(out))
 	}
 	if len(oa.calls) != 4 {
@@ -294,7 +295,7 @@ func TestReplyOnlyRemoteSenderIsNeverFullPermitted(t *testing.T) {
 			t.Fatal("a remote sender was decided as a local rule", decided)
 		}
 	}
-	if full := b.peerFullTools(ctx); full == nil || *full {
+	if full, _ := b.peerFullTools(ctx, false); full == nil || *full {
 		t.Fatal("watch reported full use for a remote sender")
 	}
 	if !b.replyOnly.canReply("m2") {
@@ -349,7 +350,7 @@ func TestReplyOnlyCodexLateTurnAfterTheSlotWasReplaced(t *testing.T) {
 	if _, err := b.MessagesWait(ctx, gateway.MessagesWaitInput{WakeTicket: late}); err != nil {
 		t.Fatal(err)
 	}
-	if reason := b.ReplyOnlyRefusal(ctx, "oa_messages_send", nil); reason != replyOnlyRefusal {
+	if reason := b.ReplyOnlyRefusal(ctx, "oa_messages_send", nil); reason != codexReplyOnlyRefusal {
 		t.Fatal("the late pointer's turn was not reply-only", reason)
 	}
 	// A ticket this ledger never issued marks nothing.
@@ -359,5 +360,71 @@ func TestReplyOnlyCodexLateTurnAfterTheSlotWasReplaced(t *testing.T) {
 	}
 	if reason := b.ReplyOnlyRefusal(ctx, "oa_messages_send", nil); reason != "" {
 		t.Fatal("an unknown ticket marked the turn", reason)
+	}
+}
+
+// Architect ruling 2026-11-28, 2(b): a turn a report woke stays reply-only
+// and may send to that report's receiver chat, in the prepared or the
+// one-call form. Other chats, replies and withdrawals stay refused, and a
+// delivered report opens nothing. A report names no sender of the turn, and a
+// turn a peer message started or joined opens no resend (security review
+// 2026-11-28, 1).
+func TestReplyOnlyUndeliveredReportAllowsResendToItsChat(t *testing.T) {
+	ctx := context.Background()
+	b := &messagesBackend{Backend: &replyOnlyOA{}, application: "oa-claude-integration", replyOnly: new(replyOnlyTurn)}
+	undelivered, delivered := wire.DeliveryUndelivered, wire.DeliveryDelivered
+	report := func(delivery *wire.Delivery, contextName string) wire.Message {
+		return wire.Message{Header: wire.Header{MessageID: "m-" + contextName, From: "app:oa-codex-integration", FromContext: contextName, To: "app:oa-claude-integration", Context: "chat-claude", Kind: wire.KindNote, Delivery: delivery}}
+	}
+	refused := func(args string) bool {
+		t.Helper()
+		return b.ReplyOnlyRefusal(ctx, gateway.ToolMessagesSend, []byte(args)) != ""
+	}
+	if got := b.eligibleWakeSenders([]wire.Header{report(&undelivered, "chat-codex").Header}); len(got) != 0 {
+		t.Fatal("a report named a sender of the turn", got)
+	}
+	b.replyOnly.mark(nil, []wire.Message{report(&delivered, "chat-other")})
+	if !refused(`{"to":"app:oa-codex-integration","context":"chat-other","kind":"note","body":"again"}`) {
+		t.Fatal("a delivered report opened a send")
+	}
+	b.replyOnly.read([]wire.Message{report(&undelivered, "chat-codex")})
+	for _, args := range []string{
+		`{"to":"app:oa-codex-integration","context":"chat-codex","kind":"note","body":"again","idempotency_key":"k","expires_unix_ms":1}`,
+		`{"receiver":"Codex","context":"chat-codex","body":"again"}`,
+		`{"receiver":"app:oa-codex-integration","context":"chat-codex","body":"again"}`,
+	} {
+		if refused(args) {
+			t.Fatal("resend to the report's chat refused", args)
+		}
+	}
+	for _, args := range []string{
+		`{"receiver":"Codex","body":"again"}`,
+		`{"receiver":"Codex","context":"chat-other","body":"again"}`,
+		`{"receiver":"Claude","context":"chat-codex","body":"again"}`,
+		`{"to":"app:oa-codex-integration","context":"chat-codex","kind":"note","body":"again","withdraw":"m1"}`,
+		`{"to":"app:oa-codex-integration","context":"chat-codex","kind":"reply","reply_to":"m1","body":"again"}`,
+		`{"receiver":"Codex","to":"app:oa-opencode-integration","context":"chat-codex","body":"again"}`,
+	} {
+		if !refused(args) {
+			t.Fatal("a send outside the report's chat was allowed", args)
+		}
+	}
+	if b.replyOnly.canReply("m-chat-codex") {
+		t.Fatal("a report became answerable")
+	}
+	paired := report(&undelivered, "chat-paired")
+	paired.Header.Reference = &wire.MessageRef{OwnerPeerKey: strings.Repeat("a", 64), MessageID: "p1"}
+	b.replyOnly.read([]wire.Message{paired})
+	if !refused(`{"receiver":"Codex","context":"chat-paired","body":"again"}`) {
+		t.Fatal("a paired send's report opened a local send")
+	}
+	// A peer's message joins the turn: the resend closes.
+	b.replyOnly.read([]wire.Message{{Header: wire.Header{MessageID: "peer-1", From: "app:peer-app", To: "app:oa-claude-integration", Kind: wire.KindNote}}})
+	if !refused(`{"receiver":"Codex","context":"chat-codex","body":"again"}`) {
+		t.Fatal("a peer-joined turn kept the resend")
+	}
+	b.replyOnly.end()
+	if refused(`{"receiver":"Codex","context":"chat-other","body":"again"}`) {
+		t.Fatal("an ended mark still refused")
 	}
 }

@@ -45,7 +45,10 @@ func TestAgentAttachNeverOffersSupersededFork(t *testing.T) {
 	for i, id := range []string{first, second, third} {
 		writeAttachSession(t, configuration, "C--work-person", id, now.Add(time.Duration(i)*time.Minute))
 	}
-	held := agentHeldSessions(state)
+	held, err := agentHeldSessions(ctx, state)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, id := range []string{first, second, third} {
 		if !held[id] {
 			t.Fatal("fork not held", id, held)

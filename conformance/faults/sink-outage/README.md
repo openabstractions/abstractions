@@ -50,6 +50,26 @@ they sum to the final `dropped` count, that each `since` and `until` is a
 fixed-width instant with `since` not after `until`, and that a later gap
 record's `since` is the previous one's `until` (`LOG-S13`).
 
+## The oversized record
+
+A second fixture, `oversized-record.json`, states `LOG-S12`'s rule for a record
+that can never be delivered (architect ruling 2026-11-24 generated-only 4(b)).
+The fake sink refuses the record whose message is `refuse` with the error the
+language's transport raises for a frame over its limit, before sending:
+
+| language | refusal |
+| --- | --- |
+| Go | `listen.ErrFrameTooLarge` |
+| Python | `abstraction.ipc.FrameError` with status `INVALID_ARGUMENT`, nothing transferred |
+| C++ | `abstraction::ipc::FrameError` with `Status::InvalidArgument` |
+| Rust | the crate's mapping of a native `TransportError` with status `INVALID_ARGUMENT`, nothing transferred |
+| JavaScript | a connector `FrameError` with status `ipcInvalidArgument`, nothing transferred |
+
+The handler logs an ordinary record, the refused one and another ordinary
+record. The refused record is counted failed and leaves the queue. Both
+ordinary records arrive in order, the handler never rebinds, never fails and
+reports no transition, and no reporter line is written.
+
 ## Where it runs
 
 | language | test |
@@ -57,5 +77,5 @@ record's `since` is the previous one's `until` (`LOG-S13`).
 | Go | `abstraction-logging/go/sink_outage_test.go` `TestSinkOutageFixture` |
 | Python | `abstraction-logging/py/test_sink_outage.py` |
 | C++ | `abstraction-logging/cpp/test/sink_outage.cpp` (ctest `logging_sink_outage`) |
-| Rust | `abstraction-facade/rust-logging` `sink_outage_fixture` |
+| Rust | `abstraction-facade/rust-logging` `sink_outage_fixture`; through `log::info!`, `abstraction-facade/rust-log-over-abstraction-logging` `sink_outage_through_log_macros` |
 | JavaScript | `abstraction-facade/javascript/test/logging.test.mjs` "sink-outage fixture" |

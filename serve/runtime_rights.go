@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	configwire "github.com/openabstractions/abstraction-config/go/abstraction/config"
 	credentials "github.com/openabstractions/abstraction-credentials/go"
 	credservice "github.com/openabstractions/abstraction-credentials/go/service"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -26,12 +28,14 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-identity/remote"
 	inference "github.com/openabstractions/abstraction-inference/go"
+	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
 	"github.com/openabstractions/abstraction-model/go/releasefiles"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsservice "github.com/openabstractions/abstraction-rights/go/authorization"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // Installation provenance and the marker that records it
@@ -48,7 +52,15 @@ const (
 // the in-process decision point its resource services ask, the operator
 // programs that administer it, and the installation rules those programs hold.
 type runtimeRights struct {
+	adoptionPrivateState     bool
+	adoptionReadPolicy       bool
+	adoptionInitialize       bool
+	adoptionReadPredecessor  bool
+	adoptionResetHeld        bool
+	policyOutage             bool
 	policy                   *rights.DecisionPolicy
+	automaticReceipts        automaticPermissionReceipts
+	installedPredecessor     func(context.Context) (*predecessorProviderRoster, error)
 	path                     string
 	marker                   string
 	owner                    string
@@ -67,16 +79,27 @@ type runtimeRights struct {
 	// decision (runtime_asks.go) and returns the id of the question that is
 	// pending for it, or "". Nil admits none. Assign before serving.
 	firstUse func(subject rwire.Subject, publisher func() asks.Publisher, action, resource string) string
+	// firstUseHost admits a complete question for the host selection in ctx.
+	firstUseHost func(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, resource string, extension *asks.ExtensionDisplay) string
+	// firstUseExtension is firstUse for a call a browser extension made
+	// through the gateway window (inference ruling 39): the question targets
+	// the browser program and names the extension beside it. Nil admits none.
+	// Assign before serving.
+	firstUseExtension func(subject rwire.Subject, publisher func() asks.Publisher, action, resource string, extension asks.ExtensionDisplay, paired bool) string
 	// awaitQuestions waits for the first-use questions firstUse returned
 	// (runtime_asks.go, INF-W10). Nil waits for none. Assign before serving.
 	awaitQuestions func(ctx context.Context, subject rwire.Subject, ids []string) bool
+	// confirmAllowedQuestions reads the effect of this frame's settled Allow.
+	confirmAllowedQuestions func(context.Context, rwire.Subject, []string, string) (bool, error)
 	// pendingQuestions returns which of the first-use questions firstUse
 	// returned are still pending about subject (runtime_asks.go, INF-W11).
 	// Nil names none. Assign before serving.
-	pendingQuestions func(subject rwire.Subject, ids []string) ([]string, error)
+	pendingQuestions        func(subject rwire.Subject, ids []string) ([]string, error)
+	pendingQuestionsContext func(context.Context, rwire.Subject, []string) ([]string, error)
 	// pairedInput admits the paired input-profile question a consuming request
 	// raised (runtime_asks.go, INF-V4). Nil admits none. Assign before serving.
-	pairedInput func(subject rwire.Subject, publisher func() asks.Publisher, resource string) string
+	pairedInput            func(subject rwire.Subject, publisher func() asks.Publisher, resource string) string
+	pairedInputWithContext func(context.Context, rwire.Subject, func() asks.Publisher, string) string
 	// typedFirstUse admits a canonical service effect after a quiet missing
 	// permit and returns the id of the question pending for it, or "".
 	// Assign before serving; the Asks owner owns occurrence and consent lifecycle.
@@ -91,12 +114,25 @@ type runtimeRights struct {
 	// RIGHTS-O17); nil until configureChanges.
 	changes *rightsChanges
 	// operatorDirect admits a peer's operator edits and answers as the
-	// person's own. It is a test seam: the shipped runtime leaves it nil, so
-	// only the Panel window and its presenter edit directly.
+	// person's own. The shipped runtime leaves it nil, so only the Panel
+	// window and its presenter edit directly; engine check's runtime admits
+	// its own program (ownProgramPeer), and tests set it.
 	operatorDirect func(*identity.Peer) bool
+	// launcher is the process that started engine check's runtime
+	// (--engine-check), the check itself, by its id and creation time; the
+	// zero value on every other runtime.
+	launcher identity.Process
+	// engineCheck is set on engine check's own runtime, whose launcher is
+	// its one editor (architect ruling 48a.1): no Panel window, presenter,
+	// exempt caller or person's question edits or answers there.
+	engineCheck bool
 	// composedChanges lets a test adjust the change gate once it is composed;
 	// nil in the shipped runtime.
 	composedChanges func(*rightsChanges)
+	// serving recognizes the serving runtime process (runtime_serving.go).
+	// Nil recognizes none: a rule the runtime wrote then admits no live
+	// process of a runtime image beyond operator administration.
+	serving func(*identity.Peer) bool
 }
 
 // decideRemote maps the live paired key for each evaluation. The optional
@@ -138,7 +174,11 @@ type defaultsMarker struct {
 // composeRights opens the decision policy in the runtime's state directory, or
 // returns nil when the runtime selected explicit endpoints without one. Every
 // gated action is then unavailable: an absent policy is never permission.
-func composeRights(options runtimeFlags) (retained *runtimeRights, _ error) {
+func composeRights(options runtimeFlags) (*runtimeRights, error) {
+	return composeRightsBeforeLoad(nil, options)
+}
+
+func composeRightsBeforeLoad(start context.Context, options runtimeFlags) (retained *runtimeRights, _ error) {
 	state, err := credentialsState(options)
 	if err != nil || state == "" {
 		return nil, err
@@ -158,7 +198,7 @@ func composeRights(options runtimeFlags) (retained *runtimeRights, _ error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &runtimeRights{owner: account.Uid, kind: "posix", endpoint: endpoint, operators: operators, panels: panels,
+	r := &runtimeRights{owner: account.Uid, kind: "posix", endpoint: endpoint, operators: operators, panels: panels, adoptionPrivateState: options.stateDir != "",
 		path: filepath.Join(state, "rights", "decisions.json"), marker: filepath.Join(state, "rights", defaultsMarkerFile)}
 	defer func() {
 		if retained == nil {
@@ -168,33 +208,121 @@ func composeRights(options runtimeFlags) (retained *runtimeRights, _ error) {
 	if runtime.GOOS == "windows" {
 		r.kind = "windows"
 	}
-	if err := os.MkdirAll(filepath.Dir(r.path), 0o700); err != nil {
-		return nil, err
+	if options.stateDir == "" && options.isolated == "" {
+		r.installedPredecessor = readInstalledProviderPredecessor
 	}
-	// A policy file that cannot be read keeps the policy: every decision reads
-	// unavailable until the file is repaired, and the error is reported.
+	if start != nil {
+		if err := r.beginAutomaticPermissionAdoption(start); err != nil {
+			return nil, err
+		}
+	}
 	catalog, definitionErr := grants.SelectorPermissionDefinitions(grants.SelectorServices{})
 	if definitionErr != nil {
 		return nil, definitionErr
 	}
-	r.policy, err = rights.LoadDecisionPolicyWithDefinitions(r.path, rwire.ResourceActions, catalog)
-	if r.policy == nil {
-		return nil, err
+	if start == nil || r.adoptionInitialize {
+		if err := os.MkdirAll(filepath.Dir(r.path), 0o700); err != nil {
+			return nil, err
+		}
+	}
+	if start == nil || r.adoptionReadPolicy || r.adoptionInitialize {
+		r.policy, err = rights.LoadDecisionPolicyWithDefinitions(r.path, rwire.ResourceActions, catalog)
+		if r.policy == nil {
+			return nil, err
+		}
+	}
+	if start != nil {
+		if r.policy != nil && r.adoptionReadPolicy {
+			r.policy.StateRequired = true
+			if err == nil {
+				err = r.policy.CheckState(start)
+			}
+		}
+		if r.policy == nil || err != nil {
+			cause := "the account could not be adopted, so no policy was loaded"
+			if err != nil {
+				cause = err.Error()
+			}
+			r.policyOutage = true
+			if r.policy == nil {
+				r.policy = &rights.DecisionPolicy{StateRequired: true, Definitions: catalog}
+			}
+			r.policy.StateRequired = true
+			// Close seals decision and edit admission for this start. A file
+			// restored after the startup check is first used on a new start.
+			r.policy.Close()
+			slog.Warn("rights: decision state unavailable at startup; rights stay off for this run", "cause", cause)
+			err = nil
+		} else if r.adoptionReadPredecessor {
+			r.adoptPriorPermissionTargets(start)
+		}
+		if !r.policyOutage && r.automaticReceipts.adoptionPending.Load() {
+			if r.adoptionResetHeld {
+				slog.Warn("rights: permission adoption held. Check for an unfinished factory reset")
+			} else {
+				slog.Warn("rights: automatic permission adoption awaits prior registration evidence")
+			}
+		}
 	}
 	r.policy.Logger = slog.Default()
+	if !r.policyOutage {
+		r.policy.UseIntegrityRecord(integrityRecordPath(state))
+	}
 	r.policy.MetaHolder = r.refuseAnswerer
+	r.policy.BeforeRemoval = r.recordAutomaticPermissionRemoval
+	r.serving = runtimeServingProcess(func(err error) { slog.Warn(err.Error()) })
 	// Account-wide defaults (rights RIGHTS-R22, VISION 2026-10-07): every
 	// program of this account may register itself, ask, announce, notify and
 	// download unless its own rule or the switch says otherwise. A script host
 	// never receives one; a remote peer's mapped namespace is another account.
-	if configureErr := r.policy.ConfigureDefaults(r.owner, r.accountDefaults(), defaultExcluded); configureErr != nil {
-		return nil, configureErr
+	if !r.policyOutage {
+		if configureErr := r.policy.ConfigureDefaults(r.owner, r.accountDefaults(), defaultExcluded); configureErr != nil {
+			return nil, configureErr
+		}
 	}
 	r.operatorDirect = testOperatorDirect
+	r.engineCheck = options.engineCheck
+	if options.engineCheck && r.operatorDirect == nil {
+		// A launcher whose creation time cannot be read, or a process that
+		// started after this runtime and reuses the launcher's id, edits
+		// nothing here.
+		if launcher, err := identity.ParentProcess(); err != nil {
+			slog.Warn("engine check: no launcher", "error", err)
+		} else {
+			r.launcher = launcher
+		}
+		r.operatorDirect = r.ownProgramPeer
+	}
 	if options.composedRights != nil {
 		options.composedRights(r)
 	}
 	return r, err
+}
+
+// ownProgramPeer admits, as the person's own operator, the process that
+// started this runtime when it runs the runtime's own program under this
+// account outside every box. Only engine check's runtime (--engine-check,
+// architect ruling 48.1) sets it: that isolated runtime is the check's,
+// started by the check from its own program, and the check writes its test
+// rules and its package's declaration there as its operator. Its policy
+// governs that runtime's state folder alone, which the check removes when it
+// ends; the person's runtime and every other isolated one keep RIGHTS-O17.
+// The launcher is named by its process instance, read when this runtime
+// starts and compared by identity.SameProcessInstance (ID-M8), so a later
+// process that reuses the id is not the launcher.
+func (r *runtimeRights) ownProgramPeer(peer *identity.Peer) bool {
+	if peer == nil || len(r.operators) == 0 || r.launcher.PID <= 1 || r.launcher.StartTime.IsZero() && r.launcher.Generation == 0 {
+		return false
+	}
+	if _, boxed := identity.BoxSubjectOf(peer); boxed {
+		return false
+	}
+	process, err := peer.Process.AtLeast(identity.ProofBound)
+	if err != nil || identity.SameProcessInstance(process, r.launcher) != nil {
+		return false
+	}
+	subject, err := credservice.SubjectFromPeer(peer)
+	return err == nil && subject.Account == r.owner && !identity.ValidOneBoxSubject(subject.Program) && samePrograms(subject.Program, r.operators[0])
 }
 
 // testOperatorDirect is this package's tests' default for operatorDirect:
@@ -389,10 +517,13 @@ type panelRoster struct {
 // that one's path. The runtime holds each image open, and a file opened with
 // delete sharing can be renamed away and replaced in a user-writable install
 // folder; the moved original then fails closed, as does any image no longer at
-// its path.
-func currentImage(ctx context.Context, image fileid.FileID, held []fileid.Handle, paths []string) bool {
+// its path. program, the path the caller's image was opened from, must be
+// that held path by name (product.SameProgram): a hard link to the image
+// under another name fails, and the installed name keeps working (security
+// review of RULING-2026-12-06-presenter-declarer).
+func currentImage(ctx context.Context, image fileid.FileID, program string, held []fileid.Handle, paths []string) bool {
 	for i, h := range held {
-		if !image.Equal(h.FileID()) || i >= len(paths) {
+		if !image.Equal(h.FileID()) || i >= len(paths) || !product.SameProgram(program, paths[i]) {
 			continue
 		}
 		now, err := panelImage(ctx, fileid.Self, paths[i], fileid.FollowLocalLinks)
@@ -441,6 +572,8 @@ func (p *panelRoster) close() {
 
 func (r *runtimeRights) close() {
 	if r != nil {
+		r.flushAutomaticReceipts(context.Background())
+		r.reportAutomaticReceiptFailure()
 		r.panels.close()
 	}
 }
@@ -461,22 +594,73 @@ func (r *runtimeRights) isPanel(program string) bool {
 }
 
 func (r *runtimeRights) isPanelPeer(ctx context.Context, peer *identity.Peer) bool {
+	if boxedPeer(peer) {
+		return false
+	}
 	path, err := peer.Path.AtLeast(listen.Program.Path)
 	return err == nil && r.matchesPanel(ctx, peer, path, fileid.RefuseLinks)
+}
+
+// boxedPeer reports a peer whose user runs in an operating-system container,
+// an OA box among them (identity ID-O1). A boxed process that starts the
+// Panel's or the presenter's image is the box, never the person's window.
+func boxedPeer(peer *identity.Peer) bool {
+	if peer == nil {
+		return true
+	}
+	// A user below the kernel's proof, an anonymous pipe client among them,
+	// cannot show it is outside a box and counts as boxed.
+	u, err := peer.User.AtLeast(identity.ProofKernel)
+	return err != nil || u.Container.In()
+}
+
+// errNotPanelLogReader refuses the person's memory read to every caller but
+// the Panel.
+var errNotPanelLogReader = errors.New("runtime: only the Panel reads every application's memory")
+
+// panelLogReads admits the person's Panel to read every application's records
+// in memory (logging LOG-P11, owner choice O3: the person reads always). The
+// caller must be an admitted Panel image by file identity, and its whole-history
+// read must be permitted, which a typed application-log block refuses
+// (LOG-P6). Other operator programs, the CLI among them, read only their own
+// records or under an application-log rule: they print what they read, and
+// memory records exist in no file the caller could read itself.
+func (r *runtimeRights) panelLogReads(history func(context.Context, *identity.Peer) error) func(context.Context, *identity.Peer) error {
+	if r == nil || history == nil {
+		return nil
+	}
+	return func(ctx context.Context, peer *identity.Peer) error {
+		if !r.isPanelPeer(ctx, peer) {
+			return errNotPanelLogReader
+		}
+		// The decision names the reading process (runtime_serving.go).
+		return history(withCallerPeer(ctx, peer), peer)
+	}
 }
 
 // isPresenterPeer matches a live peer against the installed Asks presenter's
 // image, by file identity, refusing links, as isPanelPeer does.
 func (r *runtimeRights) isPresenterPeer(ctx context.Context, peer *identity.Peer) bool {
-	if len(r.panels.presenters) == 0 {
+	if len(r.panels.presenters) == 0 || boxedPeer(peer) {
 		return false
 	}
 	path, err := peer.Path.AtLeast(listen.Program.Path)
 	if err != nil {
 		return false
 	}
-	image, err := panelImage(ctx, peer, path, fileid.RefuseLinks)
-	return err == nil && currentImage(ctx, image, r.panels.presenters, r.panels.presenterPaths)
+	return r.matchesPresenter(ctx, peer, path, fileid.RefuseLinks)
+}
+
+// matchesPresenter reports whether program, opened for peer, is the
+// installed Asks presenter image this runtime holds, by file identity. It is
+// the one check behind isPresenterPeer and the Presenter's declarer standing
+// (RULING-2026-12-06-presenter-declarer item 2).
+func (r *runtimeRights) matchesPresenter(ctx context.Context, peer fileid.Peer, program string, links fileid.Links) bool {
+	if len(r.panels.presenters) == 0 {
+		return false
+	}
+	image, err := panelImage(ctx, peer, program, links)
+	return err == nil && currentImage(ctx, image, program, r.panels.presenters, r.panels.presenterPaths)
 }
 
 func (r *runtimeRights) matchesPanel(ctx context.Context, peer fileid.Peer, program string, links fileid.Links) bool {
@@ -484,13 +668,19 @@ func (r *runtimeRights) matchesPanel(ctx context.Context, peer fileid.Peer, prog
 		return false
 	}
 	image, err := panelImage(ctx, peer, program, links)
-	return err == nil && currentImage(ctx, image, r.panels.images, r.panels.imagePaths) && !r.panels.excludes(ctx, image)
+	return err == nil && currentImage(ctx, image, program, r.panels.images, r.panels.imagePaths) && !r.panels.excludes(ctx, image)
 }
 
-// authorizeOperator admits the operator programs of this account.
+// authorizeOperator admits the operator programs of this account. A process
+// inside an OA box is never one, whatever its image (rights RIGHTS-B1, box
+// admission ruling §3 condition 2): the rights operator, the asks operator
+// doors, machines@1 and the configuration key-read proof refuse it here.
 func (r *runtimeRights) authorizeOperator(_ context.Context, peer *identity.Peer) error {
+	if _, boxed := identity.BoxSubjectOf(peer); boxed {
+		return rightsservice.ErrOperatorForbidden
+	}
 	subject, err := credservice.SubjectFromPeer(peer)
-	if err != nil || subject.Account != r.owner || !r.isOperator(subject.Program) {
+	if err != nil || subject.Account != r.owner || identity.ValidOneBoxSubject(subject.Program) || !r.isOperator(subject.Program) {
 		return rightsservice.ErrOperatorForbidden
 	}
 	return nil
@@ -511,49 +701,72 @@ func (r *runtimeRights) decider() host.Decider {
 // existing rule on the same target, a deny included, is left as it is. From
 // then on the policy file is required: a removed file is an outage.
 func (r *runtimeRights) install(actions []string, rules []installationRule) error {
+	return r.installContext(context.Background(), actions, rules)
+}
+
+// installContext is install bounded by ctx: the runtime's start passes its
+// own context, so a cancelled start stops the installation's writes.
+func (r *runtimeRights) installContext(ctx context.Context, actions []string, rules []installationRule) error {
+	if r.policyOutage {
+		return rights.ErrDecisionStateMissing
+	}
 	// An installation may create the policy and then stop on a later rule.
 	// Its absence must remain an outage on every return path.
-	defer func() {
-		if _, err := os.Stat(r.path); err == nil {
-			r.policy.StateRequired = true
-		}
-	}()
+	if !r.policy.StateRequired {
+		defer func() {
+			if _, err := os.Stat(r.path); err == nil {
+				r.policy.StateRequired = true
+			}
+		}()
+	}
 	// The marker exists before this installation can create the policy file
 	// (RegisterAction creates it), so a concurrent installation never reads
 	// that new file as one made before the marker.
-	marker, markerErr := r.startMarker()
-	// Without a marker file (an I/O or lock failure) nothing is registered:
-	// a policy file created now would read at the next start as one made
-	// before the marker, crediting credentials rules nobody wrote. An
-	// invalid marker exists, so the actions are still registered.
-	var invalid invalidMarkerError
-	if markerErr != nil && !errors.As(markerErr, &invalid) {
+	_, markerErr := r.startMarker()
+	if !r.mayRegisterActions(markerErr) {
 		return markerErr
 	}
-	for _, action := range actions {
-		if err := r.policy.RegisterAction(action); err != nil {
-			return errors.Join(markerErr, fmt.Errorf("rights: register %s: %w", action, err))
-		}
+	// One edit registers the whole catalogue: a fresh account's first start
+	// writes the policy once, not once per action.
+	registerErr := r.policy.RegisterActions(actions)
+	if registerErr != nil && !errors.Is(registerErr, rights.ErrCatalogueFull) {
+		return errors.Join(markerErr, fmt.Errorf("rights: register the runtime's actions: %w", registerErr))
 	}
 	if markerErr != nil {
 		return markerErr
 	}
-	applied := map[appliedRule]bool{}
-	for _, a := range marker.Applied {
-		applied[a] = true
+	if registerErr != nil {
+		registered, err := r.policy.Catalogue()
+		if err != nil {
+			return errors.Join(registerErr, err)
+		}
+		for _, action := range actions {
+			if !slices.Contains(registered, action) {
+				slog.Warn("rights: installation action did not fit", "action", action)
+			}
+		}
+		rules = slices.DeleteFunc(slices.Clone(rules), func(rule installationRule) bool {
+			return !slices.Contains(registered, rule.Action)
+		})
 	}
-	failure := r.apply(r.operators, rules, applied)
-	marker.Applied = marker.Applied[:0]
-	for key := range applied {
-		marker.Applied = append(marker.Applied, key)
+	var edits []rwire.PolicyRule
+	for _, program := range r.operators {
+		edits = append(edits, r.permissionRules(program, rules)...)
 	}
-	if err := r.writeMarker(marker); err != nil {
-		return errors.Join(failure, err)
+	return r.ensureAutomaticPermissions(ctx, edits, rights.RuleEdit{By: r.self(), Why: installationWhy})
+}
+
+func (r *runtimeRights) mayRegisterActions(markerErr error) bool {
+	if markerErr == nil {
+		return true
 	}
-	if failure != nil {
-		return failure
+	if r.automaticReceipts.adoptionChecked.Load() {
+		// Only a previously readable policy may register actions without a
+		// working marker. StateRequired also guards the locked save.
+		return r.adoptionReadPolicy && r.policy.StateRequired
 	}
-	return nil
+	var invalid invalidMarkerError
+	return errors.As(markerErr, &invalid)
 }
 
 // installFor writes the same rules for programs that are not operators: a
@@ -561,73 +774,30 @@ func (r *runtimeRights) install(actions []string, rules []installationRule) erro
 // runtime launches it and it then acts as itself. A rule the person revoked is
 // never written again, and an existing rule on the same target is left as it
 // is.
-func (r *runtimeRights) installFor(programs []string, rules []installationRule) error {
+func (r *runtimeRights) installFor(ctx context.Context, programs []string, rules []installationRule) error {
 	if r == nil || len(programs) == 0 || len(rules) == 0 {
 		return nil
 	}
 	// As in install: the marker exists before a rule written here can
 	// create the policy file.
-	marker, err := r.startMarker()
-	if err != nil {
+	if _, err := r.startMarker(); err != nil {
 		return err
 	}
-	applied := map[appliedRule]bool{}
-	for _, a := range marker.Applied {
-		applied[a] = true
-	}
-	failure := r.apply(programs, rules, applied)
-	marker.Applied = marker.Applied[:0]
-	for key := range applied {
-		marker.Applied = append(marker.Applied, key)
-	}
-	if err := r.writeMarker(marker); err != nil {
-		return errors.Join(failure, err)
-	}
-	return failure
-}
-
-// apply writes each rule a program has not received before and records it.
-func (r *runtimeRights) apply(programs []string, rules []installationRule, applied map[appliedRule]bool) error {
-	var failure error
+	var edits []rwire.PolicyRule
 	for _, program := range programs {
-		for _, rule := range rules {
-			key := appliedRule{program, rule.Action, rule.Resource}
-			if applied[key] {
-				continue
-			}
-			if failure = r.setInstallationRule(rwire.Subject{Account: r.owner, Program: program}, rule); failure != nil {
-				break
-			}
-			applied[key] = true
-		}
-		if failure != nil {
-			break
-		}
+		edits = append(edits, r.permissionRules(program, rules)...)
 	}
-	return failure
+	return r.ensureAutomaticPermissions(ctx, edits, rights.RuleEdit{By: r.self(), Why: installationWhy})
 }
 
-// setInstallationRule writes one permit rule with why "installation" at the
-// current revision, unless a rule on that target already exists. A conflict
-// means another edit landed first and nothing was written; the rule is read and
-// tried again. A file changed outside the policy's lock reads as a conflict
-// too (rights DecisionPolicy.change).
-func (r *runtimeRights) setInstallationRule(subject rwire.Subject, rule installationRule) error {
-	return r.setRuleOnce(subject, rule, installationWhy)
-}
-
-// permitOperators writes each rule for every operator program that has no rule
-// on its target, a deny included, with why. Nothing is recorded in the
-// installation marker: a later event that calls it again writes the rule
-// again only where none exists.
+// permitOperators writes a missing operator permission once. A later self
+// registration keeps the person's removal and any existing rule.
 func (r *runtimeRights) permitOperators(rules []installationRule, why string) error {
-	var errs []error
+	var edits []rwire.PolicyRule
 	for _, program := range r.operators {
-		for _, rule := range rules {
-			errs = append(errs, r.setRuleOnce(rwire.Subject{Account: r.owner, Program: program}, rule, why))
-		}
+		edits = append(edits, r.permissionRules(program, rules)...)
 	}
-	return errors.Join(errs...)
+	return r.ensureAutomaticPermissions(context.Background(), edits, rights.RuleEdit{By: r.self(), Why: why})
 }
 
 // setRuleOnce writes one permit rule with why at the current revision, unless a
@@ -660,61 +830,136 @@ func (r *runtimeRights) setRuleOnce(subject rwire.Subject, rule installationRule
 }
 
 func (r *runtimeRights) readMarker() (defaultsMarker, error) {
-	data, err := cas.ReadLimit(r.marker, maxDefaultsMarker)
+	return r.readMarkerContext(context.Background())
+}
+
+func (r *runtimeRights) readMarkerContext(ctx context.Context) (defaultsMarker, error) {
+	data, err := cas.ReadLimitContext(ctx, r.marker, maxDefaultsMarker)
 	if err != nil {
 		return defaultsMarker{}, fmt.Errorf("rights: %s: %w", defaultsMarkerFile, err)
 	}
+	return r.decodeMarker(data)
+}
+
+func (r *runtimeRights) decodeMarker(data []byte) (defaultsMarker, error) {
 	if data == nil {
 		return defaultsMarker{}, nil
 	}
+	invalid := invalidMarkerError{path: r.marker}
+	if len(data) > maxDefaultsMarker {
+		return defaultsMarker{}, invalid
+	}
+	// As with the application schema reader, use the generated opaque JSON
+	// decoder to check syntax, including duplicate members and Unicode
+	// escapes, without interpreting the record as a call.
+	raw := append([]byte(`{"application":"schema","instance":"schema","tool":"schema","arguments":`), data...)
+	if _, err := appmodel.DecodeGatewayCall(append(raw, '}')); err != nil {
+		return defaultsMarker{}, invalid
+	}
 	var marker defaultsMarker
-	if err := json.Unmarshal(data, &marker); err != nil || marker.Profile != defaultsMarkerProfile {
-		return defaultsMarker{}, fmt.Errorf("rights: %s is not %s; no installation rule is written until it is repaired or removed", r.marker, defaultsMarkerProfile)
+	if err := json.Unmarshal(data, &marker); err != nil || marker.Profile != defaultsMarkerProfile || marker.Applied == nil {
+		return defaultsMarker{}, invalid
+	}
+	// Compare the values independently of JSON formatting or field order.
+	// A typed decode must retain every field, including the fields in each
+	// receipt, before a marker writer is allowed to merge anything into it.
+	encoded, err := json.Marshal(marker)
+	if err != nil {
+		return defaultsMarker{}, invalid
+	}
+	var original, roundTrip any
+	if json.Unmarshal(data, &original) != nil || json.Unmarshal(encoded, &roundTrip) != nil || !reflect.DeepEqual(original, roundTrip) {
+		return defaultsMarker{}, invalid
+	}
+	if !validMarkerRecords(marker) {
+		return defaultsMarker{}, invalid
 	}
 	return marker, nil
 }
 
-// writeMarker adds the rules marker records to the marker file. The marker
+func validMarkerReceipt(rule appliedRule) bool {
+	return len(rule.Program) <= 4096 &&
+		(identity.ValidSubjectProgram(rule.Program) || remote.ValidSubjectProgram(rule.Program) ||
+			identity.ValidBoxSubject(rule.Program) || identity.ValidPublisherSubject(rule.Program)) &&
+		rights.ValidDecisionQuery(rule.Action, rule.Resource)
+}
+
+func validMarkerRecords(marker defaultsMarker) bool {
+	applied := make(map[appliedRule]bool, len(marker.Applied))
+	for _, rule := range marker.Applied {
+		if applied[rule] || rule != automaticPermissionAdoption && !validMarkerReceipt(rule) {
+			return false
+		}
+		applied[rule] = true
+	}
+	providers := make(map[appliedRule]bool, len(marker.ProviderConfig))
+	for _, rule := range marker.ProviderConfig {
+		if providers[rule] || !validMarkerReceipt(rule) {
+			return false
+		}
+		providers[rule] = true
+	}
+	removed := make(map[appliedRule]bool, len(marker.ConfigRemoved))
+	for _, row := range marker.ConfigRemoved {
+		if removed[row.Rule] || !validMarkerReceipt(row.Rule) || row.Revision == "" {
+			return false
+		}
+		removed[row.Rule] = true
+	}
+	return true
+}
+
+// writeMarkerContext adds the rules marker records to the marker file. The marker
 // only grows: it merges with the file as it is under the file's lock, so a
 // concurrent installation (the runtime's own, installFor for a declared
 // provider, or a second runtime on the same state) never drops a rule another
 // one recorded, and a rule the person revoked is never written again.
-func (r *runtimeRights) writeMarker(marker defaultsMarker) error {
-	return cas.ChangeLimit(r.marker, maxDefaultsMarker, func(cur []byte) ([]byte, error) {
-		merged := map[appliedRule]bool{}
-		var removed []configRemovedRule
-		var providers []appliedRule
-		if cur != nil {
-			var current defaultsMarker
-			if err := json.Unmarshal(cur, &current); err != nil || current.Profile != defaultsMarkerProfile {
-				return nil, fmt.Errorf("rights: %s is not %s; no installation rule is recorded until it is repaired or removed", r.marker, defaultsMarkerProfile)
-			}
-			for _, a := range current.Applied {
-				merged[a] = true
-			}
-			removed = current.ConfigRemoved
-			providers = current.ProviderConfig
+func (r *runtimeRights) writeMarkerContext(ctx context.Context, marker defaultsMarker) error {
+	if r.policyOutage {
+		return rights.ErrDecisionStateMissing
+	}
+	return cas.ChangeLimitContext(ctx, r.marker, maxDefaultsMarker, func(cur []byte) ([]byte, error) {
+		if cur == nil {
+			return nil, errors.New("rights: automatic permission marker is missing")
 		}
-		for _, a := range marker.Applied {
+		current, err := r.decodeMarker(cur)
+		if err != nil {
+			return nil, err
+		}
+		merged := map[appliedRule]bool{}
+		received := current.Applied
+		for _, a := range received {
 			merged[a] = true
 		}
+		for _, a := range marker.Applied {
+			if merged[a] || containsPermissionReceipt(received, a) {
+				continue
+			}
+			merged[a] = true
+			received = append(received, a)
+		}
+		providers := current.ProviderConfig
 		for _, a := range marker.ProviderConfig {
 			if !slices.Contains(providers, a) {
 				providers = append(providers, a)
 			}
 		}
-		data, err := markerBytes(merged)
-		if err != nil || len(removed)+len(providers) == 0 {
-			return data, err
-		}
-		var result defaultsMarker
-		if err := json.Unmarshal(data, &result); err != nil {
-			return nil, err
-		}
-		result.ConfigRemoved = removed
-		result.ProviderConfig = providers
-		return json.Marshal(result)
+		return markerBytesWithConfig(merged, current.ConfigRemoved, providers)
 	})
+}
+
+func markerBytesWithConfig(applied map[appliedRule]bool, removed []configRemovedRule, providers []appliedRule) ([]byte, error) {
+	data, err := markerBytes(applied)
+	if err != nil || len(removed)+len(providers) == 0 {
+		return data, err
+	}
+	var result defaultsMarker
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, err
+	}
+	result.ConfigRemoved = removed
+	result.ProviderConfig = providers
+	return json.Marshal(result)
 }
 
 // startMarker reads the marker, creating it under its lock when absent. A
@@ -725,15 +970,23 @@ func (r *runtimeRights) writeMarker(marker defaultsMarker) error {
 // it can create the policy file, so concurrent first installations on one
 // state (two runtime starts) credit nothing that was never written.
 func (r *runtimeRights) startMarker() (defaultsMarker, error) {
+	if r.policyOutage {
+		return defaultsMarker{}, rights.ErrDecisionStateMissing
+	}
 	var marker defaultsMarker
 	var invalid error
 	err := cas.ChangeLimit(r.marker, maxDefaultsMarker, func(cur []byte) ([]byte, error) {
 		if cur != nil {
-			if err := json.Unmarshal(cur, &marker); err != nil || marker.Profile != defaultsMarkerProfile {
-				invalid = invalidMarkerError{path: r.marker}
+			current, err := r.decodeMarker(cur)
+			if err != nil {
+				invalid = err
 				return nil, invalid
 			}
+			marker = current
 			return cur, nil
+		}
+		if r.automaticReceipts.adoptionChecked.Load() {
+			return nil, errors.New("rights: automatic permission marker is unavailable")
 		}
 		applied := map[appliedRule]bool{}
 		if _, err := os.Stat(r.path); err == nil {
@@ -831,6 +1084,12 @@ func installationRules(o host.Options, registries []string) []installationRule {
 		for _, action := range []string{host.JobSubmitAction, host.JobCancelAction, host.JobInventoryAction} {
 			rules = append(rules, installationRule{action, host.JobResource})
 		}
+		// The person's download operator, beside a composed download
+		// executor: its read and its raise [DL-O1].
+		if kind, ok := o.JobExecutor.(acceptanceprovider.KindOperatorServer); ok && kind.KindOperatorContract() == host.DownloadOperatorResource {
+			rules = append(rules, installationRule{host.DownloadOperatorReadAction, host.DownloadOperatorResource},
+				installationRule{host.DownloadScheduleRaiseAction, host.DownloadOperatorResource})
+		}
 	}
 	for _, registry := range registries {
 		rules = append(rules, installationRule{host.ModelLookupAction, registry})
@@ -880,9 +1139,14 @@ func installationRules(o host.Options, registries []string) []installationRule {
 
 // configure publishes the decision point, its operator profile and every
 // action the composed capabilities register.
-func (r *runtimeRights) configure(o *host.Options, actions []string) {
+func (r *runtimeRights) configure(o *host.Options, actions []string) error {
 	if r == nil {
-		return
+		return nil
+	}
+	if r.policyOutage {
+		o.RightsPolicy, o.RightsEndpoint, o.RightsOperator = r.policy, r.endpoint, r.authorizeOperator
+		o.RightsActions = nil
+		return nil
 	}
 	// Freeze actual receiving presence once, before any composed host serves.
 	// Known target grammar was loaded earlier, even when a receiver is absent.
@@ -896,29 +1160,48 @@ func (r *runtimeRights) configure(o *host.Options, actions []string) {
 	}
 	catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{Credentials: credentialReady, ApplicationLogs: logReady})
 	if err != nil {
+		if r.adoptionInitialize {
+			return err
+		}
 		if o.OnError != nil {
 			o.OnError(err)
 		}
-		return
+		return nil
 	}
 	r.policy.Definitions = catalog
 	// Revision initialization can create the policy file. Establish the existing
 	// installation marker first, while absence still distinguishes a fresh state
 	// from a genuine policy predating the marker.
 	_, markerErr := r.startMarker()
-	var invalid invalidMarkerError
-	if markerErr != nil && !errors.As(markerErr, &invalid) {
+	if !r.mayRegisterActions(markerErr) {
+		if r.adoptionInitialize {
+			return markerErr
+		}
 		if o.OnError != nil {
 			o.OnError(markerErr)
 		}
-		return
+		return nil
 	}
 	// This owner versions native defaultExcluded semantics. Bump on a semantic change.
-	if err := r.policy.EnableRevisionDecisions("openabstractions.user-runtime.rights/v1"); err != nil && o.OnError != nil {
+	var refused []string
+	o.RightsActions, refused = r.policy.ConfigureInstallationActions(append(o.RightsActions, actions...))
+	for _, action := range refused {
+		slog.Warn("rights: installation action could not be reserved", "action", action)
+	}
+	err = r.policy.EnableRevisionDecisions(rightsRevisionLabel(r.policy.BoxOwnApplications()))
+	if r.adoptionInitialize {
+		if err != nil {
+			return fmt.Errorf("rights: initialize the new policy: %w", err)
+		}
+		r.policy.StateRequired = true
+		if err := r.policy.CheckState(context.Background()); err != nil {
+			return fmt.Errorf("rights: read the new policy: %w", err)
+		}
+	} else if err != nil && o.OnError != nil {
 		o.OnError(err)
 	}
-	o.RightsPolicy, o.RightsEndpoint, o.RightsOperator = r.policy, r.endpoint, r.authorizeOperator
-	o.RightsActions = append(o.RightsActions, actions...)
+	o.RightsPolicy, o.RightsStatePath, o.RightsEndpoint, o.RightsOperator = r.policy, r.path, r.endpoint, r.authorizeOperator
+	return nil
 }
 
 // These receiving paths are always quiet and preserve the shared owner snapshot.
@@ -949,7 +1232,19 @@ func (r *runtimeRights) CheckLegacyOperationContext(ctx context.Context, subject
 	ctx, cancel := budget.Within(ctx, decisionBudget, decisionBudget)
 	defer cancel()
 	ctx, note := r.bindCaller(ctx, subject)
-	decision := r.policy.CheckLegacyOperationContext(ctx, subject, request)
+	decision := r.servingStanding(ctx, subject, request.LegacyAction, request.LegacyResource, r.policy.CheckLegacyOperationContext(ctx, subject, request))
 	r.admitted(note, decision.Outcome == rwire.DecisionOutcomePermitted, subject, request.LegacyAction, request.LegacyResource)
 	return decision
+}
+
+// rightsRevisionLabel versions this owner's native callback semantics and
+// the box applications its box-own proofs check, in order
+// (RULING-2026-12-05-big-batch 1.1, batch-2 7(c)). Bump the version on a
+// semantic change.
+func rightsRevisionLabel(boxOwnApps []string) string {
+	label := "openabstractions.user-runtime.rights/v1"
+	if len(boxOwnApps) != 0 {
+		label += " box-own:" + strings.Join(boxOwnApps, ",")
+	}
+	return label
 }

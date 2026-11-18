@@ -4,23 +4,24 @@ package main
 
 import (
 	"errors"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"sync"
 	"testing"
 
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 type elevatedLogs struct {
 	mu      sync.Mutex
-	records []logging.Record
+	records []logstore.Record
 }
 
-func (l *elevatedLogs) Write(r logging.Record) error {
+func (l *elevatedLogs) Write(r logstore.Record) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.records = append(l.records, r)
@@ -59,7 +60,7 @@ func TestElevatedCallerIsNotAsked(t *testing.T) {
 	elevated := true
 	r.peerElevated = func(*identity.Peer) bool { return elevated }
 	peer, _ := applicationV3NativePeer(t)
-	subject, err := rightsclient.SubjectFromPeer(peer)
+	subject, err := enforce.SubjectFromPeer(peer)
 	if err != nil || subject.Account != r.owner {
 		t.Fatal(subject, r.owner, err)
 	}
@@ -74,7 +75,7 @@ func TestElevatedCallerIsNotAsked(t *testing.T) {
 	require := func() string {
 		t.Helper()
 		err := r.Require(t.Context(), peer, host.ModelLookupAction, "hf")
-		var decision *rightsclient.DecisionError
+		var decision *enforce.DecisionError
 		switch {
 		case err == nil:
 			return "permitted"

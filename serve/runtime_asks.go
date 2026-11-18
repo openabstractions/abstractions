@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/openabstractions/abstraction-identity/go/budget"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	asksservice "github.com/openabstractions/abstraction-asks/go/application"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	cas "github.com/openabstractions/abstraction-cas/go"
+	credentials "github.com/openabstractions/abstraction-credentials/go"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -30,10 +32,10 @@ import (
 	"github.com/openabstractions/abstraction-inference/adapters/go/gateway"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	inferenceservice "github.com/openabstractions/abstraction-inference/go/service"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
@@ -64,6 +66,11 @@ type runtimeAsks struct {
 	report   func(error)
 	scope    string
 	display  string
+	// launcherRefusals holds the diagnostic history across Wait connections.
+	launcherRefusals launcherRefusalLog
+	// boxes is the runtime's box root, where OA records every box and its
+	// workspace (provider-kit KIT-B7); empty when it cannot be named.
+	boxes string
 	// applied names the first-use questions whose delegated allow wrote its
 	// target permit (ASK-R4 effect applied).
 	applied *appliedEffects
@@ -80,7 +87,11 @@ type runtimeAsks struct {
 	// (ASK-A13, RIGHTS-R23).
 	settler permissionSettler
 	// logs receives the runtime's own diagnostic records; nil writes none.
-	logs logging.Sink
+	logs logstore.Sink
+	// Host-bound Allows join startup before the retained Book is pinned.
+	hostBindingOwner *runtimeProviders
+	// boxFolders owns box.folder.change: its folder checks and its effect.
+	boxFolders boxFolderAsks
 }
 
 // maxAppliedEffects bounds the applied-effect record, the same bound as the
@@ -224,11 +235,12 @@ func (a *runtimeAsks) withdrawStale() error {
 	}
 	withdrawn, err := a.book.WithdrawRuntimeBound()
 	if err != nil {
-		return fmt.Errorf("asks: withdraw the previous runtime's system-access questions: %w", err)
+		return fmt.Errorf("asks: withdraw the questions the previous runtime left pending: %w", err)
 	}
 	if len(withdrawn) > 0 && a.report != nil {
-		a.report(fmt.Errorf("asks: withdrew %d system-access question(s) left pending by the previous runtime", len(withdrawn)))
+		a.report(fmt.Errorf("asks: withdrew %d question(s) left pending by the previous runtime", len(withdrawn)))
 	}
+	a.releaseStrandedAllows()
 	return nil
 }
 
@@ -268,10 +280,18 @@ func composeAsks(options runtimeFlags, r *runtimeRights, report func(error)) (*r
 	a := &runtimeAsks{book: book, endpoint: endpoint, rights: r, report: report,
 		scope: asks.ApplicationOwnerProgramScope(r.kind, self.Account, executable), display: asks.AskerDisplay(executable),
 		applied: &appliedEffects{path: filepath.Join(dir, "first-use-effects.json"), report: report}}
+	if root, err := boxRoot(options.stateDir); err == nil {
+		a.boxes = root
+	}
 	r.firstUse = a.admitFirstUse
+	r.firstUseHost = a.admitSelectedHostFirstUse
+	r.firstUseExtension = a.admitFirstUseFromExtension
 	r.awaitQuestions = a.awaitQuestions
+	r.confirmAllowedQuestions = a.confirmAllowedQuestions
 	r.pendingQuestions = a.pendingQuestions
+	r.pendingQuestionsContext = a.pendingQuestionsContext
 	r.pairedInput = a.admitPairedInput
+	r.pairedInputWithContext = a.admitPairedInputWithContext
 	r.typedFirstUse = a.admitTypedService
 	return a, nil
 }
@@ -292,10 +312,15 @@ func (a *runtimeAsks) askPolicy(decisions host.Decider) asksservice.AskPolicy {
 		if asks.RuntimeOnlyKey(key) {
 			return fmt.Errorf("asks: %s is admitted by the runtime only", key)
 		}
-		if key == "opencode.project.edit" {
-			// The native session owner admits this human-only occurrence. The
-			// answer carries no folder authority; the session binds its effect.
-			return a.authorizeOperator(ctx, peer)
+		if asks.AboutBox(key) {
+			// A box asks box.folder.change for itself (ruling 2026-12-05
+			// batch 2, 7(b)); otherwise only OA's own launcher, the runtime's
+			// program, asks about a box. The box resolver then checks the box
+			// it names (ASK-B1).
+			if _, boxed := identity.BoxSubjectOf(peer); boxed && key == asks.BoxFolderChangeKey {
+				return nil
+			}
+			return a.ownProgram(peer)
 		}
 		return decide(ctx, peer, key)
 	}
@@ -308,12 +333,19 @@ func (a *runtimeAsks) configure(o *host.Options) {
 		return
 	}
 	o.QuestionBook, o.QuestionEndpoint, o.QuestionOperator = a.book, a.endpoint, a.authorizeOperator
+	// The runtime asks in its own owner scope; another process of its image
+	// asks, observes and withdraws in a scope of its own (architect ruling
+	// 2026-11-27, runtime image is not the runtime).
+	o.QuestionServingScope, o.QuestionServing = a.scope, a.rights.serving
 	o.QuestionPresenter = applicationSession
 	o.QuestionAskPolicy = a.askPolicy(a.rights.decider())
+	o.QuestionBoxResolver = a.resolveBox
+	o.QuestionBoxAdmit, o.QuestionBoxAnswer = a.admitBoxQuestion, a.awaitBoxAnswer
 	o.QuestionNotificationPolicy, o.QuestionNotificationBlocked = a.notificationPolicy, a.notificationBlocked
 	o.QuestionResponder = a.authorizeResponder
 	o.QuestionResponderWait = a.responderEnrolled
-	o.QuestionChoiceResponder = a.authorizeChoiceResponder
+	o.QuestionResponderAdmission = a.admitResponder
+	o.QuestionChoiceResponder = a.authorizeChoiceAnswerer
 	o.QuestionAnsweringRequest = a.requestAnswering
 	o.QuestionPermissionPrepare = a.preparePermission
 	o.QuestionPermissionObserve = a.observePermission
@@ -324,34 +356,48 @@ func (a *runtimeAsks) configure(o *host.Options) {
 
 // applyOperatorAllow connects the Book's actual admitted occurrence to its
 // complete policy effect. The Book stays pinned until the rights replacement;
-// both lock waits share the receiving call's context and allowSaveBudget.
+// both lock waits share the receiving call's context.
 //
-// An Allow that is not saved is released, so the app's next first use asks
-// afresh. A provider connection keeps its recorded Allow for its own retry.
+// After the report, a proved-unsaved Allow can be released for a fresh
+// question. A provider connection keeps its recorded Allow for its own retry.
 func (a *runtimeAsks) applyOperatorAllow(ctx context.Context, by rwire.Subject, expected, id string, authorize func() error) (rwire.PolicyEdit, error) {
 	key := a.unsavedReaskKey(id)
-	result, provider, attempted, err := a.saveOperatorAllow(ctx, by, expected, id, authorize)
+	result, provider, attempted, unsaved, err := a.saveOperatorAllow(ctx, by, expected, id, authorize)
 	if err == nil && result.Outcome == rwire.PolicyEditOutcomeApplied {
 		unsavedReasks.saved(key)
 	}
-	if !provider && attempted && allowNotSaved(result.Outcome, err) {
-		a.releaseUnsavedAllow(id, by, result.Outcome.String(), err, authorize)
+	if !provider && attempted && unsaved && result.Outcome != rwire.PolicyEditOutcomeConflict && allowNotSaved(result.Outcome, err) {
+		a.releasePermissionAllow(id, by, result.Outcome.String(), err, authorize, true)
 	}
 	return result, err
 }
 
-func (a *runtimeAsks) saveOperatorAllow(ctx context.Context, by rwire.Subject, expected, id string, authorize func() error) (_ rwire.PolicyEdit, provider, attempted bool, _ error) {
-	ctx, cancel := context.WithTimeout(ctx, allowSaveBudget)
-	defer cancel()
+func (a *runtimeAsks) saveOperatorAllow(caller context.Context, by rwire.Subject, expected, id string, authorize func() error) (rwire.PolicyEdit, bool, bool, bool, error) {
+	result, provider, attempted, unsaved, retry, err := a.tryOperatorAllow(caller, by, expected, id, authorize)
+	if !provider && attempted && unsaved && retry && result.Outcome != rwire.PolicyEditOutcomeApplied &&
+		result.Outcome != rwire.PolicyEditOutcomeConflict && errors.Is(err, errOldMessageFacts) {
+		result, provider, attempted, unsaved, _, err = a.tryOperatorAllow(caller, by, expected, id, authorize)
+	}
+	return result, provider, attempted, unsaved, err
+}
+
+// tryOperatorAllow saves within caller, the answering call's own lifetime;
+// it sets no deadline of its own. A host-bound Allow first waits for the
+// serving host view: a host authority edit withdraws the view until it
+// publishes. retry reports that the call was still live when the save
+// returned.
+func (a *runtimeAsks) tryOperatorAllow(caller context.Context, by rwire.Subject, expected, id string, authorize func() error) (_ rwire.PolicyEdit, provider, attempted, unsaved, retry bool, _ error) {
 	result := rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeInvalid}
 	// Meta-rule and native message permits need eligibility preparation. Identify that from
 	// the retained occurrence, release Book, then prepare before the pinned edit.
-	meta := false
+	meta, hostBound := false, false
 	var providerPair *asks.PermissionRequest
-	_, err := a.book.WithApplicationRecordContext(ctx, id, func(record asks.Record, scope string, _ []string) error {
+	_, err := a.book.WithApplicationRecordContext(caller, id, func(record asks.Record, scope string, _ []string) error {
 		if permission, ok := asks.PermissionForRecord(a.rights.owner, record); ok {
 			for _, target := range permission.Targets {
 				meta = meta || rights.IsMetaRule(target.Action, target.Resource) || target.Action == ActionApplicationMessage
+				hostBound = hostBound || scope == a.scope && !record.Pending() && record.Option == "allow" &&
+					record.AnsweredBy != asks.AnsweredByResponder && by.Account == a.rights.owner && strings.HasPrefix(target.Resource, "host:")
 			}
 			_, pair := asks.ProviderPermissionName(permission)
 			provider = provider || pair
@@ -364,36 +410,54 @@ func (a *runtimeAsks) saveOperatorAllow(ctx context.Context, by rwire.Subject, e
 		return nil
 	})
 	if err != nil {
-		return result, provider, attempted, err
+		return result, provider, attempted, false, false, err
 	}
+	if hostBound && a.hostBindingOwner != nil {
+		if authorize == nil {
+			return rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}, provider, attempted, false, false, nil
+		}
+		if err := authorize(); err != nil {
+			return result, provider, attempted, false, false, err
+		}
+		finish, err := a.hostBindingOwner.joinStartupHostMutation(caller, true)
+		if err != nil {
+			// Nothing was written: this Allow is proved unsaved, and the
+			// owner's rule releases it so the next request asks afresh
+			// (releaseUnsavedAllow). Held, it left the app refused with no
+			// question waiting.
+			return rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}, provider, true, true, false, nil
+		}
+		defer finish()
+	}
+	ctx := caller
 	var providerGuard func() error
 	if providerPair != nil {
 		if authorize == nil {
-			return rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}, provider, attempted, nil
+			return rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}, provider, attempted, false, false, nil
 		}
 		if err := authorize(); err != nil {
-			return result, provider, attempted, err
+			return result, provider, attempted, false, false, err
 		}
 		if applied, err := a.rights.policy.AppliedFirstUseAllow(id); err != nil {
-			return rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}, provider, attempted, nil
+			return rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}, provider, attempted, false, false, nil
 		} else if !applied {
 			if a.rights.providerSetupGuard == nil {
-				return rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}, provider, attempted, nil
+				return rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}, provider, attempted, false, false, nil
 			}
 			providerGuard, err = a.rights.providerSetupGuard(ctx, *providerPair)
 			if err != nil {
-				return rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}, provider, attempted, nil
+				return rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}, provider, attempted, false, false, nil
 			}
 		}
 	}
 	if meta {
 		ctx, err = a.rights.policy.PrepareMetaHolderContext(ctx)
 		if err != nil {
-			return rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}, provider, attempted, err
+			return rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}, provider, attempted, false, false, err
 		}
 	}
 	var providerGuardFailure error
-	_, err = a.book.WithApplicationRecordContext(ctx, id, func(record asks.Record, scope string, retained []string) error {
+	unsaved, err = a.pinPermissionEdit(ctx, id, func(ctx context.Context, record asks.Record, scope string, retained []string) error {
 		if scope != a.scope || record.Pending() || record.Option != "allow" || record.AnsweredBy == asks.AnsweredByResponder || by.Account != a.rights.owner {
 			return nil
 		}
@@ -432,15 +496,14 @@ func (a *runtimeAsks) saveOperatorAllow(ctx context.Context, by rwire.Subject, e
 		})
 		return err
 	})
-	if providerGuardFailure != nil {
-		return rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}, provider, attempted, nil
+	if providerGuardFailure != nil && unsaved {
+		return rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}, provider, attempted, true, false, nil
 	}
-	return result, provider, attempted, err
+	if !unsaved && err == nil && result.Outcome != rwire.PolicyEditOutcomeApplied {
+		result = rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}
+	}
+	return result, provider, attempted, unsaved, ctx.Err() == nil, err
 }
-
-// answererWhy is the reason a permit an enrolled answerer gave records; the
-// Panel shows it attributed and nothing decides by it (RIGHTS-O8).
-const answererWhy = "answered for you"
 
 // useTierFacts tells the answerer check which inference servers
 // OpenAbstractions runs on this machine and which registries the runtime
@@ -483,92 +546,50 @@ func (r *runtimeInference) managedHost() func(*router.Host) bool {
 }
 
 // answerer is who answers: the subject the call bound and its code's
-// publisher (ASK-R7).
+// publisher (ASK-R7). For a connector the subject identifies its proven
+// launcher for binder diagnostics, and connector carries the caller's program
+// so the answering paths can refuse it.
 type answerer struct {
 	subject   rwire.Subject
 	publisher asks.Publisher
+	connector string
 }
 
-// authorizeResponder binds the answering peer and checks it as an answerer.
+// responderEnrolled checks Wait's answering enrollment and records a refusal
+// of the connector's launcher at the binding boundary.
 func (a *runtimeAsks) responderEnrolled(ctx context.Context, peer *identity.Peer) (bool, error) {
-	subject, err := rightsclient.SubjectFromPeer(peer)
-	if err != nil || subject.Account != a.rights.owner {
-		return false, asksservice.ErrResponderForbidden
+	who, err := a.bindAnswerer(peer, true)
+	if err != nil {
+		return false, err
 	}
-	enrolled, _, err := a.answererGate(ctx, answerer{subject: subject, publisher: peerPublisher(peer)})
+	enrolled, _, err := a.answererGate(ctx, who)
 	return enrolled, err
 }
 
 func (a *runtimeAsks) authorizeResponder(ctx context.Context, peer *identity.Peer, record asks.Record, scope, option string) (asksservice.ResponderEffect, error) {
-	responder, err := rightsclient.SubjectFromPeer(peer)
-	if err != nil || responder.Account != a.rights.owner {
-		return nil, asksservice.ErrResponderForbidden
-	}
-	return a.authorizeAnswerer(ctx, answerer{subject: responder, publisher: peerPublisher(peer)}, record, scope, option)
-}
-
-// authorizeAnswerer is the one answerer check (ASK-R3 to ASK-R7). It decides
-// from the question and the answerer alone, with no rights read, before any
-// rights read; from the rights policy before it opens a file; and returns the
-// effect that writes the target rule only after every check. A program never
-// answers a question about itself or one it asked, a question that is not
-// routine, or as a script host, whatever its grant. ListAnswerable asks this
-// same function, so a refused question is never listed.
-func (a *runtimeAsks) authorizeAnswerer(ctx context.Context, who answerer, record asks.Record, scope, option string) (asksservice.ResponderEffect, error) {
-	if scope != a.scope {
-		return nil, asksservice.ErrResponderForbidden
-	}
-	if record.TypedPermission != nil {
-		return a.authorizeApplicationAnswerer(ctx, who, record, option)
-	}
-	permission, ok := asks.PermissionForRecord(a.rights.owner, record)
-	if !ok {
-		return nil, asksservice.ErrResponderForbidden
-	}
-	if _, providerPair := asks.ProviderPermissionName(permission); providerPair {
-		return nil, asksservice.ErrResponderForbidden
-	}
-	targetRequest := permission.Targets[0]
-	program, action, resource := targetRequest.Program, targetRequest.Action, targetRequest.Resource
-	if !ok || grants.FirstUseMode(action, resource) == rwire.PermissionFirstUseNone || (option != "allow" && option != "refuse") || !slices.Contains(record.Options, option) {
-		return nil, asksservice.ErrResponderForbidden
-	}
-	// Application command permissions are answered only as the typed
-	// FAC-M19 effect above, with all three operations and its party rules;
-	// an untyped first-use record never carries one to an answerer.
-	if strings.HasPrefix(action, "abstraction.facade/command.") {
-		return nil, asksservice.ErrResponderForbidden
-	}
-	if !grants.FirstUseTier(action, resource, a.tierFacts).Answerable() {
-		return nil, asksservice.ErrResponderForbidden
-	}
-	// An assistant cannot tell who an unsigned program is: only the person
-	// answers its first-use questions.
-	if a.rights.applications.unsignedProgram(ctx, program) {
-		return nil, asksservice.ErrResponderForbidden
-	}
-	enrolled, _, err := a.answererGate(ctx, who)
+	who, err := a.answererOf(ctx, peer)
 	if err != nil {
 		return nil, err
 	}
-	// An enrollment answers; without one, an exact delegation may.
-	var exact *exactDelegation
-	if !enrolled {
-		if exact, err = a.exactDelegation(who.subject, program, action, resource, option); exact == nil {
-			return nil, err
-		}
+	return a.authorizeAnswerer(ctx, who, record, scope, option)
+}
+
+// admitResponder checks the caller before Asks opens the Book. Enrollment is
+// evaluated by the record or enrollment request. Only responder-wait binds
+// through responderEnrolled and can record the launcher diagnostic.
+func (a *runtimeAsks) admitResponder(ctx context.Context, peer *identity.Peer) error {
+	who, err := a.answererOf(ctx, peer)
+	if err != nil {
+		return err
 	}
-	if err := a.checkAnswerParties(ctx, who, asks.FirstUseParties(record, program)); err != nil {
-		return nil, err
-	}
-	target := rwire.Subject{Account: a.rights.owner, Program: program}
-	if exact == nil {
-		return a.enrolledEffect(who, target, record, action, resource, option), nil
-	}
-	if option == "refuse" {
-		return nil, ctx.Err()
-	}
-	return a.exactEffect(who, target, record, action, resource, exact), nil
+	_, _, err = a.answererGate(ctx, who)
+	return err
+}
+
+// authorizeAnswerer keeps first-use and typed permission questions with the
+// person until delegated permission answers have a reviewed save order.
+func (a *runtimeAsks) authorizeAnswerer(context.Context, answerer, asks.Record, string, string) (asksservice.ResponderEffect, error) {
+	return nil, asksservice.ErrResponderForbidden
 }
 
 // answererRule is the asks answerer rule composed with this runtime's facts:
@@ -585,6 +606,9 @@ func (a *runtimeAsks) answererRule() asks.AnswererRule {
 // enrollment is current; a question kind without exact delegations refuses
 // when it is not. The check it returns serves the party rule that follows.
 func (a *runtimeAsks) answererGate(ctx context.Context, who answerer) (bool, *asks.AnswerCheck, error) {
+	if err := refuseConnectorAnswerer(who); err != nil {
+		return false, nil, err
+	}
 	enrolled := a.rights.decide(ctx, who.subject, asks.AnswerAction, rights.MetaScopeApps)
 	if enrolled.Outcome == rwire.DecisionOutcomeUnavailable {
 		return false, nil, rights.ErrMetaHolderUnavailable
@@ -599,11 +623,11 @@ func (a *runtimeAsks) answererGate(ctx context.Context, who answerer) (bool, *as
 // requestAnswering is responder@1's RequestAnswering (asks ASK-R10): it binds
 // the peer and asks for its right to answer for the person.
 func (a *runtimeAsks) requestAnswering(ctx context.Context, peer *identity.Peer) rwire.Decision {
-	subject, err := rightsclient.SubjectFromPeer(peer)
+	who, err := a.answererOf(ctx, peer)
 	if err != nil {
 		return rwire.Decision{Outcome: rwire.DecisionOutcomeForbidden}
 	}
-	return a.askForAnswering(ctx, answerer{subject: subject, publisher: peerPublisher(peer)})
+	return a.askForAnswering(ctx, who)
 }
 
 // askForAnswering asks for who's enrollment like any other right: the
@@ -636,42 +660,11 @@ func (a *runtimeAsks) answeringEligibility(ctx context.Context, who answerer) rw
 	return a.rights.decide(ctx, who.subject, asks.AnswerAction, rights.MetaScopeApps)
 }
 
-// authorizeChoiceResponder is the answerer check for a shared ordinary
-// choice (asks ASK-R9): the same account, no script host, a current
-// enrollment, no operator program and no party to the choice, by the one
-// party rule first-use answers use. A choice has no tier and no exact
-// delegation: its application named the options an assistant may choose.
-// The returned effect renews the enrollment after the answer is recorded.
-func (a *runtimeAsks) authorizeChoiceResponder(ctx context.Context, peer *identity.Peer, c asks.ChoiceCandidate) (asksservice.ChoiceResponderEffect, error) {
-	holder, err := rightsclient.SubjectFromPeer(peer)
-	if err != nil {
-		return nil, asksservice.ErrResponderForbidden
-	}
-	return a.authorizeChoiceAnswerer(ctx, answerer{subject: holder, publisher: peerPublisher(peer)}, c)
-}
-
-// authorizeChoiceAnswerer is authorizeChoiceResponder for a bound answerer.
-func (a *runtimeAsks) authorizeChoiceAnswerer(ctx context.Context, who answerer, c asks.ChoiceCandidate) (asksservice.ChoiceResponderEffect, error) {
-	if c.AskerProgram == "" {
-		return nil, asksservice.ErrResponderForbidden
-	}
-	enrolled, _, err := a.answererGate(ctx, who)
-	if err != nil {
-		return nil, err
-	}
-	if !enrolled {
-		return nil, asksservice.ErrResponderForbidden
-	}
-	if err := a.checkAnswerParties(ctx, who, asks.ChoiceParties(c)); err != nil {
-		return nil, err
-	}
-	holder := who.subject
-	return func(effectCtx context.Context) {
-		guard := func() error { return effectCtx.Err() }
-		if _, err := a.rights.policy.ChangeRulesUnderAnswerContext(effectCtx, holder, rwire.Subject{}, nil, "", answererWhy, "", guard); err != nil {
-			a.report(fmt.Errorf("asks: renewing the answerer's enrollment: %w", err))
-		}
-	}, nil
+// authorizeChoiceAnswerer keeps shared choices with the person or requester
+// until a related-party decision can be made in the Book edit (question 67).
+// Asks checks caller admission separately before opening the Book.
+func (a *runtimeAsks) authorizeChoiceAnswerer(context.Context, *identity.Peer, asks.ChoiceCandidate) (asksservice.ChoiceResponderEffect, error) {
+	return nil, asksservice.ErrResponderForbidden
 }
 
 // exactDelegation is an exact, expiring question.answer permit for one
@@ -704,132 +697,6 @@ func (a *runtimeAsks) exactDelegation(responder rwire.Subject, program, action, 
 	return &exactDelegation{revision: grant.Revision, expires: expires}, nil
 }
 
-// enrolledEffect writes an enrolled answerer's answer (ASK-R4, ASK-R5):
-// through rights' ChangeRuleUnder, which reads the enrollment inside the
-// edit, renews it, and writes each permit set by the answerer and expiring
-// with the enrollment. A refuse writes no target rule and renews.
-func (a *runtimeAsks) enrolledEffect(who answerer, target rwire.Subject, record asks.Record, action, resource, option string) asksservice.ResponderEffect {
-	holder := who.subject
-	return func(effectCtx context.Context, recheck func() error, firstAnswer bool) (askswire.ResponderEffectOutcome, string) {
-		current := func() string { return a.rights.decide(effectCtx, target, action, resource).Outcome.String() }
-		if !firstAnswer {
-			return askswire.ResponderEffectOutcomeConflict, current()
-		}
-		guard := func() error {
-			if err := effectCtx.Err(); err != nil {
-				return err
-			}
-			if err := recheck(); err != nil {
-				return err
-			}
-			return a.checkAnswerParties(effectCtx, who, asks.FirstUseParties(record, target.Program))
-		}
-		if option == "refuse" {
-			if _, err := a.rights.policy.ChangeRulesUnderAnswerContext(effectCtx, holder, rwire.Subject{}, nil, "", answererWhy, "", guard); err != nil {
-				a.report(fmt.Errorf("asks: renewing the answerer's enrollment: %w", err))
-				if errors.Is(err, asks.ErrAnswererForbidden) {
-					return askswire.ResponderEffectOutcomeForbidden, current()
-				}
-				return askswire.ResponderEffectOutcomeUnavailable, current()
-			}
-			return askswire.ResponderEffectOutcomeNone, current()
-		}
-		actions := []string{action}
-		if grants.Paired(action, resource) {
-			// One answer on an input or output profile's write also permits its
-			// read for the same program and resource (INF-V4).
-			actions = append(actions, contentReadAction)
-		}
-		edit, err := a.rights.policy.ChangeRulesUnderAnswerContext(effectCtx, holder, target, actions, resource, answererWhy, record.ID, guard)
-		switch {
-		case errors.Is(err, rights.ErrNoMetaRule) || errors.Is(err, rights.ErrMetaTarget) || errors.Is(err, rights.ErrMetaHolder) || errors.Is(err, asks.ErrAnswererForbidden) || (err == nil && edit.Outcome == rwire.PolicyEditOutcomeForbidden):
-			return askswire.ResponderEffectOutcomeForbidden, current()
-		case err != nil:
-			return askswire.ResponderEffectOutcomeUnavailable, current()
-		case edit.Outcome == rwire.PolicyEditOutcomeConflict:
-			return askswire.ResponderEffectOutcomeConflict, current()
-		case edit.Outcome != rwire.PolicyEditOutcomeApplied:
-			return askswire.ResponderEffectOutcomeUnavailable, current()
-		}
-		// The permit landed: a later refusal of this question means it ended,
-		// and asks again (ASK-R2).
-		if err := a.applied.add(record.ID); err != nil {
-			a.report(err)
-		}
-		return askswire.ResponderEffectOutcomeApplied, current()
-	}
-}
-
-// exactEffect writes an exactly delegated allow (ASK-R3, ASK-R4): a target
-// permit expiring within five minutes and before the delegation, through
-// the revision the delegation was read at.
-func (a *runtimeAsks) exactEffect(who answerer, target rwire.Subject, record asks.Record, action, resource string, grant *exactDelegation) asksservice.ResponderEffect {
-	responder := who.subject
-	expires := grant.expires
-	return func(effectCtx context.Context, recheck func() error, firstAnswer bool) (askswire.ResponderEffectOutcome, string) {
-		current := func() string { return a.rights.decide(effectCtx, target, action, resource).Outcome.String() }
-		if !firstAnswer {
-			return askswire.ResponderEffectOutcomeConflict, current()
-		}
-		if effectCtx.Err() != nil || recheck() != nil || !time.Now().Before(expires) {
-			return askswire.ResponderEffectOutcomeForbidden, current()
-		}
-		remaining := time.Until(expires) - time.Second
-		if remaining < time.Millisecond {
-			return askswire.ResponderEffectOutcomeForbidden, current()
-		}
-		if remaining > 5*time.Minute {
-			remaining = 5 * time.Minute
-		}
-		remaining = remaining.Truncate(time.Millisecond)
-		permit := true
-		rules := []rwire.PolicyRule{{Subject: target, Action: action, Resource: resource, Permit: true}}
-		if grants.Paired(action, resource) {
-			rules = append(rules, rwire.PolicyRule{Subject: target, Action: contentReadAction, Resource: resource, Permit: true})
-		}
-		edit, changeErr := a.rights.policy.ChangeRulesContext(effectCtx, grant.revision, rules,
-			rights.RuleEdit{Permit: &permit, By: responder, TTL: remaining, Why: "delegated first-use answer", Exact: true, PreserveOtherSetter: true, Deadline: expires, QuestionID: record.ID},
-			func() error {
-				if err := effectCtx.Err(); err != nil {
-					return err
-				}
-				if err := recheck(); err != nil {
-					return err
-				}
-				if err := a.rights.refuseAnswerer(responder); err != nil {
-					return err
-				}
-				if err := a.checkAnswerParties(effectCtx, who, asks.FirstUseParties(record, target.Program)); err != nil {
-					return err
-				}
-				if !time.Now().Before(expires) {
-					return asksservice.ErrResponderForbidden
-				}
-				return nil
-			})
-		if changeErr != nil {
-			if errors.Is(changeErr, asksservice.ErrResponderForbidden) || errors.Is(changeErr, rights.ErrRuleDeadline) || errors.Is(changeErr, rights.ErrMetaHolder) {
-				return askswire.ResponderEffectOutcomeForbidden, current()
-			}
-			return askswire.ResponderEffectOutcomeUnavailable, current()
-		}
-		switch edit.Outcome {
-		case rwire.PolicyEditOutcomeApplied:
-			// The permit landed: a later refusal of this question means it
-			// lapsed, and asks again (ASK-R2). A failed record leaves the
-			// answered question replaying, as before.
-			if err := a.applied.add(record.ID); err != nil {
-				a.report(err)
-			}
-			return askswire.ResponderEffectOutcomeApplied, current()
-		case rwire.PolicyEditOutcomeConflict:
-			return askswire.ResponderEffectOutcomeConflict, current()
-		default:
-			return askswire.ResponderEffectOutcomeUnavailable, current()
-		}
-	}
-}
-
 // peerPublisher is the publisher the platform verified for peer's code, as
 // the Book would record it; a peer without code proof has none.
 func peerPublisher(peer *identity.Peer) asks.Publisher {
@@ -857,11 +724,43 @@ func (a *runtimeAsks) admitFirstUse(subject rwire.Subject, publisher func() asks
 		return ""
 	}
 	if action == inference.ActionComplete {
-		if permission, ok := a.providerCompletionPermission(subject, resource); ok {
+		if permission, ok := a.providerCompletionPermission(firstUseSubject(subject), resource); ok {
 			return a.admitPermissionPrepared(subject, publisher, permission)
 		}
 	}
 	return a.admit(subject, publisher, action, resource)
+}
+
+// admitFirstUseFromExtension is admitFirstUse for a call a browser extension
+// made through the gateway window, and admitPairedInput for the paired
+// question such a call raised: the question targets the browser program the
+// connection was bound to, and pins extension, which the question names
+// beside the browser (inference ruling 39). Only the person answers it.
+// paired is set for the paired question a consuming request raised; it then
+// admits content.write on a paired resource alone, as admitPairedInput does.
+// Without it, admission follows admitFirstUse: exact first-use actions only,
+// and no bare input-profile question (INF-V4).
+func (a *runtimeAsks) admitFirstUseFromExtension(subject rwire.Subject, publisher func() asks.Publisher, action, resource string, extension asks.ExtensionDisplay, paired bool) string {
+	if movedConnectorCaller(subject.Program) || identity.ValidOneBoxSubject(subject.Program) {
+		return ""
+	}
+	if paired && (action != contentWriteAction || !grants.Paired(action, resource)) {
+		return ""
+	}
+	if !paired && (strings.HasPrefix(action, "abstraction.facade/command.") || grants.FirstUseMode(action, resource) != rwire.PermissionFirstUseExact) {
+		return ""
+	}
+	if action == inference.ActionComplete {
+		if permission, ok := a.providerCompletionPermission(firstUseSubject(subject), resource); ok {
+			return a.admitPermissionWith(context.Background(), subject, publisher, permission, nil, &extension)
+		}
+	}
+	permission, err := asks.NewPermissionRequest(asks.PermissionTarget{Account: subject.Account, Program: firstUseProgram(subject.Program), Action: action, Resource: resource})
+	if err != nil {
+		a.report(fmt.Errorf("asks: first-use target refused: %v", err))
+		return ""
+	}
+	return a.admitPermissionWith(context.Background(), subject, publisher, permission, nil, &extension)
 }
 
 // admitPairedInput admits the first-use question on content.write for an
@@ -879,6 +778,13 @@ func (a *runtimeAsks) admitPairedInput(subject rwire.Subject, publisher func() a
 	return a.admit(subject, publisher, contentWriteAction, resource)
 }
 
+func (a *runtimeAsks) admitPairedInputWithContext(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, resource string) string {
+	if movedConnectorCaller(subject.Program) || !grants.Paired(contentWriteAction, resource) {
+		return ""
+	}
+	return a.admitPreparedContext(ctx, subject, publisher, contentWriteAction, resource, nil)
+}
+
 // asksAgain decides, for an answered first-use question met by a fresh
 // not_granted refusal, whether it is asked again (ASK-R2):
 //   - allow, when its delegated effect applied or its complete operator effect
@@ -892,7 +798,15 @@ func (a *runtimeAsks) asksAgain(record asks.Record) (bool, error) {
 	switch record.Option {
 	case "allow":
 		if record.AnsweredBy != asks.AnsweredByResponder && a.rights != nil && a.rights.policy != nil {
-			return a.rights.policy.AppliedFirstUseAllow(record.ID)
+			applied, err := a.rights.policy.AppliedFirstUseAllow(record.ID)
+			if err != nil || applied {
+				return applied, err
+			}
+			// The bounded receipts drop old answers. A saved permit that
+			// still carries this answer and reads not_granted is stale
+			// (a host registration it was bound to stopped serving): the
+			// person is asked again, never told no question is waiting.
+			return a.rights.policy.PermitCarriesAnswer(context.Background(), record.ID)
 		}
 		return a.applied.has(record.ID)
 	case "refuse":
@@ -907,14 +821,14 @@ func (a *runtimeAsks) asksAgain(record asks.Record) (bool, error) {
 // again when either reads not_granted and the other permitted or
 // not_granted. Any other outcome, a denial or an unavailable read included,
 // keeps the answered question.
-func (a *runtimeAsks) permissionStillNotGranted(permission asks.PermissionRequest) bool {
+func (a *runtimeAsks) permissionStillNotGranted(ctx context.Context, permission asks.PermissionRequest) bool {
 	if a.rights == nil || a.rights.policy == nil {
 		return false
 	}
 	lapsed := false
 	for _, target := range permission.Targets {
 		subject := rwire.Subject{Account: target.Account, Program: target.Program}
-		switch a.rights.decide(context.Background(), subject, target.Action, target.Resource).Outcome {
+		switch a.rights.decide(ctx, subject, target.Action, target.Resource).Outcome {
 		case rwire.DecisionOutcomeNotGranted:
 			lapsed = true
 		case rwire.DecisionOutcomePermitted:
@@ -929,6 +843,13 @@ func (a *runtimeAsks) admit(subject rwire.Subject, publisher func() asks.Publish
 	if action == ActionApplicationMessage {
 		if a.rights == nil || a.rights.policy == nil || a.rights.applications == nil {
 			return ""
+		}
+		// A box's display reads the directory's titles. It is resolved before
+		// the directory is held.
+		var box *asks.BoxDisplay
+		if identity.ValidOneBoxSubject(subject.Program) {
+			display := a.boxDisplay(subject.Program)
+			box = &display
 		}
 		ctx, err := a.rights.policy.PrepareMetaHolderContext(context.Background())
 		if err != nil {
@@ -953,6 +874,7 @@ func (a *runtimeAsks) admit(subject rwire.Subject, publisher func() asks.Publish
 		if !found {
 			return ""
 		}
+		return a.admitPreparedWith(subject, publisher, action, resource, box)
 	}
 	return a.admitPrepared(subject, publisher, action, resource)
 }
@@ -974,27 +896,74 @@ func firstUseGenerationKey(key string, generation int) string {
 }
 
 func (a *runtimeAsks) admitPrepared(subject rwire.Subject, publisher func() asks.Publisher, action, resource string) string {
-	permission, err := asks.NewPermissionRequest(asks.PermissionTarget{Account: subject.Account, Program: subject.Program, Action: action, Resource: resource})
+	return a.admitPreparedWith(subject, publisher, action, resource, nil)
+}
+
+// admitPreparedWith is admitPrepared with a boxed caller's display already
+// resolved; nil resolves it when the question is admitted.
+func (a *runtimeAsks) admitPreparedWith(subject rwire.Subject, publisher func() asks.Publisher, action, resource string, box *asks.BoxDisplay) string {
+	return a.admitPreparedContext(context.Background(), subject, publisher, action, resource, box)
+}
+
+func (a *runtimeAsks) admitPreparedContext(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, action, resource string, box *asks.BoxDisplay) string {
+	permission, err := asks.NewPermissionRequest(asks.PermissionTarget{Account: subject.Account, Program: firstUseProgram(subject.Program), Action: action, Resource: resource})
 	if err != nil || a.rights == nil || subject.Account != a.rights.owner {
 		a.report(fmt.Errorf("asks: first-use target refused: %v", err))
 		return ""
 	}
-	return a.admitPermissionPrepared(subject, publisher, permission)
+	return a.admitPermissionWith(ctx, subject, publisher, permission, box, nil)
 }
 
 func (a *runtimeAsks) admitPermissionPrepared(subject rwire.Subject, publisher func() asks.Publisher, permission asks.PermissionRequest) string {
+	return a.admitPermissionWith(context.Background(), subject, publisher, permission, nil, nil)
+}
+
+type chatPermissionProof interface {
+	ChatPermissionProofGuard() func() bool
+	NoteStaleChatPermissionProof()
+}
+
+type permissionQuestionEdits interface {
+	AskPermissionFrom(string, string, string, asks.PermissionRequest, listen.Seen, asks.Publisher) (asks.Record, string, error)
+	AskPermissionFromBox(string, string, asks.PermissionRequest, listen.Seen, asks.Publisher, asks.BoxDisplay) (asks.Record, string, error)
+	AskPermissionFromExtension(string, string, asks.PermissionRequest, listen.Seen, asks.Publisher, asks.ExtensionDisplay) (asks.Record, string, error)
+	ReleaseAnsweredApplicationID(string, string, string, string) (bool, error)
+}
+
+// admitPermissionWith admits permission for subject. A boxed caller's
+// question targets its app's boxes and pins box, or the display resolved
+// from the box root when box is nil (ASK-B1). A browser extension's question
+// pins extension (inference ruling 39).
+func (a *runtimeAsks) admitPermissionWith(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, permission asks.PermissionRequest, box *asks.BoxDisplay, extension *asks.ExtensionDisplay) string {
 	if !asks.ValidPermissionRequest(permission) || a.rights == nil || subject.Account != a.rights.owner || movedConnectorCaller(subject.Program) {
 		return ""
 	}
+	// A boxed caller's question targets every box of its app (ASK-B1).
 	for _, target := range permission.Targets {
-		if target.Account != subject.Account || !identity.SameSubjectProgram(target.Program, subject.Program) {
+		if target.Account != subject.Account || !questionAbout(target.Program, subject.Program) {
 			return ""
 		}
 	}
-	subject.Program = permission.Targets[0].Program
+	caller := subject.Program
 	key := firstUsePermissionKey(permission)
 	via := listen.Seen{Why: "admitted by the runtime after a not_granted decision"}
+	var edits permissionQuestionEdits = a.book
+	proof, marked := ctx.(chatPermissionProof)
+	var guard func() bool
+	if marked {
+		guard = proof.ChatPermissionProofGuard()
+	}
+	evidence := asks.Publisher{}
+	if guard != nil {
+		edits = a.book.WithPermissionGuard(ctx, guard)
+		if publisher != nil {
+			evidence = publisher()
+		}
+	}
 	for generation := 0; generation < maxFirstUseGenerations; generation++ {
+		if ctx.Err() != nil {
+			return ""
+		}
 		requestKey := firstUseGenerationKey(key, generation)
 		record, outcome, err := a.book.ObserveApplication(a.scope, requestKey)
 		if err == nil && outcome == "answered" {
@@ -1002,8 +971,12 @@ func (a *runtimeAsks) admitPermissionPrepared(subject rwire.Subject, publisher f
 			// The refusal that called admit was decided before this
 			// observation; an allow may have landed in between. The decision
 			// is read again, and only a current not_granted releases.
-			if ask, err = a.asksAgain(record); err == nil && ask && a.permissionStillNotGranted(permission) {
-				if _, err = a.book.ReleaseAnsweredApplicationID(a.scope, requestKey, record.ID, record.Option); err == nil {
+			if ask, err = a.asksAgain(record); err == nil && ask && a.permissionStillNotGranted(ctx, permission) {
+				var released bool
+				if released, err = edits.ReleaseAnsweredApplicationID(a.scope, requestKey, record.ID, record.Option); err == nil {
+					if guard != nil && !released {
+						continue
+					}
 					if err = a.applied.remove(record.ID); err == nil {
 						record, outcome, err = a.book.ObserveApplication(a.scope, requestKey)
 					}
@@ -1014,13 +987,27 @@ func (a *runtimeAsks) admitPermissionPrepared(subject rwire.Subject, publisher f
 			return ""
 		}
 		if err == nil && outcome == "unknown" {
-			evidence := asks.Publisher{}
-			if publisher != nil {
+			if guard == nil && publisher != nil {
 				evidence = publisher()
 			}
-			record, outcome, err = a.book.AskPermissionFrom(a.scope, a.display, requestKey, permission, via, evidence)
+			if identity.ValidOneBoxSubject(caller) {
+				if box == nil {
+					display := a.boxDisplay(caller)
+					box = &display
+				}
+				record, outcome, err = edits.AskPermissionFromBox(a.scope, requestKey, permission, via, evidence, *box)
+			} else if extension != nil {
+				record, outcome, err = edits.AskPermissionFromExtension(a.scope, requestKey, permission, via, evidence, *extension)
+			} else {
+				record, outcome, err = edits.AskPermissionFrom(a.scope, a.display, requestKey, permission, via, evidence)
+			}
 		}
 		if err != nil {
+			var stale interface{ StalePermissionCapture() }
+			if guard != nil && errors.As(err, &stale) {
+				proof.NoteStaleChatPermissionProof()
+				return ""
+			}
 			a.report(err)
 			return ""
 		}
@@ -1030,6 +1017,10 @@ func (a *runtimeAsks) admitPermissionPrepared(subject rwire.Subject, publisher f
 				return ""
 			}
 			if !record.Pending() {
+				return ""
+			}
+			if guard != nil && !guard() {
+				proof.NoteStaleChatPermissionProof()
 				return ""
 			}
 			return record.ID
@@ -1068,9 +1059,11 @@ func (a *runtimeAsks) awaitQuestionsChecking(ctx context.Context, subject rwire.
 		open := false
 		var pending []string
 		for _, id := range ids {
-			record, found, err := a.book.ApplicationRecord(id)
+			record, found, err := a.readPermissionQuestion(ctx, id)
 			if err != nil {
-				a.report(err)
+				if ctx.Err() == nil {
+					a.report(err)
+				}
 				return false
 			}
 			if !found {
@@ -1078,7 +1071,7 @@ func (a *runtimeAsks) awaitQuestionsChecking(ctx context.Context, subject rwire.
 			}
 			permission, ok := asks.PermissionForRecord(a.rights.owner, record)
 			isTyped := record.TypedPermission != nil && typed != nil && record.TypedPermission.Effect.Subject == subject
-			if !isTyped && (!ok || !samePrograms(permission.Targets[0].Program, subject.Program)) {
+			if !isTyped && (!ok || !questionAbout(permission.Targets[0].Program, subject.Program)) {
 				continue
 			}
 			if record.Pending() || record.Option == "allow" {
@@ -1086,7 +1079,7 @@ func (a *runtimeAsks) awaitQuestionsChecking(ctx context.Context, subject rwire.
 				if isTyped {
 					permitted, denied = typed(*record.TypedPermission)
 				} else {
-					permitted, denied = a.permissionWaitDecision(ctx, permission)
+					permitted, denied = a.permissionWaitDecision(ctx, subject, permission)
 				}
 				if ctx.Err() != nil {
 					return false
@@ -1132,11 +1125,70 @@ func (a *runtimeAsks) awaitQuestionsChecking(ctx context.Context, subject rwire.
 	}
 }
 
+// confirmAllowedQuestions observes an operator Allow after the ordinary hold
+// ended. The Book pin serializes this read with the Rights commit. A receipt
+// proves that the answer took effect, and a current decision proves that the
+// permit still holds. A pending or historical answer alone grants
+// no further preflight.
+func (a *runtimeAsks) confirmAllowedQuestions(ctx context.Context, subject rwire.Subject, ids []string, reason string) (bool, error) {
+	if a == nil || a.rights == nil || a.rights.policy == nil || subject.Account != a.rights.owner {
+		return false, nil
+	}
+	action, resource := inference.ActionComplete, ""
+	if reason != "rights:not_granted" {
+		name, named := strings.CutPrefix(reason, "credential:not_permitted:")
+		if !named {
+			return false, nil
+		}
+		resource = credentials.ResourceFor(name)
+		if _, ok := credentials.ParseResource(resource); !ok {
+			return false, nil
+		}
+		action = credentials.ActionApply
+	}
+	for _, id := range ids {
+		allowed := false
+		_, err := a.book.WithApplicationRecordContext(ctx, id, func(record asks.Record, scope string, _ []string) error {
+			if scope != a.scope || record.Pending() || record.Option != "allow" || record.AnsweredBy != asks.AnsweredByOperator {
+				return nil
+			}
+			permission, ok := asks.PermissionForRecord(a.rights.owner, record)
+			if !ok || !slices.ContainsFunc(permission.Targets, func(target asks.PermissionTarget) bool {
+				return target.Account == subject.Account && samePrograms(target.Program, subject.Program) &&
+					target.Action == action && (resource == "" || target.Resource == resource)
+			}) {
+				return nil
+			}
+			if applied, err := a.rights.policy.AppliedFirstUseAllowContext(ctx, id); err != nil || !applied {
+				return err
+			}
+			allowed, _ = a.permissionWaitDecision(ctx, subject, permission)
+			return nil
+		})
+		if err != nil || allowed {
+			return allowed, err
+		}
+	}
+	return false, nil
+}
+
 // pendingQuestions returns, in order, the ids among ids whose first-use
 // question is still pending and asks about subject's own program on this
 // runtime's account (INF-W11). A question about another program, an
 // answered or expired one, and an unknown id are left out.
 func (a *runtimeAsks) pendingQuestions(subject rwire.Subject, ids []string) ([]string, error) {
+	return a.pendingQuestionsContext(context.Background(), subject, ids)
+}
+
+func (a *runtimeAsks) readPermissionQuestion(ctx context.Context, id string) (record asks.Record, found bool, err error) {
+	found, err = a.book.WithApplicationRecordContext(ctx, id, func(v asks.Record, _ string, _ []string) error {
+		record = v
+		return nil
+	})
+	return record, found, err
+}
+
+func (a *runtimeAsks) pendingQuestionsContext(ctx context.Context, subject rwire.Subject, ids []string) ([]string, error) {
 	if a == nil || a.rights == nil || subject.Account != a.rights.owner {
 		return nil, nil
 	}
@@ -1145,7 +1197,7 @@ func (a *runtimeAsks) pendingQuestions(subject rwire.Subject, ids []string) ([]s
 		if slices.Contains(pending, id) {
 			continue
 		}
-		record, found, err := a.book.ApplicationRecord(id)
+		record, found, err := a.readPermissionQuestion(ctx, id)
 		if err != nil {
 			return nil, err
 		}
@@ -1161,7 +1213,7 @@ func (a *runtimeAsks) pendingQuestions(subject rwire.Subject, ids []string) ([]s
 			continue
 		}
 		permission, ok := asks.PermissionForRecord(a.rights.owner, record)
-		if !ok || !samePrograms(permission.Targets[0].Program, subject.Program) {
+		if !ok || !questionAbout(permission.Targets[0].Program, subject.Program) {
 			continue
 		}
 		pending = append(pending, id)
@@ -1171,10 +1223,16 @@ func (a *runtimeAsks) pendingQuestions(subject rwire.Subject, ids []string) ([]s
 
 // permissionWaitDecision reads the complete current decision without asking.
 // A saved allow/default releases the wait; an explicit Block ends it at once.
-func (a *runtimeAsks) permissionWaitDecision(ctx context.Context, permission asks.PermissionRequest) (permitted, denied bool) {
+// A target that is the waiting box's app is decided for that box, where a
+// rule of the box's own overrides its app's (RIGHTS-B1).
+func (a *runtimeAsks) permissionWaitDecision(ctx context.Context, waiting rwire.Subject, permission asks.PermissionRequest) (permitted, denied bool) {
 	permitted = true
 	for _, t := range permission.Targets {
-		switch a.rights.decide(ctx, rwire.Subject{Account: t.Account, Program: t.Program}, t.Action, t.Resource).Outcome {
+		program := t.Program
+		if t.Program != waiting.Program && questionAbout(t.Program, waiting.Program) {
+			program = waiting.Program
+		}
+		switch a.rights.decide(ctx, rwire.Subject{Account: t.Account, Program: program}, t.Action, t.Resource).Outcome {
 		case rwire.DecisionOutcomePermitted:
 		case rwire.DecisionOutcomeDenied:
 			return false, true
@@ -1212,15 +1270,6 @@ func requesterPublisher(peer *identity.Peer) func() asks.Publisher {
 // leaves the service time to answer unavailable inside that wait.
 const decisionBudget = rights.DecisionReadBudget
 
-// allowSaveBudget bounds the save of a person's answer: its Book and policy
-// lock waits, the operator recheck and the policy write. The person already
-// answered, and an Allow that misses its budget is released and asked again
-// (runtime_permission_unsaved.go). A busy disk, such as an installer build
-// running beside the runtime, takes longer than decisionBudget; the save
-// waits for it. It stays inside the Panel's and the popup's five-second call
-// (monitor panelCall, trayAnswerBudget).
-const allowSaveBudget = 3 * time.Second
-
 // decide reads one decision within the caller's deadline, at least decisionBudget. A
 // decision that does not read in time is unavailable. Nothing is cached.
 func (r *runtimeRights) decide(ctx context.Context, subject rwire.Subject, action, resource string) rwire.Decision {
@@ -1230,7 +1279,7 @@ func (r *runtimeRights) decide(ctx context.Context, subject rwire.Subject, actio
 	ctx, cancel := budget.Within(ctx, decisionBudget, decisionBudget)
 	defer cancel()
 	ctx, note := r.bindCaller(ctx, subject)
-	decision := r.policy.DecideContext(ctx, subject, action, resource)
+	decision := r.servingStanding(ctx, subject, action, resource, r.policy.DecideContext(ctx, subject, action, resource))
 	r.admitted(note, decision.Outcome == rwire.DecisionOutcomePermitted, subject, action, resource)
 	return decision
 }
@@ -1243,14 +1292,14 @@ func (r *runtimeRights) Require(ctx context.Context, peer *identity.Peer, action
 		return err
 	}
 	ctx = rights.WithBoundPeer(ctx, peer)
-	subject, err := rightsclient.SubjectFromPeer(peer)
+	subject, err := enforce.SubjectFromPeer(peer)
 	if err != nil {
 		return err
 	}
 	decision, question := r.decideAskingForQuestion(ctx, subject, peer, action, resource)
 	inference.AskedFrom(ctx).Add(question)
 	if decision.Outcome != rwire.DecisionOutcomePermitted {
-		return pendingFirstUseRefusal(&rightsclient.DecisionError{Outcome: decision.Outcome.String(), PolicyRevision: decision.PolicyRevision}, action, question)
+		return pendingFirstUseRefusal(&enforce.DecisionError{Outcome: decision.Outcome.String(), PolicyRevision: decision.PolicyRevision}, action, question)
 	}
 	return nil
 }
@@ -1264,13 +1313,13 @@ func (r *runtimeRights) RequireQuietly(ctx context.Context, peer *identity.Peer,
 		return err
 	}
 	ctx = rights.WithBoundPeer(ctx, peer)
-	subject, err := rightsclient.SubjectFromPeer(peer)
+	subject, err := enforce.SubjectFromPeer(peer)
 	if err != nil {
 		return err
 	}
 	decision := r.decide(ctx, subject, action, resource)
 	if decision.Outcome != rwire.DecisionOutcomePermitted {
-		return &rightsclient.DecisionError{Outcome: decision.Outcome.String(), PolicyRevision: decision.PolicyRevision}
+		return &enforce.DecisionError{Outcome: decision.Outcome.String(), PolicyRevision: decision.PolicyRevision}
 	}
 	return nil
 }
@@ -1289,18 +1338,24 @@ func (r *runtimeRights) decideAsking(ctx context.Context, subject rwire.Subject,
 // service's for any other.
 func boundPeer(ctx context.Context, subject rwire.Subject) *identity.Peer {
 	peer := inference.PeerFromContext(ctx)
-	if peer == nil {
+	if !peerBinds(peer, subject) {
 		return nil
+	}
+	return peer
+}
+
+// peerBinds reports whether peer binds subject on its route: the gateway
+// window's for a loopback peer, the native service's for any other.
+func peerBinds(peer *identity.Peer, subject rwire.Subject) bool {
+	if peer == nil {
+		return false
 	}
 	bindSubject := inferenceservice.SubjectFromPeer
 	if peer.Transport == identity.TransportLoopback {
 		bindSubject = gateway.LoopbackSubject
 	}
 	bound, err := bindSubject(peer)
-	if err != nil || bound.Account != subject.Account || bound.Program != subject.Program {
-		return nil
-	}
-	return peer
+	return err == nil && bound.Account == subject.Account && bound.Program == subject.Program
 }
 
 // decideAskingFor is decideAsking with the peer the subject was bound from,
@@ -1313,10 +1368,39 @@ func (r *runtimeRights) decideAskingFor(ctx context.Context, subject rwire.Subje
 
 func (r *runtimeRights) decideAskingForQuestion(ctx context.Context, subject rwire.Subject, peer *identity.Peer, action, resource string) (rwire.Decision, string) {
 	decision := r.decide(ctx, subject, action, resource)
-	if r.firstUse != nil && decision.Outcome == rwire.DecisionOutcomeNotGranted {
-		return decision, r.firstUse(subject, requesterPublisher(peer), action, resource)
+	if decision.Outcome == rwire.DecisionOutcomeNotGranted {
+		if caller, marked := ctx.(interface{ ChatDecisionCallerCurrent() bool }); marked && !caller.ChatDecisionCallerCurrent() {
+			return decision, ""
+		}
+		return decision, r.askFirstUse(ctx, subject, peer, action, resource)
 	}
 	return decision, ""
+}
+
+func (r *runtimeRights) askFirstUse(ctx context.Context, subject rwire.Subject, peer *identity.Peer, action, resource string) string {
+	if r.firstUse == nil {
+		return ""
+	}
+	publisher := requesterPublisher(peer)
+	var extension *asks.ExtensionDisplay
+	// Only a verified browser can display the requesting extension.
+	if e, ok := inference.ExtensionFromContext(ctx); ok && r.firstUseExtension != nil {
+		if display, ok := r.extensionDisplay(subject.Program, e.Origin, publisher()); ok {
+			extension = &display
+		}
+	}
+	if name, ok := strings.CutPrefix(resource, "host:"); ok && action == inference.ActionComplete && r.firstUseHost != nil {
+		if _, selected := enforce.ExpectedHostBinding(ctx, name); selected {
+			return r.firstUseHost(ctx, subject, publisher, resource, extension)
+		}
+	}
+	if proof, marked := ctx.(chatPermissionProof); marked && proof.ChatPermissionProofGuard() != nil {
+		return ""
+	}
+	if extension != nil {
+		return r.firstUseExtension(subject, publisher, action, resource, *extension, false)
+	}
+	return r.firstUse(subject, publisher, action, resource)
 }
 
 // askInput is inference.Config.AskInput: a consuming request of s (image edit,
@@ -1364,6 +1448,18 @@ func (r *runtimeRights) askPairedQuestion(ctx context.Context, s inference.Subje
 	}
 	if granted == 2 {
 		return ""
+	}
+	if proof, marked := ctx.(chatPermissionProof); marked && proof.ChatPermissionProofGuard() != nil {
+		if r.pairedInputWithContext == nil {
+			return ""
+		}
+		return r.pairedInputWithContext(ctx, subject, requesterPublisher(boundPeer(ctx, subject)), resource)
+	}
+	if e, ok := inference.ExtensionFromContext(ctx); ok && r.firstUseExtension != nil {
+		publisher := requesterPublisher(boundPeer(ctx, subject))
+		if display, ok := r.extensionDisplay(subject.Program, e.Origin, publisher()); ok {
+			return r.firstUseExtension(subject, publisher, contentWriteAction, resource, display, true)
+		}
 	}
 	return r.pairedInput(subject, requesterPublisher(boundPeer(ctx, subject)), resource)
 }
@@ -1440,17 +1536,37 @@ func (r *runtimeRights) awaitNativeQuestions(ctx context.Context, s inference.Su
 	return retry, nil
 }
 
+func (r *runtimeRights) confirmNativeAllowedQuestions(ctx context.Context, s inference.Subject, ids []string, reason string) (bool, error) {
+	subject := rwire.Subject{Account: s.Account, Program: s.Program}
+	admitting := inferenceservice.AdmissionContext(ctx)
+	collected := r.nativeAdmissionQuestions(admitting, subject)
+	if collected == nil || !slices.Equal(ids, collected.IDs()) {
+		return false, errors.New("native admission binding unavailable")
+	}
+	if r.confirmAllowedQuestions == nil {
+		return false, nil
+	}
+	confirmed, err := r.confirmAllowedQuestions(ctx, subject, ids, reason)
+	if err != nil || ctx.Err() != nil {
+		return false, err
+	}
+	if r.nativeAdmissionQuestions(admitting, subject) == nil {
+		return false, errors.New("native admission binding unavailable")
+	}
+	return confirmed, nil
+}
+
 // pendingNativeQuestions is composed only on the native service hosts. It
 // names the refused admission's questions still pending about the caller
 // once the bounded hold released no retry; the caller waits for the person
 // through asks permission@1 ObserveQuestion (INF-W11).
 func (r *runtimeRights) pendingNativeQuestions(ctx context.Context, s inference.Subject, ids []string) ([]string, error) {
 	subject := rwire.Subject{Account: s.Account, Program: s.Program}
-	if r.nativeAdmissionQuestions(ctx, subject) == nil {
+	if r.nativeAdmissionQuestions(inferenceservice.AdmissionContext(ctx), subject) == nil {
 		return nil, errors.New("native admission binding unavailable")
 	}
-	if r.pendingQuestions == nil {
+	if r.pendingQuestionsContext == nil {
 		return nil, nil
 	}
-	return r.pendingQuestions(subject, ids)
+	return r.pendingQuestionsContext(ctx, subject, ids)
 }

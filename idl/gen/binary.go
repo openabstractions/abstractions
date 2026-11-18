@@ -82,7 +82,8 @@ inline std::vector<std::uint8_t> decode_binary(const std::string& text){
   }
   out.push_back(static_cast<std::uint8_t>(v>>16));if(pad<2)out.push_back(static_cast<std::uint8_t>(v>>8));if(!pad)out.push_back(static_cast<std::uint8_t>(v));
  }
- if(encode_binary(out)!=text)refuse("bad_binary");return out;
+ if(encode_binary(out)!=text)refuse("bad_binary");
+ return out;
 }
 `
 const pyBinary = `

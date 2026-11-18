@@ -11,8 +11,6 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 //go:embed adopter_assets.json
@@ -27,7 +25,6 @@ type adopterAssetPins struct {
 	// Extensions are the per-user packages that integrate official apps.
 	Extensions         []adopterExtensionPin `json:"extensions,omitempty"`
 	desktopIntegration *DesktopIntegration
-	connectorPackages  map[string]admittedPackage
 	// ReleaseAdmission is passive release metadata. The release facts owner
 	// validates it; Setup derives its catalog exclusively from the app pins.
 	ReleaseAdmission json.RawMessage `json:"release_admission,omitempty"`
@@ -78,21 +75,6 @@ type adopterExtensionPin struct {
 	UpgradeCode     string `json:"upgrade_code,omitempty"`
 	ConnectorSHA256 string `json:"connector_sha256,omitempty"`
 	ConnectorBytes  int64  `json:"connector_bytes,omitempty"`
-}
-
-// admittedPackage binds the compiled declaration and exact pins from one release.
-type admittedPackage struct {
-	spec       product.PackageSpec
-	pin        adopterExtensionPin
-	releaseTag string
-}
-
-func (pins adopterAssetPins) releasePackage(id, goos, goarch string) (admittedPackage, bool) {
-	entry, ok := pins.connectorPackages[id]
-	if !ok || entry.spec.Platform != goos+"/"+goarch {
-		return admittedPackage{}, false
-	}
-	return entry, true
 }
 
 var (
@@ -191,10 +173,6 @@ func sharedAdopterArchiveChoice() (Choice, bool) {
 }
 
 func parseAdopterAssets(data []byte) (adopterAssetPins, error) {
-	return parseAdopterAssetsWithPackages(data, product.PackageDeclaration)
-}
-
-func parseAdopterAssetsWithPackages(data []byte, declaration func(string) (product.PackageSpec, bool)) (adopterAssetPins, error) {
 	keys := json.NewDecoder(bytes.NewReader(data))
 	if err := checkJSONKeys(keys, exactJSONFields(adopterAssetPins{})); err != nil {
 		return adopterAssetPins{}, err
@@ -247,7 +225,7 @@ func parseAdopterAssetsWithPackages(data []byte, declaration func(string) (produ
 	ids, names := map[string]bool{}, map[string]bool{}
 	for _, app := range pins.Apps {
 		shared := hasArchive && app.ID == string(archiveChoice.ID)
-		if (!isLegacyConnectorExtension(app.ID) && !shared) || ids[app.ID] {
+		if ids[app.ID] {
 			return pins, fmt.Errorf("unknown or duplicate adopter app %q", app.ID)
 		}
 		ids[app.ID] = true
@@ -285,8 +263,9 @@ func parseAdopterAssetsWithPackages(data []byte, declaration func(string) (produ
 			return pins, fmt.Errorf("%s: %w", app.ID, err)
 		}
 	}
+	// Connector extensions are passive: an app's own installer installs
+	// its integration. Only the desktop integration package is projected.
 	extensions := map[string]bool{}
-	var packages map[string]admittedPackage
 	for _, extension := range pins.Extensions {
 		if extensions[extension.ID] {
 			return pins, fmt.Errorf("unexpected or duplicate extension %q", extension.ID)
@@ -304,25 +283,11 @@ func parseAdopterAssetsWithPackages(data []byte, declaration func(string) (produ
 			}
 			pins.desktopIntegration = asset
 			names[extension.File] = true
-		} else {
-			spec, ok := declaration(extension.ID)
-			member := ok && spec.ID == extension.ID && spec.ArtifactID == extension.ID
-			if !isLegacyConnectorExtension(extension.ID) && (!member || extension.ConnectorSHA256 == "") {
-				return pins, fmt.Errorf("extension %q requires a declared connector package with a connector digest", extension.ID)
-			}
-			if err := extension.validateConnector(names); err != nil {
-				return pins, err
-			}
-			if member && extension.ConnectorSHA256 != "" {
-				if packages == nil {
-					packages = make(map[string]admittedPackage)
-				}
-				packages[extension.ID] = admittedPackage{spec: spec, pin: extension, releaseTag: pins.ReleaseTag}
-			}
+		} else if err := extension.validateConnector(names); err != nil {
+			return pins, err
 		}
 		extensions[extension.ID] = true
 	}
-	pins.connectorPackages = packages
 	return pins, nil
 }
 
@@ -336,11 +301,10 @@ func (p adopterExtensionPin) validateConnector(names map[string]bool) error {
 	return nil
 }
 
+// artifact is the shared archive row's download. A Desktop row is passive
+// and has none.
 func (app adopterAssetPin) artifact(tag string) *Artifact {
-	if app.ApplicationProgram != "" {
-		return &Artifact{Version: app.Version, SourceCommit: app.SourceCommit, SourceURL: app.SourceURL, Platform: app.Platform, URL: releaseAssetURL(tag, app.BinaryZIP), SHA256: app.BinarySHA256, Bytes: app.BinaryBytes, PeakBytes: app.PeakBytes, License: app.License, Publisher: app.Publisher, Signature: "native", InstallIdentity: app.InstallIdentity, Action: app.Action, ApplicationProgram: app.ApplicationProgram, ServiceProgram: app.ServiceProgram, ArchiveToolProgram: app.ArchiveToolProgram, NativeResources: &nativeArchiveResources{Backend: *app.Backend, Source: *app.CorrespondingSource, RecordBytes: app.RecordBytes, MarkerBytes: app.MarkerBytes, RecordRoots: app.RecordRoots}}
-	}
-	if app.Variant != "" {
+	if app.ApplicationProgram != "" || app.Variant != "" {
 		return nil
 	}
 	return &Artifact{Version: app.Version, SourceCommit: app.SourceCommit,
@@ -363,18 +327,11 @@ func projectAdopterAssets(c *Catalog, goos, goarch string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	c.projectConnectorPackages(pins, goos, goarch)
 	if goos != "windows" || goarch != "amd64" {
 		return nil
 	}
 	if pins.desktopIntegration != nil {
 		c.DesktopIntegration = pins.desktopIntegration
-	}
-	for _, extension := range pins.Extensions {
-		if !isLegacyConnectorExtension(extension.ID) || extension.hasProductIdentity() {
-			continue
-		}
-		c.LegacyConnectorPin = connectorPackagePin(pins.ReleaseTag, extension)
 	}
 	archiveChoice, hasArchive := sharedAdopterArchiveChoice()
 	for _, app := range pins.Apps {
@@ -391,72 +348,6 @@ func projectAdopterAssets(c *Catalog, goos, goarch string, data []byte) error {
 		}
 	}
 	return nil
-}
-
-// projectConnectorPackages retains only declared and admitted packages for
-// the Catalog's own target. The compatibility view grants no admission.
-func (c *Catalog) projectConnectorPackages(pins adopterAssetPins, goos, goarch string) {
-	c.connectorPackages = nil
-	for id := range pins.connectorPackages {
-		binding, ok := pins.releasePackage(id, goos, goarch)
-		if !ok {
-			continue
-		}
-		if c.connectorPackages == nil {
-			c.connectorPackages = make(map[string]admittedPackage)
-		}
-		c.connectorPackages[id] = binding
-	}
-}
-
-func (c Catalog) integrationPackage(id string) (admittedPackage, bool) {
-	binding, ok := c.connectorPackages[id]
-	return binding, ok
-}
-
-func connectorPackagePin(tag string, extension adopterExtensionPin) *ConnectorPackagePin {
-	return &ConnectorPackagePin{File: extension.File, SHA256: extension.SHA256, Bytes: extension.Bytes,
-		Version: extension.Version, URL: releaseAssetURL(tag, extension.File),
-		ConnectorSHA256: extension.ConnectorSHA256, ConnectorBytes: extension.ConnectorBytes}
-}
-
-// connectorPin reads the admitted package by Catalog ID. Only the historical
-// extension can use the compatibility pin carried by earlier releases.
-func (c Catalog) connectorPin(id string) (*ConnectorPackagePin, error) {
-	legacy := isLegacyConnectorExtension(id)
-	binding, ok := c.integrationPackage(id)
-	if !ok {
-		if legacy {
-			return c.LegacyConnectorPin, nil
-		}
-		return nil, nil
-	}
-	pin := connectorPackagePin(binding.releaseTag, binding.pin)
-	if legacy && (c.LegacyConnectorPin == nil || *c.LegacyConnectorPin != *pin) {
-		return nil, errors.New("the integration package differs from its admitted release pin")
-	}
-	return pin, nil
-}
-
-// ConnectorPackagePin is the release's exact extension MSI and its optional
-// connector image pin, recorded in the admitted asset list.
-type ConnectorPackagePin struct {
-	File            string
-	SHA256          string
-	Bytes           int64
-	Version         string
-	URL             string
-	ConnectorSHA256 string
-	ConnectorBytes  int64
-}
-
-// MaintenanceRevision is the connector digest used by maintenance records.
-// An extension without a connector pin has no maintenance revision.
-func (pin *ConnectorPackagePin) MaintenanceRevision() string {
-	if pin == nil {
-		return ""
-	}
-	return strings.ToLower(pin.ConnectorSHA256)
 }
 
 // Native Desktop metadata is passive. Burn owns its integrated installation.
@@ -573,14 +464,18 @@ func (app adopterAssetPin) validateDesktop(names map[string]bool) error {
 	if err := validateBackendResource(*b); err != nil {
 		return err
 	}
-	if native {
-		return app.artifact("v0.0.0").validateNativeResources()
-	}
 	return nil
 }
 
+// backendPython is the shape of a backend's Python version, X.Y.Z.
+var backendPython = regexp.MustCompile(`^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$`)
+
+// validateBackendResource checks a backend resource's shape. Its variant and
+// Python version are the backend build's own facts, which the build writes
+// into the pin beside the archive, manifest and producer receipt that bind
+// the reviewed bytes by SHA-256.
 func validateBackendResource(b adopterBackendResource) error {
-	if b.Schema != 2 || b.Variant != "win-amd" || !assetCommit.MatchString(b.ComfyUIRef) || b.PythonVersion != "3.12.10" || !b.DataRelease.valid() {
+	if b.Schema != 2 || !assetIdentity.MatchString(b.Variant) || !assetCommit.MatchString(b.ComfyUIRef) || !backendPython.MatchString(b.PythonVersion) || !b.DataRelease.valid() {
 		return errors.New("invalid native backend resource")
 	}
 	backendNames := map[string]bool{}

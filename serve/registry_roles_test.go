@@ -188,9 +188,13 @@ func TestFreshAndResetRegistriesHaveNoAssumedThirdPartyHosts(t *testing.T) {
 		if hosts := p.hostFiles(); len(hosts) != 0 {
 			t.Fatalf("uninstalled hosts registered: %+v", hosts)
 		}
+		// The fixture is a third-party installation engine: it reads as the
+		// "Preparing" row until the person's Keep
+		// (RULING-2026-12-05-shipped-engine-discovery).
 		files, _, err := p.read()
 		if err != nil || len(files) != 1 || files[0].Declaration.Name != "managed" ||
-			files[0].Declaration.Program != program || files[0].DeclaredBy != declaredByInstallation ||
+			files[0].DeclaredBy != declaredByInstallation || !files[0].pendingInstallation || !files[0].Disabled ||
+			files[0].disabledWhy != registrationPreparingReason ||
 			files[0].Declaration.Activation != wire.ActivationOnDemand.String() {
 			t.Fatalf("installed managed provider lost: %+v %v", files, err)
 		}

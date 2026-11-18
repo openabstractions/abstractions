@@ -52,8 +52,15 @@ func installerActionsPath(scope string) (string, error) {
 // recordInstallerFailure appends "<UTC time> <command>: <error>" for a failed
 // installer-invoked command, with the error folded onto one line.
 func recordInstallerFailure(path func(scope string) (string, error), scope, command string, err error, now time.Time) {
+	recordInstallerNote(path, scope, command, err.Error(), now)
+}
+
+// recordInstallerNote appends "<UTC time> <command>: <note>" for something an
+// installer-invoked command did or left that fails no step, with the note
+// folded onto one line.
+func recordInstallerNote(path func(scope string) (string, error), scope, command, note string, now time.Time) {
 	appendInstallerAction(path, scope, fmt.Sprintf("%s %s: %s\n",
-		now.UTC().Format(time.RFC3339), command, strings.Join(strings.Fields(err.Error()), " ")))
+		now.UTC().Format(time.RFC3339), command, strings.Join(strings.Fields(note), " ")))
 }
 
 // Keep one summary for Burn's early stop because its exit code does not say

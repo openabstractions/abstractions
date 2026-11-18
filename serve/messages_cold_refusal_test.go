@@ -19,16 +19,19 @@ func TestMessagesCanonicalNoticeFollowsStartDecision(t *testing.T) {
 			notices, _, _, _ := messagesNoticeFixture(t)
 			h.messageNotices = notices.messageNotices
 			decided, noticed := false, false
+			// An unreadable setting is transient: the pass reports it and the
+			// subscriber retries (64d799c106). A refused profile is ineligible.
+			unavailable := errors.New("fixture settings unavailable")
 			h.messageStartSettings = func(context.Context, string) (messageStartSettings, error) {
 				if settingsFailure {
 					decided = true
-					return messageStartSettings{}, errors.New("fixture settings unavailable")
+					return messageStartSettings{}, unavailable
 				}
 				return defaultMessageStartSettings(), nil
 			}
 			h.directory.messageStartProfile = func(context.Context, wire.ApplicationDescriptor) (applicationMessageStartRequest, error) {
 				decided = true
-				return applicationMessageStartRequest{}, errors.New("fixture profile refused")
+				return applicationMessageStartRequest{}, errMessageStartIneligible
 			}
 			h.messages.boundary = func(at string) error {
 				if at == "before_notice_record" {
@@ -40,7 +43,7 @@ func TestMessagesCanonicalNoticeFollowsStartDecision(t *testing.T) {
 				return nil
 			}
 			err := h.progressMessages(t.Context())
-			if err != nil || !decided || !noticed || calls.Load() != 0 {
+			if settingsFailure != errors.Is(err, unavailable) || !settingsFailure && err != nil || !decided || !noticed || calls.Load() != 0 {
 				t.Fatal("decision/refusal fallback", decided, noticed, calls.Load(), err)
 			}
 			stored, err := h.messages.readRecord(t.Context(), key)
@@ -58,7 +61,7 @@ func TestMessagesGenericNoticeKeepsExistingDecisionOrder(t *testing.T) {
 	decided, noticed := false, false
 	h.directory.messageStartProfile = func(context.Context, wire.ApplicationDescriptor) (applicationMessageStartRequest, error) {
 		decided = true
-		return applicationMessageStartRequest{}, errors.New("fixture profile refused")
+		return applicationMessageStartRequest{}, errMessageStartIneligible
 	}
 	h.messages.boundary = func(at string) error {
 		if at == "before_notice_record" {

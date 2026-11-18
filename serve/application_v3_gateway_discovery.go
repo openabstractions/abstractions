@@ -54,7 +54,22 @@ func (g *applicationV3Gateway) commands(ctx context.Context, c applicationV3Call
 		return refuse(out, reason)
 	}
 	for _, spec := range d.Commands {
-		if spec.Name == ownedBackendStop && isWorkflowApplication(k.manifest.Name) && !s.startedFor(c) {
+		named := false
+		for _, decl := range k.manifest.Offers.Commands {
+			if spec.Name == decl.Name {
+				named = true
+				break
+			}
+		}
+		if !named {
+			// The declaration lacks this served command: it is left out,
+			// and the runtime records it once (ruling 2026-11-24 item 33).
+			g.recordUndeclared(s, query.Application, spec.Name)
+			continue
+		}
+		// A starter-only command is listed to its starter and to the
+		// person's operator alone (architect ruling 2026-11-26).
+		if g.starterHidden(ctx, c, k, s, spec.Name) {
 			continue
 		}
 		for _, decl := range k.manifest.Offers.Commands {

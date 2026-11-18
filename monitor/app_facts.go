@@ -62,7 +62,8 @@ type appFacts struct {
 	// Open/Running button follows an app that stops or that an agent opens.
 	Running bool `json:"running"`
 	// Started is a server OpenAbstractions started for an app and that still
-	// runs (app_started.go): the page shows its line with Stop.
+	// runs (app_started.go): the page shows its line, with Stop when the
+	// app's kept manifest declares a starter-only stop.
 	Started *appStarted `json:"started,omitempty"`
 }
 
@@ -160,11 +161,13 @@ func (p *servicePanel) appFacts(w http.ResponseWriter, r *http.Request, name str
 			opener = newProgramTitler(registry.Applications).name(program)
 		}
 		facts.Started = &appStarted{Line: appStartedLine(appEntryTitle(*entry), record, opener),
-			Occurrence: record.Occurrence()}
+			Occurrence: record.Occurrence(), Stop: appStopOffered(ctx, name)}
 	}
 	mine := &sameProgram{program: entry.Descriptor.Program, seen: map[string]bool{}}
 	names := newProgramTitler(registry.Applications)
+	names.providers = readProviderDeclarations(ctx)
 	p.appRuleFacts(ctx, mine, names, &facts)
+	facts.Rules = presentRuleRows(names, facts.Rules)
 	appDefaultFacts(ctx, *entry, &facts)
 	p.appCallFacts(ctx, mine, registry, &facts)
 	panelJSON(w, facts)
@@ -259,6 +262,10 @@ func (p *servicePanel) appRuleFacts(ctx context.Context, mine *sameProgram, name
 		return
 	}
 	facts.Revision, facts.AssistantRevision = revision, revision
+	stale := staleHosts{serving: panelServingHosts(ctx)}
+	if reader, err := appDefaultsReader(ctx); err == nil {
+		stale.explain = reader
+	}
 	for _, rule := range all {
 		if rule.Subject.Account != account || !mine.is(rule.Subject.Program) {
 			continue
@@ -270,6 +277,7 @@ func (p *servicePanel) appRuleFacts(ctx context.Context, mine *sameProgram, name
 			row.SetBy, row.SetAt, row.Why, row.Expires = &setBy, read.Record.SetAt, read.Record.Why, read.Record.Expires
 			row.Expired = read.Outcome.String() == "expired"
 		}
+		stale.mark(ctx, &row)
 		if rule.Permit && !row.Expired && rule.Action == resclient.ActionHold && rule.Resource == instrument.Card0 && row.Why == integrationHoldWhy {
 			facts.SharesCard = true
 		}

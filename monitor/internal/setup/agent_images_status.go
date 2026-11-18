@@ -1,4 +1,4 @@
-//go:build windows || darwin
+//go:build windows || darwin || linux
 
 package setup
 
@@ -7,9 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
-	"runtime"
 
 	"github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
 )
 
 // AgentImageCurrency reads the native-owned image and installed payload without
@@ -18,7 +18,7 @@ import (
 func AgentImageCurrency(ctx context.Context, machine *client.Machine, party AgentParty, program, key string) (state string) {
 	var old *EnrolledAgentImage
 	var err error
-	if runtime.GOOS == "darwin" {
+	if nativecli.VersionedAgentImages() {
 		old, err = HoldEnrolledAgentImageFrom(ctx, machine, party, program)
 	} else {
 		old, err = HoldEnrolledAgentImage(ctx, machine, party)

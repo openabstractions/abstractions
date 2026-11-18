@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	credentials "github.com/openabstractions/abstraction-credentials/go"
 	cwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
@@ -67,21 +66,10 @@ func TestStoringACredentialReadsItsHostedListingAtOnce(t *testing.T) {
 	if offered() {
 		t.Fatal("a listing without its credential was offered")
 	}
-	// A slow clock: no tick reads the listing during this test.
-	stop := make(chan struct{})
-	polled := make(chan struct{})
-	go func() {
-		defer close(polled)
-		modelRouter.Poll(time.Hour, stop)
-	}()
-	defer func() { close(stop); <-polled }()
-
-	// The key is in the holder, but nothing told the router: the clock
-	// keeps backing off from the failed listing.
+	// The key is in the holder, but the normal demand still honors backoff.
 	stored.Store(true)
-	time.Sleep(200 * time.Millisecond)
 	if offered() || listings.Load() != 0 {
-		t.Fatalf("the clock read a backed-off listing: offered=%v listings=%d", offered(), listings.Load())
+		t.Fatalf("demand read a backed-off listing: offered=%v listings=%d", offered(), listings.Load())
 	}
 	if err := o.credentialStored(context.Background(), cwire.Subject{Account: r.owner, Program: r.operators[0]}, "deepseek"); err != nil {
 		t.Fatal(err)

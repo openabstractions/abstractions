@@ -8,6 +8,7 @@ import (
 	asks "github.com/openabstractions/abstraction-asks/go"
 	credentials "github.com/openabstractions/abstraction-credentials/go"
 	cwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
+	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	inferenceservice "github.com/openabstractions/abstraction-inference/go/service"
@@ -25,6 +26,13 @@ func (c *runtimeCredentials) callerHostListing(ctx context.Context, peer *identi
 		return nil, errors.New("native host caller unavailable")
 	}
 	return projectCallerHosts(hosts, func(host router.HostState) router.AvailabilityCause {
+		// A shared survey refusal supplies no proof of this caller's first use.
+		if !host.Servable && host.AvailabilityCause != "" {
+			if host.AvailabilityCause == router.AvailabilityRights {
+				return router.AvailabilityOther
+			}
+			return host.AvailabilityCause
+		}
 		return c.subjectHostAvailability(ctx, subject, host, nil)
 	}), nil
 }
@@ -36,36 +44,63 @@ func (c *runtimeCredentials) subjectHostAvailability(ctx context.Context, subjec
 	if c == nil || c.holder == nil || c.runtimeRights == nil || subject.Account != c.owner {
 		return router.AvailabilityCredential
 	}
-	prospective := false
-	if retained != nil {
-		name, ok := asks.ProviderPermissionName(*retained)
-		if !ok || retained.Targets[0].Account != subject.Account || !identity.SameSubjectProgram(retained.Targets[0].Program, subject.Program) || name != host.Host {
-			return router.AvailabilityRights
-		}
-		binding, err := hostedcatalogue.Select(name)
-		if err != nil || !host.Hosted || host.Base != binding.Base || host.Wire != binding.Kind || host.Credential != binding.Credential {
-			return router.AvailabilityConfiguration
-		}
-		prospective = true
+	if retained == nil {
+		return c.listedHostAvailability(ctx, subject, host)
 	}
-	if !prospective {
-		if refusal, err := c.standingInference(ctx, subject, host.Host, ""); err != nil || refusal != "" {
-			return router.AvailabilityRights
-		}
+	name, ok := asks.ProviderPermissionName(*retained)
+	if !ok || retained.Targets[0].Account != subject.Account || !identity.SameSubjectProgram(retained.Targets[0].Program, subject.Program) || name != host.Host {
+		return router.AvailabilityRights
 	}
-	if host.Hosted && host.Credential != "" {
-		checked := c.holder.Check(ctx, cwire.Use{Subject: cwire.Subject{Account: subject.Account, Program: subject.Program}, Name: host.Credential, Consumer: router.CredentialConsumer, Target: router.Target(host.Base)}, func(ctx context.Context, useSubject cwire.Subject, action, resource string) (string, error) {
-			if action != credentials.ActionApply {
-				return rwire.DecisionOutcomeUnavailable.String(), nil
+	configured, err := hostedcatalogue.Select(name)
+	if err != nil || !host.Hosted || host.Base != configured.Base || host.Wire != configured.Kind || host.Credential != configured.Credential {
+		return router.AvailabilityConfiguration
+	}
+	checked := c.holder.Check(ctx, listingCredentialUse(subject, host, router.CredentialConsumer), func(ctx context.Context, useSubject cwire.Subject, action, resource string) (string, error) {
+		if action != credentials.ActionApply {
+			return rwire.DecisionOutcomeUnavailable.String(), nil
+		}
+		if subject.Account == useSubject.Account && identity.SameSubjectProgram(subject.Program, useSubject.Program) && resource == credentials.ResourceFor(host.Credential) {
+			return rwire.DecisionOutcomePermitted.String(), nil
+		}
+		return c.useDecision(ctx, rwire.Subject{Account: useSubject.Account, Program: useSubject.Program}, resource).String(), nil
+	})
+	if checked.Outcome != cwire.ApplyOutcomeApplied || checked.Revision == "" {
+		return router.AvailabilityCredential
+	}
+	return ""
+}
+
+func listingCredentialUse(subject inference.Subject, host router.HostState, consumer string) cwire.Use {
+	return cwire.Use{Subject: cwire.Subject{Account: subject.Account, Program: subject.Program}, Name: host.Credential, Consumer: consumer, Target: router.Target(host.Base)}
+}
+
+func (c *runtimeCredentials) listedHostAvailability(ctx context.Context, subject inference.Subject, host router.HostState) router.AvailabilityCause {
+	refusal, err := c.standingInference(ctx, subject, host.Host, "")
+	hostAsk := refusal == "rights:not_granted" && grants.FirstUseMode(inference.ActionComplete, inference.ResourceHost(host.Host)) == rwire.PermissionFirstUseExact
+	if err != nil || ctx.Err() != nil || refusal != "" && !hostAsk {
+		return router.AvailabilityOther
+	}
+	credentialAsk := false
+	if host.Hosted {
+		consumer := router.CredentialConsumer
+		if slices.Contains(host.Profiles, router.ProfileChat) {
+			consumer = inference.Contract
+		}
+		decision := rwire.DecisionOutcomeUnavailable
+		checked := c.holder.Check(ctx, listingCredentialUse(subject, host, consumer), func(ctx context.Context, useSubject cwire.Subject, action, resource string) (string, error) {
+			if action == credentials.ActionApply && resource == credentials.ResourceFor(host.Credential) {
+				decision = c.useDecision(ctx, rwire.Subject{Account: useSubject.Account, Program: useSubject.Program}, resource)
 			}
-			if prospective && subject.Account == useSubject.Account && identity.SameSubjectProgram(subject.Program, useSubject.Program) && resource == credentials.ResourceFor(host.Credential) {
-				return rwire.DecisionOutcomePermitted.String(), nil
-			}
-			return c.useDecision(ctx, rwire.Subject{Account: useSubject.Account, Program: useSubject.Program}, resource).String(), nil
+			return decision.String(), nil
 		})
-		if checked.Outcome != cwire.ApplyOutcomeApplied || checked.Revision == "" {
+		credentialAsk = checked.Outcome == cwire.ApplyOutcomeNotPermitted && decision == rwire.DecisionOutcomeNotGranted &&
+			grants.FirstUseMode(credentials.ActionApply, credentials.ResourceFor(host.Credential)) == rwire.PermissionFirstUseExact
+		if checked.Revision == "" || checked.Outcome != cwire.ApplyOutcomeApplied && !credentialAsk {
 			return router.AvailabilityCredential
 		}
+	}
+	if hostAsk || credentialAsk {
+		return router.AvailabilityRights
 	}
 	return ""
 }

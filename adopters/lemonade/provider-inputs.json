@@ -1,0 +1,161 @@
+{
+  "schema": 1,
+  "upstream": {
+    "url": "https://github.com/lemonade-sdk/lemonade.git",
+    "stable_tag": "v2026.39.1",
+    "tag_object": "e8547fd1edb80f5b810e2c22aa78496fe48dfafc",
+    "tag_signature_verified": false,
+    "commit": "6ce82052b69c5ffd9157ed102b739d180cdc24a5",
+    "tree": "2c4373f5e9a39ae19ef9028485942827913e6b4a",
+    "cmake": {
+      "git_blob": "fa578a536addb158e92ae8ed18a87a24efb3d3bd",
+      "sha256": "4750b1cd48ab9adba4d9d147027598b4e70f15716851e0651f44a39902b8f998",
+      "bytes": 159048
+    },
+    "tag_ref": "refs/tags/v2026.39.1"
+  },
+  "native_dependencies": [
+    {
+      "name": "json",
+      "root_gitlinks": [],
+      "pin": "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03",
+      "commit": "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03",
+      "tree": "5af76d5aa32f4b473b5dd7f82fb9f2a4257322c6",
+      "url": "https://github.com/nlohmann/json.git"
+    },
+    {
+      "name": "cli11",
+      "root_gitlinks": [],
+      "pin": "6c7b07a878ad834957b98d0f9ce1dbe0cb204fc9",
+      "commit": "6c7b07a878ad834957b98d0f9ce1dbe0cb204fc9",
+      "tree": "3b019c68806a882b684810b5e41bc82ec90c2ede",
+      "url": "https://github.com/CLIUtils/CLI11.git"
+    },
+    {
+      "commit": "7161cb17c01dcff1dc5bf89a18437d9d729f1ecd",
+      "root_gitlinks": [],
+      "pin": "55b5fafb094ebe07ca8a5d4f79813c8b40670795",
+      "tree": "d7b9eaef056c09ae6f0fdb3cea8b564be2630d06",
+      "name": "curl",
+      "tag": "curl-8_5_0",
+      "url": "https://github.com/curl/curl.git",
+      "tag_ref": "refs/tags/curl-8_5_0",
+      "tag_object": "55b5fafb094ebe07ca8a5d4f79813c8b40670795"
+    },
+    {
+      "commit": "f8745da6ff1ad1e7bab384bd1f9d742439278e99",
+      "root_gitlinks": [],
+      "pin": "ac66b19e6bd6b83238bf008eecc1298105298532",
+      "tree": "1a3cb277e9b9b37b01811a3c65f6c25d46a8f241",
+      "name": "zstd",
+      "tag": "v1.5.7",
+      "url": "https://github.com/facebook/zstd.git",
+      "tag_ref": "refs/tags/v1.5.7",
+      "tag_object": "ac66b19e6bd6b83238bf008eecc1298105298532"
+    },
+    {
+      "name": "httplib",
+      "root_gitlinks": [],
+      "pin": "fe332fa06bac76a1c6d402c08f414052999347da",
+      "commit": "fe332fa06bac76a1c6d402c08f414052999347da",
+      "tree": "88686923bed17f3648a2950755eb9077fb8d9f0b",
+      "url": "https://github.com/yhirose/cpp-httplib.git"
+    },
+    {
+      "name": "mbedtls",
+      "root_gitlinks": [
+        {
+          "path": "framework",
+          "sha": "94599c0e3b5036e086446a51a3f79640f70f22f6"
+        }
+      ],
+      "pin": "107ea89daaefb9867ea9121002fbbdf926780e98",
+      "commit": "107ea89daaefb9867ea9121002fbbdf926780e98",
+      "tree": "b5e49e1c0647cf293b0d4e53fedf57520eca9571",
+      "url": "https://github.com/Mbed-TLS/mbedtls.git"
+    },
+    {
+      "name": "libwebsockets",
+      "root_gitlinks": [],
+      "pin": "4415e84c095857629863804e941b9e1c2e9347ef",
+      "commit": "4415e84c095857629863804e941b9e1c2e9347ef",
+      "tree": "ee0b8e3b1784b9b478931ee262a2500c4e5cf96a",
+      "url": "https://github.com/warmcat/libwebsockets.git"
+    },
+    {
+      "name": "mbedtls-framework",
+      "url": "https://github.com/Mbed-TLS/mbedtls-framework.git",
+      "commit": "94599c0e3b5036e086446a51a3f79640f70f22f6",
+      "tree": "ae9077dee494a434386a2f3e686a028c0b354a4f",
+      "destination": "DEPS_DIR/mbedtls/framework"
+    }
+  ],
+  "lws_sender_transform": {
+    "path": "lib/plat/windows/windows-pipe.c",
+    "patch": "libwebsockets-win-loopback-sender.patch",
+    "sha256": "4bd035362d2502cbb8e1a973c9cc7299d773cdde7d74736f3c6900e2de5d627d",
+    "bytes": 348,
+    "preimage": {
+      "git_blob": "bbfa31972acf3136a7a6f2a5dab651669be94a34",
+      "sha256": "131b2aba66916896feaf90b56b6b1d6fbf04ba29a41d3c1d28257d9a3fdf4ec4",
+      "bytes": 3876
+    },
+    "postimage": {
+      "git_blob": "7faa88b5ac30248f0f98e53f732e9cca95de4e7a",
+      "sha256": "3a1555b670891d705f7cb7cb27019ba7ada4dff964cb6249f822db74447ababc",
+      "bytes": 3953
+    },
+    "brand_source": "adopters/lemonade/oa-native.patch",
+    "brand_source_sha256": "135e1380eeba3e6f5a62d062b43b950983605ac431469bb2de8fe83e9a6c40c8",
+    "historical_fix": {
+      "commit": "c0d777012ab74447f92a2399b7cd38eda97c2b08",
+      "windows_file": {
+        "git_blob": "cd78b0fb0183d0835a055339fe39d0300f9e651c",
+        "sha256": "7c32fef1af49f166a4cf4ed28d416fea005742f094944292c9ab1c2f25b6a9df",
+        "bytes": 4186
+      },
+      "scope": "Windows sender bind only, retaining the existing OA ordering and abort path"
+    },
+    "ordinary_existing_configure": {
+      "source": "CMakeLists.txt",
+      "sha256": "a2223c093c8b34e37b33e251774135367ccd24a3201294e468f8624b964e2136",
+      "bytes": 1646,
+      "expected_dependency_file_changes": {
+        "CMakeLists.txt": {
+          "preimage": {
+            "git_blob": "bd1f9a35aed826aef21eecdc2f5ba1bac6290a6c",
+            "sha256": "1cdcf834fe14454ad71552c2bf62729d8aabeb9238fd8c7fbdc012f0c5825480",
+            "bytes": 41963
+          },
+          "postimage": {
+            "git_blob": "3e546e5f826f21d236814c5f353b28a105e34e96",
+            "sha256": "7d2b444d5f18caa6dd1e22859dff0d84a76bae58ae48bde4452b98573f2a0345",
+            "bytes": 41996
+          },
+          "windows_postimage": {
+            "git_blob": "1e39ad344585f3de61c368728af981e0b2aeb862",
+            "sha256": "1b31e2c66e79f53707bb365a2c0cb0952c9ad6f101657181becab1ac0efad4d0",
+            "bytes": 43106
+          }
+        },
+        "lib/CMakeLists.txt": {
+          "preimage": {
+            "git_blob": "786fa3d90bf9121bba4ad73ca004588cba6e55b5",
+            "sha256": "f4cc27ad7c854d89bb95c9a798f3dcac66181555bbfecef021af6d608e950696",
+            "bytes": 12354
+          },
+          "postimage": {
+            "git_blob": "786fa3d90bf9121bba4ad73ca004588cba6e55b5",
+            "sha256": "f4cc27ad7c854d89bb95c9a798f3dcac66181555bbfecef021af6d608e950696",
+            "bytes": 12354
+          },
+          "windows_postimage": {
+            "git_blob": "69950b52f4023e10e1846a04f3b70c7592b64658",
+            "sha256": "4f3adadc09656898d4c78a785c2cc8ef89d9b13c8cc4f6fac4b06ee4fa7e7e2d",
+            "bytes": 12746
+          }
+        }
+      }
+    }
+  }
+}

@@ -36,8 +36,10 @@ func (d *applicationDirectory) resolveMessageApplicationWith(ctx context.Context
 			names[key] = true
 		}
 		if d.v3 != nil {
-			for key := range d.v3.entries {
-				names[key] = true
+			for key, entry := range d.v3.entries {
+				if entry.servesApplication(key) {
+					names[key] = true
+				}
 			}
 		}
 		exact = names[name]

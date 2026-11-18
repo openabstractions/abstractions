@@ -2,3 +2,4 @@ class Refusal
 number ipcClientMaxFrame
 number ipcDefaultCallBudgetMs
 number ipcDefaultMaxFrame
+number ipcInvalidArgument

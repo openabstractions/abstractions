@@ -13,6 +13,9 @@ enum CancellationOutcome
   Forbidden
   Unsupported
   Unavailable
+enum DependencyOn
+  Complete
+  Terminal
 class DispatchError
 enum FailureCause
   Other
@@ -26,10 +29,18 @@ enum FailureCause
   Transport
   ResultLost
   Credential
+  Dependency
 enum FailureClass
   Retryable
   Permanent
   Unknown
+enum InventoryObservationOutcome
+  Changed
+  Unchanged
+  Gap
+  Forbidden
+  Unavailable
+  Invalid
 enum InventoryOutcome
   Page
   Gap
@@ -38,10 +49,18 @@ enum InventoryOutcome
   Unavailable
 class JobInventoryClient
   listWork(cursor, limit)
+  observeInventory(after, waitMs)
+  observeInventoryPages(after, waitMs)
 object JobInventoryService {wireName, Client}
 class JobOperatorClient
   listAccountWork(cursor, limit)
   cancelOperation(operationId)
+  listAccountUnits(cursor, limit)
+  readAccountUnit(operationId)
+  pauseOperation(operationId)
+  resumeOperation(operationId)
+  observeAccountInventory(after, waitMs)
+  observeAccountInventoryPages(after, waitMs)
 object JobOperatorService {wireName, Client}
 enum LinkOutcome
   Linked
@@ -68,10 +87,23 @@ class OperationControlClient
   followWorkPages(identity, after, waitMs)
   readResult(identity, offset, maxBytes)
   linkResult(identity, destination)
+  children(parent, cursor)
+  tree(identity)
+  followJob(identity, after, waitMs)
+  followJobPages(identity, after, waitMs)
 object OperationControlService {wireName, Client}
 enum OperatorCancellationOutcome
   Requested
   AlreadyTerminal
+  Unknown
+  Forbidden
+  Invalid
+  Unavailable
+enum OperatorIntentOutcome
+  Requested
+  AlreadyTerminal
+  CancelRequested
+  Unsupported
   Unknown
   Forbidden
   Invalid
@@ -81,6 +113,8 @@ class RecoverableAcceptanceClient
   submit(submission)
   reconcile(identity)
   cancelWork(identity)
+  submitSet(jobSet)
+  submitWithExtensions(request)
 object RecoverableAcceptanceService {wireName, Client}
 class Refusal
 enum ResultOutcome
@@ -99,6 +133,7 @@ enum ServiceErrorCode
   UnknownService
   UnknownMethod
   WrongMode
+  Internal
   Forbidden
 enum WorkObservationMechanism
   Native
@@ -125,37 +160,61 @@ function decode(data)
 function decodeAcceptanceResult(data)
 function decodeCancellationResult(data)
 function decodeHistoryWindow(data)
+function decodeInventoryObservation(data)
 function decodeInventoryPage(data)
+function decodeJobSet(data)
 function decodeObservationResult(data)
 function decodeOperationSnapshot(data)
 function decodeOperatorCancellation(data)
+function decodeOperatorIntent(data)
 function decodeReceipt(data)
 function decodeRequestIdentity(data)
 function decodeResultChunk(data)
 function decodeResultLink(data)
 function decodeResultRead(data)
+function decodeSetAcceptance(data)
+function decodeSetMember(data)
 function decodeSubmission(data)
+function decodeSubmissionWithExtensions(data)
+function decodeTreeNode(data)
 function decodeWorkFailure(data)
 function decodeWorkObservation(data)
 function decodeWorkProgress(data)
+function decodeWorkTree(data)
+function decodeWorkUnit(data)
+function decodeWorkUnitPage(data)
 function encode(v)
 function encodeAcceptanceResult(v)
 function encodeCancellationResult(v)
 function encodeHistoryWindow(v)
+function encodeInventoryObservation(v)
 function encodeInventoryPage(v)
+function encodeJobSet(v)
 function encodeObservationResult(v)
 function encodeOperationSnapshot(v)
 function encodeOperatorCancellation(v)
+function encodeOperatorIntent(v)
 function encodeReceipt(v)
 function encodeRequestIdentity(v)
 function encodeResultChunk(v)
 function encodeResultLink(v)
 function encodeResultRead(v)
+function encodeSetAcceptance(v)
+function encodeSetMember(v)
 function encodeSubmission(v)
+function encodeSubmissionWithExtensions(v)
+function encodeTreeNode(v)
 function encodeWorkFailure(v)
 function encodeWorkObservation(v)
 function encodeWorkProgress(v)
+function encodeWorkTree(v)
+function encodeWorkUnit(v)
+function encodeWorkUnitPage(v)
 function fromJson(kind, data)
+string jobAcceptanceContract
+string jobInventoryContract
+string jobOperationsContract
+string jobOperatorContract
 function newAcceptanceResult()
   outcome
   receipt
@@ -167,11 +226,19 @@ function newHistoryWindow()
   historyEpoch
   minimumRetentionMs
   resultRetentionMs
+function newIdempotencyKey()
+function newInventoryObservation()
+  outcome
+  next
 function newInventoryPage()
   outcome
   snapshots
   next
   complete
+function newJobSet()
+  members
+  group
+  label
 function newObservationResult()
   outcome
   snapshot
@@ -185,6 +252,8 @@ function newOperationSnapshot()
   labelDerived
   waiting
 function newOperatorCancellation()
+  outcome
+function newOperatorIntent()
   outcome
 function newReceipt()
   identity
@@ -209,12 +278,31 @@ function newResultLink()
 function newResultRead()
   outcome
   chunk
+function newSetAcceptance()
+  outcome
+  receipts
+  reason
+  group
+function newSetMember()
+  submission
+  parent
+  after
+  on
+  extensions
 function newSubmission()
   identity
   kind
   spec
   requiredGuarantees
   label
+function newSubmissionWithExtensions()
+  submission
+  extensions
+function newTreeNode()
+  snapshot
+  parent
+  group
+  depth
 function newWorkFailure()
   classification
   message
@@ -227,5 +315,30 @@ function newWorkObservation()
 function newWorkProgress()
   done
   total
+function newWorkTree()
+  outcome
+  progress
+  nodes
+  complete
+function newWorkUnit()
+  head
+  group
+  state
+  progress
+  operations
+  complete
+  cancellationRequested
+  label
+  waiting
+  failure
+function newWorkUnitPage()
+  outcome
+  units
+  next
+  complete
+function resolveJobAcceptance(machine, options)
+function resolveJobInventory(machine, options)
+function resolveJobOperations(machine, options)
+function resolveJobOperator(machine, options)
 const resourceActions
 function toJson(kind, value)

@@ -20,10 +20,10 @@ func genJSTypes(def *Definition, private string) (string, error) {
 	}
 	s := def
 	if !s.NoIPC {
-		s = serviceTypes(def)
+		s = serviceTypes(def, usesIntrinsicEndpoint(def, "javascript"))
 	}
 	d := jsTypes{s: s, values: map[string]string{}, types: map[string]string{}}
-	if err := d.collect(); err != nil {
+	if err := d.collect(def); err != nil {
 		return "", err
 	}
 	if configCatalogueReady(s) {
@@ -114,6 +114,7 @@ const jsTransportDecl = `
 /** The frame transport a generated client calls: a facade binding or a connector's transport. */
 interface FrameTransport {
   exchangeFrame(frame: Uint8Array): Promise<Uint8Array>;
+  exchangeFrameTimed?(frame: Uint8Array, timedHead: Uint8Array, timedTail: Uint8Array): Promise<Uint8Array>;
   writeFrame(frame: Uint8Array): Promise<void>;
 }
 `
@@ -125,7 +126,7 @@ type jsTypes struct {
 	aliases map[string]bool
 }
 
-func (d *jsTypes) collect() error {
+func (d *jsTypes) collect(declared *Definition) error {
 	s := d.s
 	d.aliases = map[string]bool{}
 	for _, en := range s.Enums {
@@ -199,14 +200,24 @@ func (d *jsTypes) collect() error {
 		d.types[stem] = fmt.Sprintf("%sexport interface %s {\n%s}\n", structDoc(st, "// "), stem, fields.String())
 		d.values["new"+stem] = fmt.Sprintf("export declare function new%s(): %s;\n", stem, stem)
 	}
-	d.values["Refusal"] = "export declare class Refusal extends Error {\n  constructor(word: string, offset: number);\n  word: " + strings.ReplaceAll(quotedList(s.Words()), ", ", " | ") + ";\n  offset: number;\n}\n"
+	words := s.Words()
+	if usesIntrinsicEndpoint(s, "javascript") {
+		for _, word := range endpointTypes().Words() {
+			if !contains(words, word) {
+				words = append(words, word)
+			}
+		}
+	}
+	d.values["Refusal"] = "export declare class Refusal extends Error {\n  constructor(word: string, offset: number);\n  word: " + strings.ReplaceAll(quotedList(words), ", ", " | ") + ";\n  offset: number;\n}\n"
 	if s.Document != "" {
 		doc := jsStem(s.Document)
 		d.values["encode"] = fmt.Sprintf("export declare function encode(v: %s): Uint8Array;\n", doc)
 		d.values["decode"] = fmt.Sprintf("export declare function decode(data: Uint8Array): %s;\n", doc)
 	}
 	if s.NamedCodecs || len(s.Imports) > 0 {
-		for _, st := range s.Structs {
+		// The named-codec emitter uses the declared records, before
+		// serviceTypes adds its private endpoint codecs and carriers.
+		for _, st := range declared.Structs {
 			if s.Envelope(st.Name) || jsInternalRecord(s, st.Name) {
 				continue
 			}
@@ -262,20 +273,32 @@ func (d *jsTypes) collect() error {
 		client := pascalCase(svc.Name) + "Client"
 		d.values[client] = fmt.Sprintf("%sexport declare class %s {\n  constructor(transport: FrameTransport);\n%s}\n", jsDoc(svc.Doc, ""), client, methods)
 		d.values[pascalCase(svc.Name)+"Service"] = fmt.Sprintf("export declare const %sService: Readonly<{ wireName: %q; Client: typeof %s }>;\n", pascalCase(svc.Name), svc.WireName, client)
+		if decl, ok := jsCrashHookDecl(s, svc); ok {
+			d.values["installCrashHook"] = decl
+		}
 	}
+	jsKeyDecl(s, d.values)
+	jsResolveDecls(s, d.values)
 	return nil
 }
 
 func (d *jsTypes) methods(svc Service) (string, error) {
 	var b strings.Builder
+	if !d.s.NoIPC && svcHasExtension(svc) {
+		fmt.Fprintf(&b, "  withDescription(description: EndpointDescription): %sClient;\n", pascalCase(svc.Name))
+	}
 	for _, m := range svc.Methods {
 		var params []string
-		for _, f := range m.Args {
+		for _, f := range legacyServiceMethod(m).Args {
 			t, err := d.field(f)
 			if err != nil {
 				return "", fmt.Errorf("javascript declarations: %s.%s argument %s: %w", svc.Name, m.Name, f.Name, err)
 			}
-			params = append(params, f.Ident("javascript")+": "+t)
+			name := f.Ident("javascript")
+			if f.Omit == "absent" {
+				name += "?"
+			}
+			params = append(params, name+": "+t)
 		}
 		result := "void"
 		if !m.Oneway && m.Result.Type != "void" {
@@ -286,6 +309,14 @@ func (d *jsTypes) methods(svc Service) (string, error) {
 			result = t
 		}
 		fmt.Fprintf(&b, "%s  %s(%s): Promise<%s>;\n", jsDoc(m.Doc, "  "), camelCase(m.Name), strings.Join(params, ", "), result)
+		if f, ok := serviceOptionalTail(m); ok && !d.s.NoIPC {
+			t, err := d.field(f)
+			if err != nil {
+				return "", fmt.Errorf("javascript declarations: %s.%s argument %s: %w", svc.Name, m.Name, f.Name, err)
+			}
+			params = append(params, f.Ident("javascript")+"?: "+t)
+			fmt.Fprintf(&b, "  %s(%s): Promise<%s>;\n", camelCase(extendedServiceName(m, f)), strings.Join(params, ", "), result)
+		}
 		if m.Observe != "" && !d.s.NoIPC {
 			fmt.Fprintf(&b, "  %s(%s): AsyncIterableIterator<%s>;\n", camelCase(m.Name+"Pages"), strings.Join(params, ", "), result)
 		}

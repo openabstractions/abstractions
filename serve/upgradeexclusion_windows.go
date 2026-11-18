@@ -23,7 +23,7 @@ import (
 // while a Windows Installer transaction owns it. The incoming package writes
 // the record early in its script, removes it when the transaction commits, and
 // releases it during rollback before the rollback activation. Every activation
-// path of the covered folders refuses with exit status 3 while the record is
+// path of the covered folders refuses with exit status 1 while the record is
 // live: `openabstractions start`, `serve supervisor` (per-user and under the SCM)
 // and the SDK's on-demand activation, which runs `start`.
 //
@@ -184,6 +184,7 @@ type exclusionEnv struct {
 	remove       func(path string) error
 	trusted      func(path, scope string) error
 	alive        func(holder processIdentity, begun time.Time) bool
+	proveLive    func(holder processIdentity) bool
 	ended        func(holder processIdentity) bool
 	retire       func(context.Context, string, string) error
 	now          func() time.Time
@@ -199,6 +200,7 @@ func systemExclusionEnv() exclusionEnv {
 		remove:       removeExclusionFile,
 		trusted:      trustedExclusionFile,
 		alive:        func(holder processIdentity, begun time.Time) bool { return processAlive(holder, begun, time.Now()) },
+		proveLive:    func(holder processIdentity) bool { return proveUpgradeInstallerLive(holder, systemUpgradeCensusOps()) },
 		ended:        upgradeInstallerEnded,
 		retire:       retireUpgradeAdmission,
 		now:          time.Now,
@@ -412,7 +414,7 @@ func (e exclusionEnv) refusal(image string) error {
 }
 
 // refuseDuringUpgrade is the activation gate for this program's own folder.
-// The refusal carries exit status 3.
+// The refusal carries exit status 1 (exitUpgradeInProgress).
 func refuseDuringUpgrade() error {
 	self, err := os.Executable()
 	if err != nil {

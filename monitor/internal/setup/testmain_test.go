@@ -44,13 +44,17 @@ func TestMain(m *testing.M) {
 		os.Exit(2)
 	}
 	discoverRuntime = func() *client.Machine { return client.New(unservedRuntimeEndpoint) }
+	// No test reads the model store of a runtime installed on this machine.
+	picturePackaged = func() (map[string]bool, error) { return nil, nil }
 	person, err := personfolders.Enter()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
 	testPerson = person
-	code := m.Run()
+	// Under the oa_xpctest build on macOS the tests run inside a launchd job
+	// that owns two isolated XPC namespaces (xpc_hook_test.go).
+	code := xpcMain(m.Run)
 	personfolders.Leave(person)
 	os.Exit(code)
 }

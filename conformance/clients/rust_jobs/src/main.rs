@@ -1,6 +1,6 @@
 use abstraction_facade_jobs::{
     jobs::{wire, Error, Jobs},
-    JobsMachine,
+    JobMachine,
 };
 use abstraction_facade_native::{Cancellation, Machine, NativeConnector};
 use std::{
@@ -41,7 +41,7 @@ fn main() {
     }
     let deadline = Instant::now() + Duration::from_secs(15);
     let machine = Machine::new(&args[1]).with_deadline(deadline);
-    let client = machine.resolve_jobs(vec![], abstraction_facade_native::Scope::Local).unwrap();
+    let client = machine.resolve_job_acceptance(vec![], abstraction_facade_native::Scope::Local).unwrap();
     assert!(client.owner().is_empty());
     let client = client.with_waiting(Some(deadline), None).unwrap();
     assert!(client.owner().is_empty());

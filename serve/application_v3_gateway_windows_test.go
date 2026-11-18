@@ -7,6 +7,7 @@ import (
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"net"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,10 +22,10 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 // The fixture uses real native Program/process evidence, generated native RPC,
@@ -36,27 +37,50 @@ type applicationV3GatewayFixture struct {
 	s *ownedApplicationSession
 	// server is the application's end of the owned pipe: a test writes the
 	// application's notifications there between calls.
-	server        net.Conn
-	subject       rwire.Subject
-	manifest      *registrationwire.Manifest
-	description   *appmodel.Description
-	instance      string
-	announceKey   string
-	effects       atomic.Int32
-	mu            sync.Mutex
-	answer        func(string, json.RawMessage) []byte
+	server      net.Conn
+	subject     rwire.Subject
+	manifest    *registrationwire.Manifest
+	description *appmodel.Description
+	instance    string
+	announceKey string
+	effects     atomic.Int32
+	mu          sync.Mutex
+	answer      func(string, json.RawMessage) []byte
+	// observe sees each tools/call's name and _meta; detail, when it returns
+	// a sentence, puts it in the answer's _meta beside the record.
+	observe       func(string, json.RawMessage)
+	detail        func(string) string
 	failAuthority atomic.Bool
 	records       []appmodel.CallRecord
 	raw           func([]byte) ([]byte, error)
 	state         string
 	// client is a caller of this host whose calls wait at most timeout.
 	client func(timeout time.Duration) *applications.ApplicationsClient
+	// leaving is a caller of this host whose calls end when ctx ends.
+	leaving func(ctx context.Context) *applications.ApplicationsClient
+	// keep opens one verified native session for a test's own lifetime.
+	keep func(context.Context) (*listen.FrameSession, error)
 }
 
 func newApplicationV3GatewayFixture(t *testing.T) *applicationV3GatewayFixture {
 	t.Helper()
+	return newApplicationV3GatewayFixtureWith(t, listenApplications, nil)
+}
+
+func newApplicationV3GatewayFixtureWithListener(t *testing.T, newHost func(string, *applicationDirectory, string, func(error)) (*applicationsHost, error)) *applicationV3GatewayFixture {
+	t.Helper()
+	return newApplicationV3GatewayFixtureWith(t, newHost, nil)
+}
+
+func newApplicationV3GatewayFixtureWithHost(t *testing.T, configure func(*applicationsHost)) *applicationV3GatewayFixture {
+	t.Helper()
+	return newApplicationV3GatewayFixtureWith(t, listenApplications, configure)
+}
+
+func newApplicationV3GatewayFixtureWith(t *testing.T, newHost func(string, *applicationDirectory, string, func(error)) (*applicationsHost, error), configure func(*applicationsHost)) *applicationV3GatewayFixture {
+	t.Helper()
 	peer, recheck := applicationV3NativePeer(t)
-	subject, err := rightsclient.SubjectFromPeer(peer)
+	subject, err := enforce.SubjectFromPeer(peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,13 +153,17 @@ func newApplicationV3GatewayFixture(t *testing.T) *applicationV3GatewayFixture {
 			var params struct {
 				Name      string          `json:"name"`
 				Arguments json.RawMessage `json:"arguments"`
+				Meta      json.RawMessage `json:"_meta"`
 			}
 			if json.Unmarshal(request["params"], &params) != nil {
 				return
 			}
 			f.mu.Lock()
-			answer := f.answer
+			answer, observe, detail := f.answer, f.observe, f.detail
 			f.mu.Unlock()
+			if observe != nil {
+				observe(params.Name, params.Meta)
+			}
 			var raw []byte
 			if answer != nil {
 				raw = answer(params.Name, params.Arguments)
@@ -151,7 +179,13 @@ func newApplicationV3GatewayFixture(t *testing.T) *applicationV3GatewayFixture {
 					raw, _ = appmodel.ToJSON(&appmodel.CommandResult{Outcome: appmodel.CommandOutcomeApplied, Revision: "r1", Effects: `{ "value": 1e2 }`})
 				}
 			}
-			ownedFixtureReply(server, request["id"], map[string]any{"structuredContent": json.RawMessage(`{}`), "content": []map[string]string{{"type": "text", "text": string(raw)}}})
+			reply := map[string]any{"structuredContent": json.RawMessage(`{}`), "content": []map[string]string{{"type": "text", "text": string(raw)}}}
+			if detail != nil {
+				if sentence := detail(params.Name); sentence != "" {
+					reply["_meta"] = map[string]any{"org.openabstractions/appmodel": map[string]any{"detail": sentence}}
+				}
+			}
+			ownedFixtureReply(server, request["id"], reply)
 		}
 	}()
 	for _, action := range actions {
@@ -160,11 +194,14 @@ func newApplicationV3GatewayFixture(t *testing.T) *applicationV3GatewayFixture {
 		}
 	}
 	endpoint := shortMediationEndpoint(t)
-	h, err := listenApplications(endpoint, d, subject.Account, func(err error) { t.Log(err) })
+	h, err := newHost(endpoint, d, subject.Account, func(err error) { t.Log(err) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.v3 = g
+	if configure != nil {
+		configure(h)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- h.Serve(ctx) }()
@@ -176,16 +213,23 @@ func newApplicationV3GatewayFixture(t *testing.T) *applicationV3GatewayFixture {
 			if err != nil {
 				t.Error(err)
 			}
-		case <-time.After(3 * time.Second):
+		case <-testWait(t):
 			t.Error("native host did not join")
 		}
 	})
 	expected := runtimeExpectation(t)
-	transport := listen.FrameClient{Endpoint: endpoint, Server: &expected, Timeout: 3 * time.Second, MaxFrame: 1 << 20}.WithContext(ctx)
+	native := listen.FrameClient{Endpoint: endpoint, Server: &expected, Timeout: 3 * time.Second, MaxFrame: 1 << 20}
+	keep := native
+	keep.Timeout = openTestWait(t)
+	f.keep = keep.OpenSession
+	transport := native.WithContext(ctx)
 	f.raw = transport.ExchangeFrame
 	f.c = applications.NewApplicationsClient(transport)
 	f.client = func(timeout time.Duration) *applications.ApplicationsClient {
 		return applications.NewApplicationsClient(listen.FrameClient{Endpoint: endpoint, Server: &expected, Timeout: timeout, MaxFrame: 1 << 20}.WithContext(ctx))
+	}
+	f.leaving = func(call context.Context) *applications.ApplicationsClient {
+		return applications.NewApplicationsClient(listen.FrameClient{Endpoint: endpoint, Server: &expected, Timeout: openTestWait(t), MaxFrame: 1 << 20}.WithContext(call))
 	}
 	f.announceKey = receiptKey(1, time.Now())
 	change, err := f.c.Announce(f.announceKey, legacy.ApplicationPresence{Application: "fixture", LeaseMs: 30000, Interfaces: []legacy.ApplicationInterface{}, Contexts: []legacy.ApplicationContext{{Name: "view", Revision: "r1"}}})
@@ -200,6 +244,180 @@ func newApplicationV3GatewayFixture(t *testing.T) *applicationV3GatewayFixture {
 		t.Fatalf("recheck initial native peer: %v", err)
 	}
 	return f
+}
+
+type applicationsTransportCloseObserver struct {
+	listen.Listener
+	closed chan struct{}
+}
+
+func (l applicationsTransportCloseObserver) Close() error {
+	err := l.Listener.Close()
+	close(l.closed)
+	return err
+}
+
+func TestApplicationsNativeCloseDrainsAcceptedDescribe(t *testing.T) {
+	transportClosed := make(chan struct{})
+	dependencyClosed := make(chan bool, 1)
+	entered, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	declarationClosed := make(chan struct{})
+	releaseHandler := sync.OnceFunc(func() { close(release) })
+	defer releaseHandler()
+	var hold atomic.Bool
+	var host *applicationsHost
+	f := newApplicationV3GatewayFixtureWithHost(t, func(h *applicationsHost) {
+		host = h
+		h.listener = applicationsTransportCloseObserver{Listener: h.listener, closed: transportClosed}
+		h.stopMessageRecheck = func() {
+			select {
+			case <-declarationClosed:
+				dependencyClosed <- true
+			default:
+				dependencyClosed <- false
+			}
+		}
+		load := h.v3.load
+		h.v3.load = func(ctx context.Context, peer *identity.Peer, name string) (*applicationV3Kept, error) {
+			kept, err := load(ctx, peer, name)
+			if err == nil && hold.CompareAndSwap(true, false) {
+				closeKept := kept.close
+				kept.close = func() error {
+					err := closeKept()
+					close(declarationClosed)
+					return err
+				}
+				close(entered)
+				<-ctx.Done()
+				close(canceled)
+				<-release
+			}
+			return kept, err
+		}
+	})
+	query := appmodel.ApplicationsQuery{Application: "fixture"}
+	ctx, cancel := testWaitContext(t, context.Background())
+	defer cancel()
+	client := f.leaving(ctx)
+	returned := make(chan error, 1)
+	hold.Store(true)
+	go func() {
+		_, err := client.Describe(query)
+		returned <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-returned:
+		t.Fatalf("Describe returned before reading its declaration: %v", err)
+	case <-ctx.Done():
+		t.Fatal("Describe never reached its declaration")
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- host.Close() }()
+	select {
+	case <-canceled:
+	case <-ctx.Done():
+		t.Fatal("Close did not cancel the accepted Describe")
+	}
+	select {
+	case <-transportClosed:
+	case <-ctx.Done():
+		t.Fatal("Close did not stop the native transport during Describe")
+	}
+	select {
+	case <-dependencyClosed:
+		t.Fatal("Close stopped message rechecks while Describe still held its declaration")
+	case err := <-stopped:
+		t.Fatalf("Close returned with an accepted Describe still running: %v", err)
+	default:
+	}
+	if _, err := f.c.Describe(query); err == nil {
+		t.Fatal("the closed transport admitted another Describe")
+	}
+	releaseHandler()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("Close did not finish after Describe released its declaration")
+	}
+	select {
+	case afterDeclaration := <-dependencyClosed:
+		if !afterDeclaration {
+			t.Fatal("Close stopped message rechecks before Describe released its declaration")
+		}
+	default:
+		t.Fatal("Close left message rechecks open")
+	}
+	host.directory.mu.Lock()
+	inboxesClosed := host.directory.nativeInboxesClosed
+	host.directory.unlock()
+	if !inboxesClosed {
+		t.Fatal("Close left native inboxes open")
+	}
+	select {
+	case err := <-returned:
+		if err == nil {
+			t.Fatal("the canceled Describe returned a reply")
+		}
+	case <-ctx.Done():
+		t.Fatal("the Describe caller did not end")
+	}
+}
+
+func TestApplicationsNativeCloseBeforeServe(t *testing.T) {
+	peer, _ := applicationV3NativePeer(t)
+	subject, err := enforce.SubjectFromPeer(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	d, err := openApplications(state, subject.Account, func(context.Context, rwire.Subject, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := shortMediationEndpoint(t)
+	h, err := listenApplications(endpoint, d, subject.Account, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := h.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	h.messages, err = openMessageStore(state, d.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if h.reserveWorker() {
+		h.workers.Done()
+		t.Fatal("pre-Serve Close still admits a worker")
+	}
+	rebound, err := listen.ListenFramed(endpoint, listen.Program)
+	if err != nil {
+		t.Fatalf("closed endpoint could not be rebound: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := rebound.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	served := make(chan error, 1)
+	go func() { served <- h.Serve(context.Background()) }()
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-testWait(t):
+		t.Fatal("Serve did not return after pre-Serve Close")
+	}
 }
 
 func TestApplicationV3GatewayNativeAnnounceReturnedHandleReplay(t *testing.T) {
@@ -653,8 +871,9 @@ func TestApplicationV3GatewayNativeRoutinePermissionDispatchReplay(t *testing.T)
 		err    error
 	}
 	done := make(chan received, 1)
-	go func() { result, err := f.c.Call(key, call); done <- received{result, err} }()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	caller := f.client(time.Until(testWaitDeadline(t)))
+	go func() { result, err := caller.Call(key, call); done <- received{result, err} }()
+	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
 	var pending asks.Record
 	tick := time.NewTicker(5 * time.Millisecond)
@@ -786,7 +1005,7 @@ func TestApplicationV3GatewayNativeAuditBoundBeforeSend(t *testing.T) {
 	if record.RevisionBefore != revision || record.ResultDigest == "" || emitter.Program == "" {
 		t.Fatal("native audit lost complete record or emitter")
 	}
-	history, err := sink.(*logging.FileSink).ScanApplicationHistory("")
+	history, err := sink.(*logstore.FileSink).ScanApplicationHistory("")
 	if err != nil || history.Outcome.String() != "record_too_large" || len(history.Rows) != 0 {
 		t.Fatalf("exceptional history availability: %+v %v", history, err)
 	}
@@ -1119,5 +1338,172 @@ func TestApplicationV3QuietReadAfterDiscoveryRevocation(t *testing.T) {
 	call.RequireReadPermit = nil
 	if _, err := f.c.Call(receiptKey(202, time.Now()), call); err != nil || asked.Load() != 1 || f.effects.Load() != 0 {
 		t.Fatalf("normal read after revocation: %v, questions %d dispatches %d", err, asked.Load(), f.effects.Load())
+	}
+}
+
+// require_read_permit on app_changes (ruling 2026-11-26): without the permit
+// the wait answers not_permitted before any dispatch, a permit withdrawn while
+// the wait is at the application releases no batch, and neither asks the
+// person. app_reveal and a command refuse the option as invalid.
+func TestApplicationV3QuietChangesRequireTheReadPermit(t *testing.T) {
+	f := newApplicationV3GatewayFixture(t)
+	listed, err := f.c.Describe(appmodel.ApplicationsQuery{})
+	if err != nil || listed.Answer == nil || len(listed.Answer.Applications) != 1 || len(listed.Answer.Applications[0].Instances) != 1 ||
+		len(listed.Answer.Applications[0].Instances[0].Contexts) != 1 {
+		t.Fatalf("describe: %+v %v", listed, err)
+	}
+	ref := listed.Answer.Applications[0].Instances[0].Contexts[0].Context
+	var asked, dispatched atomic.Int32
+	f.g.consent = func(context.Context, applicationV3ConsentRequest) applicationV3ConsentResult {
+		asked.Add(1)
+		return applicationV3ConsentResult{outcome: "refused"}
+	}
+	waiting, release := make(chan struct{}, 1), make(chan struct{})
+	f.mu.Lock()
+	f.answer = func(name string, _ json.RawMessage) []byte {
+		if name != "app_changes" {
+			return nil
+		}
+		dispatched.Add(1)
+		waiting <- struct{}{}
+		<-release
+		raw, _ := appmodel.ToJSON(&appmodel.ChangeBatch{Outcome: appmodel.ReadingOutcomePage, Context: ref, Revision: "r2",
+			Changes: []appmodel.Change{{BaseRevision: "r1", Revision: "r2", Patch: `[{"op":"add","path":"/entities/n","value":{}}]`}}})
+		return raw
+	}
+	f.mu.Unlock()
+	quiet := true
+	changes := appmodel.GatewayCall{Application: "fixture", Instance: ref.Instance, Tool: "app_changes", RequireReadPermit: &quiet,
+		Arguments: string(appmodel.EncodeChangesRequest(&appmodel.ChangesRequest{Context: ref, AfterRevision: "r1", WaitMs: 30000}))}
+	quietRefusal := func(out applications.CallResult, err error) bool {
+		return err == nil && out.Answer != nil && out.Answer.Changes != nil && out.Answer.Changes.Outcome == appmodel.ReadingOutcomeNotPermitted &&
+			out.Answer.Changes.Reason == "rights:not_granted" && len(out.Answer.Changes.Changes) == 0
+	}
+
+	// The permit is withdrawn while the application holds the wait.
+	answered := make(chan applications.CallResult, 1)
+	failed := make(chan error, 1)
+	go func() {
+		out, err := f.client(time.Minute).Call(receiptKey(301, time.Now()), changes)
+		if err != nil {
+			failed <- err
+			return
+		}
+		answered <- out
+	}()
+	select {
+	case <-waiting:
+	case err := <-failed:
+		t.Fatal(err)
+	case <-testWait(t):
+		t.Fatal("app_changes did not reach the application")
+	}
+	if err := f.g.policy.policy.Revoke(f.subject, "abstraction.facade/command.read", "app:fixture"); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	select {
+	case out := <-answered:
+		if !quietRefusal(out, nil) || asked.Load() != 0 {
+			t.Fatalf("revoked during the wait: %+v, questions %d", out, asked.Load())
+		}
+	case err := <-failed:
+		t.Fatal(err)
+	case <-testWait(t):
+		t.Fatal("the waiting app_changes did not answer")
+	}
+
+	// Without the permit nothing is sent.
+	out, err := f.c.Call(receiptKey(302, time.Now()), changes)
+	if !quietRefusal(out, err) || asked.Load() != 0 || dispatched.Load() != 1 {
+		t.Fatalf("without the permit: %+v %v, questions %d dispatches %d", out, err, asked.Load(), dispatched.Load())
+	}
+
+	reveal := appmodel.GatewayCall{Application: "fixture", Instance: ref.Instance, Tool: "app_reveal", RequireReadPermit: &quiet,
+		Arguments: string(appmodel.EncodeReveal(&appmodel.Reveal{Context: ref, Entities: []string{"n"}, Style: appmodel.RevealStyleHighlight}))}
+	out, err = f.c.Call(receiptKey(303, time.Now()), reveal)
+	if err != nil || out.Answer == nil || out.Answer.Result == nil || out.Answer.Result.Outcome != appmodel.CommandOutcomeInvalid ||
+		out.Answer.Result.Reason != "require_read_permit" {
+		t.Fatalf("app_reveal with the option: %+v %v", out, err)
+	}
+	command := appmodel.GatewayCall{Application: "fixture", Instance: ref.Instance, Tool: "note.read", Arguments: `{}`, RequireReadPermit: &quiet}
+	out, err = f.c.Call(receiptKey(304, time.Now()), command)
+	if err != nil || out.Answer == nil || out.Answer.Result == nil || out.Answer.Result.Outcome != appmodel.CommandOutcomeInvalid ||
+		out.Answer.Result.Reason != "require_read_permit" || asked.Load() != 0 || f.effects.Load() != 0 {
+		t.Fatalf("a command with the option: %+v %v", out, err)
+	}
+}
+
+// An application's cause reaches the caller (rulings 2026-11-26, application
+// causes, and 2026-11-27): an unknown with an app: reason keeps its reason,
+// and CallWithDetail carries the sentence the application's answer _meta
+// held. The gateway drops a sentence beside another reason, one outside its
+// bounds and one holding a value the caller sent in a declared secret field,
+// and writes one log line for each without the sentence. Call, the 0.8.0
+// shape, answers the same outcome and reason with no detail, and a repeat
+// of either method replays its own shape from the one receipt.
+func TestApplicationV3GatewayPassesTheApplicationsCause(t *testing.T) {
+	const sentence = "The page threw a TypeError while editing the canvas."
+	for _, tc := range []struct {
+		name, reason, detail, arguments, want string
+	}{
+		{"own cause", "app:page_error", sentence, `{}`, sentence},
+		{"another reason", "page_error", sentence, `{}`, ""},
+		{"control character", "app:page_error", "line\nbreak", `{}`, ""},
+		{"too long", "app:page_error", strings.Repeat("a", 257), `{}`, ""},
+		{"secret value", "app:page_error", "The key sk-1234 was refused.", `{"api_key":"sk-1234"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newApplicationV3GatewayFixture(t)
+			var logged []string
+			var mu sync.Mutex
+			f.g.report = func(err error) {
+				mu.Lock()
+				logged = append(logged, err.Error())
+				mu.Unlock()
+			}
+			f.description.Kinds[0].Fields = []appmodel.KindField{{Name: "api_key", Role: appmodel.FieldRoleSecret}}
+			f.description.Commands[0].InputSchema = `{"type":"object"}`
+			f.mu.Lock()
+			f.answer = func(name string, _ json.RawMessage) []byte {
+				if name != "note.read" {
+					return nil
+				}
+				raw, _ := appmodel.ToJSON(&appmodel.CommandResult{Outcome: appmodel.CommandOutcomeUnknown, Reason: tc.reason, Revision: "r1"})
+				return raw
+			}
+			f.detail = func(name string) string {
+				if name != "note.read" {
+					return ""
+				}
+				return tc.detail
+			}
+			f.mu.Unlock()
+			call := appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: "note.read", Arguments: appmodel.Raw(tc.arguments)}
+			key := receiptKey(160, time.Now())
+			result, err := f.c.CallWithDetail(key, call)
+			if err != nil || result.Answer == nil || result.Answer.Result == nil {
+				t.Fatalf("note.read: %+v %v", result, err)
+			}
+			got := result.Answer.Result
+			if got.Outcome != appmodel.CommandOutcomeUnknown || got.Reason != tc.reason || result.Detail != tc.want {
+				t.Fatalf("answer %s %s %q, want detail %q", got.Outcome, got.Reason, result.Detail, tc.want)
+			}
+			if again, err := f.c.CallWithDetail(key, call); err != nil || again.Detail != tc.want || again.Answer == nil || again.Answer.Result.Reason != tc.reason {
+				t.Fatalf("CallWithDetail repeat: %+v %v", again, err)
+			}
+			if plain, err := f.c.Call(key, call); err != nil || plain.Answer == nil || plain.Answer.Result.Outcome != appmodel.CommandOutcomeUnknown || plain.Answer.Result.Reason != tc.reason {
+				t.Fatalf("Call repeat: %+v %v", plain, err)
+			}
+			if plain, err := f.c.Call(receiptKey(161, time.Now()), call); err != nil || plain.Answer == nil || plain.Answer.Result.Reason != tc.reason {
+				t.Fatalf("Call: %+v %v", plain, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			dropped := slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "detail the gateway dropped") })
+			if dropped != (tc.want == "") || slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "sk-1234") }) {
+				t.Fatalf("log lines %q", logged)
+			}
+		})
 	}
 }

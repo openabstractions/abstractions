@@ -27,6 +27,9 @@ func goSharedVariable(spec *ast.ValueSpec, index int) bool {
 	return false
 }
 
+// goFormatNode prints one declaration node; tests replace it to fail printing.
+var goFormatNode = format.Node
+
 // goExportAliases derives compatibility exports from the generated Go AST.
 // Methods follow aliased type identity; functions keep their real signatures.
 func goExportAliases(source, target string) (string, error) {
@@ -46,7 +49,7 @@ func goExportAliases(source, target string) (string, error) {
 		imports[name] = path
 	}
 	used := map[string]bool{}
-	render := func(node ast.Node) string {
+	render := func(node ast.Node) (string, error) {
 		ast.Inspect(node, func(n ast.Node) bool {
 			if s, ok := n.(*ast.SelectorExpr); ok {
 				if id, ok := s.X.(*ast.Ident); ok && imports[id.Name] != "" {
@@ -56,8 +59,8 @@ func goExportAliases(source, target string) (string, error) {
 			return true
 		})
 		var b bytes.Buffer
-		_ = format.Node(&b, set, node)
-		return b.String()
+		err := goFormatNode(&b, set, node)
+		return b.String(), err
 	}
 	for _, decl := range file.Decls {
 		switch decl := decl.(type) {
@@ -104,7 +107,11 @@ func goExportAliases(source, target string) (string, error) {
 					args[len(args)-1] += "..."
 				}
 			}
-			signature := strings.TrimPrefix(render(decl.Type), "func")
+			rendered, err := render(decl.Type)
+			if err != nil {
+				return "", fmt.Errorf("Go compatibility aliases: printing %s: %w", decl.Name.Name, err)
+			}
+			signature := strings.TrimPrefix(rendered, "func")
 			statement := ""
 			if decl.Type.Results != nil && len(decl.Type.Results.List) > 0 {
 				statement = "return "

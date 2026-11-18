@@ -2,6 +2,11 @@ enum ApplyMode
   LIVE = 'live'
   RESTART = 'restart'
 const CONFIG_CATALOGUE_JSON
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
 dataclass Change
   key: str
   set: Value | None
@@ -12,6 +17,13 @@ class ConfigEditorClient(ConfigEditor)
   __init__(transport)
   read_user() -> UserSnapshot
   replace_user(expected_revision: str, values: UserSettings) -> UserReplaceResult
+class ConfigEditorDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class ConfigEditorV2
   read_user() -> UserReadResultV2
   replace_user(expected_revision: str, changes: list[Change]) -> UserReplaceResultV2
@@ -19,6 +31,13 @@ class ConfigEditorV2Client(ConfigEditorV2)
   __init__(transport)
   read_user() -> UserReadResultV2
   replace_user(expected_revision: str, changes: list[Change]) -> UserReplaceResultV2
+class ConfigEditorV2Dispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass ConfigObservation
   outcome: ConfigObservationOutcome | None
   cursor: str
@@ -40,23 +59,48 @@ dataclass ConfigObservationV2
   refusal: _dependency_rights.RefusalDetail | None
   age_ms: int | None
   cause: str
+  changed: list[str]
 class ConfigObserver
   observe(overrides: RunOverrides, cursor: str, wait_ms: int) -> ConfigObservation
 class ConfigObserverClient(ConfigObserver)
   __init__(transport)
   observe(overrides: RunOverrides, cursor: str, wait_ms: int) -> ConfigObservation
   observe_pages(overrides: RunOverrides, cursor: str, wait_ms: int)
+class ConfigObserverDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class ConfigObserverV2
   observe(cursor: str, wait_ms: int) -> ConfigObservationV2
+  observe_keys(names: list[str], cursor: str, wait_ms: int) -> ConfigObservationV2
 class ConfigObserverV2Client(ConfigObserverV2)
   __init__(transport)
   observe(cursor: str, wait_ms: int) -> ConfigObservationV2
   observe_pages(cursor: str, wait_ms: int)
+  observe_keys(names: list[str], cursor: str, wait_ms: int) -> ConfigObservationV2
+  observe_keys_pages(names: list[str], cursor: str, wait_ms: int)
+class ConfigObserverV2Dispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class ConfigReader
   read(overrides: RunOverrides) -> Snapshot
 class ConfigReaderClient(ConfigReader)
   __init__(transport)
   read(overrides: RunOverrides) -> Snapshot
+class ConfigReaderDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class ConfigReaderV2
   read(names: list[str]) -> ReadResult
   describe() -> DescribeResult
@@ -64,6 +108,13 @@ class ConfigReaderV2Client(ConfigReaderV2)
   __init__(transport)
   read(names: list[str]) -> ReadResult
   describe() -> DescribeResult
+class ConfigReaderV2Dispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass ConfigSource
   location: Location | None
   path: str
@@ -71,6 +122,7 @@ dataclass DescribeResult
   outcome: ReadOutcome | None
   descriptors: list[KeyDescriptor]
   refusal: _dependency_rights.RefusalDetail | None
+  mechanism: Mechanism | None
 class DispatchError(ValueError)
   __init__(code)
 const EDITOR_ERROR_CODES
@@ -127,6 +179,10 @@ enum Location
   MACHINE = 'machine'
   USER = 'user'
   PROCESS = 'process'
+enum Mechanism
+  NATIVE = 'native'
+  POLLED = 'polled'
+  NONE = 'none'
 enum ObservationOutcomeV2
   CHANGED = 'changed'
   UNCHANGED = 'unchanged'
@@ -191,6 +247,7 @@ enum ServiceErrorCode
   UNKNOWN_SERVICE = 'unknown_service'
   UNKNOWN_METHOD = 'unknown_method'
   WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
   STORAGE_UNAVAILABLE = 'storage_unavailable'
   CALLER_UNAVAILABLE = 'caller_unavailable'
   IDENTITY_REQUIRED = 'identity_required'
@@ -259,6 +316,7 @@ enum ValueKind
 dataclass ValueRange
   min: int
   max: int
+def call_context()
 def config_key_descriptors()
 def decode(data)
 def decode_change(data)
@@ -312,6 +370,7 @@ def encode_value(v)
 def encode_value_range(v)
 def from_json(kind, data)
 def overlay_config_process(entries, changes)
+def serve_endpoint(frame, program, version, *services, closed)
 def service_name(frame)
 def to_json(value)
 def validate_config_value(v)

@@ -67,7 +67,10 @@ func validateJSServices(s *Definition) error {
 	if len(s.Services) == 0 {
 		return nil
 	}
-	reserved := "Out Reader Refusal DispatchError ServiceError ENC HEX _serviceRecords _serviceCheck _serviceDecode _serviceEncode _serviceRequest _serviceResponse"
+	if err := validateJSCrashHook(s); err != nil {
+		return err
+	}
+	reserved := "Out Reader Refusal DispatchError ServiceError ENC HEX _serviceRecords _serviceCheck _serviceDecode _serviceEncode _serviceRequest _serviceExchange _serviceResponse"
 	if hasBinary(s) {
 		reserved += " binaryPresent encodeBinary readBinary"
 	}
@@ -131,7 +134,7 @@ func jsParams(m Method) string {
 func jsInterface(b *strings.Builder, svc Service) {
 	fmt.Fprintf(b, "\nexport class %s {\n", pascalCase(svc.Name))
 	for _, m := range svc.Methods {
-		fmt.Fprintf(b, "  async %s(%s) { throw new Error(\"not implemented\"); }\n", camelCase(m.Name), jsParams(m))
+		fmt.Fprintf(b, "  async %s(%s) { throw new Error(\"not implemented\"); }\n", camelCase(m.Name), jsParams(legacyServiceMethod(m)))
 	}
 	b.WriteString("}\n")
 }
@@ -142,6 +145,10 @@ func jsService(b *strings.Builder, s *Definition) {
 	}
 	emitDecodedCleanupPrimitive(b, s, "javascript")
 	common := jsScalarPresenceChecks(s, jsServiceCommon)
+	if jsHasAbsentServiceJSON(s) {
+		common = jsMustReplace(common, `const item = value[name];`, `const item = value[name];
+      if (omit === "absent" && type === "json" && item === "") continue;`)
+	}
 	if hasBinary(s) {
 		common = strings.Replace(common, `else if (kind === "json")`, `else if (kind === "binary") valid = value instanceof Uint8Array;
   else if (kind === "json")`, 1)
@@ -156,14 +163,26 @@ func jsService(b *strings.Builder, s *Definition) {
 		b.WriteString("];\n")
 	}
 	b.WriteString(`
-function _serviceRequest(service, method, argumentsBytes) {
+function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   return _serviceEncode(writeOAServiceFrame, {
-    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes)
+    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes), timeoutMs
   },0);
 }
 `)
 	if hasReplies(s) {
 		b.WriteString(`
+function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+  const timedExchange = transport.exchangeFrameTimed;
+  if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
+  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
+  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
+  // The generated depth-zero writer ends its last member with 0, LF, and }.
+  const at = timed.length - 3;
+  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+    throw new Refusal("malformed", Math.max(0,at));
+  }
+  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+}
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
   const reply = _serviceDecode(readOAServiceReply, frame, 0);
@@ -178,19 +197,57 @@ function _serviceResponse(frame, service, method) {
 }
 `)
 	}
+	if hasServiceExtension(s) {
+		b.WriteString(`
+function _sessionDescriptionArguments(description, contract) {
+  if (description?.outcome !== "described") return new Set();
+  const services = description.services.filter(service => service.service === contract);
+  if (services.length !== 1 || services[0].readiness !== "ready") return new Set();
+  return new Set(Object.entries(services[0].capabilities).filter(([, value]) => value === "true").map(([key]) => key));
+}
+`)
+	}
 	for _, svc := range s.Services {
 		fmt.Fprintf(b, "\nexport class %sClient {\n  constructor(transport) { this._transport = transport; }\n", pascalCase(svc.Name))
+		if svcHasExtension(svc) {
+			fmt.Fprintf(b, "  #describedArguments = new Set();\n  #describedTransport;\n  /** Use the Describe result of this retained session. */\n  withDescription(description) {\n    const transport = this._transport;\n    const client = new %sClient(transport);\n    client.#describedArguments = _sessionDescriptionArguments(description, %q);\n    client.#describedTransport = transport;\n    return client;\n  }\n", pascalCase(svc.Name), svc.WireName)
+		}
 		for _, m := range svc.Methods {
+			legacy := legacyServiceMethod(m)
 			args := jsStem(argsName(svc, m))
-			fmt.Fprintf(b, "\n  async %s(%s) {\n    const _args = new%s();\n", camelCase(m.Name), jsParams(m), args)
+			fmt.Fprintf(b, "\n  async %s(%s) {\n", camelCase(m.Name), jsParams(legacy))
+			transport := "this._transport"
+			if f, ok := serviceOptionalTail(m); ok {
+				send := "#send" + pascalCase(m.Name)
+				used := map[string]bool{}
+				for _, arg := range m.Args {
+					used[arg.Ident("javascript")] = true
+				}
+				transport = "_sessionTransport"
+				for used[transport] {
+					transport += "_"
+				}
+				fmt.Fprintf(b, "    return this.%s(%s);\n  }\n", send, appendServiceArgument(jsParams(legacy), "undefined, this._transport"))
+				fmt.Fprintf(b, "\n  async %s(%s) {\n    if (this._transport !== this.#describedTransport || !this.#describedArguments.has(%q)) throw new DispatchError(\"unknown_field\");\n    return this.%s(%s);\n  }\n", camelCase(extendedServiceName(m, f)), jsParams(m), serviceArgumentCapability(m, f), send, appendServiceArgument(jsParams(m), "this.#describedTransport"))
+				fmt.Fprintf(b, "\n  async %s(%s) {\n", send, appendServiceArgument(jsParams(m), transport))
+			}
+			fmt.Fprintf(b, "    const _args = new%s();\n", args)
 			for _, f := range m.Args {
-				fmt.Fprintf(b, "    _args.%s = %s;\n", f.Ident("javascript"), f.Ident("javascript"))
+				name := f.Ident("javascript")
+				if f.Omit == "absent" {
+					if f.Type == "string" && f.EnumType == nil || f.Type == "json" {
+						fmt.Fprintf(b, "    if (%s !== undefined) _serviceCheck(%q, %s);\n", name, f.Type, name)
+					}
+					fmt.Fprintf(b, "    if (%s !== undefined) _args.%s = %s;\n", name, name, name)
+				} else {
+					fmt.Fprintf(b, "    _args.%s = %s;\n", name, name)
+				}
 			}
 			fmt.Fprintf(b, "    _serviceCheck(%q, _args);\n    const _payload = _serviceEncode(write%s, _args, %s);\n    _serviceDecode(read%s, _payload, 1);\n    const _request = _serviceRequest(%q, %q, _payload);\n", argsName(svc, m), args, "1", args, svc.WireName, m.Name)
 			if m.Oneway {
 				b.WriteString("    await this._transport.writeFrame(_request);\n")
 			} else {
-				fmt.Fprintf(b, "    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), %q, %q);\n    const _result = _serviceDecode(read%s, _reply, 1);\n", svc.WireName, m.Name, jsStem(resultName(svc, m)))
+				fmt.Fprintf(b, "    const _frame = await _serviceExchange(%s, _request, %q, %q, _payload);\n    const _reply = _serviceResponse(_frame, %q, %q);\n    const _result = _serviceDecode(read%s, _reply, 1);\n", transport, svc.WireName, m.Name, svc.WireName, m.Name, jsStem(resultName(svc, m)))
 				if m.Result.Type != "void" {
 					emitClientResultPostcondition(b, m, "javascript", "_result.value")
 					b.WriteString("    return _result.value;\n")
@@ -200,8 +257,22 @@ function _serviceResponse(frame, service, method) {
 			jsObserve(b, s, svc, m)
 		}
 		b.WriteString("}\n")
+		jsCrashHook(b, s, svc)
 		fmt.Fprintf(b, "export const %sService = Object.freeze({wireName:%s,Client:%sClient});\n", pascalCase(svc.Name), strconv.Quote(svc.WireName), pascalCase(svc.Name))
 	}
+}
+
+func jsHasAbsentServiceJSON(s *Definition) bool {
+	for _, svc := range s.Services {
+		for _, m := range svc.Methods {
+			for _, f := range m.Args {
+				if f.Type == "json" && f.Omit == "absent" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 const jsServiceCommon = `

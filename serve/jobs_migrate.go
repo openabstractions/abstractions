@@ -24,22 +24,6 @@ const LegacyMappingFormat = "openabstractions.job/legacy-mapping@1"
 
 const maxMappingBytes = 16 << 20
 
-// Exit codes of `openabstractions jobs migrate-legacy`.
-const (
-	exitUsage      = 2 // usage error or invalid mapping file
-	exitRefused    = 3 // one or more records refused; nothing written
-	exitConflict   = 4 // a different migration or service owner already exists
-	exitHostActive = 5 // a runtime job host holds the managed root
-)
-
-type exitError struct {
-	code int
-	err  error
-}
-
-func (e *exitError) Error() string { return e.err.Error() }
-func (e *exitError) Unwrap() error { return e.err }
-
 const jobsUsage = jobsServiceUsage
 
 const migrateUsage = `Usage: openabstractions jobs migrate-legacy <inspect|apply|abandon> [options]
@@ -78,9 +62,9 @@ Mapping file (JSON, unknown or duplicate fields refused):
     }]
   }
 
-Exit codes: 0 success, 1 other failure, 2 usage or invalid mapping,
-3 records refused (typed reasons on stderr), 4 conflicting migration or owner,
-5 runtime job host running.
+Exit codes: 0 done, 1 not now (a runtime job host is running, or another
+failure), 2 misuse (or an invalid mapping), 3 refused (records refused with
+typed reasons on stderr, or a conflicting migration or owner).
 `
 
 func isHelp(arg string) bool { return arg == "--help" || arg == "-h" || arg == "help" }

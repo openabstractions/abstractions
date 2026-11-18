@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	watch "github.com/openabstractions/abstraction-watch/go"
@@ -29,7 +31,10 @@ func (r *runtimeRegistry) programDirectory() *applicationDirectory {
 }
 
 func (r *runtimeRegistry) registrationGate(ctx context.Context, caller inference.Subject) (registration.Outcome, *rights.RefusalDetail) {
-	if r == nil || r.operator == nil || r.operator.credentials == nil || caller.Account == "" || caller.Program == "" || caller.Account != r.operator.credentials.owner {
+	// A box is never an actor (rights RIGHTS-B1, box admission ruling §3
+	// condition 2): provider.manage refuses it whatever its rules name.
+	if r == nil || r.operator == nil || r.operator.credentials == nil || caller.Account == "" || caller.Program == "" || caller.Account != r.operator.credentials.owner ||
+		identity.ValidOneBoxSubject(caller.Program) {
 		return registration.OutcomeForbidden, &rights.RefusalDetail{Source: rights.RefusalSourceIdentity, Decision: rights.RefusalDecisionDenied, Ask: rights.RefusalAskNone, Action: ActionProviderManage}
 	}
 	decision := r.operator.credentials.runtimeRights.decide(ctx, rights.Subject{Account: caller.Account, Program: caller.Program}, ActionProviderManage, "account")
@@ -106,16 +111,21 @@ func (r *runtimeRegistry) registerProgram(ctx context.Context, caller inference.
 		if reason := validProviderFacet(candidate.Spec.Program, facet); reason != "" {
 			return registration.Change{Outcome: registration.OutcomeInvalid, Reason: reason}
 		}
+		// An engine package by path runs only on engine check's runtime
+		// (architect rulings 48.4 and 48a.2).
+		if r.providers.refusesByPath(providerFacetCompatibility(candidate.Spec.Program, facet).Declaration) {
+			return registration.Change{Outcome: registration.OutcomeForbidden, Reason: enginePackageByPathReason}
+		}
 	}
 	for _, facet := range spec.Servers {
 		if reason := validHostDeclaration(serverFacetCompatibility(facet)); reason != "" {
 			return registration.Change{Outcome: registration.OutcomeInvalid, Reason: reason}
 		}
 	}
-	if image != nil && managedPyTorchRecipes(candidate.Spec) {
+	if image != nil && (managedPyTorchRecipes(candidate.Spec) || runtime.GOOS == "windows" && held.Proof == identity.ProofUnsigned) {
 		pin, err := registryHeldImageSHA256(ctx, held)
 		if err != nil {
-			return registration.Change{Outcome: registration.OutcomeUnavailable, Reason: "identity:recipe_image"}
+			return registration.Change{Outcome: registration.OutcomeUnavailable, Reason: "identity:image"}
 		}
 		image.ImageSHA256 = pin
 	}
@@ -132,7 +142,27 @@ func (r *runtimeRegistry) registerProgram(ctx context.Context, caller inference.
 	// program registered by any other program asks nothing and waits for the
 	// person's review in the Panel (VISION 2026-10-06, amended 2026-11-10).
 	ask := r.operator.credentials.runtimeRights.isOperator(caller.Program)
-	out := d.publishProgramRegistrationReview(ctx, expected, create, candidate, image, caller.Program, !ask)
+	review := programRegistrationReview{deferQuestion: !ask}
+	if !create && held != nil {
+		panelProved := func() bool {
+			native, ok := peer.(*identity.Peer)
+			return ok && native.Check(listen.Program) == nil && r.operator.credentials.runtimeRights.isPanelPeer(ctx, native)
+		}
+		if runtime.GOOS == "windows" {
+			if _, err := registryHeldImageToolsRelative(ctx, held); err != nil {
+				review.missingPanelReview = !panelProved()
+			}
+		}
+		if ask {
+			// A no-write Review starts a question only from the native Panel.
+			review.authorizeUnchanged = panelProved
+		}
+	}
+	release, open := r.providers.lockRegistrationEdit(ctx)
+	if !open {
+		return registration.Change{Outcome: registration.OutcomeUnavailable, Reason: "registration_owner"}
+	}
+	out := d.publishProgramRegistrationFromOperator(ctx, r.providers, release, expected, create, candidate, image, caller.Program, review)
 	if out.Outcome == registration.OutcomeApplied && r.providers != nil {
 		r.providers.refreshProgramRegistrations(ctx)
 	}
@@ -149,6 +179,10 @@ func serverFacetCompatibility(f registration.ServerFacet) providerDeclaration {
 }
 
 func (r *runtimeRegistry) changeProgram(ctx context.Context, caller inference.Subject, expected string, facet registration.FacetReference, enabled *bool) registration.Change {
+	return r.changeProgramAdmitted(ctx, caller, expected, facet, enabled, nil)
+}
+
+func (r *runtimeRegistry) changeProgramAdmitted(ctx context.Context, caller inference.Subject, expected string, facet registration.FacetReference, enabled *bool, turnOn func() error) registration.Change {
 	if outcome, detail := r.registrationGate(ctx, caller); outcome != 0 {
 		return registration.Change{Outcome: outcome, Refusal: detail, Reason: "authority"}
 	}
@@ -156,15 +190,106 @@ func (r *runtimeRegistry) changeProgram(ctx context.Context, caller inference.Su
 	if d == nil {
 		return registration.Change{Outcome: registration.OutcomeUnavailable, Reason: "registration_owner"}
 	}
-	out := d.changeProgramFacet(ctx, expected, facet, enabled)
+	var retirement *hostRemoval
+	hostFacet := facet.Kind == registration.FacetKindHost || facet.Kind == registration.FacetKindProvider || facet.Kind == registration.FacetKindRemote
+	if enabled == nil && hostFacet {
+		retirement = r.providers.newHostRemoval()
+	}
+	defer retirement.finish()
+	var finish func()
+	if retirement != nil {
+		ctx, finish = r.providers.beginHostRemovalEdit(ctx, facet.Name)
+	} else {
+		ctx, finish = r.providers.beginHostAuthorityEdit(ctx, "")
+	}
+	if finish == nil {
+		return registration.Change{Outcome: registration.OutcomeUnavailable, Reason: "registration_owner"}
+	}
+	defer finish()
+	release, open := r.providers.lockRegistrationEdit(ctx)
+	if !open {
+		return registration.Change{Outcome: registration.OutcomeUnavailable, Reason: "registration_owner"}
+	}
+	if r.providers != nil && r.providers.hostRemovalPendingLocked(facet.Name) {
+		release()
+		return registration.Change{Outcome: registration.OutcomeConflict, Reason: "retiring"}
+	}
+	registryRevision := ""
+	if retirement != nil {
+		key, revision, check := d.checkProgramHostRemoval(ctx, expected, facet)
+		if check.Outcome != registration.OutcomeApplied {
+			release()
+			return check
+		}
+		old, err := r.providers.selectedHostDeclaration(facet.Name)
+		if err != nil {
+			release()
+			r.providers.report(err)
+			return registration.Change{Outcome: registration.OutcomeUnavailable, Reason: "registration_owner"}
+		}
+		// A pending facet may have changed kind while its predecessor still
+		// serves. The named Registry owner identifies the permission to retire.
+		if old.Declaration.Name == facet.Name && old.RegistrationKey == key {
+			currentKey, currentRevision, check := d.checkProgramHostRemoval(ctx, expected, facet)
+			if check.Outcome != registration.OutcomeApplied {
+				release()
+				return check
+			}
+			if currentKey != key || currentRevision != revision {
+				release()
+				return registration.Change{Outcome: registration.OutcomeConflict, Revision: expected, Reason: "revision"}
+			}
+			if !retirement.reserveLocked(old) {
+				release()
+				return registration.Change{Outcome: registration.OutcomeConflict, Reason: "retiring"}
+			}
+			release()
+			if err := retirement.retire(ctx); err != nil {
+				r.providers.report(err)
+				return registration.Change{Outcome: registration.OutcomeUnavailable, Reason: "registration_owner"}
+			}
+			if outcome, detail := r.registrationGate(ctx, caller); outcome != 0 {
+				return registration.Change{Outcome: outcome, Refusal: detail, Reason: "authority"}
+			}
+			release, open = r.providers.lockRegistrationEdit(ctx)
+			if !open {
+				return registration.Change{Outcome: registration.OutcomeUnavailable, Reason: "registration_owner"}
+			}
+			current, err := r.providers.selectedHostDeclaration(facet.Name)
+			if err != nil || !retirement.matches(current) {
+				release()
+				return registration.Change{Outcome: registration.OutcomeUnavailable, Reason: "registration_owner"}
+			}
+		}
+		registryRevision = revision
+	}
+	out := d.changeProgramFacetWithRetirement(ctx, r.providers, release, expected, facet, enabled, retirement, registryRevision, turnOn)
+	retirement.confirm()
 	if out.Outcome == registration.OutcomeApplied && r.providers != nil {
 		r.providers.refreshProgramRegistrations(ctx)
+		if enabled != nil && *enabled {
+			r.providers.requestInstallationDiscovery()
+		}
 	}
 	if out.Outcome == registration.OutcomeApplied {
 		// A removed or turned-off integration no longer holds the card.
 		d.writeKeptHolds(ctx)
 	}
 	return out
+}
+
+// A fresh registry edit holds the provider phase stable through the native
+// write. The directory releases this fence before configuration or Asks.
+func (p *runtimeProviders) lockRegistrationEdit(ctx context.Context) (func(), bool) {
+	if p == nil {
+		return nil, ctx.Err() == nil
+	}
+	p.mu.Lock()
+	if p.closingLocked() || ctx.Err() != nil {
+		p.mu.Unlock()
+		return nil, false
+	}
+	return p.mu.Unlock, true
 }
 
 func registrationCursor(epoch string, caller inference.Subject, revision string, offset int) string {
@@ -349,7 +474,16 @@ func (r *registryV3Receiver) Remove(expected string, facet registration.FacetRef
 	return r.host.registry.changeProgram(r.ctx, r.caller(), expected, facet, nil), nil
 }
 func (r *registryV3Receiver) SetEnabled(expected string, facet registration.FacetReference, enabled bool) (registration.Change, error) {
-	return r.host.registry.changeProgram(r.ctx, r.caller(), expected, facet, &enabled), nil
+	caller := r.caller()
+	var turnOn func() error
+	if enabled && caller.Program != "" {
+		check, release, _ := r.personProviderAdmission(caller)
+		defer release()
+		if check != nil {
+			turnOn = check
+		}
+	}
+	return r.host.registry.changeProgramAdmitted(r.ctx, caller, expected, facet, &enabled, turnOn), nil
 }
 func (r *registryV3Receiver) Observe(cursor string, wait int64) (registration.Page, error) {
 	return r.host.registry.programPage(r.ctx, r.caller(), cursor, 64, true, wait), nil

@@ -10,7 +10,7 @@ import (
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
-	"github.com/openabstractions/abstraction-facade/go/client"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
 )
@@ -25,14 +25,18 @@ type ownedMessageStart struct {
 // This is live process custody for already durable admission. Restart never
 // reconstructs a child, channel or dispatch from these values.
 type ownedMessageStarts struct {
-	mu      sync.Mutex
-	d       *applicationDirectory
-	ctx     context.Context
-	rows    map[*ownedApplicationSession]*ownedMessageStart
-	pending int
-	changed chan struct{}
-	open    func(context.Context, applicationMessageStartRequest) (ownedApplicationImage, error)
-	start   func(context.Context, ownedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error)
+	mu   sync.Mutex
+	d    *applicationDirectory
+	ctx  context.Context
+	rows map[*ownedApplicationSession]*ownedMessageStart
+	// turns are the running woken turns, which recheckTurns decides again.
+	turns map[*wokenTurn]struct{}
+	// Failed exit observations stay available to Stop until message expiry.
+	turnExitFailures map[messageStartTurn]error
+	pending          int
+	changed          chan struct{}
+	open             func(context.Context, applicationMessageStartRequest) (ownedApplicationImage, error)
+	start            func(context.Context, ownedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error)
 }
 
 func newOwnedMessageStartLauncher(d *applicationDirectory, lifetime context.Context) func(context.Context, applicationMessageStartRequest, func(context.Context) error) error {
@@ -84,20 +88,25 @@ func (b *ownedMessageStarts) run(wait context.Context, request applicationMessag
 	// of a progress pass's wait deadline or its observation of native availability.
 	parent := b.ctx
 	if len(bounded) == 1 && bounded[0] {
-		// A listing runs within its caller's bound (the discovery refresh's 15
-		// seconds) and ends with the host as well.
+		// A listing runs within its caller's context (the discovery
+		// refresh's, the runtime's lifetime) and ends with the host as well.
 		parent = wait
 	}
 	lifetime, cancel := context.WithTimeout(parent, time.Duration(profile.TimeoutMS+uint64(request.Descriptor.Activation.ReadinessTimeoutMs))*time.Millisecond)
 	defer context.AfterFunc(b.ctx, cancel)()
 	defer cancel()
+	// The woken turn ends at the first refused check: a stop from Activity or
+	// a withdrawn or expired start permit (recheckTurns). It is held before
+	// its first authority check, so a change committed after that check
+	// reaches it.
+	var turn *wokenTurn
+	if request.Continue != nil {
+		var release func()
+		turn, release = b.holdTurn(messageStartTurn{message: request.Message, attempt: request.Attempt, expiresUnixMs: request.ExpiresUnixMs}, request.Continue, cancel)
+		defer release()
+	}
 	if err := authority(lifetime); err != nil {
 		return err
-	}
-	// The woken turn ends at the first refused check: a stop from Activity or
-	// a withdrawn start permit.
-	if request.Continue != nil {
-		defer superviseMessageStartAuthority(lifetime, request.Continue, messageWakeCheck, cancel)()
 	}
 	b.mu.Lock()
 	b.pending++
@@ -121,6 +130,9 @@ func (b *ownedMessageStarts) run(wait context.Context, request applicationMessag
 	if err != nil {
 		return err
 	}
+	// A revoke of the turn waits for the launcher and every process it
+	// started, and stops them at its deadline.
+	b.attachLaunch(turn, session.launch)
 	row := &ownedMessageStart{ctx: lifetime, request: request, authority: authority}
 	b.mu.Lock()
 	b.rows[session] = row
@@ -299,7 +311,7 @@ func (s *ownedApplicationSession) dispatchReceiverStart(ctx context.Context, aut
 	if err := json.Unmarshal(result, &reply); err != nil || reply.IsError || len(reply.Content) != 1 || reply.Content[0].Type != "text" {
 		return errors.Join(errOwnedApplicationUncertain, errors.New("message start: malformed owned result"))
 	}
-	answer, err := client.ParseHostActivationResult([]byte(reply.Content[0].Text))
+	answer, err := appservice.ParseHostActivationResult([]byte(reply.Content[0].Text))
 	if err != nil {
 		return errors.Join(errOwnedApplicationUncertain, err)
 	}

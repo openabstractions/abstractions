@@ -6,19 +6,25 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	cas "github.com/openabstractions/abstraction-cas/go"
+	casapi "github.com/openabstractions/abstraction-cas/go/api"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	"io"
+
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	storage "github.com/openabstractions/abstraction-storage/go"
+	"github.com/openabstractions/abstraction-storage/go/blob"
 	digestfmt "github.com/openabstractions/abstraction-storage/go/digest"
 	service "github.com/openabstractions/abstraction-storage/go/service"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -92,7 +98,7 @@ func validGeneratedDigest(digest string) bool {
 }
 
 func (c *runtimeContent) recordGenerated(ctx context.Context, entry generatedOutput) error {
-	return cas.ChangeLimitContext(ctx, c.generatedPath(entry.Digest), generatedProvenanceLimit, func(raw []byte) ([]byte, error) {
+	err := cas.ChangeLimitContext(ctx, c.generatedPath(entry.Digest), generatedProvenanceLimit, func(raw []byte) ([]byte, error) {
 		index, err := decodeGeneratedOutputs(raw)
 		if err != nil {
 			return nil, err
@@ -108,6 +114,10 @@ func (c *runtimeContent) recordGenerated(ctx context.Context, entry generatedOut
 		index.Outputs = append(index.Outputs, entry)
 		return json.Marshal(index)
 	})
+	if err == nil {
+		c.retentionChanged(contentOutputChanged)
+	}
+	return err
 }
 
 // Generated provenance records publication, not a right. Both the exact
@@ -184,15 +194,19 @@ type runtimeContent struct {
 	endpoint, records string
 	provenance        string
 	// inputs holds the request input records (runtime_content_inputs.go).
-	inputs   string
-	inputsMu sync.Mutex
-	holders  []inputHolder
+	inputs    string
+	inputsMu  sync.Mutex
+	holders   []inputHolder
+	retention atomic.Pointer[contentRetentionEvents]
 	// outputRetention is the result retention of the operations that publish
 	// generated output; zero reads defaultOutputRetention.
 	outputRetention time.Duration
 	// readTmp reads the person's tmp_max_retention for one generated-output
 	// pass, with the configuration level that set it; nil removes nothing.
 	readTmp func(context.Context) (time.Duration, string, error)
+	// readBudget reads the person's per-app storage budget (STO-W15); nil
+	// serves the writer without its guard.
+	readBudget func(context.Context) (int64, bool, error)
 	// lastOutputPass and outputCursor pace the generated-output pass
 	// (runtime_content_outputs.go); only the retention loop touches them.
 	lastOutputPass time.Time
@@ -201,10 +215,14 @@ type runtimeContent struct {
 	readsMu sync.Mutex
 	reads   map[string]time.Time
 	now     func() time.Time
-	sink    logging.Sink
+	sink    logstore.Sink
 	report  func(error)
 	// checkArchiveRestoreSpace replaces the local Download space check in fixtures.
 	checkArchiveRestoreSpace func(string, int64) error
+	// restoreWake carries a restore submission's wake to the restore worker
+	// in this process (runtime_storage_restore.go).
+	restoreWakeOnce sync.Once
+	restoreWake     chan struct{}
 	// decide replaces the rights decision in tests; nil uses rights.
 	decide func(ctx context.Context, subject rwire.Subject, action, resource string) rwire.DecisionOutcome
 }
@@ -259,44 +277,22 @@ func (c *runtimeContent) publishInput(ctx context.Context, subject inference.Sub
 	if ctx.Err() != nil {
 		return inference.ContentUnavailable, ""
 	}
-	return c.commitBytesLocked(digest, data), ""
+	return c.commitBytesLocked(ctx, digest, data), ""
 }
 
 func (c *runtimeContent) commitBytes(digest string, data []byte) inference.ContentOutcome {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.commitBytesLocked(digest, data)
+	return c.commitBytesLocked(context.Background(), digest, data)
 }
 
 // commitBytesLocked publishes verified bytes; the caller holds c.mu.
-func (c *runtimeContent) commitBytesLocked(digest string, data []byte) inference.ContentOutcome {
-	if _, ok := c.store.Find(digest); ok {
-		return inference.ContentResolved
-	}
-	ref, err := c.store.Place(digest, int64(len(data)))
-	if err != nil {
-		return inference.ContentUnavailable
-	}
-	path := c.store.Path(ref)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return inference.ContentUnavailable
-	}
-	if _, err = f.Write(data); err != nil {
-		//unchecked: best-effort cleanup on a path that already returns ContentUnavailable
-		_ = f.Close()
-		//unchecked: best-effort cleanup on a path that already returns ContentUnavailable
-		_ = os.Remove(path)
-		return inference.ContentUnavailable
-	}
-	if err = f.Close(); err != nil {
-		//unchecked: best-effort cleanup on a path that already returns ContentUnavailable
-		_ = os.Remove(path)
-		return inference.ContentUnavailable
-	}
-	if err := c.store.Commit(ref); err != nil {
-		//unchecked: best-effort cleanup on a path that already returns ContentUnavailable
-		_ = os.Remove(path)
+func (c *runtimeContent) commitBytesLocked(ctx context.Context, digest string, data []byte) inference.ContentOutcome {
+	if _, err := blob.Put(ctx, c.store, digest, int64(len(data)), func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	}); err != nil {
+		runtimeWarning(fmt.Sprintf("runtime content: storing %s: %v", digest, err))
 		return inference.ContentUnavailable
 	}
 	return inference.ContentResolved
@@ -317,7 +313,19 @@ func (c *runtimeContent) prepareWrite(ctx context.Context, subject inference.Sub
 		return nil, inference.ContentForbidden
 	}
 	bound := rwire.Subject{Account: subject.Account, Program: subject.Program}
+	// Both decisions are about the caller the inference service bound
+	// (inference.WithPeer), so a rule that holds for that live caller alone
+	// (servingStanding) reads the same at the preflight and at the
+	// publication's recheck, which runs on the operation's context after the
+	// admitting call returned.
+	caller := decidingPeer(ctx)
+	if caller == nil {
+		caller = inference.PeerFromContext(ctx)
+	}
 	authorized := func(ctx context.Context) inference.ContentOutcome {
+		if decidingPeer(ctx) == nil {
+			ctx = withCallerPeer(ctx, caller)
+		}
 		for _, action := range []string{contentWriteAction, contentReadAction} {
 			switch c.rights.decide(ctx, bound, action, "output:"+profile).Outcome {
 			case rwire.DecisionOutcomePermitted:
@@ -362,7 +370,7 @@ func (c *runtimeContent) prepareWrite(ctx context.Context, subject inference.Sub
 		// removes bytes a publication has just named.
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if outcome := c.commitBytesLocked(digest, data); outcome != inference.ContentResolved {
+		if outcome := c.commitBytesLocked(commitCtx, digest, data); outcome != inference.ContentResolved {
 			return outcome
 		}
 		entry := generatedOutput{Account: subject.Account, Program: identity.NormalizeSubjectProgram(subject.Program), Digest: digest, Profile: profile,
@@ -403,24 +411,43 @@ func (c *runtimeContent) configure(o *host.Options) {
 	o.Storage = c.store
 	o.StorageEndpoint = c.endpoint
 	o.StoragePolicy = func(ctx context.Context, peer *identity.Peer, digest string) error {
-		subject, err := rightsclient.SubjectFromPeer(peer)
+		subject, err := enforce.SubjectFromPeer(peer)
 		if err != nil {
 			return service.ErrPolicyUnavailable
+		}
+		// The decision names the reading process: a rule the runtime wrote
+		// for its own program admits only the serving process
+		// (runtime_serving.go).
+		ctx = withCallerPeer(ctx, peer)
+		// A Missing call opens no handle, so its decision marks nothing as
+		// being read (STO-R14).
+		if service.MissingCallFrom(ctx) {
+			return c.decideRead(ctx, subject, digest, "")
 		}
 		return c.authorizeRead(ctx, subject, digest, "")
 	}
 	// Each writer call names its stage (STO-W11); an exact-digest rule or an
 	// input profile decides it (STO-W12).
 	o.StorageWritePolicy = func(ctx context.Context, peer *identity.Peer, digest string) error {
-		subject, err := rightsclient.SubjectFromPeer(peer)
+		subject, err := enforce.SubjectFromPeer(peer)
 		if err != nil {
 			return service.ErrPolicyUnavailable
 		}
 		call, _ := service.WriteCallFrom(ctx)
-		return c.authorizeWrite(ctx, subject, digest, call)
+		return c.authorizeWrite(withCallerPeer(ctx, peer), subject, digest, call)
 	}
 	o.StorageWriteLimit = runtimeContentLimit
 	o.StorageWriteRecordPath = c.records
+	// Retain the configured CAS or the host default and signal settled writes.
+	records := o.StorageWriteRecords
+	if records == nil {
+		records = casapi.BoundedFileStore{MaxBytes: service.MaxRecordFileBytes}
+	}
+	o.StorageWriteRecords = retentionWriterRecords{
+		Store:   records,
+		changed: func() { c.retentionChanged(contentUploadChanged) },
+	}
+	c.configureWriterGuard(o)
 	o.RightsActions = append(o.RightsActions, contentReadAction, contentWriteAction)
 }
 

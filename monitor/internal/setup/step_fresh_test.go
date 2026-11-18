@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"strings"
 	"testing"
 )
 
@@ -21,26 +20,21 @@ func TestStepStoppedBeforeTheAnswerSaysWhyAndKeepsIt(t *testing.T) {
 		body   string
 		stage  string
 	}{
-		{"apps unreadable", func(_ *stepWorld, s *SetupStep) {
-			s.Owners.Apps = func(context.Context) ([]StepApp, error) {
-				return nil, errors.New("resolve applications@2: unavailable")
-			}
-		}, "Couldn't finish setup", "OpenAbstractions could not read which apps are installed. Open Models and choose Set up.", stageApps},
 		{"question not shown", func(_ *stepWorld, s *SetupStep) {
 			s.Owners.Ask = func(context.Context, StepQuestion) (bool, error) {
 				return false, errors.New("TaskDialogIndirect: 0x80070057")
 			}
-		}, "Couldn't finish setting up OpenCode", "The setup question could not be shown. Open Models and choose Set up.", stageQuestion},
+		}, "Couldn't finish setup", "The setup question could not be shown. Open Models and choose Set up.", stageQuestion},
 		{"pick without a reviewed plan", func(w *stepWorld, s *SetupStep) {
 			s.Owners.Fit = func(context.Context, string) (StepFit, error) {
 				pick := w.pick()
 				pick.Digest = "sha256:another"
 				return StepFit{Pick: &pick, PoolBytes: 1 << 40}, nil
 			}
-		}, "Couldn't finish setting up OpenCode", "No download is available for the model that fits this computer. Open Models and choose Set up.", stagePlan},
+		}, "Couldn't finish setup", "No download is available for the model that fits this computer. Open Models and choose Set up.", stagePlan},
 		{"fit unreadable", func(_ *stepWorld, s *SetupStep) {
 			s.Owners.Fit = func(context.Context, string) (StepFit, error) { return StepFit{}, errors.New("catalog@1: forbidden") }
-		}, "Couldn't finish setting up OpenCode", "OpenAbstractions cannot tell now which model fits this computer. Open Models and choose Set up.", stageFit},
+		}, "Couldn't finish setup", "OpenAbstractions cannot tell now which model fits this computer. Open Models and choose Set up.", stageFit},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -91,35 +85,5 @@ func TestStepStoppedBeforeTheAnswerSaysWhyAndKeepsIt(t *testing.T) {
 	}
 	if n := w.last(); n.Body != "Setup progress couldn't be read. Open Models and choose Set up." || logged != 1 {
 		t.Fatalf("notice = %+v logged %d", n, logged)
-	}
-}
-
-// OpenCode with OA installed but never registered (its registration page
-// was not confirmed): the step still asks about it by its manifest's title,
-// and the answer starts that registration page again through Confirm. A
-// picture app in the same state gets no picture part, whose rules name a
-// confirmed registration.
-func TestStepAsksAboutAnInstalledAppNotRegisteredYet(t *testing.T) {
-	w := newStepWorld(t)
-	w.apps = []StepApp{
-		{Name: "opencode", Title: "OpenCode with OA", Use: UseCode, Manifest: `C:\Users\person\AppData\Local\OpenAbstractions\apps\opencode\application-manifest.json`},
-		{Name: "comfyui", Title: "ComfyUI", Use: UseImage, Engine: Lemonade, Manifest: `C:\apps\comfyui\application-manifest.json`, Program: `C:\apps\comfyui\host.exe`},
-	}
-	var confirmed []StepApp
-	f := newPictureFake(w)
-	s := f.with(w, w.step())
-	s.Owners.Confirm = func(_ context.Context, apps []StepApp) error { confirmed = append(confirmed, apps...); return nil }
-	outcome, err := s.Run(context.Background())
-	if err != nil || outcome != stepSetUp {
-		t.Fatalf("run = %q, %v", outcome, err)
-	}
-	if q := w.questions[0]; q.Title != "Set up OpenCode with OA?" || !strings.HasPrefix(q.Details, "OpenCode with OA gets Qwen3.6 35B") {
-		t.Fatalf("question = %+v", q)
-	}
-	if len(confirmed) != 1 || confirmed[0].Name != "opencode" || confirmed[0].Manifest == "" {
-		t.Fatalf("confirmed %+v", confirmed)
-	}
-	if f.engineCalls != 0 || len(f.grants) != 0 {
-		t.Fatalf("an unregistered picture app got pictures: engine %d grants %d", f.engineCalls, len(f.grants))
 	}
 }

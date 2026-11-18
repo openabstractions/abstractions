@@ -7,7 +7,6 @@ import (
 	"net/netip"
 	"syscall"
 	"testing"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -131,7 +130,7 @@ func TestRemoteAddressSubscriptionsFenceAndLifetime(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-testWait(t):
 		t.Fatal("cancellation not joined")
 	}
 }

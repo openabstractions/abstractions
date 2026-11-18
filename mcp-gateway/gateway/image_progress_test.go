@@ -29,8 +29,11 @@ func TestPictureProgressCountsFromTheJobsSubmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	steps := pictureSteps{
-		status: func(context.Context, string) (JobStatusOutput, error) {
-			return JobStatusOutput{Outcome: "observed", State: "running", Progress: map[string]int64{"done": 5, "total": 9}}, nil
+		follow: func(_ context.Context, _ string, after string, _ time.Duration) (JobStatusOutput, string, bool, error) {
+			if after != "" {
+				return JobStatusOutput{}, after, false, nil
+			}
+			return JobStatusOutput{Outcome: "observed", State: "running", Progress: map[string]int64{"done": 5, "total": 9}}, "running", true, nil
 		},
 		started: o.handleStarted,
 	}

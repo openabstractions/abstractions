@@ -109,7 +109,7 @@ func TestModelsHostAsKeepsThePersonsNameThroughTheRefresh(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		list, err := registry.Declarations(call)
+		list, err := registry.WithContext(call).Declarations()
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -12,6 +12,7 @@ import (
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 )
 
 func TestMessagesBoundLiveWakeIgnoresColdStartSettings(t *testing.T) {
@@ -20,7 +21,7 @@ func TestMessagesBoundLiveWakeIgnoresColdStartSettings(t *testing.T) {
 	messagesStateOpen(t, f, f.other, "other-agent", "sender")
 	options := runtimeFlags{stateDir: t.TempDir()}
 	path := filepath.Join(t.TempDir(), "config.json")
-	serveRuntimeNASConfig(t, &options, path)
+	serveRuntimeConfigFixture(t, &options, path)
 	if err := os.WriteFile(path, []byte(`{"messages_start_questions":false,"messages_start_notes":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +131,66 @@ func messagesTypedChatAt(t *testing.T, f *messagesObserveRun, receiver *messages
 		t.Fatal(out, err)
 	}
 	return presence.Instance, canonical
+}
+
+func TestMessagesNativeChatEndsAfterRevocationAndNewKeep(t *testing.T) {
+	f := messagesObserveFixture(t)
+	const application = "native-agent"
+	_, canonical := messagesTypedChatAt(t, f, f.reader, application, "prior-chat", "Previous", "source-old")
+	run := f.run
+	before := run.d.readAgentEnrollment(run.ctx, run.f.panel, application)
+	if before.Enrollment == nil {
+		t.Fatal(before)
+	}
+	disabled := agent1478Set(t, run, application, before.Enrollment.Revision, false)
+	agent1478Set(t, run, application, disabled.Revision, true)
+	question := agent1478Question(t, run, application)
+	answer(t, run.f, question.ID, "keep")
+	agent1478Wait(t, run, application, "enrolled")
+
+	call, _ := messages1608Call(t)
+	receiver := &messagesReceiver{host: f.reader.host, call: call, ctx: f.reader.ctx}
+	const source = "source-under-new-keep"
+	instance := messages1608Presence(t, run, call, "", source)
+	if opened, err := receiver.InboxOpenChat(instance, source, "", msg.ChatBinding{}); err != nil || opened.Outcome != msg.OutcomeOpened {
+		t.Fatal("new Keep did not admit its source", opened, err)
+	}
+	claim := msg.ChatBinding{ChatID: "prior-chat", SourceInstance: instance}
+	if old, err := receiver.InboxOpenChat(instance, source, "", claim); err != nil || old.Outcome != msg.OutcomeEnded {
+		t.Fatal("new Keep re-admitted the old chat", old, err)
+	}
+	freshCall, _ := messages1608Call(t)
+	fresh := &messagesReceiver{host: f.reader.host, call: freshCall, ctx: f.reader.ctx}
+	if _, got := messagesTypedChatAt(t, f, fresh, application, "fresh-chat", "Fresh", "source-fresh"); got == canonical {
+		t.Fatal("new chat reused previous canonical address", got)
+	}
+}
+
+// A legacy chat row OA bound after the person kept the agent rejoins at its
+// original address with its inbox (cbf4effbd7). A row bound before the Keep
+// gets one fresh replacement instead; the store test
+// TestMessagesLegacyChatReadmittedAfterKeepAndArchivedBefore covers both.
+func TestMessagesNativeLegacyChatAfterKeepRejoinsItsAddress(t *testing.T) {
+	f := messagesObserveFixture(t)
+	const chat = "legacy-host-chat"
+	binding := &msg.ChatBinding{ChatID: chat, ChatTitle: "Old"}
+	original, err := f.store.contextForChat(f.run.ctx, f.self.Account, f.selfProgram, chat, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := f.store.accept(f.run.ctx, messageActor{Account: f.otherSubject.Account, Program: f.otherProgram, Application: "other-agent", Context: "sender"},
+		f.selfProgram, msg.SendRequest{To: "app:native-agent", Context: original, Kind: msg.KindNote, Body: "old history", IdempotencyKey: "legacy-history",
+			ExpiresUnixMs: f.now.Add(time.Hour).UnixMilli()}, false, "")
+	if sent.Outcome != msg.OutcomeSent {
+		t.Fatal(sent)
+	}
+	_, current := messagesTypedChatAt(t, f, f.reader, "native-agent", chat, "New", "legacy-reconnect")
+	if current != original {
+		t.Fatal("legacy chat bound after the Keep moved", original, current)
+	}
+	if got := f.reader.headersWait(current, "", 0); got.Outcome != msg.OutcomePage || len(got.Headers) != 1 {
+		t.Fatal("rejoined chat lost its inbox", got)
+	}
 }
 
 func TestMessagesTypedChatTakeoverEndsPriorOwnerAndPreservesNewOwner(t *testing.T) {
@@ -541,5 +602,54 @@ func TestMessagesNotesWakeOnceUntilAcknowledged(t *testing.T) {
 	}
 	if quiet := f.reader.headersWait(chat, "", 0); quiet.Outcome != msg.OutcomePage || quiet.Wake != "" {
 		t.Fatal("acknowledged notes still wake the chat", quiet)
+	}
+}
+
+// A continued chat names its predecessor as InboxOpenChat's trailing argument
+// (decisions/RULING-2026-12-05-chat-predecessor.md). The runtime's Describe
+// result admits it, the generated client carries it, a send-only source that
+// names one is invalid, and a predecessor that still holds an open inbox keeps
+// its address.
+func TestInboxOpenChatCarriesPredecessorThroughGeneratedClient(t *testing.T) {
+	f := messagesObserveFixture(t)
+	_, held := messagesTypedChat(t, f, f.reader, "native-agent", "before-fork", "Forked chat")
+	frames := registryCompat1687Exchange(func(frame []byte) ([]byte, error) {
+		f.reader.call.Frame = frame
+		return f.reader.host.exchangeApplicationFrame(f.reader.ctx, f.reader.call)
+	})
+	described, err := registration.NewEndpointV2Client(frames).Describe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	description := msg.EndpointDescription{Outcome: msg.EndpointDescriptionOutcome(described.Outcome)}
+	for _, service := range described.Services {
+		description.Services = append(description.Services, msg.EndpointServiceState{Service: service.Service,
+			Readiness: msg.EndpointServiceReadiness(service.Readiness), Capabilities: service.Capabilities})
+	}
+	client := msg.NewMessagesClient(frames).WithDescription(description)
+	pin, err := f.reader.call.RetainProcess()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pin.Close()
+	_, subject, session, _, err := nativeInboxPeer(pin, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := "fork-source"
+	presence := f.run.d.announceInSession(f.run.ctx, subject, session, wire.ApplicationPresence{Application: "native-agent", LeaseMs: 60000, Interfaces: []wire.ApplicationInterface{}, Contexts: []wire.ApplicationContext{{Name: source}}})
+	if presence.Outcome != wire.ApplicationOutcomeApplied {
+		t.Fatal(presence)
+	}
+	predecessor := "before-fork"
+	if out, err := client.InboxOpenChatWithPredecessor(presence.Instance, source, "", msg.ChatBinding{}, &predecessor); err != nil || out.Outcome != msg.OutcomeInvalid {
+		t.Fatal("a send-only source named a predecessor", out, err)
+	}
+	if out, err := client.InboxOpenChat(presence.Instance, source, "", msg.ChatBinding{}); err != nil || out.Outcome != msg.OutcomeOpened {
+		t.Fatal(out, err)
+	}
+	forked, err := client.InboxOpenChatWithPredecessor(presence.Instance, source, "", msg.ChatBinding{ChatID: "after-fork", SourceInstance: presence.Instance}, &predecessor)
+	if err != nil || forked.Outcome != msg.OutcomePage || forked.Context == "" || forked.Context == held {
+		t.Fatal("a fork took the address of a predecessor whose inbox is open", forked, held, err)
 	}
 }

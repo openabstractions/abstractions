@@ -84,6 +84,12 @@ func (FitOutcome) UnmarshalJSON(data []byte) error
 func FitOutcomeValues() []FitOutcome
 func (FitOutcome) IsKnown() bool
 func (FitOutcome) Known() bool
+type RepresentationKind string
+const RepresentationKindPlain
+const RepresentationKindOAArchive
+func RepresentationKindValues() []RepresentationKind
+func (RepresentationKind) IsKnown() bool
+func (RepresentationKind) Known() bool
 type ServiceErrorCode string
 const ServiceErrorCodeHandlerError
 const ServiceErrorCodeInvalidResult
@@ -91,6 +97,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode
 func (ServiceErrorCode) IsKnown() bool
 func (ServiceErrorCode) Known() bool
@@ -193,6 +200,12 @@ type ManifestResult struct
   Outcome ManifestOutcome
   Manifest *oaImported1
   ResolvedRevision string
+type Representation struct
+  Kind RepresentationKind
+  Digest string
+  Size int64
+  Entry string
+  Encodings []string
 type FitEntry struct
   Title string
   Family string
@@ -205,11 +218,29 @@ type FitEntry struct
   License string
   Source Ref
   Digest string
+  Representations []Representation
 type FitResult struct
   Outcome FitOutcome
   CatalogVersion string
   PoolBytes int64
   Entries []FitEntry
+  Pick *int64
+  Smallest *int64
+type RecipeFit struct
+  Recipe string
+  Title string
+  Fit Fit
+  Availability Availability
+  NeedBytes int64
+  DownloadBytes int64
+  Complete bool
+  EstimateSeconds *int64
+type RecipeFitResult struct
+  Outcome FitOutcome
+  CatalogVersion string
+  PoolBytes int64
+  Recipes []RecipeFit
+  Pick *int64
 type EndpointRefusalDetail struct
   Source EndpointRefusalSource
   Decision EndpointRefusalDecision
@@ -255,6 +286,8 @@ type FrameWriter interface
   WriteFrame(frame []byte) error
 type DispatchError string
 func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 func ServiceName(frame []byte) (string, error)
 func ServiceMethod(frame []byte) (service string, method string, err error)
 type FrameExchanger interface
@@ -274,6 +307,7 @@ type ServedService interface
   ServiceContract() string
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
 type ModelResolver interface
@@ -284,6 +318,8 @@ type ModelResolverClient struct
 func NewModelResolverClient(t ModelResolverTransport) *ModelResolverClient
 type ModelResolverDispatcher struct
   Handler ModelResolver
+  HandlerFor func(ctx context.Context) ModelResolver
+func (ModelResolverClient) WithContext(ctx context.Context) *ModelResolverClient
 func (ModelResolverDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ModelResolverClient) Resolve(ref Ref) (result LookupResult, err error)
 func (ModelResolverDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -292,6 +328,7 @@ func (ModelResolverDispatcher) ServiceContract() string
 func (ModelResolverDispatcher) DescribeServiceDefinitionHash() string
 func (ModelResolverDispatcher) WriteFrame(frame []byte) error
 func (ModelResolverDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ModelResolverDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type ModelManifest interface
   Resolve(ref Ref) (ManifestResult, error)
 type ModelManifestTransport interface
@@ -300,6 +337,8 @@ type ModelManifestClient struct
 func NewModelManifestClient(t ModelManifestTransport) *ModelManifestClient
 type ModelManifestDispatcher struct
   Handler ModelManifest
+  HandlerFor func(ctx context.Context) ModelManifest
+func (ModelManifestClient) WithContext(ctx context.Context) *ModelManifestClient
 func (ModelManifestDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ModelManifestClient) Resolve(ref Ref) (result ManifestResult, err error)
 func (ModelManifestDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -308,22 +347,28 @@ func (ModelManifestDispatcher) ServiceContract() string
 func (ModelManifestDispatcher) DescribeServiceDefinitionHash() string
 func (ModelManifestDispatcher) WriteFrame(frame []byte) error
 func (ModelManifestDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ModelManifestDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type ModelCatalog interface
   Fit(use CatalogUse) (FitResult, error)
+  FitRecipes(use CatalogUse, width, height, frames int64) (RecipeFitResult, error)
 type ModelCatalogTransport interface
   FrameExchanger
 type ModelCatalogClient struct
 func NewModelCatalogClient(t ModelCatalogTransport) *ModelCatalogClient
 type ModelCatalogDispatcher struct
   Handler ModelCatalog
+  HandlerFor func(ctx context.Context) ModelCatalog
+func (ModelCatalogClient) WithContext(ctx context.Context) *ModelCatalogClient
 func (ModelCatalogDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ModelCatalogClient) Fit(use CatalogUse) (result FitResult, err error)
+func (ModelCatalogClient) FitRecipes(use CatalogUse, width, height, frames int64) (result RecipeFitResult, err error)
 func (ModelCatalogDispatcher) DescribeService() (contract string, ready bool, why string)
 func (ModelCatalogDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (ModelCatalogDispatcher) ServiceContract() string
 func (ModelCatalogDispatcher) DescribeServiceDefinitionHash() string
 func (ModelCatalogDispatcher) WriteFrame(frame []byte) error
 func (ModelCatalogDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ModelCatalogDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 func DecodeRefAt(in []byte, depth, limit int) (*Ref, int, error)
 func EncodeRefAt(v *Ref, depth int) []byte
 func EncodeRef(v *Ref) []byte
@@ -336,6 +381,10 @@ func DecodeManifestResultAt(in []byte, depth, limit int) (*ManifestResult, int, 
 func EncodeManifestResultAt(v *ManifestResult, depth int) []byte
 func EncodeManifestResult(v *ManifestResult) []byte
 func DecodeManifestResult(in []byte) (*ManifestResult, error)
+func DecodeRepresentationAt(in []byte, depth, limit int) (*Representation, int, error)
+func EncodeRepresentationAt(v *Representation, depth int) []byte
+func EncodeRepresentation(v *Representation) []byte
+func DecodeRepresentation(in []byte) (*Representation, error)
 func DecodeFitEntryAt(in []byte, depth, limit int) (*FitEntry, int, error)
 func EncodeFitEntryAt(v *FitEntry, depth int) []byte
 func EncodeFitEntry(v *FitEntry) []byte
@@ -344,3 +393,11 @@ func DecodeFitResultAt(in []byte, depth, limit int) (*FitResult, int, error)
 func EncodeFitResultAt(v *FitResult, depth int) []byte
 func EncodeFitResult(v *FitResult) []byte
 func DecodeFitResult(in []byte) (*FitResult, error)
+func DecodeRecipeFitAt(in []byte, depth, limit int) (*RecipeFit, int, error)
+func EncodeRecipeFitAt(v *RecipeFit, depth int) []byte
+func EncodeRecipeFit(v *RecipeFit) []byte
+func DecodeRecipeFit(in []byte) (*RecipeFit, error)
+func DecodeRecipeFitResultAt(in []byte, depth, limit int) (*RecipeFitResult, int, error)
+func EncodeRecipeFitResultAt(v *RecipeFitResult, depth int) []byte
+func EncodeRecipeFitResult(v *RecipeFitResult) []byte
+func DecodeRecipeFitResult(in []byte) (*RecipeFitResult, error)

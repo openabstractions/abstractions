@@ -131,12 +131,6 @@ func codexHookJSON(raw []byte, into any) error {
 	return json.Unmarshal(raw, into)
 }
 
-// Only the vendor CLI writes vendor settings. Private source and ownership
-// state remain under the OA state directory; neither records a chat identity.
-func applyCodexSessionStartSetup(ctx context.Context, options CodexOptions, home string, run CodexRunner) error {
-	return ApplyCodexStatus(ctx, options, home, run, new(string))
-}
-
 func ApplyCodexStatus(ctx context.Context, options CodexOptions, home string, run CodexRunner, status *string) error {
 	return applyCodexStatus(ctx, options, home, run, status, "", false)
 }

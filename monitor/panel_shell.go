@@ -169,16 +169,19 @@ type panelNavItem struct {
 // and aliases keep working.
 //
 // Segoe Fluent Icons names: Flag E7C1, AllApps E71D, Robot E99A, Shield
-// EA18, History E81C, Devices E772, Cloud E753, Permissions (a key) E8D7,
-// Setting E713.
+// EA18, History E81C, Download E896, Devices E772, Cloud E753, ReportDocument
+// E9F9, Permissions (a key) E8D7, Setting E713.
 var panelNavItems = []panelNavItem{
 	{ID: "status", Label: "Apps", Path: "/", Group: "main", Icon: iconStatus, Segoe: "E71D", SF: "square.grid.2x2"},
 	{ID: "work", Label: "Activity", Path: "/work", Group: "main", Icon: iconWork, Segoe: "E81C", SF: "clock.arrow.circlepath"},
+	{ID: "downloads", Label: "Downloads", Path: "/downloads", Group: "main", Icon: iconDownloads, Segoe: "E896", SF: "arrow.down.circle"},
 	{ID: "card", Label: "Device", Path: "/card", Group: "main", Icon: iconCard, Segoe: "E772", SF: "memorychip"},
 	{ID: "rights", Label: "Permissions", Path: "/rights", Group: "main", Icon: iconRights, Segoe: "EA18", SF: "hand.raised"},
 	{ID: "setup", Label: "Catalog", Path: "/setup", Group: "main", Icon: iconSetup, Segoe: "E7C1", SF: "sparkles"},
 	{ID: "inference", Label: "Models", Path: "/inference", Group: "more", Icon: iconInference, Segoe: "E99A", SF: "brain"},
+	{ID: "storage", Label: "Storage", Path: "/storage", Group: "more", Icon: iconStorage, Segoe: "EDA2", SF: "internaldrive"},
 	{ID: "registry", Label: "Services", Path: "/registry", Group: "more", Icon: iconRegistry, Segoe: "E753", SF: "server.rack"},
+	{ID: "logs", Label: "Logs", Path: "/logs", Group: "more", Icon: iconLogs, Segoe: "E9F9", SF: "doc.text.magnifyingglass"},
 	{ID: "machines", Label: "Paired PCs", Path: "/machines", Group: "more", Icon: iconMachines, Segoe: "E977", SF: "desktopcomputer"},
 	{ID: "credentials", Label: "Credentials", Path: "/credentials-page", Group: "more", Icon: iconCredentials, Segoe: "E8D7", SF: "key"},
 	{ID: "settings", Label: "Settings", Path: "/settings", Group: "more", Icon: iconSettings, Segoe: "E713", SF: "gearshape"},
@@ -196,6 +199,7 @@ var navAliases = map[string]string{
 	"/permissions": "/rights",
 	"/activity":    "/work",
 	"/device":      "/card",
+	"/disk":        "/storage",
 	"/providers":   "/registry",
 }
 
@@ -252,6 +256,11 @@ func apiOrPage(key string, api http.HandlerFunc, page string) http.HandlerFunc {
 // with it the Panel key.
 func redirectAlias(target string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "GET required", http.StatusMethodNotAllowed)
+			return
+		}
 		to := target
 		if r.URL.RawQuery != "" {
 			to += "?" + r.URL.RawQuery
@@ -265,12 +274,15 @@ const (
 	iconSetup       = `<path d="M12 2l2.9 6.6 7.1.6-5.4 4.7 1.6 7L12 17.2 5.8 20.9l1.6-7L2 9.2l7.1-.6L12 2z"/>`
 	iconStatus      = `<path d="M12 2a10 10 0 100 20 10 10 0 000-20zm-1.2 14.6l-4.4-4.4 1.4-1.4 3 3 6-6 1.4 1.4-7.4 7.4z"/>`
 	iconWork        = `<path d="M10 4h4a2 2 0 012 2v1h3a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9a2 2 0 012-2h3V6a2 2 0 012-2zm0 3h4V6h-4v1zM5 9v9h14V9H5z"/>`
+	iconDownloads   = `<path d="M11 3h2v9.17l3.59-3.58L18 10l-6 6-6-6 1.41-1.41L11 12.17V3zM4 18h16v2H4z"/>`
 	iconCard        = `<path d="M7 2v2H5v2H3v2h2v8H3v2h2v2h2v-2h10v2h2v-2h2v-2h-2V8h2V6h-2V4h-2V2h-2v2H9V2H7zm0 6h10v8H7V8z"/>`
 	iconInference   = `<path d="M4 4h16a1 1 0 011 1v11a1 1 0 01-1 1H9l-5 4V17a1 1 0 01-1-1V5a1 1 0 011-1z"/>`
 	iconRegistry    = `<path d="M12 2l10 6-10 6L2 8l10-6zm-8 9.2L12 16l8-4.8V16l-8 4.8L4 16z"/>`
+	iconStorage     = `<path d="M4 5a2 2 0 012-2h12a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V5zm2 0v9h12V5H6zm0 11v3h12v-3H6zm9 1h2v1h-2v-1z"/>`
 	iconMachines    = `<path d="M3 4h18a1 1 0 011 1v11a1 1 0 01-1 1h-7v2h3v2H7v-2h3v-2H3a1 1 0 01-1-1V5a1 1 0 011-1zm1 2v9h16V6H4z"/>`
 	iconCredentials = `<path d="M14 2a6 6 0 00-5.65 8.06L2 16.4V20a1 1 0 001 1h3.6l1.35-1.35H10v-2h2v-2h1.94A6 6 0 1014 2zm2 3a2 2 0 110 4 2 2 0 010-4z"/>`
 	iconRights      = `<path d="M12 2l8 3v6c0 5-3.5 8.5-8 11-4.5-2.5-8-6-8-11V5l8-3z"/>`
+	iconLogs        = `<path d="M6 2h9l5 5v13a2 2 0 01-2 2H6a2 2 0 01-2-2V4a2 2 0 012-2zm8 1.5V8h4.5L14 3.5zM7 11v2h10v-2H7zm0 4v2h10v-2H7zm0-8v2h5V7H7z"/>`
 	iconSettings    = `<path d="M12 8a4 4 0 100 8 4 4 0 000-8zm9 4a7.4 7.4 0 01-.14 1.4l2.1 1.6-2 3.4-2.5-1a7.6 7.6 0 01-2.4 1.4L18 22H8.4l-.46-2.8a7.6 7.6 0 01-2.4-1.4l-2.5 1-2-3.4 2.1-1.6A7.4 7.4 0 013 12c0-.5.05-1 .14-1.4L1.14 9l2-3.4 2.5 1c.7-.6 1.5-1.05 2.4-1.4L8.4 2h7.2l.46 2.8c.9.35 1.7.8 2.4 1.4l2.5-1 2 3.4-2.1 1.6c.1.45.14.95.14 1.4z"/>`
 )
 
@@ -300,12 +312,16 @@ var navSectionKeywords = map[string]string{
 	"inference#selection-section": "router routing fallback default model",
 	"registry#hosts-section":      "budget spend spending cost tokens model server",
 	"work#account-work":           "job jobs download downloads queue",
+	"downloads#downloads":         "download queue pause resume",
 	"work#timeline":               "log history",
 	"settings#settings":           "folders locations disk space download",
 	"card#holders":                "GPU graphics memory VRAM",
-	"card#storage-section":        "storage cache disk space temporary files",
+	"storage#storage-section":     "storage cache disk space temporary files",
+	"storage#storage-apps":        "budget limit quota apps space",
+	"storage#storage-models":      "remove delete model files",
 	"card#awake-section":          "sleep wake awake",
 	"credentials#saved":           "key keys API token",
+	"logs#logs-records":           "log logs logcat event crash error journal debug package",
 }
 
 // navPageFragments names each navigation item's page fragment, read for
@@ -313,7 +329,8 @@ var navSectionKeywords = map[string]string{
 func navPageFragments() map[string]string {
 	return map[string]string{
 		"setup": setupPage, "status": servicePage, "inference": inferencePage, "rights": rightsPage,
-		"work": workPage, "card": cardPage, "registry": registryPage, "credentials": credentialsPage, "settings": settingsPage,
+		"work": workPage, "downloads": downloadsPage, "card": cardPage, "storage": storagePage, "registry": registryPage, "credentials": credentialsPage, "settings": settingsPage,
+		"logs": logsPage,
 	}
 }
 
@@ -400,7 +417,7 @@ func panelNav(key, active string) string {
 	//unchecked: strings.Builder never errors
 	b.WriteString(`<div class="oa-brand">OpenAbstractions<span>Panel</span></div>`)
 	//unchecked: strings.Builder never errors
-	b.WriteString(`<div class="oa-nav-search" role="search"><input type="search" id="oa-nav-search" placeholder="Find a setting" aria-label="Find a page or section" autocomplete="off" spellcheck="false"></div>`)
+	b.WriteString(`<div class="oa-nav-search" role="search"><input type="search" id="oa-nav-search" placeholder="Find a setting" aria-label="Find a page, section or app" autocomplete="off" spellcheck="false"></div>`)
 	group := ""
 	for _, entry := range panelNavItems {
 		if entry.Group != group {
@@ -424,7 +441,7 @@ func panelNav(key, active string) string {
 		}
 	}
 	//unchecked: strings.Builder never errors
-	b.WriteString(`</div><p class="oa-nav-nohits" hidden>No page or section matches.</p></nav>`)
+	b.WriteString(`</div><p class="oa-nav-nohits" hidden>No page, section or app matches.</p></nav>`)
 	return b.String()
 }
 
@@ -621,6 +638,10 @@ func nativeFragment(fragment string) string {
 // A page in the navigation table takes its label as the document title. With
 // ?shell=native the navigation and the page's h1 are left to the host.
 func panelPage(r *http.Request, key, active, title, fragment string) string {
+	if active == "rights" && r.Context().Value(desktopPanelWindowKey{}) == true {
+		fragment = strings.Replace(fragment, desktopQuestionDetailsSlot,
+			oaExpander("Details", `<p>On Linux, OpenAbstractions verifies the account for an answer. Other programs on this account can act in its browser.</p>`), 1)
+	}
 	fragment = injectSectionHelp(active, fragment)
 	if item, ok := navItemByID(active); ok {
 		title = item.Label
@@ -779,7 +800,9 @@ const readyScript = `<script>window.addEventListener('load',function(){var root=
 // navSearchScript filters the sidebar as the person types: page labels and
 // section titles from the navigation table, the matching sections listed as
 // links to their anchors; Enter opens the first match. It also keeps the
-// Permissions badge current from /panel/nav.json while the page is visible.
+// Permissions badge current while the page is visible: each request to
+// /panel/badge.json after the first passes the cursor the previous one
+// returned and waits on the server until the asks operator reports a change.
 const navSearchScript = `<script>
 (function () {
   var input = document.getElementById('oa-nav-search');
@@ -796,7 +819,64 @@ const navSearchScript = `<script>
     all('.oa-nav .oa-nav-hits').forEach(function (h) { h.hidden = !q || !hits.some(function (a) { return !a.hidden; }); });
     all('.oa-nav .oa-nav-nohits').forEach(function (p) { p.hidden = !q || shown > 0; });
   }
+  // Rows the pages draw from data (apps, models, services) join the hits
+  // on the first search: each source is the same guarded read its page
+  // makes, and a hit opens that page with ?find=<name>. A failed read adds
+  // nothing.
+  var rowsRead = false, rowSeen = {};
+  function rowNames(list, title, path, page) {
+    return (list || []).map(function (x) { return [title(x), path, page] });
+  }
+  function appTitle(e) { var d = e && e.application && e.application.Descriptor; return e && (e.title || d && d.Title || e.name) }
+  var rowSources = [
+    ['/setup/integrations', function (v) { return (v.integrations || []).map(function (g) { var here = g && g.installed && g.connected; return [g && g.title, here ? '/' : '/setup', here ? 'Apps' : 'Catalog'] }) }],
+    ['/apps/registrations?source=applications&cursor=&wait_ms=0', function (v) { return rowNames(v.entries, appTitle, '/', 'Apps') }],
+    ['/apps/registrations?source=providers&cursor=&wait_ms=0', function (v) { return rowNames(v.entries, appTitle, '/', 'Apps') }],
+    ['/inference/library', function (v) { return rowNames(v.models, function (m) { return m && (m.title || m.name) }, '/inference', 'Models') }],
+    ['/registry/view', function (v) { var t = v.titles || {}; return rowNames((v.providers || {}).Declarations, function (p) { var n = p && p.Declaration && p.Declaration.Name; return n && (t[n] || n) }, '/registry', 'Services') }],
+  ];
+  function addRow(row) {
+    var name = String(row[0] || '').trim(), box = all('.oa-nav .oa-nav-hits')[0];
+    if (!name || !box || rowSeen[row[1] + '\n' + name]) return;
+    rowSeen[row[1] + '\n' + name] = true;
+    var a = document.createElement('a'), page = document.createElement('span');
+    a.className = 'oa-nav-hit'; a.hidden = true;
+    a.href = row[1] + '?k=' + encodeURIComponent(key || '') + '&find=' + encodeURIComponent(name);
+    a.setAttribute('data-search', name + ' ' + row[2]);
+    page.className = 'oa-nav-hit-page'; page.textContent = row[2];
+    a.append(document.createTextNode(name), page);
+    box.append(a);
+  }
+  function readRows() {
+    if (rowsRead || !key || typeof fetch !== 'function') return;
+    rowsRead = true;
+    rowSources.forEach(function (s) {
+      fetch(s[0], { headers: { 'X-Panel-Key': key } })
+        .then(function (r) { return r && r.ok ? r.json() : null })
+        .then(function (v) { if (!v) return; (s[1](v) || []).forEach(addRow); filter() })
+        .catch(function () {});
+    });
+  }
+  input.addEventListener('input', readRows);
   input.addEventListener('input', filter);
+  // ?find=<name> scrolls this page to the row or heading carrying that
+  // name once the page has drawn it.
+  var find = words(new URLSearchParams(location.search).get('find'));
+  if (find) {
+    var tries = 0;
+    (function look() {
+      var labels = all('.oa-content .oa-row-label, .oa-content h2, .oa-content h3');
+      var hit = labels.filter(function (n) { return words(n.textContent) === find })[0] ||
+        labels.filter(function (n) { return words(n.textContent).indexOf(find) !== -1 })[0];
+      if (hit) {
+        var row = (hit.closest && hit.closest('.oa-row')) || hit;
+        row.scrollIntoView({ block: 'center' });
+        row.setAttribute('data-found', '');
+        return;
+      }
+      if (++tries < 80 && typeof setTimeout === 'function') setTimeout(look, 250);
+    })();
+  }
   input.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') { input.value = ''; filter(); return; }
     if (e.key !== 'Enter') return;
@@ -804,26 +884,33 @@ const navSearchScript = `<script>
     if (first) { e.preventDefault(); location.href = first.href; }
   });
   var key = new URLSearchParams(location.search).get('k');
+  var cursor = '', following = false;
+  function show(id, n) {
+    all('.oa-nav [data-badge="' + id + '"]').forEach(function (b) {
+      b.textContent = n > 0 ? String(n) : '';
+      b.hidden = !(n > 0);
+      b.setAttribute('aria-label', n === 1 ? '1 question waiting' : n + ' questions waiting');
+    });
+  }
   function badge() {
-    if (!key || document.visibilityState === 'hidden' || typeof fetch !== 'function') return;
-    // path names this page, so nav.json selects it without reading the setup
-    // journal for a landing page on every poll.
-    var page = location.pathname ? '&path=' + encodeURIComponent(location.pathname) : '';
-    fetch('/panel/nav.json?k=' + encodeURIComponent(key) + page).then(function (r) { return r.ok ? r.json() : null; }).then(function (nav) {
-      if (!nav) return;
-      (nav.items || []).forEach(function (item) {
-        all('.oa-nav [data-badge="' + item.id + '"]').forEach(function (b) {
-          var n = typeof item.badge === 'number' ? item.badge : 0;
-          b.textContent = n > 0 ? String(n) : '';
-          b.hidden = !(n > 0);
-          b.setAttribute('aria-label', n === 1 ? '1 question waiting' : n + ' questions waiting');
-        });
-      });
-    }).catch(function () {});
+    if (!key || following || document.visibilityState === 'hidden' || typeof fetch !== 'function') return;
+    following = true;
+    var after = cursor ? '?cursor=' + encodeURIComponent(cursor) + '&wait_ms=25000' : '';
+    fetch('/panel/badge.json' + after, {headers: {'X-Panel-Key': key}}).then(function (r) { return r.ok ? r.json() : null; }).then(function (seen) {
+      following = false;
+      if (!seen || !seen.cursor) {
+        // The runtime could not tell; the next visible moment reads again.
+        cursor = '';
+        if (seen && seen.id) show(seen.id, 0);
+        return;
+      }
+      if (typeof seen.badge === 'number') show(seen.id, seen.badge);
+      cursor = seen.cursor;
+      badge();
+    }).catch(function () { following = false; cursor = ''; });
   }
   badge();
   document.addEventListener('visibilitychange', badge);
-  setInterval(badge, 20000);
 })();
 </script>`
 
@@ -1082,12 +1169,19 @@ function oaHoldLabel(resource){
  if(resource==='memory')return 'Use memory';
  return 'Use '+oaResourceLabel(resource);
 }
+// A rule the monitor words from a shared definition carries its Label and
+// Caption (rule_words.go). A duration shows only for a limited grant.
+function oaRuleWhen(r){return r.Stale?'Needs your answer':r.Expired?'Expired':r.Expires?'Until '+(typeof oaLocalTime==='function'?oaLocalTime(r.Expires):new Date(r.Expires).toLocaleString()):''}
 function oaRuleWords(phrase,rule){
- var r=rule||{},hold=r.Action==='abstraction.resource/hold',label=hold?oaHoldLabel(String(r.Resource||'')):phrase;
+ var r=rule||{},when=oaRuleWhen(r);
+ if(r.Label)return {label:r.Label,caption:[r.Caption,when].filter(Boolean).join(' · ')};
+ var hold=r.Action==='abstraction.resource/hold',label=hold?oaHoldLabel(String(r.Resource||'')):phrase;
  var target=hold?'':/^sha256:/i.test(String(r.Resource||''))?'Stored content':oaResourceLabel(String(r.Resource||''));
- var when=r.Expired?'Expired':r.Expires?'Until '+(typeof oaLocalTime==='function'?oaLocalTime(r.Expires):new Date(r.Expires).toLocaleString()):'Until removed';
  return {label:label,caption:[target,when].filter(Boolean).join(' · ')};
 }
+// oaRuleTargets is every stored rule a row stands for: the rule and the
+// rules folded into its row (Also).
+function oaRuleTargets(r){return [r].concat((r&&r.Also||[]).map(function(a){return {Subject:r.Subject,Action:a.Action,Resource:a.Resource}}))}
 // oaLocalTime reads a raw ISO 8601 timestamp (or an epoch millisecond
 // number) as a local, readable time: "today at 6:14 PM" for a moment on
 // today's date, a locale date ("9/20/2026") for an older one. The raw ISO
@@ -1130,7 +1224,8 @@ function oaWhen(value){
 // reads by name, never as a file name (the Panel rules' program shape). The
 // full path stays on the element's title. Every page's short-name helper
 // is this one.
-function oaShortName(path){var parts=String(path||'').split(/[\\/]/).filter(function(x){return x});var last=parts.length?parts[parts.length-1]:String(path||'');return last.replace(/\.(?:exe|app|dll)$/i,'')||last}
+function oaPublisherName(s){var m=/^publisher:([^\/]*)\/(.*)$/.exec(String(s||''));if(!m)return '';var d=function(x){return x.replace(/%2F/g,'/').replace(/%3B/g,';').replace(/%25/g,'%')};var signer=m[1].split(';'),product=d(m[2].split(';')[0]),name;if(signer.length>1){var o=d(signer[0]),cn=d(signer[1]);name=o&&cn&&o!==cn?o+', '+cn:(o||cn)}else name='team '+signer[0];return product+' ('+name+')'}
+function oaShortName(path){var publisher=oaPublisherName(path);if(publisher)return publisher;var parts=String(path||'').split(/[\\/]/).filter(function(x){return x});var last=parts.length?parts[parts.length-1]:String(path||'');return last.replace(/\.(?:exe|app|dll)$/i,'')||last}
 // oaModelName is a model's friendly name for page text: the last part of an
 // alias or file name, without its model file type. A name that is only a
 // hash reads "Unnamed model". The raw name never becomes page text; every
@@ -1428,6 +1523,13 @@ function oaSetStatus(id,state,sentence){
  el.textContent=sentence==null?(state==='loading'?'Loading…':''):String(sentence);
  oaStatusState(el,state||'ok');
 }
+// oaCopy puts text on the clipboard and writes one sentence about it, naming
+// what was copied, into the status line statusId.
+async function oaCopy(text,statusId,what){
+ if(!text){oaSetStatus(statusId,'ok','There is no '+what+' to copy yet.');return}
+ try{await navigator.clipboard.writeText(text);oaSetStatus(statusId,'ok','Copied the '+what+'.')}
+ catch(e){oaSetStatus(statusId,'error','The '+what+' could not be copied; select it and copy it by hand.')}
+}
 // oaTechnical marks a <details> a page builds as Technical details: its body
 // holds the raw values kept out of the page's sentences, which the Panel
 // rules spare from raw-value only (SPEC §6). It returns the element.
@@ -1438,6 +1540,17 @@ function oaTechnical(details){
  // as a property, where the Panel rules also look.
  if(typeof details.getAttribute!=='function')details['data-oa-technical']='true';
  return details;
+}
+// oaTechnicalLines is the compact Technical details disclosure on a row.
+function oaTechnicalLines(lines){
+ if(!lines.length)return null;
+ var details=document.createElement('details'),summary=document.createElement('summary'),chevron=document.createElement('span'),body=document.createElement('div');
+ details.className='oa-expander';summary.className='oa-row-caption';summary.textContent='Technical details';
+ chevron.className='oa-row-chevron';chevron.ariaHidden='true';summary.append(chevron);
+ body.className='oa-expander-body';
+ for(const text of lines){const line=document.createElement('p');line.textContent=text;body.append(line)}
+ details.append(summary,body);
+ return oaTechnical(details);
 }
 function oaHasDetails(value){
  if(value==null)return false;

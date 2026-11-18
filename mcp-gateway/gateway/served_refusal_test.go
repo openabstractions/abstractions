@@ -92,4 +92,15 @@ func TestRefusalNamesWhereASetUpModelIsServed(t *testing.T) {
 	if out := video("video-wan", "wan-2.2"); out.Outcome != "invalid" || !strings.HasPrefix(out.Message, "wan-2.2 isn't set up on this computer for video.") {
 		t.Fatalf("model nothing here declares %+v", out)
 	}
+
+	// A model the listing shows servable for the profile asked, refused
+	// not-here or no-host, is told by the router's word.
+	for word, want := range map[string]string{
+		"router:not-here":     display + " is listed on this computer, and the model router found no model server here that has it installed.",
+		"host:router:no-host": display + " is listed on this computer, and the model router found no model server here that can serve it for video.",
+	} {
+		if got := oa.plainRefusal(context.Background(), word, "ltx-2.5", "video"); got != want {
+			t.Fatalf("%s read %q", word, got)
+		}
+	}
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 )
 
@@ -33,13 +34,18 @@ func appPageEntry(ctx context.Context, apps setupApplications, name string) (ent
 	if err != nil || page.Outcome != fwire.ApplicationOutcomePage {
 		return nil, false
 	}
+	return appPageListed(page, name), true
+}
+
+// appPageListed finds the local entry named name on page.
+func appPageListed(page fwire.ApplicationPage, name string) *fwire.ApplicationEntry {
 	for _, listed := range page.Applications {
 		if listed.Descriptor.Name == name && listed.Scope == fwire.ScopeLocal {
 			found := listed
-			return &found, true
+			return &found
 		}
 	}
-	return nil, true
+	return nil
 }
 
 // appPageNative is the native applications@3 owner the app page asks first;
@@ -102,7 +108,8 @@ func appEntryTitle(entry fwire.ApplicationEntry) string {
 }
 
 // appPageRoutes serves /app/<name> (the page), /app/<name>/start,
-// /app/<name>/remove and /app/<name>/facts (app_facts.go). The prefix differs from /apps/registrations, the Apps
+// /app/<name>/remove, /app/<name>/facts (app_facts.go) and the declared
+// sections' routes (app_sections.go). The prefix differs from /apps/registrations, the Apps
 // list's own data, so every registered name has a page.
 func (p *servicePanel) appPageRoutes(mux *http.ServeMux, key string) {
 	mux.HandleFunc(appPagePrefix, func(w http.ResponseWriter, r *http.Request) {
@@ -125,8 +132,21 @@ func (p *servicePanel) appPageRoutes(mux *http.ServeMux, key string) {
 			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appStop(w, r, name) })(w, r)
 		case "agent":
 			p.appAgentEnrollment(key, name)(w, r)
+		case "box":
+			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appBoxSet(w, r, name) })(w, r)
 		case "facts":
 			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appFacts(w, r, name) })(w, r)
+		// Declared Panel sections (app_sections.go).
+		case "sections":
+			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appSectionsView(w, r, key, name) })(w, r)
+		case "section-follow":
+			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appSectionFollow(w, r, name) })(w, r)
+		case "command":
+			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appSectionCommand(w, r, name) })(w, r)
+		case "setting":
+			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appSectionSetting(w, r, name) })(w, r)
+		case "folder":
+			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appSectionFolder(w, r, name) })(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -136,33 +156,32 @@ func (p *servicePanel) appPageRoutes(mux *http.ServeMux, key string) {
 // appPage renders one app's page with its registry entry read on the
 // server, so the page shows the app on arrival.
 func (p *servicePanel) appPage(key, name string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("k") != key {
-			http.Error(w, "panel key required", 403)
-			return
-		}
-		if r.Method != http.MethodGet {
-			http.Error(w, "GET required", http.StatusMethodNotAllowed)
-			return
-		}
+	return panelDocumentGuard(key, func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := panelCall(r)
 		defer cancel()
 		_, entry, readable, _ := p.appPageApplications(ctx, name)
 		account := ""
+		var box *applications.ApplicationBox
+		sections, assistant := "", ""
 		if entry != nil {
 			account = panelAccount(ctx)
+			box = appBoxRead(ctx, appBoxName(name))
+			sections, assistant = p.appSectionsAndAssistant(r, key, name)
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		//unchecked: a failed write means the client is already gone; there is no response left to recover
-		_, _ = io.WriteString(w, panelPage(r, key, "status", "", appPageFragment(key, panelSkin(r), name, entry, readable, account)))
-	}
+		_, _ = io.WriteString(w, panelPage(r, key, "status", "", appPageFragment(key, panelSkin(r), name, entry, readable, account, box, sections, assistant)))
+	})
 }
 
 // appPageFragment is the page for one entry. skin decides the document
 // title: the breadcrumb "Apps › <name>" on Windows and the web, the app's
 // name alone on macOS, whose toolbar carries the Back button (SPEC §4).
-func appPageFragment(key, skin, name string, entry *fwire.ApplicationEntry, readable bool, account string) string {
+// sections is the app's declared Panel sections (app_sections.go), shown
+// after the Running group. assistant is the Assistant identity group of an
+// agent app that declares no agent section, shown after Answering for you.
+func appPageFragment(key, skin, name string, entry *fwire.ApplicationEntry, readable bool, account string, box *applications.ApplicationBox, sections, assistant string) string {
 	e := html.EscapeString
 	keyed := func(path string, query url.Values) string {
 		if query == nil {
@@ -227,35 +246,30 @@ func appPageFragment(key, skin, name string, entry *fwire.ApplicationEntry, read
 	models := strings.Replace(oaGroup("app-models", "Models it uses", "Models this app called recently.",
 		oaStatus("app-models-status"), `<div id="app-models-list"></div>`,
 		oaRowNav("Choose models", "", keyed("/inference", nil))), `<section id="app-models" class="oa-group">`, `<section id="app-models" class="oa-group" hidden>`, 1)
-	// The declared picture package offers a review for its workflow.
-	pictures := ""
-	registration, _ := picturePackageIdentity()
-	if d.Name == registration {
-		pictures = oaRowNav("Review picture workflow permissions", "Choose whether this app may make and save pictures for one hour.", keyed("/permission-review", url.Values{"app": {d.Name}, "feature": {"picture-workflow"}}))
-	}
 	permissions := oaGroup("app-permissions", "Permissions", "What this app may do.",
 		oaStatus("app-permissions-status"), `<div id="app-permissions-list"></div>`,
-		pictures,
 		oaRowNav("All permissions for this app", "", keyed("/rights", permissionsQuery)+"#rights-section"))
 	answering := strings.Replace(oaGroup("app-answering", "Answering for you", "This app answers routine questions from your apps.",
 		oaRow("Answers for you", "", `<button id="app-answering-revoke">Revoke answering access</button>`, "app-answering-status"),
 		`<div id="app-answered-list"></div>`), `class="oa-group"`, `class="oa-group" hidden`, 1)
 	activity := oaGroup("app-activity", "Recent activity", "What this app did recently.",
 		oaStatus("app-activity-status"), `<div id="app-activity-list"></div>`,
-		`<button id="app-activity-more" hidden>Show more</button>`)
+		`<button id="app-activity-more" hidden>Show more</button>`,
+		// The Logs page filtered to this app (architect ruling C3).
+		strings.Replace(oaRowNav("Logs", "", keyed("/logs", url.Values{"program": {subjectProgram}})), `<a `, `<a id="app-logs" `, 1))
 	// An app OpenAbstractions opens has Open in the head and its sentence
 	// under it; any other app keeps its own start guidance.
 	opened, start := "", ""
 	switch {
 	case d.Activation != nil:
-		opened = oaStatusLine("app-open-status", false) + `<p class="oa-status" id="app-open-next-line" hidden><a id="app-open-next" href="#">Open Catalog</a></p>`
+		opened = oaStatusLine("app-open-status", false) + `<p class="oa-status" id="app-open-next-line" hidden><a id="app-open-next" href="#">Show its setup</a></p>`
 	case strings.TrimSpace(d.StartGuidance) != "":
 		start = oaGroup("app-start-section", "Start", "", oaRow("Start "+title, d.StartGuidance, "", ""))
 	default:
 		start = oaGroup("app-start-section", "Start", "", oaRow("Start "+title, "Start it from its own shortcut or menu.", "", ""))
 	}
 	// A server OpenAbstractions started for an app shows while it runs, with
-	// Stop (app_started.go).
+	// Stop when its manifest declares a starter-only stop (app_started.go).
 	running := strings.Replace(oaGroup("app-started", "Running", "",
 		strings.Replace(oaRow("", "", `<button id="app-started-stop">Stop</button>`, "app-started-status"), `<span class="oa-row-label">`, `<span class="oa-row-label" id="app-started-line">`, 1)),
 		`class="oa-group"`, `class="oa-group" hidden`, 1)
@@ -269,16 +283,10 @@ func appPageFragment(key, skin, name string, entry *fwire.ApplicationEntry, read
 		confirm = oaGroup("app-confirm-section", "Added itself", "This app added itself to OpenAbstractions.",
 			oaRow("Keep "+appPageTitle(d)+"?", "", `<button id="app-confirm">Confirm…</button>`, "app-confirm-status"))
 	}
-	// Assistant identity is for agent apps only: OpenAbstractions' agent
-	// connectors and the agents they connect (agent-ux 2026-11-22).
-	assistant := ""
-	if appIsAgent(name) {
-		assistant = appAgentEnrollmentLink(key, name)
-	}
-	return setTitle + head + opened + data + confirm + running + models + permissions + answering + assistant + activity +
+	return setTitle + head + opened + data + confirm + running + sections + models + permissions + appBoxGroup(appBoxName(name), title, box) + answering + assistant + activity +
 		start +
 		oaGroup("app-remove-section", "Remove", "", remove) +
-		`<script>` + serviceCommonScript + appPageScript + `</script>`
+		`<script>` + serviceCommonScript + appPageScript + appBoxScript + appSectionsScript + `</script>`
 }
 
 // jsString is s as a JavaScript string literal safe inside a script element:
@@ -352,14 +360,16 @@ const appRightsText={forbidden:'OpenAbstractions did not permit this Panel to ch
 function appRulePhrase(r){const phrase=appPlain[r.Action];return oaRuleWords(phrase?capitalize(phrase):oaActionFallback(r.Action),r).label}
 function appRuleKey(r){return 'rule:'+JSON.stringify([r.Subject.Account,r.Action,r.Resource])}
 function appRuleCaption(r){return oaRuleWords('',r).caption}
+// The switch's Allow lasts until removed (architect ruling 31(b) of
+// 2026-11-24). Its Block keeps a timed rule's remaining time.
 function appPermissionRow(){
  const toggle=document.createElement('input'),remove=document.createElement('button');toggle.type='checkbox';toggle.className='switch';remove.textContent='Remove';
  const row=appRow([toggle,remove],true);row.toggle=toggle;row.remove=remove;
- toggle.onchange=()=>{const r=row.rule,permit=!!toggle.checked,edit={edit:'set',permit};if(r.Expires&&!r.Expired){const left=Date.parse(r.Expires)-Date.now();if(left>0)edit.ttl_ms=Math.max(1000,Math.round(left))}return appRuleEdit(r,edit,row,appRulePhrase(r)+(permit?' is allowed.':' is blocked.'))};
+ toggle.onchange=()=>{const r=row.rule,permit=!!toggle.checked,edit={edit:'set',permit};if(!permit&&r.Expires&&!r.Expired){const left=Date.parse(r.Expires)-Date.now();if(left>0)edit.ttl_ms=Math.max(1000,Math.round(left))}return appRuleEdit(r,edit,row,appRulePhrase(r)+(permit?' is allowed.':' is blocked.'))};
  remove.onclick=()=>appRuleEdit(row.rule,{edit:'revoke'},row,appRulePhrase(row.rule)+' was removed.');
  return row;
 }
-function appFillPermission(row,r){row.rule=r;appFill(row,appRulePhrase(r),appRuleCaption(r));row.toggle.checked=!!r.Permit;row.toggle.setAttribute('aria-label','Allow '+appRulePhrase(r));row.remove.setAttribute('aria-label','Remove '+appRulePhrase(r))}
+function appFillPermission(row,r){row.rule=r;appFill(row,appRulePhrase(r),appRuleCaption(r));row.toggle.checked=!!r.Permit&&!r.Stale;row.toggle.setAttribute('aria-label','Allow '+appRulePhrase(r));row.remove.setAttribute('aria-label','Remove '+appRulePhrase(r))}
 // A default row has the same one switch: turning it off saves this app's
 // own block, which then shows as the app's own permission.
 function appDefaultRow(){
@@ -378,7 +388,7 @@ function renderAppPermissions(){appList('app-permissions-list',appRuleRows,appPe
 async function appRuleEdit(r,edit,row,sentence){
  if(!appRulesAvailable){appRowSay(row,'error','The permission list is unavailable; nothing was changed.');return}
  appRowSay(row,'loading','Saving…');
- try{const x=await call('/rights',{...edit,revision:appRevision,account:r.Subject.Account,program:r.Subject.Program,action:r.Action,resource:r.Resource});
+ try{let x;for(const t of oaRuleTargets(r)){x=await call('/rights',{...edit,revision:appRevision,account:t.Subject.Account,program:t.Subject.Program,action:t.Action,resource:t.Resource});if(x.Outcome!=='applied')break;appRevision=x.Revision||appRevision}
   await appFacts();
   const now=appRuleRows.rows.get(appRuleKey(r)),line=x.Outcome==='applied'?sentence:appRightsText[x.Outcome]||'The permission was not changed.',state=x.Outcome==='applied'?'ok':'error';
   if(now)appRowSay(now,state,line);else oaSetStatus('app-permissions-status',state,line);
@@ -427,14 +437,15 @@ async function appAction(action,fields={}){return call(appPath+'/'+action,{confi
 // button reads Running.
 const appOpen=el('app-open');
 // appOpenNext shows the link to the page that holds a failed Open's next
-// step, such as the Catalog row that restores ComfyUI's connector.
-function appOpenNext(path){const line=el('app-open-next-line'),link=el('app-open-next');if(!line||!link)return;const ok=/^\/setup#setup-row-[a-z0-9-]+$/.test(path||'');line.hidden=!ok;if(ok){const [page,hash]=path.split('#');link.href=page+'?k='+encodeURIComponent(key||'')+'#'+hash}}
+// step: the app's own page with its declared setup section.
+function appOpenNext(path){const line=el('app-open-next-line'),link=el('app-open-next');if(!line||!link)return;const ok=/^\/app\/[^\/?#]+$/.test(path||'');line.hidden=!ok;if(ok)link.href=path+'?k='+encodeURIComponent(key||'')}
 let appOpening=false,appRemoved=false;
 // The head's button follows the app on every facts read: Running while it
 // runs, whoever opened it, and Open again once it stops.
 function appShowRunning(running){if(!appOpen||typeof running!=='boolean'||appOpening||appRemoved)return;appOpen.textContent=running?'Running':'Open';appOpen.disabled=running;appOpen.className=running?'':'oa-primary'}
 if(appOpen)appOpen.onclick=async()=>{appOpening=true;appOpen.disabled=true;oaSetStatus('app-open-status','loading','Opening '+appSubject.title+'…');let running=false;try{const r=await appAction('start');running=r.outcome==='ready';oaSetStatus('app-open-status',running||r.outcome==='not_ready'?'ok':'error',r.message);appOpenNext(r.next)}catch(e){oaShowError('app-open-status',e)}appOpening=false;if(running){appOpen.textContent='Running';appOpen.className=''}else appOpen.disabled=false};
-// A server OpenAbstractions started shows its line and Stop while it runs.
+// A server OpenAbstractions started shows its line while it runs, with Stop
+// when the app declares a starter-only stop.
 const appStartedGroup=el('app-started'),appStartedLine=el('app-started-line'),appStartedStop=el('app-started-stop');
 let appStopping=false,appStartedOccurrence='';
 function appShowStarted(started){
@@ -443,7 +454,7 @@ function appShowStarted(started){
  appStartedOccurrence=occurrence;if(!appStartedGroup)return;
  appStartedGroup.hidden=!occurrence;
  if(occurrence&&appStartedLine&&appStartedLine.textContent!==started.line)appStartedLine.textContent=started.line;
- if(appStartedStop)appStartedStop.disabled=appStopping||!occurrence;
+ if(appStartedStop){appStartedStop.hidden=!(occurrence&&started.stop===true);appStartedStop.disabled=appStopping||!occurrence}
 }
 if(appStartedStop)appStartedStop.onclick=async()=>{
  const occurrence=appStartedOccurrence;if(!occurrence)return;
@@ -482,6 +493,8 @@ type appActionBody struct {
 	Confirm         bool   `json:"confirm"`
 	Shown           string `json:"shown"`
 	StartOccurrence string `json:"start_occurrence,omitempty"`
+	// Boxed is the person's choice on the "Run in its box" switch (app_box.go).
+	Boxed *bool `json:"boxed,omitempty"`
 }
 
 type appActionReply struct {
@@ -554,43 +567,55 @@ func (p *servicePanel) appStart(w http.ResponseWriter, r *http.Request, name str
 	}
 	reply := appActionReply{Outcome: result.Outcome.String(), Message: appOpenSentence(title, result)}
 	if result.Outcome == fwire.ApplicationActivationOutcomeIdentityRefused {
-		reply.Message, reply.Next = appStartFailure(title, name, entry.Descriptor.Program)
+		reply.Message, reply.Next = appStartFailure(title, name, entry.Descriptor.Program, appDeclaresSetup(ctx, name))
 	}
 	panelJSON(w, reply)
+}
+
+// appDeclaresSetup reports whether name's kept Panel manifest declares a
+// section marked setup. An unreadable manifest writes one log line
+// (appSectionsOpen) and reads as none.
+func appDeclaresSetup(ctx context.Context, name string) bool {
+	s := appSectionsOpen(ctx, name)
+	if s == nil {
+		return false
+	}
+	for i, sec := range s.manifest.Panel.Sections {
+		if i >= appSectionsMax {
+			break
+		}
+		if sec.Setup {
+			return true
+		}
+	}
+	return false
 }
 
 // appStartFailure is the sentence and next step for an Open whose program
 // the runtime could not start (identity_refused). The runtime's reason is
 // one code; the Panel names what it can see itself: whether the program is
-// still on this computer. ComfyUI's program is OpenAbstractions' connector,
-// which the Catalog's Connect restores (agent-ux 2026-11-22).
-func appStartFailure(title, name, program string) (string, string) {
+// still on this computer. The next step is the app's page when the app
+// declares a setup section (ruling 2026-11-28 1.4).
+func appStartFailure(title, name, program string, setup bool) (string, string) {
 	missing := false
 	if program != "" {
 		_, err := os.Stat(program)
 		missing = errors.Is(err, os.ErrNotExist)
 	}
-	if picture, _ := picturePackageIdentity(); name == picture {
-		next := "/setup#setup-row-" + string(officialPictureCatalogID())
-		if missing {
-			return title + "'s OpenAbstractions connector is no longer on this computer. Select Connect for " + title + " in the Catalog to restore it.", next
-		}
-		return title + "'s OpenAbstractions connector did not start. Reinstall " + title + ", then select Connect for it in the Catalog.", next
+	next := ""
+	if setup {
+		next = "/app/" + url.PathEscape(name)
 	}
 	if missing {
-		return title + "'s program is no longer on this computer. Reinstall " + title + ", then select Open again.", ""
+		return title + "'s program is no longer on this computer. Reinstall " + title + ", then select Open again.", next
 	}
-	return title + "'s program did not start. Reinstall " + title + ", then select Open again.", ""
+	return title + "'s program did not start. Reinstall " + title + ", then select Open again.", next
 }
 
 // appKeepWait is how long Open waits for the person's answer to the Keep
 // question it raised: the wait policy's 40 s for an answer
-// (backlog/RIGHTS-FLOW.md "Wait policy"). appKeepPoll is the interval between
-// reads of the entry. Tests shorten both.
-var (
-	appKeepWait = 40 * time.Second
-	appKeepPoll = 200 * time.Millisecond
-)
+// (backlog/RIGHTS-FLOW.md "Wait policy"). Tests shorten it.
+var appKeepWait = 40 * time.Second
 
 // appKeepPending reports whether the entry waits for the person's Keep, and
 // the directory that asks about it. The directory Apps lists
@@ -632,27 +657,27 @@ func (p *servicePanel) keepBeforeOpen(parent context.Context, apps setupApplicat
 		}
 		return false, appActionReply{Outcome: outcome, Message: "OpenAbstractions could not ask whether to keep " + title + ". Try again."}
 	}
-	for {
-		current, readable := appPageEntry(ctx, apps, name)
-		if readable {
-			if current == nil || !identity.SameSubjectProgram(current.Descriptor.Program, entry.Descriptor.Program) {
-				return false, appActionReply{Outcome: "unknown", Message: title + " was removed."}
-			}
-			if !current.SelfRegistered {
-				return true, appActionReply{}
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return false, appActionReply{Outcome: fwire.ApplicationActivationOutcomeNotReady.String(), Message: "OpenAbstractions is waiting for your answer to keep " + title + ". Answer its question, then select Open again."}
-		case <-time.After(appKeepPoll):
-		}
+	kept, removed := false, false
+	err = followApplications(ctx, apps, func(page fwire.ApplicationPage) bool {
+		current := appPageListed(page, name)
+		removed = current == nil || !identity.SameSubjectProgram(current.Descriptor.Program, entry.Descriptor.Program)
+		kept = !removed && !current.SelfRegistered
+		return removed || kept
+	})
+	switch {
+	case err == nil && removed:
+		return false, appActionReply{Outcome: "unknown", Message: title + " was removed."}
+	case err == nil:
+		return kept, appActionReply{}
+	case ctx.Err() != nil:
+		return false, appActionReply{Outcome: fwire.ApplicationActivationOutcomeNotReady.String(), Message: "OpenAbstractions is waiting for your answer to keep " + title + ". Answer its question, then select Open again."}
 	}
+	return false, appActionReply{Outcome: fwire.ApplicationActivationOutcomeUnavailable.String(), Message: "OpenAbstractions could not read whether you kept " + title + ". Select Open again."}
 }
 
 // appOpenBudget is how long the app page's Open waits. The Panel holds
 // application.activate, so its Open is decided by that rule alone
-// (backlog/APP-LAUNCH-JOB.md ruling 2) and waits for an Allow only for a verb
+// (done/APP-LAUNCH-JOB.md ruling 2) and waits for an Allow only for a verb
 // only the person may answer: the wait policy's 40 s for that Allow
 // (backlog/RIGHTS-FLOW.md "Wait policy"), then the app's start, which its
 // manifest bounds at 30 s, and a short margin. Tests shorten it.

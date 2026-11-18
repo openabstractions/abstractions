@@ -209,6 +209,9 @@ func (r *fixedRegistry) Withdraw(revision, name string) (fwire.DeclarationChange
 	r.withdrawRevision, r.withdrawName = revision, name
 	return fwire.DeclarationChange{Outcome: fwire.DeclarationEditOutcomeApplied, Revision: "providers-v2:next"}, nil
 }
+func (*fixedRegistry) TurnOnDeclaration(string, string) (fwire.DeclarationChange, error) {
+	return fwire.DeclarationChange{Outcome: fwire.DeclarationEditOutcomeForbidden}, nil
+}
 func (r *fixedRegistry) Observe(string, int64) (fwire.DeclarationObservation, error) {
 	return fwire.DeclarationObservation{Outcome: fwire.DeclarationListOutcomeForbidden, Declarations: []fwire.DeclarationState{}}, nil
 }
@@ -314,10 +317,10 @@ func TestPanelRegistryReadsHostsProvidersAndRemotes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := panelRequest(t, h, "/registry?k=wrong", nil); r.Code != 403 {
+	if r := panelNavigate(t, h, "/registry?k=wrong"); r.Code != 403 {
 		t.Fatalf("page without the key: %d", r.Code)
 	}
-	if r := panelRequest(t, h, "/registry?k=test-key", nil); r.Code != 200 {
+	if r := panelNavigate(t, h, "/registry?k=test-key"); r.Code != 200 {
 		t.Fatalf("page: %d", r.Code)
 	}
 	view := decodePanel[registryView](t, 200, panelRequest(t, h, "/registry/view", nil).Body.Bytes())
@@ -584,10 +587,21 @@ func TestPanelRegistryReadsModelsOverRouterIPC(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":[{"id":"qwen/tiny","type":"llm","state":"not-loaded"}]}`))
 	}))
 	defer models.Close()
-	modelRouter := router.New(router.LMStudio(models.URL))
+	httpHost := router.LMStudio(models.URL)
+	httpHost.Engines = []router.Engine{{ID: "external", Name: "External Package"}}
+	native, err := router.NewNative("fixture-native", "e10-package-fixture", listen.ServerExpectation{},
+		[]string{"fixture-native-model"}, []string{"chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	native.Unavailable = func() string { return "operator" }
+	native.Engines = []router.Engine{{ID: "fixture-engine", Name: "Declared Engine", Version: "3.1", Binding: "oa-ipc"}}
+	modelRouter := router.New(httpHost, native)
 	modelRouter.SetHeld([]router.HeldObject{
 		{Store: "lmstudio", Names: []string{"qwen/tiny"}},
 		{Store: "comfyui", Names: []string{"diffusion_models/wan.safetensors"}},
+		// The saved model remains visible while its native provider is off.
+		{Store: "fixture-engine", Names: []string{"fixture-native-model"}},
 	})
 	panelConfigRuntimeWith(t, func(o *host.Options) {
 		o.Router, o.RouterEndpoint = modelRouter, o.ConfigEndpoint+"-router"
@@ -652,6 +666,9 @@ func TestPanelRegistryReadsModelsOverRouterIPC(t *testing.T) {
 	if err != nil || len(directHosts.Hosts) == 0 || len(view.Remote) != 0 || view.RemoteError != "" {
 		t.Fatalf("direct hosts and Panel's local-only remote projection: direct=%+v Panel=%+v err=%v", directHosts, view.Remote, err)
 	}
+	if len(view.EnginePackages) != 1 || !slices.Equal(view.EnginePackages[native.Name], native.Engines) {
+		t.Fatalf("Panel engine packages differ from the local native declaration: %+v", view.EnginePackages)
+	}
 	var served, storedOnly bool
 	for _, m := range library.Models {
 		if slices.Contains(m.Names, "qwen/tiny") && m.Ready && !m.Running && len(m.Engines) == 1 && len(m.Places) != 0 {
@@ -673,7 +690,7 @@ func TestPanelRegistryReadsModelsOverRouterIPC(t *testing.T) {
 	if _, err := direct.HostsContext(ctx, false); err == nil {
 		t.Fatal("direct public router client read hosts after the same caller was denied")
 	}
-	if denied.RemoteError == "" || denied.HostsError != "" || denied.ProviderError != "" {
+	if denied.RemoteError == "" || denied.HostsError != "" || denied.ProviderError != "" || len(denied.EnginePackages) != 0 {
 		t.Fatalf("router denial did not preserve independent Panel sections: %+v", denied)
 	}
 	deniedLibraryResponse := panelRequest(t, h, "/inference/library", nil)

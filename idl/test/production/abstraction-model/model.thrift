@@ -99,6 +99,20 @@ enum FitOutcome {
  3: unavailable
  4: forbidden
 }(unknown="refuse",reader="act")
+// Catalogue representations (rulings 2026-11-22 §2; MODEL-K13): one
+// catalogue file, named by its decoded digest, held in more than one form.
+typedef string UnitEncoding(length="1..32",pattern="ascii_lower_token")
+enum RepresentationKind {
+ 1: plain
+ 2: oa_archive(wire="oa-archive")
+}(unknown="grant",reader="validate",doc="How a representation holds the entry's file. plain: the file itself, whose bytes digest is the entry's digest. oa-archive: an OA model archive (provider kit INF-MP6) holding the file as one entry. A reader passes over a representation whose kind it does not know.")
+struct Representation {
+ 1: required RepresentationKind kind
+ 2: required string digest(length="1..135",pattern="ascii_lower_token")
+ 3: required i64 size
+ 4: optional string entry(omit="zero",length="0..256",pattern="no_control")
+ 5: optional list<UnitEncoding> encodings(omit="zero",length="0..8")
+}(unknown_fields="grant",doc="One representation of a catalogue entry's file. digest (sha256:<hex>) and size are the representation's own bytes; a plain representation's digest is the entry's digest. For oa-archive, entry is the zip entry name inside the archive that holds the file, never a path, and encodings the unit encodings it uses beside stored. The entry's digest stays the decoded file's: fit, router aliases and rights see one model file.")
 struct FitEntry {
  1: required string title(length="1..64")
  2: required string family(length="1..128")
@@ -111,13 +125,35 @@ struct FitEntry {
  9: required string license(length="0..128")
  10: required Ref source
  11: required string digest(length="0..71")
-}(unknown_fields="grant",doc="One ranked catalogue entry for the asked use. title is the catalogue's display name. family is the model family a runtime's router names. need_bytes is size plus the KV cache at context plus the recorded startup residual plus 1 GiB (MODEL-K2's fit rule). The residual is a curated upper bound for the pinned engine and catalogue context/profile, excluding weights, the main/draft KV term and the separate 1 GiB margin; a missing private catalogue fact contributes zero and preserves the prior estimate. context is the use's context length in tokens (MODEL-K12). machine is empty for this computer and names the paired runtime that serves the entry otherwise; it is empty for download. download_bytes is 0 when served. license is an SPDX license expression. source and digest (sha256:<hex>) name the one file to fetch (MODEL-K4); a source is never a path.")
+ 12: optional list<Representation> representations(omit="zero",length="0..4")
+}(unknown_fields="grant",doc="One ranked catalogue entry for the asked use. title is the catalogue's display name. family is the model family a runtime's router names. need_bytes is size plus the KV cache at context plus the recorded startup residual plus 1 GiB (MODEL-K2's fit rule). The residual is a curated upper bound for the pinned engine and catalogue context/profile, excluding weights, the main/draft KV term and the separate 1 GiB margin; a missing private catalogue fact contributes zero and preserves the prior estimate. context is the use's context length in tokens (MODEL-K12). machine is empty for this computer and names the paired runtime that serves the entry otherwise; it is empty for download. download_bytes is 0 when served. license is an SPDX license expression. source and digest (sha256:<hex>) name the one file to fetch (MODEL-K4); a source is never a path. representations, when present, lists the forms the catalogue vouches for of that one file (MODEL-K13); absent, the file is plain.")
 struct FitResult {
  1: required FitOutcome outcome
  2: required string catalog_version(length="0..32")
  3: required i64 pool_bytes
  4: required list<FitEntry> entries(length="0..64")
-}(unknown_fields="grant",doc="fitted carries the catalogue version and every entry of the use in rank order, strongest first; the first entry that fits or is served is the pick. pool_bytes is what a new card:0 lease could take now without a yield: the lease book's free amount (RES-L2), net of measured use and the unoccupied part of every live lease. A card carved from memory, or one the instrument cannot read, takes the machine's memory pool. Every other outcome carries an empty version, a zero pool and no entries. invalid is a use the catalogue does not list; unavailable is a pool or offer read that could not answer; forbidden is a receiving boundary or policy refusal.")
+ 6: optional i64 pick (omit="absent")
+ 7: optional i64 smallest (omit="absent")
+}(unknown_fields="grant",doc="fitted carries the catalogue version and every entry of the use in rank order, strongest first. pick is the index of the first entry in rank order that this machine serves or that fits here, and smallest the index of the entry this machine could run with the least need; an entry a paired runtime serves is neither. Each is absent when there is none. pool_bytes is what a new card:0 lease could take now without a yield: the lease book's free amount (RES-L2), net of measured use and the unoccupied part of every live lease. A card carved from memory, or one the instrument cannot read, takes the machine's memory pool. Every other outcome carries an empty version, a zero pool and no entries. invalid is a use the catalogue does not list; unavailable is a pool or offer read that could not answer; forbidden is a receiving boundary or policy refusal.")
+struct RecipeFit {
+ 1: required string recipe(length="1..128",pattern="no_control")
+ 2: required string title(length="1..64")
+ 3: required Fit fit
+ 4: required Availability availability
+ 5: required i64 need_bytes(range="0..9223372036854775807")
+ 6: required i64 download_bytes(range="0..9223372036854775807")
+ 7: required bool complete
+ 8: optional i64 estimate_seconds(omit="absent",range="1..9223372036854775807")
+}(unknown_fields="grant",doc="One ranked whole-task recipe for the asked use: a model set and engine that run the task together. recipe is the name a runtime's router offers for it, and title its display name. fit and availability follow MODEL-K2 with need_bytes the recipe's measured peak. complete is true when the storage inventory records every member file of the recipe in some store of this computer or its download archive; it names no file, store or path. download_bytes is 0 when complete and the members' total size otherwise. estimate_seconds is present only when the asked width, height and frames equal a preset the recipe's owner measured on its reviewed engine, and is that measured time; any other shape omits it.")
+struct RecipeFitResult {
+ 1: required FitOutcome outcome
+ 2: required string catalog_version(length="0..32")
+ 3: required i64 pool_bytes
+ 4: required list<RecipeFit> recipes(length="0..64")
+ 5: optional i64 pick(omit="absent")
+}(unknown_fields="grant",doc="fitted carries the catalogue version and every recipe the catalogue lists for the use, in catalogue rank order. pick is the index of the first recipe that is complete and fits, else the first that is complete and slow, else the first that fits; absent when there is none. Other outcomes carry an empty version, a zero pool and no recipes, as FitResult does.")
+
 service ModelCatalog {
  FitResult Fit(1: CatalogUse use (rust.name = "model_use"))(remote="local",readonly="true",doc="Rank the catalogue's entries for use against this machine and the families runtimes already serve. Reads abstraction.resource/table@1 and abstraction.router/router@1 Offer, which include paired runtimes. Reads no weight file, sends no request to a registry, submits no job and changes nothing.")
+ RecipeFitResult FitRecipes(1: CatalogUse use (rust.name = "model_use"),2: i64 width(range="0..16384"),3: i64 height(range="0..16384"),4: i64 frames(range="0..1000000"))(remote="local",readonly="true",doc="Rank the catalogue's whole-task recipes for use against this machine, as Fit ranks single-file entries. width, height and frames describe the task and select a measured preset; zero asks for no estimate. Reads abstraction.resource/table@1, abstraction.router/router@1 Offer and abstraction.storage/inventory@1 Find. Reads no weight file, submits no job and changes nothing.")
 }(wire_name="abstraction.model/catalog@1",doc="The release-curated model catalogue, compiled into the runtime, and its fit rule. Same-account, and gated like router@1 Offer by abstraction.router/inventory.read on abstraction.router/inventory, since a served entry discloses what runtimes offer. Choosing an entry, downloading it and selecting it are separate public operations.")

@@ -41,9 +41,9 @@ func TestClaudeUnavailableStateSaysRealReasonAndCatalogFollows(t *testing.T) {
 		},
 	}
 	stubOverviewMachine(t)
+	integrationAgentPresent = func(_ context.Context, party string) bool { return party == "claude" }
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
 	p := &servicePanel{setupJournal: &journal, claudeConnections: controller}
-	stubOfficialComfy(t)
 	stubEnrolled(t)
 	mux := http.NewServeMux()
 	p.claudeConnectionRoutes(mux, "fixture")

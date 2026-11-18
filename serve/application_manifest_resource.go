@@ -31,6 +31,23 @@ func readApplicationManifestResource(r io.ReaderAt, size int64) ([]byte, error) 
 	return readApplicationNamedResource(r, size, applicationManifestResourceName)
 }
 
+// applicationPanelResourceName is the Panel manifest's resource (ruling
+// 2026-11-27 panel-declarations, ruling 0).
+const applicationPanelResourceName = "OA_PANEL_MANIFEST"
+
+// readApplicationPanelResource reads the Panel manifest beside the application
+// manifest; an image without it reads nil.
+func readApplicationPanelResource(r io.ReaderAt, size int64) ([]byte, error) {
+	b, err := readApplicationNamedResource(r, size, applicationPanelResourceName)
+	if errors.Is(err, errApplicationManifestMissing) {
+		return nil, nil
+	}
+	if err == nil && len(b) > manifest.MaxPanelManifestBytes {
+		return nil, errApplicationManifestResource
+	}
+	return b, err
+}
+
 func readApplicationNamedResource(r io.ReaderAt, size int64, resourceName string) ([]byte, error) {
 	bad := errApplicationManifestResource
 	read := func(off, n uint64) ([]byte, error) {

@@ -23,7 +23,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
 
 // endpointSeq and the process id make a test endpoint unique on the machine.
@@ -223,6 +223,14 @@ func isolatedRuntime(t *testing.T, opts ...isolatedRuntimeOptions) (runtimeFlags
 	if err := layout.Ensure(state, state); err != nil {
 		t.Fatal(err)
 	}
+	// Inside the macOS XPC job the runtime takes a job namespace, where its
+	// callers are proven to program level (ruling 11).
+	if o, args, ok := xpcRuntime(t, "--state-dir", state, "--out", filepath.Join(state, "records")); ok {
+		if options.Gateway {
+			o.gateway, o.gatewayEphemeral = "127.0.0.1:0", true
+		}
+		return o, args
+	}
 	o := runtimeFlags{endpoint: endpoint("r"), logEndpoint: endpoint("l"), configEndpoint: endpoint("c"), out: filepath.Join(state, "records"), jobEndpoint: endpoint("j"), stateDir: state}
 	bindFixtureRuntime(t, &o)
 	if options.Gateway {
@@ -291,7 +299,7 @@ func assertListenersReleased(t *testing.T, o runtimeFlags) {
 		}
 		return
 	}
-	sink, err := logging.OpenFileSink(o.out)
+	sink, err := logstore.OpenFileSink(o.out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +411,7 @@ func TestSupervisedFailedStartHasNoReadiness(t *testing.T) {
 	}
 	o, args := isolatedRuntime(t)
 	// Force the final resolver initialization to fail after provider setup.
-	sink, err := logging.OpenFileSink(o.out)
+	sink, err := logstore.OpenFileSink(o.out)
 	if err != nil {
 		t.Fatal(err)
 	}

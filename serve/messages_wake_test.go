@@ -2,16 +2,15 @@ package main
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-facade/go/grants"
+	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -259,28 +258,123 @@ func TestMessageStartStopForPerson(t *testing.T) {
 	}
 }
 
-// A running woken turn is cancelled at the first refused authority check.
-func TestMessageStartAuthoritySupervision(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var refuse atomic.Bool
-	checks := atomic.Int32{}
-	end := superviseMessageStartAuthority(ctx, func(context.Context) error {
-		checks.Add(1)
-		if refuse.Load() {
-			return errors.New("stopped")
-		}
-		return nil
-	}, 5*time.Millisecond, cancel)
-	defer end()
-	time.Sleep(30 * time.Millisecond)
-	if ctx.Err() != nil || checks.Load() == 0 {
-		t.Fatal("cancelled while authority held", checks.Load())
+// RIGHTS-R23: a running woken turn ends inside the call that withdraws its
+// authority. Revoking the start permit cancels the turn, and its session has
+// closed when Revoke returns; the person's stop does the same before the stop
+// answers.
+func TestWokenTurnEndsInsideTheRevokeAndTheStop(t *testing.T) {
+	h, key, r, calls, _ := messagesStartProgressFixture(t)
+	owned := &ownedMessageStarts{d: h.directory}
+	h.directory.messageStartOwned = owned
+	stop := h.followMessageChanges(t.Context())
+	defer stop()
+	current, err := h.messages.readRecord(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
 	}
-	refuse.Store(true)
+	var continuing func(context.Context) error
+	var turnID messageStartTurn
+	h.directory.launchMessageStart = func(_ context.Context, request applicationMessageStartRequest, _ func(context.Context) error) error {
+		calls.Add(1)
+		continuing = request.Continue
+		turnID = messageStartTurn{message: request.Message, attempt: request.Attempt, expiresUnixMs: request.ExpiresUnixMs}
+		return nil
+	}
+	resource := allowMessageStartFixture(t, h, key, current)
+	if err := h.progressMessageStartSettled(t.Context(), key, current); err != nil {
+		t.Fatal(err)
+	}
+	if continuing == nil {
+		t.Fatal("the start carried no continue check")
+	}
+	// run holds one turn as ownedMessageStarts.run does and returns its
+	// lifetime and a channel that closes when its session has closed.
+	run := func() (context.Context, <-chan struct{}) {
+		lifetime, cancel := context.WithCancel(t.Context())
+		_, release := owned.holdTurn(turnID, continuing, cancel)
+		closed := make(chan struct{})
+		go func() {
+			<-lifetime.Done()
+			close(closed)
+			release()
+		}()
+		return lifetime, closed
+	}
+	ended := func(lifetime context.Context, closed <-chan struct{}) bool {
+		select {
+		case <-closed:
+			return lifetime.Err() != nil
+		default:
+			return false
+		}
+	}
+
+	lifetime, closed := run()
+	subject := rights.Subject{Account: r.Actor.Account, Program: r.Actor.Program}
+	// An unrelated committed change decides the turn again and keeps it.
+	if err := h.messageRights.policy.Set(subject, ActionApplicationMessage, "app:unrelated", true); err != nil {
+		t.Fatal(err)
+	}
+	if ended(lifetime, closed) {
+		t.Fatal("an unrelated change ended the turn")
+	}
+	if err := h.messageRights.policy.Revoke(subject, grants.ApplicationMessageStartAction, resource); err != nil {
+		t.Fatal(err)
+	}
+	if !ended(lifetime, closed) {
+		t.Fatal("the turn was running when the revoke returned")
+	}
+
+	if err := h.messageRights.policy.Set(subject, grants.ApplicationMessageStartAction, resource, true); err != nil {
+		t.Fatal(err)
+	}
+	lifetime, closed = run()
+	if got := h.stopMessageStartForPerson(t.Context(), r.ID); got.Outcome != msg.OutcomePage {
+		t.Fatal(got)
+	}
+	if !ended(lifetime, closed) {
+		t.Fatal("the turn was running when the stop answered")
+	}
+
+	// A permit that expires commits nothing; the decision policy reports the
+	// expiry as a change, which decides the turn again and ends it.
+	if err := h.messages.updateMessageNotice(t.Context(), key, r.Token, func(current *messageRecord) {
+		current.Start.State = "ready"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The permit becomes one rule that expires, on the wall clock the
+	// policy's timer follows (the fixture's policy clock stands still).
+	h.messageRights.policy.Clock = nil
+	if err := h.messageRights.policy.Revoke(subject, grants.ApplicationMessageStartAction, resource); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := h.messageRights.policy.OperatorSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The turn is held before its permit is written, so the permit's
+	// expiry reaches it however long the write takes.
+	lifetime, closed = run()
+	permit := true
+	if _, err := h.messageRights.policy.ChangeRule(snapshot.Revision, subject, grants.ApplicationMessageStartAction, resource,
+		rightspolicy.RuleEdit{Permit: &permit, By: subject, TTL: 50 * time.Millisecond, Exact: true}, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	// The wait ends before the test's own deadline, so a turn that outlives
+	// its permit fails here.
+	wait := t.Context()
+	if deadline, ok := t.Deadline(); ok {
+		var cancel context.CancelFunc
+		wait, cancel = context.WithDeadline(wait, deadline.Add(-time.Until(deadline)/10))
+		defer cancel()
+	}
 	select {
-	case <-ctx.Done():
-	case <-time.After(5 * time.Second):
-		t.Fatal("refused authority did not cancel the turn")
+	case <-closed:
+	case <-wait.Done():
+		t.Fatal("the turn outlived its permit's expiry")
+	}
+	if lifetime.Err() == nil {
+		t.Fatal("the turn's session closed without its lifetime ending")
 	}
 }

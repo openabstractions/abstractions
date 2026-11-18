@@ -34,12 +34,6 @@ const (
 	lendingPageLimit = 256
 )
 
-// lendingLaunchBudget is the runtime's launch budget (FAC-R8): the most a call
-// waits for an on-demand lending provider to launch and answer its readiness
-// probe. A caller's own, shorter deadline still governs inside that budget.
-// A variable so tests can shorten it rather than block for the real budget.
-var lendingLaunchBudget = 30 * time.Second
-
 // ResourceEngine is the rights resource of lend for one engine.
 func ResourceEngine(name string) string { return "engine:" + name }
 
@@ -59,19 +53,16 @@ func (p *runtimeProviders) lendingSupervisor() *providerSupervisor {
 }
 
 // lendingProvider is the reader of the declared lending provider. An on-demand
-// provider is asked for here and takes a moment to launch and answer its first
-// probe, so this waits for it inside the caller's own deadline and never
-// longer than lendingLaunchBudget (FAC-R8) rather than refusing a first lend
-// the person just permitted. When the caller's deadline or the launch budget
-// passes first, it returns the reason "activating:<name>": the launch keeps
-// running in the background, and the next call finds the provider ready or
-// not_ready with its own reason. An empty reason means client is usable.
+// provider is asked for here and waits for readiness, a launch failure or the
+// caller's context (FAC-R8). If the caller's deadline passes first, the call
+// returns "activating:<name>" while supervision continues. An empty reason
+// means the client is usable.
 func (p *runtimeProviders) lendingProvider(ctx context.Context) (client *lend.LendingClient, reason string) {
 	const noneDeclared = "no lending provider is declared and ready"
 	if p == nil {
 		return nil, noneDeclared
 	}
-	s, why := p.awaitReady(ctx, lendingLaunchBudget, func() (*providerSupervisor, string) {
+	s, why := p.awaitReady(ctx, func() (*providerSupervisor, string) {
 		s := p.lendingSupervisor()
 		if s == nil {
 			return nil, noneDeclared

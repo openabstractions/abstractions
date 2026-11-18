@@ -895,13 +895,16 @@ func (r *reader) timestamp() (string, error) {
 func goDecoder(b *strings.Builder, s *Definition) {
 	emitMaxEncodedReader(b, s, "go")
 	for _, st := range s.Structs {
-		goStructDecoder(b, s, st)
+		if !s.GoTypeAliases.has(st.Name) {
+			goStructDecoder(b, s, st)
+		}
 	}
 	if s.Document != "" {
 		fmt.Fprintf(b, "\nfunc Decode(in []byte) (*%s, error) {\n", s.Document)
 		b.WriteString("\tr := &reader{buf: in}\n\tr.ws()\n")
 		fmt.Fprintf(b, "\tv, err := r.decode%s()\n\tif err != nil {\n\t\treturn nil, err\n\t}\n", s.Document)
 		b.WriteString("\tr.ws()\n\tif r.pos < len(r.buf) {\n\t\treturn nil, r.refuse(\"trailing_bytes\")\n\t}\n")
+		b.WriteString(membersOneCheck(s, "go"))
 		if s.Vocab != nil {
 			b.WriteString("\tif err := r.derive(v); err != nil {\n\t\treturn nil, err\n\t}\n")
 		}
@@ -1164,6 +1167,10 @@ func genGo(s *Definition) string {
 		return genInterfaceOnly(s, "go")
 	}
 	s = serviceTypes(s, !s.SuppressIntrinsicEndpoint)
+	if goHasParkedEnvelope(s) {
+		frame := s.byName["OAServiceFrame"]
+		frame.Fields = append(frame.Fields, Field{ID: 6, Name: "park", Type: "bool", Omit: "absent"})
+	}
 	var b strings.Builder
 	esc := goEscMinimal
 	if s.Encoding.EscapeNonASCII() {
@@ -1181,6 +1188,9 @@ func genGo(s *Definition) string {
 		}
 		prelude = strings.Replace(prelude, "package rec\n", "package rec\n"+lines, 1)
 	}
+	if path := s.GoTypeAliases.path; path != "" {
+		prelude = strings.Replace(prelude, "package rec\n", fmt.Sprintf("package rec\nimport oa_type_alias %q\n", path), 1)
+	}
 	if s.StringMapDocument() {
 		prelude += goStrMap
 	}
@@ -1189,8 +1199,15 @@ func genGo(s *Definition) string {
 	}
 	b.WriteString(strings.NewReplacer("@INDENT@", strconv.Itoa(s.Encoding.Indent)).Replace(opaqueLayout(s, "go", prelude)))
 	b.WriteString(importPrelude(s, "go"))
+	if s.GoTypeAliases.path != "" {
+		b.WriteString(goTypeAliasRefusals)
+	}
 	goVocabulary(&b, s)
 	for _, st := range s.Structs {
+		if s.GoTypeAliases.has(st.Name) {
+			fmt.Fprintf(&b, "\n%stype %s = oa_type_alias.%s\n", structDoc(st, "// "), st.Name, st.Name)
+			continue
+		}
 		fmt.Fprintf(&b, "\n%stype %s struct {\n", structDoc(st, "// "), st.Name)
 		for _, f := range st.Fields {
 			fmt.Fprintf(&b, "\t%s %s\n", exported(f.Ident("go")), goType(s, f))
@@ -1251,7 +1268,9 @@ func genGo(s *Definition) string {
 		b.WriteString(goBinary)
 	}
 	goService(&b, s)
+	goIdempotencyKey(&b, s)
 	configCatalogueGo(&b, s)
+	goReceiver(&b, s)
 	pretty, err := format.Source([]byte(goUnexportCarriers(b.String(), s)))
 	if err != nil {
 		fail(fmt.Errorf("the Go backend emitted something gofmt refuses: %w", err))
@@ -1261,7 +1280,7 @@ func genGo(s *Definition) string {
 
 // goImports is the standard library a generated file imports, each on its
 // own import line so checkImports reads every one: time for microsecond
-// timestamps, and runtime/debug for goHandlerPanic in a definition with
+// timestamps, and runtime/debug and log/slog for goHandlerPanic in a definition with
 // replying methods. includeImports admits the same list.
 func goImports(s *Definition) []string {
 	var imports []string
@@ -1269,7 +1288,21 @@ func goImports(s *Definition) []string {
 		imports = append(imports, "time")
 	}
 	if hasReplies(s) {
-		imports = append(imports, "runtime/debug")
+		imports = append(imports, "runtime/debug", "log/slog")
+	}
+	if len(s.Services) > 0 {
+		imports = append(imports, "context")
+		if !contains(imports, "time") {
+			imports = append(imports, "time")
+		}
+	}
+	if goHasParkedHold(s) || goHasParkedSetupReceive(s) {
+		imports = append(imports, "errors")
+	}
+	for _, name := range goKeyImports(s) {
+		if !contains(imports, name) {
+			imports = append(imports, name)
+		}
 	}
 	return imports
 }
@@ -1289,6 +1322,10 @@ func goVocabulary(b *strings.Builder, s *Definition) {
 	for _, en := range s.Enums {
 		name := goName(en.Name)
 		closed := en.Ann["unknown"] == "refuse"
+		if s.GoTypeAliases.has(en.Name) {
+			goEnumTypeAlias(b, en)
+			continue
+		}
 		if closed {
 			fmt.Fprintf(b, "\n// %s is a closed vocabulary. Its numeric values are private implementation\n// tags; String and Parse%s preserve the exact wire words.\ntype %s uint32\n", name, name, name)
 		} else {

@@ -24,6 +24,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
+	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	"github.com/openabstractions/abstraction-provider-kit/go/providerhost"
@@ -37,6 +39,17 @@ const card = "card:0"
 // needFromHolders is how much more than the card's free memory the first
 // picture's lease asks for.
 const needFromHolders = 4 << 30
+
+// runtimeLeases binds the lease service of the runtime that starts this
+// provider, at the endpoint it names (ABSTRACTION_RESOURCE_ENDPOINT, facade
+// FAC-R8), else the installed one.
+func runtimeLeases() *resclient.Client {
+	endpoint := os.Getenv("ABSTRACTION_RESOURCE_ENDPOINT")
+	if endpoint == "" {
+		endpoint, _ = bootstrap.InstalledEndpoint("resource-table-v1")
+	}
+	return resclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+}
 
 type coldPicture struct {
 	cold  time.Duration
@@ -68,7 +81,7 @@ func (*coldPicture) Unsupported(req wire.ImageRequest) string {
 // load takes the card as a Diffusers load does: a lease that needs part of
 // what the card's current holders hold.
 func (p *coldPicture) load(ctx context.Context, progress func(int64, string)) error {
-	leases := resclient.Discover()
+	leases := runtimeLeases()
 	state, err := leases.HoldersContext(ctx, card, true)
 	if err != nil {
 		p.logf("holders: %v", err)
@@ -85,7 +98,7 @@ func (p *coldPicture) load(ctx context.Context, progress func(int64, string)) er
 		amount = capacity / 4
 	}
 	p.logf("card capacity %d held %d; asking %d", capacity, held, amount)
-	result, err := leases.AcquireContext(ctx, card, amount, time.Minute+resclient.AcquireBudget)
+	result, err := leases.AcquireContext(ctx, card, amount, time.Minute+listen.DefaultFrameTimeout)
 	asked := 0
 	for _, a := range result.Asked {
 		p.logf("asked %+v", a)
@@ -112,7 +125,7 @@ func (p *coldPicture) load(ctx context.Context, progress func(int64, string)) er
 func (p *coldPicture) renew(lease string) {
 	for {
 		time.Sleep(5 * time.Second)
-		change, err := resclient.Discover().Renew(lease)
+		change, err := runtimeLeases().Renew(lease)
 		if err != nil {
 			p.logf("renew: %v", err)
 			continue
@@ -176,7 +189,7 @@ func main() {
 	defer stop()
 	err = provider.Serve(ctx)
 	if engine.lease != "" {
-		_, _ = resclient.Discover().Release(engine.lease)
+		_, _ = runtimeLeases().Release(engine.lease)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

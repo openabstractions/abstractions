@@ -16,7 +16,9 @@
 //                  .oa-error-details) is exempt from this rule only, and
 //                  every other expander's body, open or closed, is judged;
 //                  a secret field's own text and placeholder are exempt
-//                  from the hash shape only.
+//                  from the hash shape only; a log record's own text (an
+//                  element marked data-oa-record, the Logs page's row text)
+//                  is recorded data and exempt from this rule only.
 //   empty-input    a visible empty text input or textarea; a secret field,
 //                  search and data-oa-other (an "Other…" input) are exempt.
 //   secret-scope   data-oa-secret anywhere but an input, textarea, code or
@@ -189,6 +191,12 @@
   function technical(node) {
     var t = tag(node);
     return (t === 'details' || t === '') && (hasAttr(node, 'data-oa-technical') || hasClass(node, 'oa-error-details'));
+  }
+  // A log record's own text, marked data-oa-record: the message and caption
+  // a log viewer shows as written. Its descendants are spared from
+  // raw-value only, as a Technical details body is.
+  function recordText(node) {
+    return hasAttr(node, 'data-oa-record');
   }
   function isStatus(node) {
     var live = attr(node, 'aria-live');
@@ -480,8 +488,8 @@
         var captions = kids(node).filter(isCaption);
         captions.slice(1).forEach(function (c) { add('caption', 'section ' + JSON.stringify(attr(node, 'id')) + ': ' + JSON.stringify(words(ownText(c)))); });
       }
-      var next = ancestors.concat([node]), body = technical(node);
-      kids(node).forEach(function (child) { walk(child, next, body ? tag(child) !== 'summary' : inTechnical, shownHere); });
+      var next = ancestors.concat([node]), body = technical(node), record = recordText(node);
+      kids(node).forEach(function (child) { walk(child, next, record || (body ? tag(child) !== 'summary' : inTechnical), shownHere); });
     }
     (Array.isArray(root) ? root : [root]).forEach(function (r) { walk(r, [], false, true); });
     if (on('runtime-once')) {

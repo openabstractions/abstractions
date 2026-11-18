@@ -59,7 +59,7 @@ func TestAgentReleaseProductionCatalogueCanonical(t *testing.T) {
 	for _, tool := range listed {
 		names[tool.Name] = true
 	}
-	for _, name := range []string{"oa_asks_request_answering", "oa_messages_prepare", "oa_messages_reply", "oa_messages_wait", "oa_models_list", "oa_setup_fit"} {
+	for _, name := range []string{"oa_asks_list_answerable", "oa_messages_prepare", "oa_messages_reply", "oa_messages_wait", "oa_models_list", "oa_setup_fit"} {
 		if !names[name] {
 			t.Errorf("full production tool absent: %s", name)
 		}

@@ -24,10 +24,10 @@ type retiredAlias struct{ endpoint, codec string }
 // This finite compatibility roster serves refusals only for one train.
 func retiredRuntimeAliases() []retiredAlias {
 	aliases := []retiredAlias{}
-	for _, service := range []string{"runtime-v1", "logging-v1", "config-v1", "job-acceptance-v1", "model-v1", "router-v1", "resource-table-v1", "storage-content-v1", "credentials-v1", "rights-authorization-v1", "asks-application-v1", "applications-v1", "registry-v1", "inference-v1", "inference-remote-v1", "lend-v1"} {
+	for _, service := range runtimeServices {
 		aliases = append(aliases, retiredAlias{listen.Endpoint(service), "framed"})
 	}
-	for _, service := range []string{"asks", "rights", "router"} {
+	for _, service := range legacyRuntimeServices {
 		aliases = append(aliases, retiredAlias{listen.Endpoint(service), service})
 	}
 	return aliases

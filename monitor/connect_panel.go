@@ -20,10 +20,6 @@ import (
 	"github.com/openabstractions/abstraction-router/go/hostedcatalogue"
 )
 
-// The runtime hosted declaration owner supplies the Panel's static catalogue.
-// Every caller receives an independent projection of that one source.
-var hostedPresetsData = hostedcatalogue.Data()
-
 type hostedPreset = hostedcatalogue.Preset
 
 const (
@@ -343,7 +339,7 @@ func (p *servicePanel) connectService(w http.ResponseWriter, r *http.Request) {
 		p.logAction(ctx, "inference.host.budget", map[string]string{"inference.host": edit.Name})
 		result, err = budgetPreset(ctx, operator, presets, edit.Name, edit.Budget)
 	} else {
-		holder, resolveErr := panelMachine().ResolveCredentials(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+		holder, resolveErr := panelMachine().ResolveCredentialsHolder(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 		if resolveErr != nil {
 			panelError(w, resolveErr)
 			return

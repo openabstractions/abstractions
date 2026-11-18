@@ -29,7 +29,7 @@ func (p *servicePanel) reviewClaudeBackgroundScope(ctx context.Context, cli clau
 	if err := cli.Check(ctx); err != nil {
 		return false, err
 	}
-	application, err := panelMachine().ResolveAsks(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	application, err := panelMachine().ResolveAsksApplication(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return false, err
 	}

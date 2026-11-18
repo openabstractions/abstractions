@@ -174,6 +174,33 @@ async function chooserSnapshots() {
  assert.strictEqual(get('host-name-select').value,'__other__');assert.strictEqual(get('host-name').value,'');
  assert.strictEqual(get('host-base-select').value,'__other__');assert.strictEqual(get('host-base').value,'');
 }
+// Services follows the Registry's own Observe (ruling 49.8): the arrival
+// reading's cursor goes back with wait_ms, an ended wait keeps the cursor,
+// a change renders the new reading and waits on its cursor, and a failed
+// wait ends following. One request answers each change, and without a
+// paired runtime no timer reads again.
+async function registryFollows() {
+ const fields=new Map(),get=id=>{if(!fields.has(id))fields.set(id,node());return fields.get(id)};
+ const decl=Name=>({Declaration:{Name,Role:'provider',Activation:'on_demand',Contracts:['abstraction.inference/chat@1'],Endpoint:'e',Program:'/opt/p',Resources:[]},DeclaredBy:'installation',Role:'provider',Readiness:'ready',Why:'',Restarts:0,Described:[],Accepted:null});
+ const reading=(cursor,names)=>({hosts:{Outcome:'page',Hosts:[]},providers:{Outcome:'page',Revision:'r-'+cursor,Declarations:names.map(decl)},titles:{},remote:[],paired:false,cursor});
+ const fetched=[],timers=[];let release;
+ const replies=[reading('c1',['first']),{unchanged:true,cursor:'c1'},reading('c2',['first','second']),new Promise(r=>{release=r})];
+ const c={URLSearchParams,console,location:{search:'?k=follow'},document:{getElementById:get,createElement:t=>Object.assign(node(),{tagName:String(t).toUpperCase()}),visibilityState:'visible',addEventListener(){}},
+  setInterval:(fn)=>timers.push(fn),
+  fetch:async(path,opts)=>{assert.strictEqual(opts.headers['X-Panel-Key'],'follow');fetched.push(path);const reply=await replies.shift();if(reply instanceof Error)return {ok:false,text:async()=>reply.message};return {ok:true,json:async()=>reply}}};
+ c.window=c;
+ vm.runInNewContext(plainScript,c);vm.runInNewContext(script,c);
+ const settle=()=>new Promise(r=>setTimeout(r,0));
+ for(let i=0;i<6;i++)await settle();
+ assert.deepStrictEqual(fetched,['/registry/view','/registry/view?cursor=c1&wait_ms=25000','/registry/view?cursor=c1&wait_ms=25000','/registry/view?cursor=c2&wait_ms=25000'],'one request per change, each with the last cursor: '+fetched.join(' '));
+ assert.strictEqual(get('providers').children[0].children.length,2,'the change rendered its reading');
+ for(const tick of timers)tick();
+ await settle();
+ assert.strictEqual(fetched.length,4,'without pairing no timer reads the Registry');
+ release(Error('runtime down'));
+ for(let i=0;i<4;i++)await settle();
+ assert.strictEqual(fetched.length,4,'a failed wait ends following');
+}
 (async () => {
  const settle = () => new Promise(r => setTimeout(r, 0));
  // read() runs once, unclicked, on arrival (finding 2 above); settle it
@@ -183,13 +210,44 @@ async function chooserSnapshots() {
  context.read(); await settle(); await settle();
  // Registered providers are plain rows like Windows Settings lists: the
  // name, what it provides and its state; wire words (role, activation,
- // resources, registering program) stay off the page and raw values sit on
- // the label's title.
+ // resources, registering program) stay behind the title or Technical details.
  const rowText = r => { const t = r.children[0]; return [t.children[0].textContent, t.children[1].textContent] };
  const providerRows = element('providers').children[0].children;
+ const firstProvider = lastView.providers.Declarations[0];
  assert.deepStrictEqual(rowText(providerRows[0]), ['local-stores', 'storage inventory source · Not started']);
  assert(providerRows[0].children[0].children[0].title.includes('abstraction.storage/inventory-source@1'), 'the contract id sits on the title, never the visible text');
- assert(providerRows[0].children[0].children[0].title.includes('program:server program mismatch'), 'the readiness reason sits on the title');
+ const providerDetails = providerRows[0].children[0].children[2];
+ assert.equal(providerDetails.children[0].textContent, 'Technical details');
+ assert.strictEqual(providerDetails.children[0].className, 'oa-row-caption');
+ assert.strictEqual(providerDetails.children[0].children[0].className, 'oa-row-chevron');
+ assert.strictEqual(providerDetails.children[1].className, 'oa-expander-body');
+ assert.equal(providerDetails.children[1].children[0].textContent, '/opt/inventoryd');
+ assert.equal(providerDetails.children[1].children[1].textContent, 'program:server program mismatch');
+ assert(!providerRows[0].children[0].children[0].title.includes('/opt/inventoryd'));
+ const knownStates = [
+  ['disabled', 'program:changed', 'Needs review'],
+  ['not_ready', 'program:unverified', "Couldn't check"],
+  ['not_ready', 'program:missing', 'Program not found'],
+  ['disabled', 'operator', 'Turned off'],
+  ['disabled', 'registration:disabled', 'Turned off'],
+  ['disabled', 'approval:pending', 'Waiting for your answer'],
+ ];
+ for (const [Readiness, Why, caption] of knownStates) {
+  const row = context.providersTable([{...firstProvider, Readiness, Why}], 'observed').children[0];
+  assert.equal(rowText(row)[1], 'storage inventory source · ' + caption);
+  if(caption==='Turned off')assert.strictEqual(row.children[1].children[0].textContent,'Turn on');
+ }
+ const off = {...firstProvider, Readiness:'disabled', Why:'registration:disabled'};
+ const noRevision = context.providersTable([off], '').children[0];
+ assert.match(rowText(noRevision)[1], /Turned off\. The current provider registration could not be confirmed/);
+ assert.strictEqual(noRevision.children.length, 1, 'a stale page cannot turn anything on or remove it');
+ const nonlocal = context.providersTable([{...off, Role:'remote'}], 'observed').children[0];
+ assert.match(rowText(nonlocal)[1], /Turned off\. This page can turn on local providers only/);
+ assert.strictEqual(nonlocal.children.length, 1, 'a remote row does not get a local authority action');
+ const preparing = context.providersTable([{...firstProvider, Readiness:'not_ready', Why:'registration:preparing',
+   Declaration:{...firstProvider.Declaration, Program:'', Contracts:[]}}], 'observed').children[0];
+ assert.deepStrictEqual(rowText(preparing), ['local-stores', 'Preparing']);
+ assert.strictEqual(preparing.children.length, 1, 'discovery controls the preparing row');
  assert.strictEqual(providerRows[0].children[1].children[0].textContent,'Remove','provider registration exposes a removal action');
  assert.deepStrictEqual(rowText(providerRows[1]), ['lab', 'Remote runtime: inference chat, router · Ready']);
  assert.deepStrictEqual(rowText(providerRows[2]), ['ollama-engine', 'Model server (ollama) · Ready']);
@@ -235,6 +293,15 @@ async function chooserSnapshots() {
   assert(details().includes('registry not resolved: unavailable'), details());
   providerReply = {Outcome:'applied',Revision:'providers-v2:next'};
  }
+ {
+  const off = {...firstProvider, Readiness:'disabled', Why:'registration:disabled'};
+  const row = context.providersTable([off], 'observed-off').children[0];
+  views.unshift(JSON.parse(JSON.stringify(lastView)));
+  await row.children[1].children[0].onclick();
+  await settle();
+  assert.deepStrictEqual(registrationPayload,{edit:'turn_on',revision:'observed-off',name:off.Declaration.Name});
+  assert.strictEqual(element('provider-edit-status').textContent,'Turned on.');
+ }
  // Remote runtimes (a raw backend string that happens to share the word
  // "forbidden") refuses; Providers succeeds (an empty page). The refusal
  // lands as one line naming the refused table, with the raw remote text
@@ -277,5 +344,6 @@ async function chooserSnapshots() {
  await context.read(); await settle();
  assert.strictEqual(element('provider-edit-status').textContent, 'Provider registration updated.', 'the sentence survives a reread');
  await chooserSnapshots();
+ await registryFollows();
  console.log('PASS registry page');
 })().catch(e => { console.error(e); process.exit(1); });

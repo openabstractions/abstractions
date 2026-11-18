@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,13 +30,42 @@ func agentImageIO(t *testing.T) windows.IO_COUNTERS {
 	return c
 }
 
-type agentImageCounts struct{ reads, stamps, lookups atomic.Int64 }
+type agentImageCounts struct {
+	reads, stamps, lookups atomic.Int64
+	// running counts the image verifications in progress; idle is signalled
+	// when it reaches zero. A verification holds the image without
+	// FILE_SHARE_DELETE (WINDOWS-REPLACE-AROUND-SCANNERS), so a test that
+	// renames the image waits for idle first.
+	mu      sync.Mutex
+	running int
+	idle    *sync.Cond
+}
+
+// waitIdle returns once no image verification is in progress.
+func (c *agentImageCounts) waitIdle() {
+	c.mu.Lock()
+	for c.running > 0 {
+		c.idle.Wait()
+	}
+	c.mu.Unlock()
+}
 
 // countAgentImage wraps the real image reader and stamp and the fixture's
 // gateway lookup. The verification cache starts empty.
 func countAgentImage(run *selfRegisteredRun) *agentImageCounts {
 	c := &agentImageCounts{}
+	c.idle = sync.NewCond(&c.mu)
 	run.d.agentImage = func(ctx context.Context, program, binding string) (applicationAgentImage, error) {
+		c.mu.Lock()
+		c.running++
+		c.mu.Unlock()
+		defer func() {
+			c.mu.Lock()
+			if c.running--; c.running == 0 {
+				c.idle.Broadcast()
+			}
+			c.mu.Unlock()
+		}()
 		c.reads.Add(1)
 		return readApplicationAgentImage(ctx, program, binding)
 	}
@@ -62,12 +92,13 @@ func TestMessagesNativeInboxWatchReusesVerifiedImage(t *testing.T) {
 	}
 	// Four enrollment passes, each counted by its stamp check.
 	start := c.stamps.Load()
-	until := time.Now().Add(10 * time.Second)
-	for c.stamps.Load() < start+4 && time.Now().Before(until) {
-		time.Sleep(20 * time.Millisecond)
+	for range 4 {
+		if err := run.d.awaitNativeInboxEnrollment(run.ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if ticks := c.stamps.Load() - start; ticks < 4 {
-		t.Fatal("watch ticks", ticks)
+		t.Fatal("enrollment passes", ticks)
 	}
 	if messages1608Row(t, run.d) == nil {
 		t.Fatal("unchanged image retired the inbox")
@@ -169,11 +200,16 @@ func TestMessagesNativeInboxRetiresReplacedImage(t *testing.T) {
 	if verified != 1 {
 		t.Fatal("image reads before replacement", verified)
 	}
-	copyAgentImage(t, exe, program+".new")
+	// The new image is written in another folder: a change in the image's
+	// folder starts a verification at once, and a verification holds the
+	// image against the rename.
+	staged := filepath.Join(t.TempDir(), "native-agent.exe")
+	copyAgentImage(t, exe, staged)
+	c.waitIdle()
 	if err = os.Rename(program, program+".old"); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Rename(program+".new", program); err != nil {
+	if err = os.Rename(staged, program); err != nil {
 		t.Fatal(err)
 	}
 	replaced := time.Now()
@@ -181,7 +217,7 @@ func TestMessagesNativeInboxRetiresReplacedImage(t *testing.T) {
 	if err != nil || image.Key == mark.ProgramKey || c.reads.Load() == verified {
 		t.Fatal("next check kept the verified image", err, image.Key, mark.ProgramKey, c.reads.Load())
 	}
-	for messages1608Row(t, run.d) != nil && time.Since(replaced) < 3*time.Second {
+	for until := testWaitDeadline(t); messages1608Row(t, run.d) != nil && time.Now().Before(until); {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if messages1608Row(t, run.d) != nil {

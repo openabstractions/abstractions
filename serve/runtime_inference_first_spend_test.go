@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,238 @@ import (
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
 )
+
+func TestNativeHostedChatFinishesWhenCredentialAllowCommitsAtReply(t *testing.T) {
+	if err := identity.CanEver(listen.Program); err != nil || runtime.GOOS == "darwin" {
+		t.Skip("native Program proof unavailable")
+	}
+	ctx := t.Context()
+	r, a, book := inputAsks(t)
+	r.awaitQuestions = a.awaitQuestions
+	r.confirmAllowedQuestions = a.confirmAllowedQuestions
+	catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{Credentials: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.policy.Definitions = catalog
+	if err := r.policy.RegisterAction(credentials.ActionApply); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := rwire.Subject{Account: r.owner, Program: identity.CanonicalProgramPath(filepath.Clean(exe))}
+	var posts atomic.Int32
+	posted := make(chan struct{})
+	var postOnce sync.Once
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet {
+			fmt.Fprint(w, `{"data":[{"id":"fixture-model"}]}`)
+			return
+		}
+		posts.Add(1)
+		postOnce.Do(func() { close(posted) })
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+	const credential = "fixture"
+	const binding = "fixture-route-v1"
+	if err := r.policy.AdoptHostBindings(ctx, map[string]string{credential: binding}); err != nil {
+		t.Fatal(err)
+	}
+	r.policy.CurrentHostBinding = func(name string) (string, bool) {
+		if name == credential {
+			return binding, true
+		}
+		return "", true
+	}
+	route := router.NewHosted("fixture", upstream.URL, router.WireOpenAICompatible, credential)
+	route.BindingID = binding
+	routes := router.New(route)
+	routes.UseCredentials(func(context.Context, string, string, string) (map[string]string, error) { return nil, nil })
+	routes.Survey()
+	holder, err := credentials.Open(credentials.Config{Backend: &privateReleaseMemory{values: map[string][]byte{}}, Namespace: "native-allow-at-reply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := holder.Store(cwire.Subject{Account: subject.Account, Program: subject.Program}, "", cwire.Registration{
+		Name: credential, Kind: "bearer", Secret: []byte("fixture-inert"), Scope: cwire.Scope{Targets: []string{"127.0.0.1"}, Consumers: []string{inference.Contract}},
+	})
+	if stored.Outcome != cwire.StoreOutcomeStored {
+		t.Fatal(stored.Outcome)
+	}
+	c := &runtimeCredentials{runtimeRights: r, holder: holder}
+	provider, err := inference.New(inference.Config{Router: routes, SurveyAge: time.Hour, Decide: r.decideInference,
+		Apply: func(ctx context.Context, s inference.Subject, consumer, name, target string) (map[string]string, string) {
+			v := holder.Apply(ctx, cwire.Use{Subject: cwire.Subject{Account: s.Account, Program: s.Program}, Consumer: consumer, Name: name, Target: target}, c.decide)
+			return v.Headers, v.Outcome.String()
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer provider.Close()
+	options, _ := isolatedRuntime(t)
+	host, err := inferenceservice.Listen(options.endpoint, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type heldQuestion struct {
+		id    string
+		until time.Time
+	}
+	asksReached := make(chan heldQuestion, 3)
+	checkedAtReply := make(chan struct{}, 1)
+	var holdCount atomic.Int32
+	host.AwaitQuestions = func(ctx context.Context, s inference.Subject, ids []string) (bool, error) {
+		if len(ids) != 1 {
+			return false, errors.New("fixture expected one exact question")
+		}
+		until, _ := ctx.Deadline()
+		asksReached <- heldQuestion{id: ids[0], until: until}
+		if holdCount.Add(1) == 2 {
+			// Force the original hold to elapse while the credential's
+			// operator still owns the atomic Rights save below.
+			<-ctx.Done()
+			return false, ctx.Err()
+		}
+		return r.awaitNativeQuestions(ctx, s, ids)
+	}
+	host.ConfirmAllowedQuestions = func(ctx context.Context, s inference.Subject, ids []string, reason string) (bool, error) {
+		checkedAtReply <- struct{}{}
+		return r.confirmNativeAllowedQuestions(ctx, s, ids, reason)
+	}
+	serveCtx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- host.Serve(serveCtx) }()
+	defer func() { stop(); <-done }()
+	releaseSave := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseSave) }) }
+	defer release()
+	call, cancel := context.WithTimeout(ctx, listen.DefaultFrameTimeout)
+	defer cancel()
+	returned := make(chan iwire.Admission, 1)
+	go func() {
+		client := iwire.NewChatClient(listen.FrameClient{Endpoint: options.endpoint}.WithContext(call))
+		v, err := client.Start(iwire.Request{Model: "fixture-model", Credential: credential, Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed},
+			Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "inert"}}}}})
+		if err != nil {
+			t.Error(err)
+		}
+		returned <- v
+	}()
+	nextQuestion := func(action string) heldQuestion {
+		t.Helper()
+		select {
+		case held := <-asksReached:
+			id := held.id
+			record, found, err := book.ApplicationRecord(id)
+			permission, ok := asks.PermissionForRecord(r.owner, record)
+			if err != nil || !found || !ok || len(permission.Targets) != 1 || permission.Targets[0].Action != action {
+				t.Fatalf("expected the exact %s question", action)
+			}
+			if _, outcome, err := book.AnswerApplication(id, "allow"); err != nil || outcome != "answered" {
+				t.Fatal(outcome, err)
+			}
+			return held
+		case v := <-returned:
+			t.Fatalf("native frame returned before the %s question: %s %s", action, v.Outcome, v.Reason)
+			return heldQuestion{}
+		case <-call.Done():
+			t.Fatal(call.Err())
+			return heldQuestion{}
+		}
+	}
+	apply := func(id string, before func() error) error {
+		snapshot, err := r.policy.OperatorSnapshot()
+		if err != nil {
+			return err
+		}
+		edit, err := a.applyOperatorAllow(ctx, rwire.Subject{Account: r.owner, Program: appProgram("panel")}, snapshot.Revision, id, before)
+		if err == nil && edit.Outcome != rwire.PolicyEditOutcomeApplied {
+			err = fmt.Errorf("Allow save: %s", edit.Outcome)
+		}
+		return err
+	}
+	if err := apply(nextQuestion(inference.ActionComplete).id, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	held := nextQuestion(credentials.ActionApply)
+	id := held.id
+	if ok, err := a.confirmAllowedQuestions(ctx, subject, []string{id}, "credential:not_permitted:fixture"); err != nil || ok {
+		t.Fatalf("unsaved Allow supplied another preflight: %t %v", ok, err)
+	}
+	// Start the operator save close enough to the hold cutoff that the edit
+	// can still commit within its own production budget.
+	saveAt := time.NewTimer(time.Until(held.until.Add(-decisionBudget)))
+	defer saveAt.Stop()
+	select {
+	case <-saveAt.C:
+	case <-call.Done():
+		t.Fatal(call.Err())
+	}
+	saving := make(chan struct{}, 1)
+	saved := make(chan error, 1)
+	go func() {
+		saved <- apply(id, func() error {
+			select {
+			case saving <- struct{}{}:
+			default:
+			}
+			<-releaseSave
+			return nil
+		})
+	}()
+	select {
+	case <-saving:
+	case <-call.Done():
+		t.Fatal(call.Err())
+	}
+	select {
+	case <-checkedAtReply:
+		if posts.Load() != 0 {
+			t.Fatal("an unsettled Allow reached the upstream")
+		}
+		release()
+	case v := <-returned:
+		t.Fatalf("native frame returned before observing the credential save: %+v", v)
+	case <-call.Done():
+		t.Fatal(call.Err())
+	}
+	if err := <-saved; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case v := <-returned:
+		if v.Outcome != iwire.StartOutcomeAccepted || v.Operation == "" {
+			t.Fatalf("first admission after both Allows: %+v", v)
+		}
+	case <-call.Done():
+		t.Fatal(call.Err())
+	}
+	select {
+	case <-posted:
+	case <-call.Done():
+		t.Fatal(call.Err())
+	}
+	if posts.Load() != 1 || holdCount.Load() != 2 {
+		t.Fatalf("expected both questions and one upstream request, got %d and %d", holdCount.Load(), posts.Load())
+	}
+	if ok, err := a.confirmAllowedQuestions(ctx, subject, []string{id}, "credential:not_permitted:different"); err != nil || ok {
+		t.Fatalf("another credential's Allow supplied a preflight: %t %v", ok, err)
+	}
+	if ok, err := a.confirmAllowedQuestions(ctx, subject, []string{id}, "rights:denied"); err != nil || ok {
+		t.Fatalf("bare denial supplied another preflight: %t %v", ok, err)
+	}
+	if err := r.policy.Revoke(subject, credentials.ActionApply, credentials.ResourceFor(credential)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := a.confirmAllowedQuestions(ctx, subject, []string{id}, "credential:not_permitted:fixture"); err != nil || ok {
+		t.Fatalf("revoked Allow supplied another preflight: %t %v", ok, err)
+	}
+}
 
 // CC-10: actual framed requests keep every pre-acceptance first-use gate
 // inside the one caller-owned admission lifetime. The upstream is inert DATA.
@@ -271,9 +504,7 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 				c := &runtimeCredentials{runtimeRights: r, holder: holder}
 				mediated := gate == "credential" && (end == "allow" || end == "close" || end == "complete revoked at effect")
 				routeHost := router.NewHosted("fixture", upstream.URL, router.WireOpenAICompatible, credential)
-				if mediated {
-					routeHost.BindingID = "native1447-binding"
-				}
+				routeHost.BindingID = fixtureHostBinding
 				routes := router.New(routeHost)
 				routes.UseCredentials(func(context.Context, string, string, string) (map[string]string, error) { return nil, nil })
 				routes.Survey()
@@ -341,7 +572,7 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 				if mediated {
 					// This inert hosted upstream exercises the mediated frame and
 					// exact binding under its required remote execution placement.
-					host, err = inferenceservice.ListenMediated(endpoint, provider, inference.ExecutionRemote, inference.ExecutionBinding{Host: "fixture", BindingID: "native1447-binding"})
+					host, err = inferenceservice.ListenMediated(endpoint, provider, inference.ExecutionRemote, inference.ExecutionBinding{Host: "fixture", BindingID: fixtureHostBinding})
 				} else {
 					host, err = inferenceservice.Listen(endpoint, provider)
 				}

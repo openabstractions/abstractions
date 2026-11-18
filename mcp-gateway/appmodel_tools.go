@@ -45,6 +45,14 @@ func (b *messagesBackend) ApplicationsCall(ctx context.Context, call appmodel.Ga
 	return native.ApplicationsCall(ctx, call)
 }
 
+func (b *messagesBackend) ApplicationsCallWithDetail(ctx context.Context, call appmodel.GatewayCall) (applications.CallWithDetailResult, error) {
+	if native, ok := b.Backend.(gateway.AppModelDetailBackend); ok {
+		return native.ApplicationsCallWithDetail(ctx, call)
+	}
+	out, err := b.ApplicationsCall(ctx, call)
+	return applications.CallWithDetailResult{Outcome: out.Outcome, Answer: out.Answer, Reason: out.Reason}, err
+}
+
 func (b *messagesBackend) ApplicationsOpen(ctx context.Context, request applications.OpenRequest) (applications.OpenResult, error) {
 	native, ok := b.Backend.(gateway.AppModelBackend)
 	if !ok {

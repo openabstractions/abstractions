@@ -266,6 +266,7 @@ export const ServiceErrorCode = Object.freeze({
   UnknownService: "unknown_service",
   UnknownMethod: "unknown_method",
   WrongMode: "wrong_mode",
+  Internal: "internal",
 });
 
 export const operations = ["register", "ask", "hold", "check", "apps", "grant", "revoke", "forget", "holds"];
@@ -273,6 +274,8 @@ export const operations = ["register", "ask", "hold", "check", "apps", "grant", 
 export const knownRights = ["awake"];
 
 export const refusalCodes = ["internal", "invalid_request", "caller_refused", "unknown_operation", "not_administrator", "pending", "denied", "denied_permanently", "unsupported_hold", "platform_refused", "unknown_app", "unknown_right", "not_granted", "bad_secret", "bad_token"];
+
+export const legacyExactResourceProfile = "abstraction.rights/legacy-exact-string@1";
 
 export const resourceActions = ["abstraction.storage/content.read", "abstraction.storage/content.write", "abstraction.job/acceptance.submit", "abstraction.job/acceptance.cancel", "abstraction.config/user.replace", "abstraction.logging/history.read", "abstraction.model/lookup", "abstraction.router/inventory.read", "abstraction.router/route", "abstraction.storage/content.observe", "abstraction.storage/content.remove"];
 
@@ -1173,6 +1176,57 @@ function writeDefaultPage(out, v, depth) {
   esc(out, "defaults");
   out.ascii(": ");
   writeList(out, v.defaults, depth + 1, writeAccountDefault);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeCompiledDefault(out, v, depth) {
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.action).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.action)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.resource).length; if (n < 1 || n > 1024) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.resource)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "name");
+  out.ascii(": ");
+  esc(out, v.name);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "action");
+  out.ascii(": ");
+  esc(out, v.action);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "resource");
+  out.ascii(": ");
+  esc(out, v.resource);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeCompiledDefaultPage(out, v, depth) {
+  { const n = v.defaults.length; if (n > 32) throw new Refusal("bad_value",0); }
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "page" && v.outcome !== "gap" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "defaults");
+  out.ascii(": ");
+  writeList(out, v.defaults, depth + 1, writeCompiledDefault);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -2463,6 +2517,11 @@ function writeOAAuthorizationOperatorExplainForArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAAuthorizationOperatorListCompiledDefaultsArguments(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x7d);
+}
+
 function writeOAAuthorizationOperatorListDefaultsArguments(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x7d);
@@ -2814,6 +2873,8 @@ function writeOASelectorAuthorizationOperatorUndoPermissionEffectArguments(out, 
 }
 
 function writeOAServiceFrame(out, v, depth) {
+  if (v.timeoutMs !== undefined && (typeof v.timeoutMs !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.timeoutMs !== undefined && v.timeoutMs !== null && (v.timeoutMs < -9223372036854775808n || v.timeoutMs > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -2838,6 +2899,14 @@ function writeOAServiceFrame(out, v, depth) {
   esc(out, "arguments");
   out.ascii(": ");
   for (const byte of (typeof v.arguments === "string" ? ENC.encode(v.arguments) : v.arguments)) out.byte(byte);
+  if (v.timeoutMs !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "timeout_ms");
+    out.ascii(": ");
+    num(out, v.timeoutMs);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -3108,6 +3177,18 @@ function writeOAAuthorizationOperatorExplainForResult(out, v, depth) {
   esc(out, "value");
   out.ascii(": ");
   writeDecisionExplanation(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAAuthorizationOperatorListCompiledDefaultsResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeCompiledDefaultPage(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -3670,8 +3751,11 @@ export function newResponseMetadata() {
 
 // [Subject](https://openabstractions.github.io/reference.html#concept-rights.subject):
 // Receiving policy account and program target. Native programs use the shared
-// absolute-path/MSIX grammar; the distinct remote kind is remote:<64 lowercase
-// hex leaf-SPKI-SHA256> from the shared live-pin mapping. Remote targets match
+// absolute-path/MSIX grammar; a signed application's rules name
+// publisher:<publisher>/<product> (RIGHTS-A8), which a decision uses for a
+// caller whose bound code proves that publisher and which never acts as native
+// authority; the distinct remote kind is remote:<64 lowercase hex
+// leaf-SPKI-SHA256> from the shared live-pin mapping. Remote targets match
 // exact account/token/action/resource only, with no defaults, wildcard
 // selectors or native operator authority. This serialized subject is an
 // assertion by an explicitly authorized native enforcement point, contains no
@@ -3888,6 +3972,19 @@ export function newAccountDefault() {
 // defaults.
 export function newDefaultPage() {
   return { outcome: "", revision: "", defaults: [] };
+}
+
+// One default compiled into the answering rights engine. The name identifies
+// the policy, the action and resource name its target form, and every decision
+// supplies its own proof. A compiled default has no switch.
+export function newCompiledDefault() {
+  return { name: "", action: "", resource: "" };
+}
+
+// The answering engine's compiled defaults, sorted by name. A page may be
+// empty. Refusals carry no defaults.
+export function newCompiledDefaultPage() {
+  return { outcome: "", defaults: [] };
 }
 
 // applied and conflict carry the revision and the named default's current state
@@ -4136,6 +4233,10 @@ function newOAAuthorizationOperatorExplainForArguments() {
   return { subject: newSubject(), action: "", resource: "" };
 }
 
+function newOAAuthorizationOperatorListCompiledDefaultsArguments() {
+  return { };
+}
+
 function newOAAuthorizationOperatorListDefaultsArguments() {
   return { };
 }
@@ -4209,7 +4310,7 @@ function newOASelectorAuthorizationOperatorUndoPermissionEffectArguments() {
 }
 
 function newOAServiceFrame() {
-  return { version: 0, service: "", method: "", arguments: "" };
+  return { version: 0, service: "", method: "", arguments: "", timeoutMs: undefined };
 }
 
 function newOAServiceReply() {
@@ -4290,6 +4391,10 @@ function newOAAuthorizationOperatorRetireActionResult() {
 
 function newOAAuthorizationOperatorExplainForResult() {
   return { value: newDecisionExplanation() };
+}
+
+function newOAAuthorizationOperatorListCompiledDefaultsResult() {
+  return { value: newCompiledDefaultPage() };
 }
 
 function newOAAuthorizationOperatorListDefaultsResult() {
@@ -5534,6 +5639,102 @@ function readDefaultPage(r) {
   r.pos++;
   r.depth--;
   if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+    if (v.outcome !== "page" && v.outcome !== "gap" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readCompiledDefault(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newCompiledDefault();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "name") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.name = r.string();
+      } else if (key === "action") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.action = r.string();
+      } else if (key === "resource") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.resource = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.action).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.action)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.resource).length; if (n < 1 || n > 1024) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.resource)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readCompiledDefaultPage(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newCompiledDefaultPage();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "defaults") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.defaults = readList(r, readCompiledDefault);
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = v.defaults.length; if (n > 32) throw r.refuse("bad_value"); }
     if (v.outcome !== "page" && v.outcome !== "gap" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
   return v;
 }
@@ -7508,6 +7709,37 @@ function readOAAuthorizationOperatorExplainForArguments(r) {
   return v;
 }
 
+function readOAAuthorizationOperatorListCompiledDefaultsArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAAuthorizationOperatorListCompiledDefaultsArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (false) {
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  return v;
+}
+
 function readOAAuthorizationOperatorListDefaultsArguments(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -8262,6 +8494,10 @@ function readOAServiceFrame(r) {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.arguments = r.rawValue();
+      } else if (key === "timeout_ms") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.timeoutMs = r.integer(-9223372036854775808n, 9223372036854775807n);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -8997,6 +9233,41 @@ function readOAAuthorizationOperatorExplainForResult(r) {
   return v;
 }
 
+function readOAAuthorizationOperatorListCompiledDefaultsResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAAuthorizationOperatorListCompiledDefaultsResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readCompiledDefaultPage(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 function readOAAuthorizationOperatorListDefaultsResult(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -9660,6 +9931,8 @@ const JSON_RECORDS = Object.freeze({
   DescriptionPage: [writeDescriptionPage, readDescriptionPage],
   AccountDefault: [writeAccountDefault, readAccountDefault],
   DefaultPage: [writeDefaultPage, readDefaultPage],
+  CompiledDefault: [writeCompiledDefault, readCompiledDefault],
+  CompiledDefaultPage: [writeCompiledDefaultPage, readCompiledDefaultPage],
   DefaultEdit: [writeDefaultEdit, readDefaultEdit],
   DecisionExplanation: [writeDecisionExplanation, readDecisionExplanation],
   PolicyChange: [writePolicyChange, readPolicyChange],
@@ -9761,7 +10034,7 @@ function _serviceCheck(kind, value, depth = 0) {
     if (valid) for (const [name,type,omit] of fields) {
       if (!Object.hasOwn(value,name)) throw new Refusal("missing_field",0);
       const item = value[name];
-      if (omit === "absent" && item === null) continue;
+      if (omit === "absent" && (["i32","i64","bool"].includes(type) ? item === undefined : item === null)) continue;
       _serviceCheck(type,item,depth+1);
     }
   }
@@ -9792,6 +10065,8 @@ _serviceRecords["DescriptionEdit"] = [["outcome","string","never"],["revision","
 _serviceRecords["DescriptionPage"] = [["outcome","string","never"],["revision","string","never"],["actions","list<DescribedAction>","never"],["next","string","never"],["complete","bool","never"],];
 _serviceRecords["AccountDefault"] = [["name","string","never"],["action","string","never"],["resource","string","never"],["everyResource","bool","never"],["on","bool","never"],["setBy","Subject","absent"],["setAt","string","absent"],];
 _serviceRecords["DefaultPage"] = [["outcome","string","never"],["revision","string","never"],["defaults","list<AccountDefault>","never"],];
+_serviceRecords["CompiledDefault"] = [["name","string","never"],["action","string","never"],["resource","string","never"],];
+_serviceRecords["CompiledDefaultPage"] = [["outcome","string","never"],["defaults","list<CompiledDefault>","never"],];
 _serviceRecords["DefaultEdit"] = [["outcome","string","never"],["revision","string","never"],["current","AccountDefault","absent"],];
 _serviceRecords["DecisionExplanation"] = [["outcome","string","never"],["policyRevision","string","absent"],["source","string","absent"],["defaultName","string","absent"],];
 _serviceRecords["PolicyChange"] = [["kind","string","never"],["expectedRevision","string","never"],["rule","PolicyRule","absent"],["ttlMs","i64","zero"],["why","string","zero"],["name","string","zero"],["on","bool","zero"],["action","string","zero"],["program","string","zero"],["rules","list<PolicyRule>","zero"],["address","string","zero"],];
@@ -9834,6 +10109,7 @@ _serviceRecords["OAAuthorizationOperatorReadRuleArguments"] = [["subject","Subje
 _serviceRecords["OAAuthorizationOperatorRegisterActionArguments"] = [["expectedRevision","string","never"],["action","string","never"],];
 _serviceRecords["OAAuthorizationOperatorRetireActionArguments"] = [["expectedRevision","string","never"],["action","string","never"],];
 _serviceRecords["OAAuthorizationOperatorExplainForArguments"] = [["subject","Subject","never"],["action","string","never"],["resource","string","never"],];
+_serviceRecords["OAAuthorizationOperatorListCompiledDefaultsArguments"] = [];
 _serviceRecords["OAAuthorizationOperatorListDefaultsArguments"] = [];
 _serviceRecords["OAAuthorizationOperatorRequestChangeArguments"] = [["change","PolicyChange","never"],["waitMs","i64","never"],];
 _serviceRecords["OAAuthorizationOperatorObserveChangeRequestArguments"] = [["id","string","never"],["waitMs","i64","never"],];
@@ -9852,7 +10128,7 @@ _serviceRecords["OASelectorAuthorizationOperatorApplyBundleArguments"] = [["expe
 _serviceRecords["OASelectorAuthorizationOperatorRemoveBundleArguments"] = [["expectedRevision","string","never"],["subject","Subject","never"],["originId","string","never"],];
 _serviceRecords["OASelectorAuthorizationOperatorApplyPermissionAllowArguments"] = [["expectedRevision","string","never"],["questionId","string","never"],];
 _serviceRecords["OASelectorAuthorizationOperatorUndoPermissionEffectArguments"] = [["expectedRevision","string","never"],["questionId","string","never"],];
-_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],];
+_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],["timeoutMs","i64","absent"],];
 _serviceRecords["OAServiceReply"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["ok","bool","never"],["payload","json","never"],];
 _serviceRecords["OAServiceError"] = [["code","string","never"],["message","string","never"],];
 _serviceRecords["OAAuthorizationDecideForAtLeastRevisionResult"] = [["value","RevisionDecision","never"],];
@@ -9873,6 +10149,7 @@ _serviceRecords["OAAuthorizationOperatorReadRuleResult"] = [["value","RuleRead",
 _serviceRecords["OAAuthorizationOperatorRegisterActionResult"] = [["value","ActionEdit","never"],];
 _serviceRecords["OAAuthorizationOperatorRetireActionResult"] = [["value","ActionEdit","never"],];
 _serviceRecords["OAAuthorizationOperatorExplainForResult"] = [["value","DecisionExplanation","never"],];
+_serviceRecords["OAAuthorizationOperatorListCompiledDefaultsResult"] = [["value","CompiledDefaultPage","never"],];
 _serviceRecords["OAAuthorizationOperatorListDefaultsResult"] = [["value","DefaultPage","never"],];
 _serviceRecords["OAAuthorizationOperatorRequestChangeResult"] = [["value","ChangeRequestState","never"],];
 _serviceRecords["OAAuthorizationOperatorObserveChangeRequestResult"] = [["value","ChangeRequestState","never"],];
@@ -9892,12 +10169,24 @@ _serviceRecords["OASelectorAuthorizationOperatorRemoveBundleResult"] = [["value"
 _serviceRecords["OASelectorAuthorizationOperatorApplyPermissionAllowResult"] = [["value","SelectorEdit","never"],];
 _serviceRecords["OASelectorAuthorizationOperatorUndoPermissionEffectResult"] = [["value","SelectorEdit","never"],];
 
-function _serviceRequest(service, method, argumentsBytes) {
+function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   return _serviceEncode(writeOAServiceFrame, {
-    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes)
+    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes), timeoutMs
   },0);
 }
 
+function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+  const timedExchange = transport.exchangeFrameTimed;
+  if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
+  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
+  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
+  // The generated depth-zero writer ends its last member with 0, LF, and }.
+  const at = timed.length - 3;
+  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+    throw new Refusal("malformed", Math.max(0,at));
+  }
+  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+}
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
   const reply = _serviceDecode(readOAServiceReply, frame, 0);
@@ -9924,7 +10213,8 @@ export class AuthorizationClient {
     const _payload = _serviceEncode(writeOAAuthorizationDecideForAtLeastRevisionArguments, _args, 1);
     _serviceDecode(readOAAuthorizationDecideForAtLeastRevisionArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/authorization@1", "DecideForAtLeastRevision", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/authorization@1", "DecideForAtLeastRevision");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@1", "DecideForAtLeastRevision", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@1", "DecideForAtLeastRevision");
     const _result = _serviceDecode(readOAAuthorizationDecideForAtLeastRevisionResult, _reply, 1);
     return _result.value;
   }
@@ -9937,7 +10227,8 @@ export class AuthorizationClient {
     const _payload = _serviceEncode(writeOAAuthorizationListActionDescriptionsArguments, _args, 1);
     _serviceDecode(readOAAuthorizationListActionDescriptionsArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/authorization@1", "ListActionDescriptions", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/authorization@1", "ListActionDescriptions");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@1", "ListActionDescriptions", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@1", "ListActionDescriptions");
     const _result = _serviceDecode(readOAAuthorizationListActionDescriptionsResult, _reply, 1);
     return _result.value;
   }
@@ -9950,7 +10241,8 @@ export class AuthorizationClient {
     const _payload = _serviceEncode(writeOAAuthorizationDecideArguments, _args, 1);
     _serviceDecode(readOAAuthorizationDecideArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/authorization@1", "Decide", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/authorization@1", "Decide");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@1", "Decide", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@1", "Decide");
     const _result = _serviceDecode(readOAAuthorizationDecideResult, _reply, 1);
     return _result.value;
   }
@@ -9964,7 +10256,8 @@ export class AuthorizationClient {
     const _payload = _serviceEncode(writeOAAuthorizationDecideForArguments, _args, 1);
     _serviceDecode(readOAAuthorizationDecideForArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/authorization@1", "DecideFor", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/authorization@1", "DecideFor");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@1", "DecideFor", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@1", "DecideFor");
     const _result = _serviceDecode(readOAAuthorizationDecideForResult, _reply, 1);
     return _result.value;
   }
@@ -9982,7 +10275,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorObservePolicyArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorObservePolicyArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "ObservePolicy", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "ObservePolicy");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ObservePolicy", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ObservePolicy");
     const _result = _serviceDecode(readOAAuthorizationOperatorObservePolicyResult, _reply, 1);
     return _result.value;
   }
@@ -10003,7 +10297,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorRegisterDescribedActionArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorRegisterDescribedActionArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "RegisterDescribedAction", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "RegisterDescribedAction");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "RegisterDescribedAction", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "RegisterDescribedAction");
     const _result = _serviceDecode(readOAAuthorizationOperatorRegisterDescribedActionResult, _reply, 1);
     return _result.value;
   }
@@ -10016,7 +10311,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorApplyFirstUseAllowArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorApplyFirstUseAllowArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "ApplyFirstUseAllow", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "ApplyFirstUseAllow");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ApplyFirstUseAllow", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ApplyFirstUseAllow");
     const _result = _serviceDecode(readOAAuthorizationOperatorApplyFirstUseAllowResult, _reply, 1);
     return _result.value;
   }
@@ -10029,7 +10325,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorListPolicyArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorListPolicyArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "ListPolicy", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "ListPolicy");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ListPolicy", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ListPolicy");
     const _result = _serviceDecode(readOAAuthorizationOperatorListPolicyResult, _reply, 1);
     return _result.value;
   }
@@ -10042,7 +10339,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorSetRuleArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorSetRuleArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "SetRule", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "SetRule");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "SetRule", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "SetRule");
     const _result = _serviceDecode(readOAAuthorizationOperatorSetRuleResult, _reply, 1);
     return _result.value;
   }
@@ -10057,7 +10355,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorRevokeRuleArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorRevokeRuleArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "RevokeRule", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "RevokeRule");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "RevokeRule", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "RevokeRule");
     const _result = _serviceDecode(readOAAuthorizationOperatorRevokeRuleResult, _reply, 1);
     return _result.value;
   }
@@ -10071,7 +10370,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorStopAnswererArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorStopAnswererArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "StopAnswerer", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "StopAnswerer");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "StopAnswerer", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "StopAnswerer");
     const _result = _serviceDecode(readOAAuthorizationOperatorStopAnswererResult, _reply, 1);
     return _result.value;
   }
@@ -10088,7 +10388,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorRevokeAnswerPermitsArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorRevokeAnswerPermitsArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "RevokeAnswerPermits", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "RevokeAnswerPermits");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "RevokeAnswerPermits", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "RevokeAnswerPermits");
     const _result = _serviceDecode(readOAAuthorizationOperatorRevokeAnswerPermitsResult, _reply, 1);
     return _result.value;
   }
@@ -10103,7 +10404,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorSetRuleForArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorSetRuleForArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "SetRuleFor", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "SetRuleFor");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "SetRuleFor", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "SetRuleFor");
     const _result = _serviceDecode(readOAAuthorizationOperatorSetRuleForResult, _reply, 1);
     return _result.value;
   }
@@ -10118,7 +10420,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorSetRulesForArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorSetRulesForArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "SetRulesFor", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "SetRulesFor");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "SetRulesFor", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "SetRulesFor");
     const _result = _serviceDecode(readOAAuthorizationOperatorSetRulesForResult, _reply, 1);
     return _result.value;
   }
@@ -10132,7 +10435,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorReadRuleArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorReadRuleArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "ReadRule", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "ReadRule");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ReadRule", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ReadRule");
     const _result = _serviceDecode(readOAAuthorizationOperatorReadRuleResult, _reply, 1);
     return _result.value;
   }
@@ -10145,7 +10449,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorRegisterActionArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorRegisterActionArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "RegisterAction", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "RegisterAction");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "RegisterAction", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "RegisterAction");
     const _result = _serviceDecode(readOAAuthorizationOperatorRegisterActionResult, _reply, 1);
     return _result.value;
   }
@@ -10158,7 +10463,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorRetireActionArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorRetireActionArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "RetireAction", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "RetireAction");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "RetireAction", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "RetireAction");
     const _result = _serviceDecode(readOAAuthorizationOperatorRetireActionResult, _reply, 1);
     return _result.value;
   }
@@ -10172,8 +10478,21 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorExplainForArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorExplainForArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "ExplainFor", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "ExplainFor");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ExplainFor", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ExplainFor");
     const _result = _serviceDecode(readOAAuthorizationOperatorExplainForResult, _reply, 1);
+    return _result.value;
+  }
+
+  async listCompiledDefaults() {
+    const _args = newOAAuthorizationOperatorListCompiledDefaultsArguments();
+    _serviceCheck("OAAuthorizationOperatorListCompiledDefaultsArguments", _args);
+    const _payload = _serviceEncode(writeOAAuthorizationOperatorListCompiledDefaultsArguments, _args, 1);
+    _serviceDecode(readOAAuthorizationOperatorListCompiledDefaultsArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.rights/operator@1", "ListCompiledDefaults", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ListCompiledDefaults", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ListCompiledDefaults");
+    const _result = _serviceDecode(readOAAuthorizationOperatorListCompiledDefaultsResult, _reply, 1);
     return _result.value;
   }
 
@@ -10183,7 +10502,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorListDefaultsArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorListDefaultsArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "ListDefaults", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "ListDefaults");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ListDefaults", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ListDefaults");
     const _result = _serviceDecode(readOAAuthorizationOperatorListDefaultsResult, _reply, 1);
     return _result.value;
   }
@@ -10196,7 +10516,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorRequestChangeArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorRequestChangeArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "RequestChange", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "RequestChange");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "RequestChange", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "RequestChange");
     const _result = _serviceDecode(readOAAuthorizationOperatorRequestChangeResult, _reply, 1);
     return _result.value;
   }
@@ -10209,7 +10530,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorObserveChangeRequestArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorObserveChangeRequestArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "ObserveChangeRequest", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "ObserveChangeRequest");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ObserveChangeRequest", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ObserveChangeRequest");
     const _result = _serviceDecode(readOAAuthorizationOperatorObserveChangeRequestResult, _reply, 1);
     return _result.value;
   }
@@ -10220,7 +10542,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorListChangeRequestsArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorListChangeRequestsArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "ListChangeRequests", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "ListChangeRequests");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ListChangeRequests", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ListChangeRequests");
     const _result = _serviceDecode(readOAAuthorizationOperatorListChangeRequestsResult, _reply, 1);
     return _result.value;
   }
@@ -10234,7 +10557,8 @@ export class AuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOAAuthorizationOperatorSetDefaultArguments, _args, 1);
     _serviceDecode(readOAAuthorizationOperatorSetDefaultArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@1", "SetDefault", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@1", "SetDefault");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "SetDefault", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "SetDefault");
     const _result = _serviceDecode(readOAAuthorizationOperatorSetDefaultResult, _reply, 1);
     return _result.value;
   }
@@ -10252,7 +10576,8 @@ export class SelectorAuthorizationClient {
     const _payload = _serviceEncode(writeOASelectorAuthorizationListPermissionDefinitionsArguments, _args, 1);
     _serviceDecode(readOASelectorAuthorizationListPermissionDefinitionsArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/authorization@2", "ListPermissionDefinitions", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/authorization@2", "ListPermissionDefinitions");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@2", "ListPermissionDefinitions", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@2", "ListPermissionDefinitions");
     const _result = _serviceDecode(readOASelectorAuthorizationListPermissionDefinitionsResult, _reply, 1);
     return _result.value;
   }
@@ -10265,7 +10590,8 @@ export class SelectorAuthorizationClient {
     const _payload = _serviceEncode(writeOASelectorAuthorizationListPermissionBundlesArguments, _args, 1);
     _serviceDecode(readOASelectorAuthorizationListPermissionBundlesArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/authorization@2", "ListPermissionBundles", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/authorization@2", "ListPermissionBundles");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@2", "ListPermissionBundles", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@2", "ListPermissionBundles");
     const _result = _serviceDecode(readOASelectorAuthorizationListPermissionBundlesResult, _reply, 1);
     return _result.value;
   }
@@ -10277,7 +10603,8 @@ export class SelectorAuthorizationClient {
     const _payload = _serviceEncode(writeOASelectorAuthorizationCheckBatchArguments, _args, 1);
     _serviceDecode(readOASelectorAuthorizationCheckBatchArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/authorization@2", "CheckBatch", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/authorization@2", "CheckBatch");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@2", "CheckBatch", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@2", "CheckBatch");
     const _result = _serviceDecode(readOASelectorAuthorizationCheckBatchResult, _reply, 1);
     return _result.value;
   }
@@ -10290,7 +10617,8 @@ export class SelectorAuthorizationClient {
     const _payload = _serviceEncode(writeOASelectorAuthorizationCheckBatchForArguments, _args, 1);
     _serviceDecode(readOASelectorAuthorizationCheckBatchForArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/authorization@2", "CheckBatchFor", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/authorization@2", "CheckBatchFor");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@2", "CheckBatchFor", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@2", "CheckBatchFor");
     const _result = _serviceDecode(readOASelectorAuthorizationCheckBatchForResult, _reply, 1);
     return _result.value;
   }
@@ -10303,7 +10631,8 @@ export class SelectorAuthorizationClient {
     const _payload = _serviceEncode(writeOASelectorAuthorizationCheckLegacyOperationForArguments, _args, 1);
     _serviceDecode(readOASelectorAuthorizationCheckLegacyOperationForArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/authorization@2", "CheckLegacyOperationFor", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/authorization@2", "CheckLegacyOperationFor");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@2", "CheckLegacyOperationFor", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@2", "CheckLegacyOperationFor");
     const _result = _serviceDecode(readOASelectorAuthorizationCheckLegacyOperationForResult, _reply, 1);
     return _result.value;
   }
@@ -10321,7 +10650,8 @@ export class SelectorAuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorListSelectorRulesArguments, _args, 1);
     _serviceDecode(readOASelectorAuthorizationOperatorListSelectorRulesArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@2", "ListSelectorRules", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@2", "ListSelectorRules");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "ListSelectorRules", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "ListSelectorRules");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorListSelectorRulesResult, _reply, 1);
     return _result.value;
   }
@@ -10334,7 +10664,8 @@ export class SelectorAuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorReadSelectorRuleArguments, _args, 1);
     _serviceDecode(readOASelectorAuthorizationOperatorReadSelectorRuleArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@2", "ReadSelectorRule", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@2", "ReadSelectorRule");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "ReadSelectorRule", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "ReadSelectorRule");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorReadSelectorRuleResult, _reply, 1);
     return _result.value;
   }
@@ -10349,7 +10680,8 @@ export class SelectorAuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorSetSelectorRuleArguments, _args, 1);
     _serviceDecode(readOASelectorAuthorizationOperatorSetSelectorRuleArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@2", "SetSelectorRule", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@2", "SetSelectorRule");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "SetSelectorRule", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "SetSelectorRule");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorSetSelectorRuleResult, _reply, 1);
     return _result.value;
   }
@@ -10363,7 +10695,8 @@ export class SelectorAuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorRemoveSelectorRuleArguments, _args, 1);
     _serviceDecode(readOASelectorAuthorizationOperatorRemoveSelectorRuleArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@2", "RemoveSelectorRule", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@2", "RemoveSelectorRule");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "RemoveSelectorRule", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "RemoveSelectorRule");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorRemoveSelectorRuleResult, _reply, 1);
     return _result.value;
   }
@@ -10380,7 +10713,8 @@ export class SelectorAuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorApplyBundleArguments, _args, 1);
     _serviceDecode(readOASelectorAuthorizationOperatorApplyBundleArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@2", "ApplyBundle", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@2", "ApplyBundle");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "ApplyBundle", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "ApplyBundle");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorApplyBundleResult, _reply, 1);
     return _result.value;
   }
@@ -10394,7 +10728,8 @@ export class SelectorAuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorRemoveBundleArguments, _args, 1);
     _serviceDecode(readOASelectorAuthorizationOperatorRemoveBundleArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@2", "RemoveBundle", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@2", "RemoveBundle");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "RemoveBundle", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "RemoveBundle");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorRemoveBundleResult, _reply, 1);
     return _result.value;
   }
@@ -10407,7 +10742,8 @@ export class SelectorAuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorApplyPermissionAllowArguments, _args, 1);
     _serviceDecode(readOASelectorAuthorizationOperatorApplyPermissionAllowArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@2", "ApplyPermissionAllow", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@2", "ApplyPermissionAllow");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "ApplyPermissionAllow", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "ApplyPermissionAllow");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorApplyPermissionAllowResult, _reply, 1);
     return _result.value;
   }
@@ -10420,12 +10756,49 @@ export class SelectorAuthorizationOperatorClient {
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorUndoPermissionEffectArguments, _args, 1);
     _serviceDecode(readOASelectorAuthorizationOperatorUndoPermissionEffectArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.rights/operator@2", "UndoPermissionEffect", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.rights/operator@2", "UndoPermissionEffect");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "UndoPermissionEffect", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "UndoPermissionEffect");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorUndoPermissionEffectResult, _reply, 1);
     return _result.value;
   }
 }
 export const SelectorAuthorizationOperatorService = Object.freeze({wireName:"abstraction.rights/operator@2",Client:SelectorAuthorizationOperatorClient});
+
+/** The contract identity resolveRightsAuthorization requests. */
+export const rightsAuthorizationContract = "abstraction.rights/authorization@1";
+/** Bind abstraction.rights/authorization@1 through a facade Machine. General exact-rule authorization decision point with a bounded, registrable catalogue and persistence. */
+export async function resolveRightsAuthorization(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(rightsAuthorizationContract, {guarantees, scope});
+  return new AuthorizationClient(binding);
+}
+
+/** The contract identity resolveRightsOperator requests. */
+export const rightsOperatorContract = "abstraction.rights/operator@1";
+/** Bind abstraction.rights/operator@1 through a facade Machine. Explicitly authorized administration of the configured decision policy: catalogue registration and retirement, exact rules with expiry and provenance. */
+export async function resolveRightsOperator(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(rightsOperatorContract, {guarantees, scope, waitMs: 30000});
+  return new AuthorizationOperatorClient(binding);
+}
+
+/** The contract identity resolveRightsAuthorizationV2 requests. */
+export const rightsAuthorizationV2Contract = "abstraction.rights/authorization@2";
+/** Bind abstraction.rights/authorization@2 through a facade Machine. Typed authorization: permissions keyed by action and resource profile, decided for One resources and All collections from one snapshot. */
+export async function resolveRightsAuthorizationV2(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(rightsAuthorizationV2Contract, {guarantees, scope});
+  return new SelectorAuthorizationClient(binding);
+}
+
+/** The contract identity resolveRightsOperatorV2 requests. */
+export const rightsOperatorV2Contract = "abstraction.rights/operator@2";
+/** Bind abstraction.rights/operator@2 through a facade Machine. Existing explicit operator admission, receiving provenance and in-lock authority recheck apply. */
+export async function resolveRightsOperatorV2(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(rightsOperatorV2Contract, {guarantees, scope});
+  return new SelectorAuthorizationOperatorClient(binding);
+}
 
 const _namedRecords = Object.create(null);
 _namedRecords["Request"] = [["op","string","never"],["name","string","absent"],["rights","list<string>","zero"],["secret","string","absent"],["token","string","absent"],["right","string","absent"],["why","string","absent"],["app","string","absent"],["admin","string","absent"],];
@@ -10451,6 +10824,8 @@ _namedRecords["DescriptionEdit"] = [["outcome","string","never"],["revision","st
 _namedRecords["DescriptionPage"] = [["outcome","string","never"],["revision","string","never"],["actions","list<DescribedAction>","never"],["next","string","never"],["complete","bool","never"],];
 _namedRecords["AccountDefault"] = [["name","string","never"],["action","string","never"],["resource","string","never"],["everyResource","bool","never"],["on","bool","never"],["setBy","Subject","absent"],["setAt","string","absent"],];
 _namedRecords["DefaultPage"] = [["outcome","string","never"],["revision","string","never"],["defaults","list<AccountDefault>","never"],];
+_namedRecords["CompiledDefault"] = [["name","string","never"],["action","string","never"],["resource","string","never"],];
+_namedRecords["CompiledDefaultPage"] = [["outcome","string","never"],["defaults","list<CompiledDefault>","never"],];
 _namedRecords["DefaultEdit"] = [["outcome","string","never"],["revision","string","never"],["current","AccountDefault","absent"],];
 _namedRecords["DecisionExplanation"] = [["outcome","string","never"],["policyRevision","string","absent"],["source","string","absent"],["defaultName","string","absent"],];
 _namedRecords["PolicyChange"] = [["kind","string","never"],["expectedRevision","string","never"],["rule","PolicyRule","absent"],["ttlMs","i64","zero"],["why","string","zero"],["name","string","zero"],["on","bool","zero"],["action","string","zero"],["program","string","zero"],["rules","list<PolicyRule>","zero"],["address","string","zero"],];
@@ -10602,6 +10977,14 @@ export function checkAccountDefault(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkDefaultPage(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("DefaultPage", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkCompiledDefault(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("CompiledDefault", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkCompiledDefaultPage(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("CompiledDefaultPage", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkDefaultEdit(v, depth = 0, limit = DEPTH_LIMIT) {
@@ -11544,6 +11927,80 @@ export function encodeDefaultPage(v) {
 
 export function decodeDefaultPage(data) {
   const [v, n] = decodeDefaultPageAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeCompiledDefaultAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readCompiledDefault(r);
+  return [v, r.pos];
+}
+
+export function encodeCompiledDefaultAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkCompiledDefault(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeCompiledDefault(out, v, depth);
+  const bytes = out.bytes();
+  decodeCompiledDefaultAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeCompiledDefault(v) {
+  const bytes = encodeCompiledDefaultAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeCompiledDefault(data) {
+  const [v, n] = decodeCompiledDefaultAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeCompiledDefaultPageAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readCompiledDefaultPage(r);
+  return [v, r.pos];
+}
+
+export function encodeCompiledDefaultPageAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkCompiledDefaultPage(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeCompiledDefaultPage(out, v, depth);
+  const bytes = out.bytes();
+  decodeCompiledDefaultPageAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeCompiledDefaultPage(v) {
+  const bytes = encodeCompiledDefaultPageAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeCompiledDefaultPage(data) {
+  const [v, n] = decodeCompiledDefaultPageAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();

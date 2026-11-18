@@ -72,13 +72,23 @@ func wrapCapabilityUsage(serve func([]string) error, usageErr error) func([]stri
 	}
 }
 
-// complain writes a last diagnostic to standard error ahead of an exit status
-// that already reports the failure; it is where a failed diagnostic write ends.
+// complain writes a last diagnostic ahead of an exit status that already
+// reports the failure; it is where a failed diagnostic write ends. Inside a
+// runtime whose store is open it is a WARN record of the runtime
+// (runtime_diagnostics.go); otherwise a host log line on standard error.
 func complain(v ...any) {
-	writeHostLogLine(os.Stderr, strings.TrimSuffix(fmt.Sprintln(v...), "\n"))
+	runtimeWarning(strings.TrimSuffix(fmt.Sprintln(v...), "\n"))
 }
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "activity" {
+		exitOnFailure(activityCommand(os.Args[2:], os.Stdout, os.Stderr))
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "setup" {
+		exitOnFailure(setupCommand(os.Args[2:], os.Stdout, os.Stderr))
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "logs" {
 		exitOnFailure(logsCommand(os.Args[2:], os.Stdout, os.Stderr))
 		return
@@ -123,8 +133,24 @@ func main() {
 		exitOnFailure(applicationsCommand(os.Args[2:], os.Stdout, os.Stderr))
 		return
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "app" {
+		exitOnFailure(appCommand(os.Args[2:], os.Stdout, os.Stderr))
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "engine" {
+		exitOnFailure(engineCommand(os.Args[2:], os.Stdout, os.Stderr))
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "opencode" {
 		exitOnFailure(opencodeCommand(os.Args[2:], os.Stdout, os.Stderr))
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "run" {
+		exitOnFailure(runCommand(os.Args[2:], os.Stdout, os.Stderr))
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "box" {
+		exitOnFailure(boxCommand(os.Args[2:], os.Stdout, os.Stderr))
 		return
 	}
 	if len(os.Args) >= 2 && os.Args[1] == "probe" {
@@ -148,8 +174,9 @@ func main() {
 		return
 	}
 	if len(os.Args) >= 2 && os.Args[1] == "start" {
-		// The upgrade exclusion's refusal exits 3, which SDK activation reads.
-		exitOnFailure(runtimeStart(os.Args[2:], os.Stdout, os.Stderr))
+		// The SDK's activation reads start's codes: 1 naming the upgrade
+		// exclusion, 3 refused, and failed for every other failure.
+		exitOnFailure(failedOtherwise(runtimeStart(os.Args[2:], os.Stdout, os.Stderr)))
 		return
 	}
 
@@ -220,16 +247,6 @@ func exitOnFailure(err error) {
 	os.Exit(exitStatus(err))
 }
 
-// exitStatus is a failed command's process exit status: an exitError's own
-// code, otherwise 1.
-func exitStatus(err error) int {
-	var exit *exitError
-	if errors.As(err, &exit) {
-		return exit.code
-	}
-	return 1
-}
-
 // usageGroups lists every command by what a person does with it. usage and
 // the bare-command message share this body and differ only in their first
 // line.
@@ -252,15 +269,22 @@ Credentials and rules:
   machines                      prepares pairing, observes native consent and removes local trust
 
 Models and inference:
-  models                        lends a model file one store holds to an installed engine
+  models                        lends and hosts model files; models ps lists the loaded ones
   inference                     manages model servers, the inference gateway, its keys and the audit
-  applications                  lists visible applications, requests activation, removes an entry
-  opencode open                 opens the official OpenCode CLI in its Windows sandbox
+  applications                  lists, activates and removes applications, lists and calls their commands
+  box open <app>                starts an app in the box its kept declaration names
+  run <app> [folder]            runs an application inside its box for that folder
+  box grant <app> <folder>      gives a box one more folder, at once if it is running
+  box app <app> [on|off]        shows or sets whether an app starts in its box
   resources                     prints who holds the card and each other scarce resource
   questions                     lists pending questions and records a person's answer
+  activity --app PROGRAM --json reads one program's complete retained Activity
+  setup steps --json            reads accepted and completed native Panel Setup steps
   logs --app PROGRAM --follow   follows one application's OA logs from the current end
 
 For developers and packagers:
+  app check <manifest>          compares an application manifest with the running application
+  engine check <package>        runs the engine conformance profile for an engine package
   start                         activates the installed user runtime
   provider                      declares provider processes the runtime launches or attaches to
   host register|unregister      writes or removes the Windows per-user service template
@@ -288,7 +312,7 @@ openabstractions).
 `
 
 func usage(w io.Writer) error {
-	_, err := fmt.Fprint(w, "openabstractions is the command line of the OpenAbstractions runtime on this machine.\n"+usageGroups)
+	_, err := fmt.Fprint(w, "openabstractions is the command line of the OpenAbstractions runtime on this machine.\n"+usageGroups+"\n"+exitTableUsage())
 	return err
 }
 
@@ -311,5 +335,5 @@ does not install or register it with the OS.
 
 Every capability accepts --help for its own options.
 
-Exit codes: 0 a clean stop, 1 startup failure, 2 usage.
+Exit codes: 0 done (a clean stop), 1 not now (a startup failure), 2 misuse.
 `

@@ -31,6 +31,12 @@ func (s *providerNativeAnswerSpy) ReadQuestionAskerContext(ctx context.Context, 
 	return out, err
 }
 
+// ObserveContext is the runtime operator's change feed, which the open form
+// follows.
+func (s *providerNativeAnswerSpy) ObserveContext(ctx context.Context, cursor string, waitMS int64) (askclient.OccurrenceChangePage, error) {
+	return s.presenterOperator.(questionObserver).ObserveContext(ctx, cursor, waitMS)
+}
+
 func (s *providerNativeAnswerSpy) AnswerQuestionIfPendingContext(ctx context.Context, id, option string) (askclient.OperatorDecision, error) {
 	s.answers++
 	return s.presenterOperator.AnswerQuestionIfPendingContext(ctx, id, option)
@@ -104,9 +110,6 @@ func TestProviderFinishSetupReopensNativeOccurrenceAndReconcilesReceipt(t *testi
 						}
 					}
 				}
-				if !first {
-					p.watchEvery = 2 * time.Millisecond
-				}
 				p.providerForms = func(_ context.Context, _ *askclient.PermissionRequest, recheck, grant func(context.Context) error) (*providerKeyForm, error) {
 					return (&providerConnectController{provider: "deepseek", missing: !key, recheck: recheck, grant: grant, validate: func(context.Context, string, []byte) router.CandidateValidation { return router.CandidateValid }, preflight: func(context.Context) error { return nil }, store: func(context.Context, []byte) error { key = true; stores++; return nil }, configure: func(context.Context) error { return nil }, budget: func(context.Context, int64) error { budget = true; return nil }, readback: func(context.Context) error {
 						if !budget {
@@ -139,19 +142,13 @@ func TestProviderFinishSetupReopensNativeOccurrenceAndReconcilesReceipt(t *testi
 				}
 				surface.during = func() {
 					if !first {
+						// The answered form follows the question's changes
+						// and stays open while it is unchanged.
 						showing.Store(true)
-						for tick := 0; tick < 2; tick++ {
-							select {
-							case <-reads:
-							case <-surface.dismissed:
-								t.Error("answered provider form dismissed before Allow")
-								return
-							case <-time.After(2 * time.Second):
-								t.Error("answered provider watch did not stay open across ticks")
-								return
-							}
-						}
 						select {
+						case <-reads:
+							t.Error("the open form re-read an unchanged question")
+							return
 						case <-surface.dismissed:
 							t.Error("answered provider form dismissed while unchanged")
 							return

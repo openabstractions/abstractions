@@ -38,10 +38,11 @@ func registry3UnsignedPersonFixture(t *testing.T) (*runtimeRegistry, *selfRegist
 	return r, run, inference.Subject{Account: run.f.panel.Account, Program: run.f.panel.Program}, copyTestBinaryTo(t, t.TempDir(), "unsigned-provider")
 }
 
-func registry3RegisterUnsigned(t *testing.T, r *runtimeRegistry, run *selfRegisteredRun, caller inference.Subject, program string) registration.Registration {
+func registry3RegisterUnsigned(t *testing.T, r *runtimeRegistry, run *selfRegisteredRun, caller inference.Subject, program string, siblings ...registration.ProviderFacet) registration.Registration {
 	t.Helper()
 	candidate := registry3Candidate(t, "unsigned")
 	candidate.Spec.Program = program
+	candidate.Spec.Providers = append(candidate.Spec.Providers, siblings...)
 	out := r.registerProgram(run.ctx, caller, "", true, candidate.Spec, fileid.Self)
 	if out.Outcome != registration.OutcomeApplied {
 		t.Fatal("supported unsigned image refused", out)

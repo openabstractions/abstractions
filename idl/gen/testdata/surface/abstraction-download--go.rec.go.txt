@@ -1,5 +1,6 @@
 type Raw string
 var FailureNames
+const ArchiveFolderSetting
 type Failure struct
   Error string
   Permanent bool

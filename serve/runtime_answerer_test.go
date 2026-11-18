@@ -31,6 +31,7 @@ import (
 // responder receiver does.
 type answererFixture struct {
 	a                    *runtimeAsks
+	bookPath             string
 	clock                time.Time
 	mu                   sync.Mutex
 	panel, answerer      rwire.Subject
@@ -62,12 +63,15 @@ func newAnswererFixture(t *testing.T) *answererFixture {
 	f.lemonade = rwire.Subject{Account: account, Program: program("lemonade.exe")}
 	f.cli = rwire.Subject{Account: account, Program: program("other.exe")}
 	seed := slices.Concat(rwire.ResourceActions, askswire.ResourceActions, []string{inference.ActionComplete, ActionLend})
-	policy, err := rights.LoadDecisionPolicy(filepath.Join(dir, "decisions.json"), seed)
+	policyPath := filepath.Join(dir, "decisions.json")
+	policy, err := rights.LoadDecisionPolicy(policyPath, seed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	policy.Clock = func() time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.clock }
-	r := &runtimeRights{policy: policy, owner: account, operators: []string{f.panel.Program}}
+	r := &runtimeRights{policy: policy, path: policyPath, marker: filepath.Join(dir, defaultsMarkerFile),
+		owner: account, operators: []string{f.panel.Program}}
+	policy.BeforeRemoval = r.recordAutomaticPermissionRemoval
 	directory, err := openApplications(dir, account, func(context.Context, rwire.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +83,8 @@ func newAnswererFixture(t *testing.T) *answererFixture {
 	r.applications = directory
 	policy.RefreshMetaHolder = r.refreshApplicationRoles
 	policy.MetaHolder = r.refuseAnswerer
-	book, err := asks.LoadApplicationBook(filepath.Join(dir, "application.json"))
+	f.bookPath = filepath.Join(dir, "application.json")
+	book, err := asks.LoadApplicationBook(f.bookPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,44 +227,35 @@ func TestTheTierTableSpellsTheOwnersActions(t *testing.T) {
 // ASK-R5, ASK-R6: an enrolled answerer answers a routine question; its
 // permits are set by it and end with its enrollment. A sensitive or
 // administrative question is never listed for it and reads forbidden.
-func TestAnEnrolledAnswererAnswersRoutineQuestionsOnly(t *testing.T) {
+func TestAnEnrolledAnswererLeavesPermissionQuestionsWithThePerson(t *testing.T) {
 	f := newAnswererFixture(t)
-	lookup := f.ask(t, f.comfy, host.ModelLookupAction, "hf")
-	output := f.ask(t, f.comfy, contentWriteAction, "output:image")
-	local := f.ask(t, f.comfy, inference.ActionComplete, "host:lemonade")
-	hosted := f.ask(t, f.comfy, inference.ActionComplete, "host:openrouter")
-	lend := f.ask(t, f.comfy, ActionLend, "server:ollama")
-	download := f.ask(t, f.comfy, host.JobSubmitAction, "job:download")
-	if f.answerable(f.me(), lookup, "allow") {
-		t.Fatal("an answerer that was never enrolled may answer")
+	questions := []asks.Record{
+		f.ask(t, f.comfy, host.ModelLookupAction, "hf"),
+		f.ask(t, f.comfy, contentWriteAction, "output:image"),
+		f.ask(t, f.comfy, inference.ActionComplete, "host:lemonade"),
+		f.ask(t, f.comfy, inference.ActionComplete, "host:openrouter"),
+		f.ask(t, f.comfy, ActionLend, "server:ollama"),
+		f.ask(t, f.comfy, host.JobSubmitAction, "job:download"),
 	}
 	if edit := f.enroll(t, f.answerer); edit.Outcome != rwire.PolicyEditOutcomeApplied {
 		t.Fatalf("enroll %v", edit.Outcome)
 	}
-	for _, q := range []asks.Record{hosted, lend, download} {
-		if f.answerable(f.me(), q, "allow") || f.answerable(f.me(), q, "refuse") {
-			t.Fatalf("%s is listed for the answerer", q.Text)
+	before := f.revision(t)
+	for _, q := range questions {
+		for _, option := range []string{"allow", "refuse"} {
+			if f.answerable(f.me(), q, option) {
+				t.Fatalf("permission question listed: %s", q.ID)
+			}
+			if outcome, effect := f.answer(f.me(), q.ID, option); outcome != "forbidden" || effect != askswire.ResponderEffectOutcomeNone {
+				t.Fatalf("permission question %s: %s %s", q.ID, outcome, effect)
+			}
 		}
-		if outcome, _ := f.answer(f.me(), q.ID, "allow"); outcome != "forbidden" {
-			t.Fatalf("%s answered %s", q.Text, outcome)
-		}
-	}
-	for _, q := range []asks.Record{lookup, output, local} {
-		if outcome, effect := f.answer(f.me(), q.ID, "allow"); outcome != "answered" || effect != askswire.ResponderEffectOutcomeApplied {
-			t.Fatalf("%s: %s %s", q.Text, outcome, effect)
-		}
-	}
-	meta := f.a.rights.policy.ReadRule(f.answerer, asks.AnswerAction, rights.MetaScopeApps)
-	for _, rule := range [][2]string{{host.ModelLookupAction, "hf"}, {contentWriteAction, "output:image"}, {contentReadAction, "output:image"}, {inference.ActionComplete, "host:lemonade"}} {
-		read := f.a.rights.policy.ReadRule(f.comfy, rule[0], rule[1])
-		if read.Record == nil || !read.Record.Rule.Permit || !samePrograms(read.Record.SetBy.Program, f.answerer.Program) || read.Record.Expires != meta.Record.Expires {
-			t.Fatalf("%v: %+v, enrollment %+v", rule, read.Record, meta.Record)
-		}
-	}
-	for _, q := range []asks.Record{hosted, lend, download} {
 		if r, ok, _ := f.a.book.ApplicationRecord(q.ID); !ok || !r.Pending() {
-			t.Fatalf("%s left the person's queue", q.Text)
+			t.Fatalf("permission question left the person's queue: %s", q.ID)
 		}
+	}
+	if f.revision(t) != before {
+		t.Fatal("permission answers changed Rights")
 	}
 }
 
@@ -318,34 +314,6 @@ func TestScriptHostsAndOperatorsAreNoAnswerers(t *testing.T) {
 	}
 }
 
-// ASK-R7, ASK-R9: the shared-choice answerer check refuses a script host and
-// an operator program even when an enrollment rule names them, through the
-// same gate first-use answers use; the enrolled assistant passes it.
-func TestScriptHostsAndOperatorsAnswerNoSharedChoice(t *testing.T) {
-	f := newAnswererFixture(t)
-	python := rwire.Subject{Account: f.answerer.Account, Program: filepath.Join(filepath.Dir(f.answerer.Program), "python.exe")}
-	if err := os.WriteFile(python.Program, []byte("python"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// Rules written around the enrollment refusal, as an older Panel might.
-	f.a.rights.policy.MetaHolder = nil
-	for _, program := range []rwire.Subject{python, f.panel, f.answerer} {
-		if edit := f.enroll(t, program); edit.Outcome != rwire.PolicyEditOutcomeApplied {
-			t.Fatalf("writing the rule for %s: %v", program.Program, edit.Outcome)
-		}
-	}
-	c := asks.ChoiceCandidate{Record: askswire.ChoiceRecord{ID: "choice", Asker: "comfyui.exe"}, AskerProgram: f.comfy.Program, Shared: []string{"keep"}}
-	for _, who := range []answerer{{subject: python}, {subject: f.panel},
-		{subject: f.answerer, publisher: asks.Publisher{Subject: "OpenJS Foundation", Trusted: true, OriginalName: "node.exe"}}} {
-		if _, err := f.a.authorizeChoiceAnswerer(context.Background(), who, c); !errors.Is(err, asksservice.ErrResponderForbidden) {
-			t.Fatalf("%s may answer a shared choice: %v", who.subject.Program, err)
-		}
-	}
-	if effect, err := f.a.authorizeChoiceAnswerer(context.Background(), f.me(), c); err != nil || effect == nil {
-		t.Fatalf("the enrolled assistant was refused: %v", err)
-	}
-}
-
 // ASK-R3, RIGHTS-R16: no self-approval. The answerer never answers a
 // question about itself, and never writes its own rights.
 func TestAnAnswererNeverAnswersAboutItself(t *testing.T) {
@@ -368,156 +336,55 @@ func TestAnAnswererNeverAnswersAboutItself(t *testing.T) {
 	}
 }
 
-// Meeting point: the person and the answerer answer the same question.
-// Whoever lands first decides; the other reads conflict and writes nothing.
-func TestThePersonAndTheAnswererAnswerTheSameQuestion(t *testing.T) {
+func TestThePersonCanAnswerWhileTheResponderIsRefused(t *testing.T) {
 	f := newAnswererFixture(t)
 	f.enroll(t, f.answerer)
 	first := f.ask(t, f.comfy, host.ModelLookupAction, "hf")
-	if _, outcome, err := f.a.book.AnswerApplicationIfPendingAuthorized(first.ID, "refuse", func() error { return nil }); err != nil || outcome != "answered" {
-		t.Fatalf("the person %s %v", outcome, err)
+	var wg sync.WaitGroup
+	var person, assistant string
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, person, _ = f.a.book.AnswerApplicationIfPendingAuthorized(first.ID, "refuse", func() error { return nil })
+	}()
+	go func() { defer wg.Done(); assistant, _ = f.answer(f.me(), first.ID, "allow") }()
+	wg.Wait()
+	if person != "answered" || assistant != "forbidden" {
+		t.Fatalf("person %s, assistant %s", person, assistant)
 	}
-	if outcome, effect := f.answer(f.me(), first.ID, "allow"); outcome != "conflict" || effect != askswire.ResponderEffectOutcomeNone {
-		t.Fatalf("the answerer after the person: %s %s", outcome, effect)
+	if outcome, effect := f.answer(f.me(), first.ID, "refuse"); outcome != "forbidden" || effect != askswire.ResponderEffectOutcomeNone {
+		t.Fatalf("responder after the person's Refuse: %s %s", outcome, effect)
 	}
 	if f.decide(f.comfy, host.ModelLookupAction, "hf") != rwire.DecisionOutcomeNotGranted {
-		t.Fatal("the answerer's allow outran the person's refuse")
+		t.Fatal("a permit followed the person's Refuse")
 	}
 	second := f.ask(t, f.lemonade, host.ModelLookupAction, "hf")
-	if outcome, effect := f.answer(f.me(), second.ID, "allow"); outcome != "answered" || effect != askswire.ResponderEffectOutcomeApplied {
-		t.Fatalf("the answerer first: %s %s", outcome, effect)
+	if _, outcome, err := f.a.book.AnswerApplicationIfPendingAuthorized(second.ID, "allow", func() error { return nil }); err != nil || outcome != "answered" {
+		t.Fatal(outcome, err)
 	}
-	if _, outcome, _ := f.a.book.AnswerApplicationIfPendingAuthorized(second.ID, "refuse", func() error { return nil }); outcome != "conflict" {
-		t.Fatalf("the person after the answerer: %s", outcome)
-	}
-	// Both at once, many times: exactly one answer lands.
-	for round := 0; round < 10; round++ {
-		app := rwire.Subject{Account: f.cli.Account, Program: f.cli.Program}
-		q := f.ask(t, app, host.ModelLookupAction, "ollama")
-		var wg sync.WaitGroup
-		var person, assistant string
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			_, person, _ = f.a.book.AnswerApplicationIfPendingAuthorized(q.ID, "refuse", func() error { return nil })
-		}()
-		go func() { defer wg.Done(); assistant, _ = f.answer(f.me(), q.ID, "allow") }()
-		wg.Wait()
-		if (person == "answered") == (assistant == "answered") {
-			t.Fatalf("round %d: person %s, assistant %s", round, person, assistant)
-		}
-		if person == "answered" && f.decide(app, host.ModelLookupAction, "ollama") == rwire.DecisionOutcomePermitted {
-			t.Fatalf("round %d: a permit outran the person's refuse", round)
-		}
-		f.a.rights.policy.ChangeRule(f.revision(t), app, host.ModelLookupAction, "ollama", rights.RuleEdit{By: f.panel}, func() error { return nil })
-		f.a.book.RetireApplicationAuthorized(q.ID, func() error { return nil })
+	edit, err := f.a.applyOperatorAllow(t.Context(), f.panel, f.revision(t), second.ID, func() error { return nil })
+	if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied || f.decide(f.lemonade, host.ModelLookupAction, "hf") != rwire.DecisionOutcomePermitted {
+		t.Fatal("the person's Allow did not apply", edit, err)
 	}
 }
 
-// Meeting point: Stop arrives after the check passed and before the permit
-// is written. The write reads the enrollment inside its own edit and is
-// refused; nothing lands.
-func TestStopArrivingMidAnswerWritesNothing(t *testing.T) {
-	f := newAnswererFixture(t)
-	f.enroll(t, f.answerer)
-	q := f.ask(t, f.comfy, host.ModelLookupAction, "hf")
-	var effect asksservice.ResponderEffect
-	_, outcome, err := f.a.book.AnswerApplicationAsResponder(q.ID, "allow", f.answerer.Program, func(record asks.Record, scope string) error {
-		var e error
-		effect, e = f.a.authorizeAnswerer(context.Background(), f.me(), record, scope, "allow")
-		return e
-	})
-	if err != nil || outcome != "answered" || effect == nil {
-		t.Fatalf("%s %v", outcome, err)
-	}
-	f.stop(t)
-	if got, _ := effect(context.Background(), func() error { return nil }, true); got != askswire.ResponderEffectOutcomeForbidden {
-		t.Fatalf("the effect after Stop: %s", got)
-	}
-	if f.decide(f.comfy, host.ModelLookupAction, "hf") != rwire.DecisionOutcomeNotGranted {
-		t.Fatal("a permit landed after Stop")
-	}
-}
-
-// Meeting point: Stop with cleanup removes every permit the answerer gave, and the next
-// refusal asks the person again; the answerer is offered nothing.
-func TestStopEndsTheAnswerersPermitsAndQuestionsComeToThePerson(t *testing.T) {
-	f := newAnswererFixture(t)
-	f.enroll(t, f.answerer)
-	q := f.ask(t, f.comfy, host.ModelLookupAction, "hf")
-	if outcome, effect := f.answer(f.me(), q.ID, "allow"); outcome != "answered" || effect != askswire.ResponderEffectOutcomeApplied {
-		t.Fatalf("%s %s", outcome, effect)
-	}
-	f.stop(t)
-	if f.decide(f.comfy, host.ModelLookupAction, "hf") != rwire.DecisionOutcomeNotGranted {
-		t.Fatal("the answerer's permit outlived Stop")
-	}
-	again := f.ask(t, f.comfy, host.ModelLookupAction, "hf")
-	if again.ID == q.ID || !again.Pending() {
-		t.Fatalf("the question was not asked again: %+v", again)
-	}
-	if f.answerable(f.me(), again, "allow") {
-		t.Fatal("a stopped answerer is offered the question")
-	}
-}
-
-// Meeting point: the 30-day lapse arrives mid-session. The answerer's
-// permits end at that instant with the enrollment, the next refusal asks
-// again, and the answerer is offered nothing.
-func TestTheLapseMidSessionEndsAnswering(t *testing.T) {
-	f := newAnswererFixture(t)
-	f.enroll(t, f.answerer)
-	q := f.ask(t, f.comfy, host.ModelLookupAction, "hf")
-	if outcome, _ := f.answer(f.me(), q.ID, "allow"); outcome != "answered" {
-		t.Fatal(outcome)
-	}
-	f.advance(rights.MetaRuleLapse - time.Second)
-	if f.decide(f.comfy, host.ModelLookupAction, "hf") != rwire.DecisionOutcomePermitted {
-		t.Fatal("the permit ended before the enrollment")
-	}
-	pending := f.ask(t, f.lemonade, host.ModelLookupAction, "hf")
-	f.advance(time.Second)
-	if f.decide(f.comfy, host.ModelLookupAction, "hf") != rwire.DecisionOutcomeNotGranted {
-		t.Fatal("the permit outlived the lapse")
-	}
-	if f.answerable(f.me(), pending, "allow") {
-		t.Fatal("a lapsed answerer is offered a question")
-	}
-	if outcome, _ := f.answer(f.me(), pending.ID, "allow"); outcome != "forbidden" {
-		t.Fatalf("a lapsed answerer answered: %s", outcome)
-	}
-}
-
-// Meeting point: two apps' questions race through one answerer; both land
-// and both last until the enrollment ends.
-func TestTwoAppsQuestionsRaceThroughOneAnswerer(t *testing.T) {
-	f := newAnswererFixture(t)
-	f.enroll(t, f.answerer)
-	qs := []asks.Record{f.ask(t, f.comfy, contentWriteAction, "output:image"), f.ask(t, f.lemonade, host.ModelLookupAction, "hf")}
-	var wg sync.WaitGroup
-	results := make([]string, len(qs))
-	for i, q := range qs {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			outcome, effect := f.answer(f.me(), q.ID, "allow")
-			results[i] = outcome + "/" + effect.String()
-		}()
-	}
-	wg.Wait()
-	for i, r := range results {
-		if r != "answered/applied" {
-			t.Fatalf("question %d: %s", i, r)
-		}
-	}
-	meta := f.a.rights.policy.ReadRule(f.answerer, asks.AnswerAction, rights.MetaScopeApps)
-	for _, rule := range []struct {
-		app              rwire.Subject
-		action, resource string
-	}{{f.comfy, contentWriteAction, "output:image"}, {f.comfy, contentReadAction, "output:image"}, {f.lemonade, host.ModelLookupAction, "hf"}} {
-		if r := f.a.rights.policy.ReadRule(rule.app, rule.action, rule.resource); r.Record == nil || r.Record.Expires != meta.Record.Expires {
-			t.Fatalf("%s %s: %+v", rule.app.Program, rule.action, r.Record)
-		}
+func TestEnrollmentStopAndLapseStillEndAnsweringEnrollment(t *testing.T) {
+	for _, end := range []string{"Stop", "lapse"} {
+		t.Run(end, func(t *testing.T) {
+			f := newAnswererFixture(t)
+			f.enroll(t, f.answerer)
+			if enrolled, _, err := f.a.answererGate(t.Context(), f.me()); err != nil || !enrolled {
+				t.Fatal("the current answering enrollment was refused", err)
+			}
+			if end == "Stop" {
+				f.stop(t)
+			} else {
+				f.advance(rights.MetaRuleLapse + time.Second)
+			}
+			if enrolled, _, err := f.a.answererGate(t.Context(), f.me()); err != nil || enrolled {
+				t.Fatal("answering enrollment survived its end", err)
+			}
+		})
 	}
 }
 

@@ -2,8 +2,6 @@
 
 How to tell an abstraction from a layer, and how to test one.
 
-The worked examples and dated amendments behind these rules are in
-`research/method-history-2026-09-24.md`, under the same section numbers.
 
 ## 1. The distinction
 

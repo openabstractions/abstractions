@@ -1,0 +1,18 @@
+type Registry struct
+type Context struct
+type Call struct
+  Context *Context
+  Command string
+  Invocation appmodel.Invocation
+  ByPerson bool
+func Refuse(outcome, reason string) error
+func RefuseCause(outcome, reason, detail string) error
+func Open(library, instance string, extensions []string, bounds *appmodel.ContextBounds) (*Registry, error)
+func (Registry) Kind(kind appmodel.Kind) error
+func (Registry) Command(spec appmodel.CommandSpec, handle func(*Call) (json.RawMessage, error)) error
+func (Registry) Context(name, title string, read func() ([]appmodel.Entity, []appmodel.Collection)) (*Context, error)
+func (Context) Commit() (json.RawMessage, error)
+func (Context) Replace() error
+func (Context) Close() error
+func (Context) CloseCause(reason, cause string) error
+func (Registry) Serve(ctx context.Context, name, version string, input io.ReadCloser, output io.WriteCloser) (err error)

@@ -3,8 +3,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,12 +44,74 @@ func messagesStateOpen(t *testing.T, f *messagesObserveRun, r *messagesReceiver,
 	return presence.Instance, client
 }
 
+// messagesStateKeep renews an instance messagesStateOpen opened over r, as
+// its helper does, until stop: a fixture that waits longer than one lease
+// keeps its inbox. The renewal uses r's call, which owns the inbox; the
+// caller stops it before using r's client again.
+func messagesStateKeep(t *testing.T, f *messagesObserveRun, r *messagesReceiver, application, contextName, instance string) (stop func()) {
+	t.Helper()
+	pin, err := r.call.RetainProcess()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, subject, session, _, err := nativeInboxPeer(pin, time.Now())
+	pin.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := messagesStateClient(r)
+	done, joined := make(chan struct{}), make(chan struct{})
+	var refused string
+	go func() {
+		defer close(joined)
+		renew := time.NewTicker(20 * time.Second) // product wait: the helper's renewal within a 60-second lease
+		defer renew.Stop()
+		for refused == "" {
+			select {
+			case <-done:
+				return
+			case <-renew.C:
+			}
+			presence := f.run.d.announceInSession(f.run.ctx, subject, session, wire.ApplicationPresence{Application: application, Instance: instance, LeaseMs: 60000, Interfaces: []wire.ApplicationInterface{}, Contexts: []wire.ApplicationContext{{Name: contextName}}})
+			if presence.Outcome != wire.ApplicationOutcomeApplied {
+				refused = "announce " + presence.Outcome.String()
+			} else if opened, err := client.InboxOpen(instance, contextName, ""); err != nil || opened.Outcome != msg.OutcomeOpened {
+				refused = fmt.Sprint("inbox open ", opened.Outcome, " ", err)
+			}
+		}
+	}()
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			close(done)
+			<-joined
+			if refused != "" {
+				t.Error("fixture presence renewal refused:", refused)
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return stop
+}
+
 func messagesStateRequest(f *messagesObserveRun, key string, kind msg.Kind) msg.SendRequest {
 	request := msg.SendRequest{To: "app:other-agent", Context: "target", Kind: kind, Subject: key, Body: "dummy " + key, IdempotencyKey: key, ExpiresUnixMs: f.now.Add(time.Hour).UnixMilli()}
 	if kind == msg.KindQuestion {
 		request.AnswerByUnixMs = f.now.Add(time.Minute).UnixMilli()
 	}
 	return request
+}
+
+// messagesStatePassDeadline moves the fixture clock past a deadline and
+// runs the reconciliation pass the live worker's deadline timer would run.
+// The worker's timer counts real time, so a fixture clock change alone
+// never reaches it.
+func messagesStatePassDeadline(t *testing.T, f *messagesObserveRun, by time.Duration) {
+	t.Helper()
+	*f.now = f.now.Add(by)
+	if err := f.reader.host.progressMessages(f.run.ctx); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func messagesStateHas(page msg.Page, id string, state msg.TaskState) bool {
@@ -137,7 +201,7 @@ func TestMessagesNativeDeadlineVisibleToBothEndpoints(t *testing.T) {
 	if err != nil || sent.Outcome != msg.OutcomeSent {
 		t.Fatal(sent, err)
 	}
-	*f.now = f.now.Add(2 * time.Minute)
+	messagesStatePassDeadline(t, f, 2*time.Minute)
 	for _, side := range []struct {
 		c       *msg.MessagesClient
 		context string
@@ -201,7 +265,7 @@ func TestMessagesNativeReceiverSeesTerminalStateAfterAcknowledgment(t *testing.T
 					t.Fatal(got, err)
 				}
 			} else {
-				*f.now = f.now.Add(2 * time.Minute)
+				messagesStatePassDeadline(t, f, 2*time.Minute)
 			}
 			if _, err := sender.Wait("", "source", msg.ViewHeaders, "", "", 0); err != nil {
 				t.Fatal(err)

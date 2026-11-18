@@ -1,13 +1,10 @@
 // Run with node monitor/setup_page_test.js. The one button's work on the
 // Setup page (architect rulings 2026-11-08 and 2026-11-09): the click
-// approves the summary's plan, its picture models and permissions together;
+// approves the summary's plan and its picture models together;
 // every later step runs on its own and shows its progress on the row it
 // changes; a failure names its row in one sentence with Try again, the raw
 // error going to the log; an unfinished install shows as stopped when the
 // page opens and continues only on the person's Install (owner, 2026-11-09).
-// ComfyUI's row has no tick (owner, 2026-11-11): Get ComfyUI, Connect and
-// Open, and the OA build an earlier release installed is removed from its
-// own row.
 const assert = require('assert');
 const h = require('./testdata/setup_page_test_helper.js');
 const panelRules = require('./static/panel_rules.js');
@@ -22,9 +19,9 @@ assert.deepStrictEqual(allowlistedClasses('setup'), [], 'Setup has no allowliste
 // endpoints, and every call is recorded. s.over changes the overview a test
 // reads next.
 function server(options = {}) {
-  const s = {state: h.ownerState(), record: null, configured: new Set(), approved: new Set(), assets: {}, calls: [], granted: false, registered: false, over: {}};
+  const s = {state: h.ownerState(), record: null, configured: new Set(), approved: new Set(), assets: {}, calls: [], over: {}};
   const modelReply = () => {
-    const status = id => s.approved.has(id) ? {approved: true, provider_configured: s.configured.has(id), assets: [{id: 'main', phase: s.assets[id] || 'pending'}]} : {approved: false, assets: []};
+    const status = id => s.approved.has(id) ? {approved: true, provider_configured: s.configured.has(id), ready: s.configured.has(id), assets: [{id: 'main', phase: s.assets[id] || 'pending'}]} : {approved: false, assets: []};
     return {engine: 'pytorch', enabled: true, available: true, setup_plan_id: s.state.plan.id, plan: {id: 'klein-compact'}, status: status('klein-compact'), choice_status: {'klein-full': status('klein-full')}};
   };
   s.handle = (path, body) => {
@@ -32,7 +29,6 @@ function server(options = {}) {
     if (path === '/setup/catalog') return h.catalog;
     if (path === '/setup/state') return s.state;
     if (path === '/setup/overview') return h.ownerOverview({...(options.overview || {}), ...s.over});
-    if (path === '/setup/other-copies') return {copies: []};
     if (path.startsWith('/setup/feature')) return {installed: true, available: true};
     if (path === '/setup/modelhost/coding') return {status: {plan: h.overview().coding_model, assets: []}};
     if (path === '/setup/modelhost/chat') return {available: true, feature: {installed: true}, engine: {staged: true}, pin: {}};
@@ -44,7 +40,6 @@ function server(options = {}) {
     if (path === '/setup/model/start') { if (options.startFails) return new Error('model start: open C:\\Users\\x\\journal.json: access denied'); s.approved.add(body.plan_id); return modelReply(); }
     if (path === '/setup/model/advance') { s.assets[body.plan_id] = 'verified'; return modelReply(); }
     if (path === '/setup/model/configure') { s.configured.add(body.plan_id); return modelReply(); }
-    if (path === '/setup/install/grants') { s.granted = true; return {...s.record, granted: true}; }
     if (path === '/setup/settle-removal') { s.state = {...s.state, components: s.state.components.map(r => r.id === body.component_id ? {...r, effect: {...r.effect, phase: 'installed', removing: false}} : r)}; return s.state; }
     if (path === '/setup/step') return {ready: true, action: 'Check'};
     if (path === '/setup/install/cancel') { s.record = {...s.record, cancelled: true}; return {}; }
@@ -55,64 +50,11 @@ function server(options = {}) {
   return s;
 }
 
-// action is a ComfyUI row's one button.
-const action = (p, id) => p.row(id).children[0].children.find(c => c.tagName === 'BUTTON' && c.id === 'setup-action-' + id);
 const press = async (button) => { await button.onclick({preventDefault() {}}); for (let i = 0; i < 3; i++) await h.settled(); };
 const rulesHold = p => { const root = h.node('main'); root.children = h.lists.map(id => { const section = h.node('section'); section.children = [p.get(id)]; return section; }).concat([p.get('setup-summary-row')]); panelRules.assertPanelRules(root, 'Setup', {allowClasses: []}); };
 const later = ms => new Date(Date.now() + ms).toISOString();
 
 (async () => {
-  // The page displays and executes the picture adapter's own declaration.
-  {
-    const facts = h.comfy({
-      id: 'picture-app', title: 'Picture App', state: 'connect', oa_build: true,
-      retained: {id: 'earlier-picture', component: 'earlier-package', title: 'Earlier Pictures', removal_title: 'the earlier picture package'},
-      connect_step: 'picture-connect',
-      actions: {connect: '/setup/pictures-example/connect', 'remove-oa': '/setup/pictures-example/remove'},
-    });
-    const s = server({overview: {picture_application: facts, picture_models: [
-      {...h.zimage(), required_application: 'picture-app'},
-      {...h.full(), required_application: 'another-app'},
-    ]}});
-    const p = await h.page((path, body) => path.startsWith('/setup/pictures-example/') ? {actions: {}, outcomes: {}} : s.handle(path, body));
-    assert.deepStrictEqual(p.rowIDs('setup-app-rows'), ['setup-row-picture-app', 'setup-row-earlier-picture', 'setup-row-opencode']);
-    assert.strictEqual(p.parts('earlier-picture').title, 'Earlier Pictures');
-    assert.strictEqual(action(p, 'earlier-picture').textContent, 'Remove the earlier picture package');
-    assert.strictEqual(require('node:vm').runInContext("setupComponentRow('earlier-package')", p.context), 'earlier-picture');
-    assert.strictEqual(require('node:vm').runInContext("setupComponentRow('picture-connect')", p.context), 'picture-app');
-    assert(h.facts(p.parts('model:z-image').body).includes('Used by: Picture App'));
-    assert(!h.facts(p.parts('model:klein-full').body).some(f => f.startsWith('Used by')));
-    await press(action(p, 'picture-app'));
-    await press(action(p, 'earlier-picture'));
-    assert.deepStrictEqual(p.posts('/setup/pictures-example/connect').map(r => r.body), [{confirm: true}]);
-    assert.deepStrictEqual(p.posts('/setup/pictures-example/remove').map(r => r.body), [{confirm: true}]);
-    facts.actions.connect = '//external.example/setup/connect';
-    await p.context.setupReload();
-    await press(action(p, 'picture-app'));
-    assert(!p.requests.some(r => r.path === facts.actions.connect), 'picture actions stay within the same-build Setup paths');
-  }
-
-  // A failed discovery read must neither add picture work to a desktop
-  // install nor hide the workspace of an approved historical picture plan.
-  {
-    const s = server();
-    const plan = {id: 'historical-picture-plan', selected: ['comfyui']};
-    const p = await h.page((path, body) => {
-      if (path === '/setup/overview') return Error('overview temporarily unavailable');
-      if (path === '/setup/install' && !body) {
-        return {...s.state, plan, install: {plan_id: plan.id}, workspace: 'no_shortcut'};
-      }
-      if (path === '/setup/comfy/status') return {registered: true, matching: true, shortcut: false, application: 'comfyui'};
-      if (path === '/setup/comfy/register') return {registered: true, matching: true, shortcut: true, application: 'comfyui'};
-      return s.handle(path, body);
-    });
-    assert.deepStrictEqual(Array.from(p.context.setupInstallSteps({}, {selected: ['opencode']})), ['apps']);
-    assert.deepStrictEqual(Array.from(p.context.setupInstallSteps({}, plan)), ['feature', 'apps', 'workspace']);
-    assert.strictEqual(p.summary().facts, 'The ComfyUI shortcut is missing.');
-    await p.click();
-    assert.deepStrictEqual(p.posts('/setup/comfy/register').map(r => r.body), [{setup_plan_id: plan.id, confirm: true}]);
-  }
-
   // One click: the owner's computer gets two picture models; the steps run
   // in order with no further click and end in the result sentence.
   {
@@ -125,12 +67,11 @@ const later = ms => new Date(Date.now() + ms).toISOString();
     await p.click();
     for (let i = 0; i < 5; i++) await h.settled();
     const install = p.posts('/setup/install').at(-1).body;
-    assert.deepStrictEqual(install, {selected: ['pytorch', 'thenoise'], coding_model_plan_id: '', picture_model_plan_ids: ['klein-compact', 'klein-full'], plan_id: 'plan-pytorch-thenoise', model_plan_id: 'klein-compact', permissions_id: '', confirm: true},
+    assert.deepStrictEqual(install, {selected: ['pytorch', 'thenoise'], coding_model_plan_id: '', picture_model_plan_ids: ['klein-compact', 'klein-full'], plan_id: 'plan-pytorch-thenoise', model_plan_id: 'klein-compact', confirm: true},
       'the click approves the summary: its plan and both models');
     const starts = p.posts('/setup/model/start').map(r => r.body.plan_id);
     assert.deepStrictEqual(starts, ['klein-compact', 'klein-full'], 'each ticked model is prepared, the recommended one first');
     assert.deepStrictEqual(p.posts('/setup/model/configure').map(r => r.body.plan_id), ['klein-compact', 'klein-full']);
-    assert.strictEqual(p.posts('/setup/comfy/register').length, 0, 'nothing is added to Apps');
     assert.strictEqual(p.summary().sentence, 'Changes applied.');
     assert.strictEqual(p.summary().button, '');
     // Every rule, the class contract included, on the rendered rows.
@@ -150,7 +91,7 @@ const later = ms => new Date(Date.now() + ms).toISOString();
     assert.strictEqual(p.parts('model:klein-compact').lineState, 'error');
     const notice = p.notices.find(n => n.kind === 'failed');
     assert(notice && notice.detail.includes('access denied'), 'the raw error is logged');
-    for (const id of ['comfyui', 'model:klein-compact', 'pytorch']) assert(!p.parts(id).line.includes('\\'), 'no raw error text on a row');
+    for (const id of ['model:klein-compact', 'pytorch']) assert(!p.parts(id).line.includes('\\'), 'no raw error text on a row');
     // The install record keeps the failed component and its reason, so a
     // reloaded page names them again instead of a bare "stopped".
     const kept = p.posts('/setup/install/failed').map(r => r.body);
@@ -173,7 +114,7 @@ const later = ms => new Date(Date.now() + ms).toISOString();
     s.approved.add('klein-compact'); s.assets['klein-compact'] = 'verified';
     const p = await h.page(s.handle);
     for (let i = 0; i < 5; i++) await h.settled();
-    const work = ['/setup/install', '/setup/install/continue', '/setup/advance-next', '/setup/model/start', '/setup/model/advance', '/setup/model/configure', '/setup/install/grants', '/setup/retry', '/setup/recover'];
+    const work = ['/setup/install', '/setup/install/continue', '/setup/advance-next', '/setup/model/start', '/setup/model/advance', '/setup/model/configure', '/setup/retry', '/setup/recover'];
     for (const path of work) assert.strictEqual(p.posts(path).length, 0, 'opening the page posts nothing to ' + path);
     assert.deepStrictEqual(p.summary(), {sentence: 'Finish installing FLUX.2 Klein 4B compact.', facts: 'Downloaded model files are kept.', button: 'Install', disabled: false});
     assert.strictEqual(p.parts('model:klein-compact').line, 'Stopped');
@@ -201,297 +142,46 @@ const later = ms => new Date(Date.now() + ms).toISOString();
 
   // A finished install's record does not resume: the page arrives idle.
   {
-    const s = server({overview: {picture_models: [{...h.compact(), prepared: true}, h.full(), h.zimage()]}});
+    const s = server({overview: {picture_models: [{...h.compact(), prepared: true}, h.full()]}});
     s.record = {plan_id: 'plan-owner', model_plan_id: 'klein-compact', picture_model_plan_ids: [], rules: [{action: 'a', resource: 'r'}], granted: true};
     const p = await h.page(s.handle);
     assert.strictEqual(p.posts('/setup/model/start').length, 0);
     assert.strictEqual(p.summary().sentence, 'Tick to install. Clear a tick to remove.');
   }
 
-  // ComfyUI's row (owner, 2026-11-11): no tick, one line and one button in
-  // each state; the rendered rows keep every Panel rule.
-  for (const [facts, line, button] of [
-    [{state: 'get'}, 'Not installed', 'Get ComfyUI'],
-    [{state: 'finish', kind: 'comfy-desktop', open: true}, 'Open Comfy Desktop to finish its setup', 'Open'],
-    [{state: 'connect', kind: 'desktop', folder: 'C:\\Users\\x\\Documents\\ComfyUI'}, 'Installed · not connected to OpenAbstractions', 'Connect'],
-    [{state: 'connected', kind: 'desktop', folder: 'C:\\Users\\x\\Documents\\ComfyUI', open: true}, 'Installed · connected to OpenAbstractions', 'Open'],
-    [{state: 'connected', kind: 'desktop', folder: 'C:\\Users\\x\\Documents\\ComfyUI', open: true, update: true}, 'Installed · Update ready', 'Update'],
-    [{state: 'connected', kind: 'desktop', open: true, update: true, update_blocked: "this OpenAbstractions build doesn't include the integration update"}, "Installed · update unavailable: this OpenAbstractions build doesn't include the integration update", 'Open'],
-    [{state: 'connected', kind: 'desktop', open: true, restart: true}, 'Installed · restart ComfyUI to use the updated integration', 'Open'],
-    [{state: 'connected', kind: 'desktop', open: true, changed: true}, 'Installed · Connect again to use it', 'Connect']]) {
-    // A prepared model keeps the recommended one clear, so the summary
-    // reflects the app row alone.
-    const s = server({overview: {picture_application: h.comfy(facts), picture_models: [{...h.compact(), prepared: true}, h.full(), h.zimage()]}});
-    const p = await h.page(s.handle);
-    const row = p.parts('comfyui');
-    assert.deepStrictEqual([row.title, row.caption, row.line, row.box], ['ComfyUI', 'Create pictures', line, null], facts.state);
-    const buttons = p.row('comfyui').children[0].children.filter(c => c.tagName === 'BUTTON' && !c.hidden);
-    assert.deepStrictEqual(buttons.map(b => [b.textContent, b.disabled]), [[button, false]], 'one button: ' + facts.state);
-    if (facts.folder) assert(h.allText(row.body).includes('Technical details   Folder: ' + facts.folder), h.allText(row.body));
-    assert.strictEqual(p.summary().sentence, 'Tick to install. Clear a tick to remove.', 'the row changes nothing the summary applies');
-    rulesHold(p);
-  }
-
-  // Overview names the live row while the retained build keeps its archive identity.
-  {
-    const opened = [];
-    const s = server({overview: {picture_application: h.comfy({id: 'picture-fixture', title: 'Picture Fixture', oa_build: true,
-      download_page: 'https://stale.example/download'})}});
-    const p = await h.page(s.handle, {open: (url, target) => opened.push([url, target]),
-      oaPictureWorkspace: {download: 'https://approved.example/download'}});
-    assert(!p.row('comfyui'));
-    assert.strictEqual(p.parts('picture-fixture').title, 'Picture Fixture');
-    assert.strictEqual(action(p, 'picture-fixture').textContent, 'Get Picture Fixture');
-    assert.strictEqual(p.parts('comfyui-oa').title, 'ComfyUI (previous version)');
-    await press(action(p, 'picture-fixture'));
-    assert.deepStrictEqual(opened, [['https://approved.example/download', '_blank']]);
-    s.over = {picture_application: h.comfy({id: 'picture-fixture', title: 'Picture Fixture', state: 'connected', open: true})};
-    const connected = await h.page(s.handle);
-    await press(action(connected, 'picture-fixture'));
-    assert.deepStrictEqual(connected.posts('/setup/comfy/open').map(r => r.body), [{confirm: true}]);
-  }
-
-  // Get ComfyUI opens the official download page and posts nothing.
-  {
-    const opened = [];
-    const s = server();
-    const p = await h.page(s.handle, {open: (url, target) => opened.push([url, target])});
-    await press(action(p, 'comfyui'));
-    assert.deepStrictEqual(opened, [['https://www.comfy.org/download', '_blank']]);
-    assert.strictEqual(p.requests.filter(r => r.path.startsWith('/setup/comfy/')).length, 0);
-  }
-
-  // Connect runs as a Setup step: the summary and the row say so while it
-  // runs, and when it ends the page reads ComfyUI's state again.
-  {
-    const s = server({overview: {picture_application: h.comfy({state: 'connect', kind: 'desktop', folder: 'C:\\Comfy'})}});
-    s.handle = (orig => (path, body) => {
-      if (path === '/setup/comfy/connect') { s.calls.push(path); s.state = {...s.state, actions: {'comfyui-connect': {kind: 'connect', started_at: new Date().toISOString(), deadline: later(600000), step_id: 'c1'}}}; return {actions: s.state.actions, outcomes: {}, step_id: 'c1'}; }
-      return orig(path, body);
-    })(s.handle);
-    const p = await h.page(s.handle);
-    await press(action(p, 'comfyui'));
-    assert.deepStrictEqual(p.posts('/setup/comfy/connect').map(r => r.body), [{confirm: true}]);
-    assert.deepStrictEqual([p.summary().sentence, p.summary().button], ['Connecting ComfyUI…', ''], 'Connect has no Cancel');
-    assert.strictEqual(p.parts('comfyui').line, 'Connecting');
-    assert.strictEqual(action(p, 'comfyui').disabled, true, 'the button waits while the step runs');
-    const reads = p.requests.filter(r => r.path === '/setup/overview').length;
-    const {actions, ...rest} = s.state;
-    s.state = {...rest, outcomes: {'comfyui-connect': {kind: 'connect', step_id: 'c1', ended_at: new Date().toISOString()}}};
-    s.over = {picture_application: h.comfy({state: 'connected', kind: 'desktop', folder: 'C:\\Comfy', open: true})};
-    await p.runTimers();
-    assert(p.requests.filter(r => r.path === '/setup/overview').length > reads, 'the overview is read again');
-    assert.strictEqual(p.parts('comfyui').line, 'Installed · connected to OpenAbstractions');
-    assert.deepStrictEqual([action(p, 'comfyui').textContent, action(p, 'comfyui').disabled], ['Open', false]);
-    // The connected ComfyUI has no model yet: Install offers the
-    // recommended one, and the person still clicks Install.
-    assert.strictEqual(p.summary().sentence, 'Adds FLUX.2 Klein 4B compact, the picture model ComfyUI lacks.');
-    assert.strictEqual(p.posts('/setup/install').length, 0, 'nothing starts before the click');
-  }
-
-  // Update on an integration an earlier OpenAbstractions installed runs
-  // Connect as a Setup step; the summary and the row say Updating, and when
-  // it ends the row asks to restart the ComfyUI that kept running.
-  {
-    const s = server({overview: {picture_application: h.comfy({state: 'connected', kind: 'desktop', folder: 'C:\\Comfy', open: true, update: true})}});
-    s.handle = (orig => (path, body) => {
-      if (path === '/setup/comfy/connect') { s.state = {...s.state, actions: {'comfyui-connect': {kind: 'update', started_at: new Date().toISOString(), deadline: later(600000), step_id: 'u1'}}}; return {actions: s.state.actions, outcomes: {}, step_id: 'u1'}; }
-      return orig(path, body);
-    })(s.handle);
-    const p = await h.page(s.handle);
-    assert.deepStrictEqual([action(p, 'comfyui').textContent, action(p, 'comfyui').disabled], ['Update', false]);
-    await press(action(p, 'comfyui'));
-    assert.deepStrictEqual(p.posts('/setup/comfy/connect').map(r => r.body), [{confirm: true}]);
-    assert.deepStrictEqual([p.summary().sentence, p.summary().button], ['Updating the ComfyUI integration…', '']);
-    assert.strictEqual(p.parts('comfyui').line, 'Updating');
-    assert.strictEqual(action(p, 'comfyui').disabled, true, 'the button waits while the step runs');
-    const {actions, ...rest} = s.state;
-    s.state = {...rest, outcomes: {'comfyui-connect': {kind: 'update', step_id: 'u1', ended_at: new Date().toISOString()}}};
-    s.over = {picture_application: h.comfy({state: 'connected', kind: 'desktop', folder: 'C:\\Comfy', open: true, restart: true})};
-    await p.runTimers();
-    assert.strictEqual(p.parts('comfyui').line, 'Installed · restart ComfyUI to use the updated integration');
-    assert.deepStrictEqual([action(p, 'comfyui').textContent, action(p, 'comfyui').disabled], ['Open', false]);
-    rulesHold(p);
-  }
-
-  // An Update that does not finish says why on the row and keeps Update.
-  {
-    const s = server({overview: {picture_application: h.comfy({state: 'connected', kind: 'desktop', open: true, update: true})}});
-    s.handle = (orig => (path, body) => {
-      if (path === '/setup/comfy/connect') { s.state = {...s.state, actions: {'comfyui-connect': {kind: 'update', started_at: new Date().toISOString(), deadline: later(600000), step_id: 'u2'}}}; return {actions: s.state.actions, outcomes: {}, step_id: 'u2'}; }
-      return orig(path, body);
-    })(s.handle);
-    const p = await h.page(s.handle);
-    await press(action(p, 'comfyui'));
-    const {actions, ...rest} = s.state;
-    s.state = {...rest, outcomes: {'comfyui-connect': {kind: 'update', step_id: 'u2', ended_at: new Date().toISOString(),
-      failure: 'Windows Installer could not install the ComfyUI integration (Windows Installer code 1603)', detail: 'code 1603'}}};
-    await p.runTimers();
-    assert.strictEqual(p.parts('comfyui').line, 'Windows Installer could not install the ComfyUI integration (Windows Installer code 1603).');
-    assert.deepStrictEqual([action(p, 'comfyui').textContent, action(p, 'comfyui').disabled], ['Update', false]);
-    assert(p.notices.some(n => n.sentence === 'The ComfyUI integration was not updated.'), 'the failure is logged');
-  }
-
-  // A Connect that does not finish says why on ComfyUI's row; the raw text
-  // sits under its Technical details and Connect stays offered.
-  {
-    const s = server({overview: {picture_application: h.comfy({state: 'connect', kind: 'portable', folder: 'D:\\ComfyUI'})}});
-    s.handle = (orig => (path, body) => {
-      if (path === '/setup/comfy/connect') { s.state = {...s.state, actions: {'comfyui-connect': {kind: 'connect', started_at: new Date().toISOString(), deadline: later(600000), step_id: 'c2'}}}; return {actions: s.state.actions, outcomes: {}, step_id: 'c2'}; }
-      return orig(path, body);
-    })(s.handle);
-    const p = await h.page(s.handle);
-    await press(action(p, 'comfyui'));
-    const {actions, ...rest} = s.state;
-    s.state = {...rest, outcomes: {'comfyui-connect': {kind: 'connect', step_id: 'c2', ended_at: new Date().toISOString(),
-      failure: 'Windows Installer could not install the ComfyUI integration (Windows Installer code 1603)', detail: 'Windows Installer could not install the ComfyUI integration (Windows Installer code 1603)'}}};
-    await p.runTimers();
-    assert.strictEqual(p.parts('comfyui').line, 'Windows Installer could not install the ComfyUI integration (Windows Installer code 1603).');
-    assert.strictEqual(p.parts('comfyui').lineState, 'error');
-    assert(h.allText(p.parts('comfyui').body).includes('Error: Windows Installer could not install'), h.allText(p.parts('comfyui').body));
-    assert.deepStrictEqual([action(p, 'comfyui').textContent, action(p, 'comfyui').disabled], ['Connect', false]);
-    assert(p.notices.some(n => n.sentence === 'ComfyUI was not connected.'), 'the failure is logged');
-  }
-
-  // A build without the integration says so and keeps Connect disabled.
-  {
-    const s = server({overview: {picture_application: h.comfy({state: 'connect', kind: 'desktop', connectable: false})}});
-    const p = await h.page(s.handle);
-    assert.strictEqual(p.parts('comfyui').line, "Installed · Update OpenAbstractions to connect it");
-    assert.deepStrictEqual([action(p, 'comfyui').textContent, action(p, 'comfyui').disabled], ['Connect', true]);
-  }
-
-  // Open starts the connected ComfyUI; a refusal shows its sentence on the row.
-  {
-    let refuse = false;
-    const s = server({overview: {picture_application: h.comfy({state: 'connected', kind: 'desktop', open: true})}});
-    s.handle = (orig => (path, body) => path === '/setup/comfy/open' ? (refuse ? new Error('Start ComfyUI from the Start menu.') : {opened: true}) : orig(path, body))(s.handle);
-    const p = await h.page(s.handle);
-    await press(action(p, 'comfyui'));
-    assert.deepStrictEqual(p.posts('/setup/comfy/open').map(r => r.body), [{confirm: true}]);
-    assert.strictEqual(p.parts('comfyui').line, 'Installed · connected to OpenAbstractions');
-    refuse = true;
-    await press(action(p, 'comfyui'));
-    assert.strictEqual(p.parts('comfyui').line, 'Start ComfyUI from the Start menu.');
-    assert.strictEqual(p.parts('comfyui').lineState, 'error');
-  }
-
-  // Comfy Desktop without an installed ComfyUI: Open starts it so the person
-  // finishes its setup.
-  {
-    const s = server({overview: {picture_application: h.comfy({state: 'finish', kind: 'comfy-desktop', open: true})}});
-    s.handle = (orig => (path, body) => path === '/setup/comfy/open' ? {opened: true} : orig(path, body))(s.handle);
-    const p = await h.page(s.handle);
-    await press(action(p, 'comfyui'));
-    assert.deepStrictEqual(p.posts('/setup/comfy/open').map(r => r.body), [{confirm: true}]);
-    assert.strictEqual(p.parts('comfyui').line, 'Open Comfy Desktop to finish its setup');
-  }
-
-  // Choose folder… keeps a portable picture application's folder and reads the row
-  // again; a folder without ComfyUI is refused in one sentence on the row.
-  {
-    let reply = {available: true, chosen: true};
-    const s = server();
-    s.handle = (orig => (path, body) => {
-      if (path === '/setup/comfy/folder') { if (reply instanceof Error) return reply; s.over = {picture_application: h.comfy({state: 'connect', kind: 'portable', folder: 'D:\\ComfyUI_windows_portable\\ComfyUI'})}; return reply; }
-      return orig(path, body);
-    })(s.handle);
-    const p = await h.page(s.handle);
-    const folder = () => h.facts(p.parts('comfyui').body) && p.parts('comfyui').body.children.find(c => c.className === 'oa-row' && c.children[0].children[0].textContent === 'Portable ComfyUI').children[1].children[0];
-    assert.strictEqual(folder().textContent, 'Choose folder…');
-    reply = new Error('This folder has no ComfyUI in it. Choose the ComfyUI_windows_portable folder.');
-    await press(folder());
-    assert.strictEqual(p.parts('comfyui').lineState, 'error');
-    assert(/no ComfyUI/.test(p.parts('comfyui').line), p.parts('comfyui').line);
-    reply = {available: true, chosen: true};
-    await press(folder());
-    assert.deepStrictEqual(p.posts('/setup/comfy/folder').map(r => r.body), [{}, {}]);
-    assert.strictEqual(p.parts('comfyui').line, 'Installed · not connected to OpenAbstractions');
-    assert.strictEqual(action(p, 'comfyui').textContent, 'Connect');
-  }
-
-  // The OA build an earlier release installed has its own row: one line,
-  // one button that removes it; ComfyUI's row still offers Get ComfyUI.
-  {
-    const s = server({overview: {picture_application: h.comfy({oa_build: true})}});
-    s.state = h.oaBuildState();
-    const p = await h.page(s.handle);
-    assert.deepStrictEqual(p.rowIDs('setup-app-rows'), ['setup-row-comfyui', 'setup-row-comfyui-oa', 'setup-row-opencode']);
-    const row = p.parts('comfyui-oa');
-    assert.deepStrictEqual([row.title, row.caption, row.line, row.box], ['ComfyUI (previous version)', 'From an earlier version', 'Installed · removing it keeps your pictures and models', null]);
-    assert.deepStrictEqual([action(p, 'comfyui-oa').textContent, action(p, 'comfyui-oa').disabled], ['Remove previous version', false]);
-    const body = h.allText(row.body);
-    assert(h.facts(row.body).includes('Removed: Its program, Apps entry and Start menu shortcut.') && h.facts(row.body).includes('Kept: Your pictures, models and the files you added.'), body);
-    assert.strictEqual(p.parts('comfyui').line, 'Not installed');
-    assert.strictEqual(p.summary().sentence, 'Tick to install. Clear a tick to remove.', 'the earlier plan leaves nothing stopped');
-    rulesHold(p);
-  }
-
-  // Remove the OA build runs as its own step with progress and Cancel; a
-  // failure ends as the result with its reason; a removal that finishes
-  // drops the row.
-  {
-    const s = server({overview: {picture_application: h.comfy({oa_build: true})}});
-    s.state = h.oaBuildState();
-    const now = new Date().toISOString();
-    s.handle = (orig => (path, body) => {
-      if (path === '/setup/comfy/remove-oa-build') { s.state = {...s.state, actions: {'comfyui-app': {kind: 'remove', started_at: now, deadline: later(7200000), done: 900, total: 39200, progress_at: now, cancellable: true, step_id: 'r1'}}}; return {actions: s.state.actions, outcomes: {}, step_id: 'r1'}; }
-      return orig(path, body);
-    })(s.handle);
-    const p = await h.page(s.handle);
-    await press(action(p, 'comfyui-oa'));
-    assert.deepStrictEqual(p.posts('/setup/comfy/remove-oa-build').map(r => r.body), [{confirm: true}]);
-    assert.deepStrictEqual(p.summary(), {sentence: 'Removing previous version…', facts: '900 of 39,200 files checked.', button: 'Cancel', disabled: false});
-    assert.strictEqual(p.parts('comfyui-oa').line, 'Removing · 900 of 39,200 files checked');
-    assert.strictEqual(action(p, 'comfyui-oa').disabled, true);
-    const {actions, ...rest} = s.state;
-    s.state = {...rest, outcomes: {'comfyui-app': {kind: 'remove', step_id: 'r1', ended_at: new Date().toISOString(), failure: 'the version is in use or locked; close it and retry'}}};
-    await p.runTimers();
-    assert.deepStrictEqual([p.summary().sentence, p.summary().button], ['ComfyUI (previous version) was not removed. The version is in use or locked.', 'Try again']);
-    assert.strictEqual(p.parts('comfyui-oa').lineState, 'error');
-    // Pressed again, the removal finishes and the row is gone.
-    const again = await h.page(s.handle);
-    await press(action(again, 'comfyui-oa'));
-    const {actions: running, ...done} = s.state;
-    s.state = {...h.ownerState(), outcomes: {'comfyui-app': {kind: 'remove', step_id: 'r1', ended_at: new Date().toISOString()}}};
-    s.over = {picture_application: h.comfy()};
-    await again.runTimers();
-    void running; void done;
-    assert.deepStrictEqual(again.rowIDs('setup-app-rows'), ['setup-row-comfyui', 'setup-row-opencode']);
-  }
-
-  // A removal of the OA build running when the page opens shows on the
-  // summary with Cancel, and Cancel stops it.
-  {
-    const s = server({overview: {picture_application: h.comfy({oa_build: true, oa_build_removing: true})}});
-    const now = new Date().toISOString();
-    s.state = h.oaBuildState({components: [h.installedRow('pytorch-engine'), h.installedRow('thenoise-engine'), {id: 'comfyui-app', effect: {phase: 'installed', removing: true}}],
-      actions: {'comfyui-app': {kind: 'remove', started_at: now, deadline: later(600000), done: 20700, total: 39200, progress_at: now, cancellable: true}}});
-    s.handle = (orig => (path, body) => path === '/setup/cancel-step' ? (s.calls.push(path + ' ' + JSON.stringify(body)), {cancelled: true}) : orig(path, body))(s.handle);
-    const p = await h.page(s.handle);
-    assert.deepStrictEqual(p.summary(), {sentence: 'Removing previous version…', facts: '20,700 of 39,200 files checked.', button: 'Cancel', disabled: false});
-    assert.strictEqual(p.parts('comfyui-oa').line, 'Removing · 20,700 of 39,200 files checked');
-    await p.click();
-    for (let i = 0; i < 3; i++) await h.settled();
-    assert.deepStrictEqual(p.posts('/setup/cancel-step').map(r => r.body), [{component_id: 'comfyui-app'}], 'Cancel stops the step');
-  }
-
-  // A removal of the OA build that stopped part way is no stopped install:
-  // Install settles nothing, and the row's own button continues it.
-  for (const record of [null, {plan_id: 'plan-r27', model_plan_id: '', picture_model_plan_ids: [], rules: [], granted: true, interrupted: 'update'}]) {
-    const s = server({overview: {picture_application: h.comfy({oa_build: true, oa_build_removing: true})}});
-    s.state = h.oaBuildState({components: [h.installedRow('pytorch-engine'), h.installedRow('thenoise-engine'), {id: 'comfyui-app', effect: {phase: 'installed', removing: true}}]});
-    s.record = record;
-    const p = await h.page(s.handle);
-    assert.strictEqual(p.summary().sentence, 'Tick to install. Clear a tick to remove.', 'record ' + JSON.stringify(record));
-    assert.strictEqual(p.posts('/setup/settle-removal').length, 0);
-    assert.strictEqual(p.parts('comfyui-oa').line, 'Removing stopped before it finished');
-    assert.deepStrictEqual([action(p, 'comfyui-oa').textContent, action(p, 'comfyui-oa').disabled], ['Remove previous version', false]);
+  // Install leaves an interrupted Diffusers package as it was if settling
+  // its existing marker refuses.
+  for (const phase of ['staged', 'checked']) {
+    {
+      const overview = h.ownerOverview();
+      delete overview.engines.find(engine => engine.id === 'pytorch').can_remove;
+      const s = server({overview});
+      s.state = h.ownerState({
+        components: [{id: 'pytorch-engine', effect: {phase, removing: true, revision: 3, component_root_key: 'fixture-root'}}],
+      });
+      s.handle = (original => (path, body) => {
+        if (path === '/setup/settle-removal') return new Error('The interrupted marker could not be settled.');
+        return original(path, body);
+      })(s.handle);
+      const p = await h.page(s.handle);
+      assert.strictEqual(p.summary().button, 'Install');
+      assert.strictEqual(p.posts('/setup/settle-removal').length, 0, 'opening Setup settles nothing');
+      await p.click();
+      assert.deepStrictEqual(p.posts('/setup/settle-removal').map(request => request.body),
+        [{component_id: 'pytorch-engine', plan_id: 'plan-owner'}]);
+      for (const path of ['/setup/engine/remove', '/setup/install', '/setup/install/continue',
+        '/setup/install/grants', '/setup/retry', '/setup/recover', '/setup/step', '/setup/advance-next']) {
+        assert.strictEqual(p.posts(path).length, 0, path + ' reached past the refused settle');
+      }
+      assert.deepStrictEqual(s.state.components[0].effect,
+        {phase, removing: true, revision: 3, component_root_key: 'fixture-root'});
+      assert(!/was removed|\bReady\b|Changes applied/.test(p.summary().sentence), p.summary().sentence);
+    }
   }
 
   // Journey suite, 2026-11-10: an engine removal refused because another
   // step runs shows that step with its progress and no failure.
-  const busyStep = () => { const now = new Date().toISOString(); return {'pytorch-engine': {kind: 'remove', started_at: now, deadline: later(7200000), done: 4000, total: 39200, progress_at: now, cancellable: true, step_id: 'step-first'}}; };
+  const busyStep = () => { const now = new Date().toISOString(); return {'pytorch-engine': {kind: '', started_at: now, deadline: later(7200000), done: 4000, total: 39200, progress_at: now, cancellable: true, step_id: 'step-first'}}; };
   const busyError = actions => new Error(JSON.stringify({error: 'Another Catalog step is running.', busy: true, actions, outcomes: {}}));
   const busyRemove = async () => {
     const s = server();
@@ -508,7 +198,7 @@ const later = ms => new Date(Date.now() + ms).toISOString();
   {
     const {p} = await busyRemove();
     assert.strictEqual(p.posts('/setup/engine/remove').length, 1);
-    assert.deepStrictEqual(p.summary(), {sentence: 'Removing Diffusers…', facts: '4,000 of 39,200 files checked.', button: 'Cancel', disabled: false});
+    assert.deepStrictEqual(p.summary(), {sentence: 'Installing Diffusers…', facts: '4,000 of 39,200 files checked.', button: 'Cancel', disabled: false});
   }
   // Ticks changed while a refused removal waits drop the old click.
   {
@@ -532,7 +222,7 @@ const later = ms => new Date(Date.now() + ms).toISOString();
     await p.tick('model:klein-full');
     await p.click();
     for (let i = 0; i < 5; i++) await h.settled();
-    assert.deepStrictEqual(p.summary(), {sentence: 'Removing Diffusers…', facts: '4,000 of 39,200 files checked. Apply again when it finishes.', button: 'Cancel', disabled: false});
+    assert.deepStrictEqual(p.summary(), {sentence: 'Installing Diffusers…', facts: '4,000 of 39,200 files checked. Apply again when it finishes.', button: 'Cancel', disabled: false});
   }
 
   // A step Cancel cannot stop shows no Cancel.
@@ -576,7 +266,8 @@ const later = ms => new Date(Date.now() + ms).toISOString();
     assert.strictEqual(p.parts('model:klein-compact').line, 'Stopped');
     await p.click();
     for (let i = 0; i < 5; i++) await h.settled();
-    assert.deepStrictEqual(p.posts('/setup/recover').map(r => r.body.component_id), ['thenoise-engine'], 'the earlier unfinished row is settled first');
+    // Setup keeps TheNoise's earlier files and never recovers its row (a5bf6dda3d).
+    assert.deepStrictEqual(p.posts('/setup/recover').map(r => r.body.component_id), [], 'the earlier TheNoise row is kept, not recovered');
     const install = p.posts('/setup/install').map(r => r.body);
     assert.strictEqual(install.length, 1, 'a covered plan installs with the one press');
     assert.deepStrictEqual([install[0].plan_id, install[0].model_plan_id, install[0].selected], ['plan-pytorch-thenoise', 'klein-compact', ['pytorch', 'thenoise']]);
@@ -635,14 +326,6 @@ const later = ms => new Date(Date.now() + ms).toISOString();
     assert.strictEqual(p.parts('thenoise').box.checked, true, 'the ticks are kept');
   }
 
-  // An install stopped with only its permissions left says so.
-  {
-    const s = server({overview: {picture_models: [{...h.compact(), prepared: true}, h.full(), h.zimage()]}});
-    s.record = {plan_id: 'plan-owner', model_plan_id: 'klein-compact', picture_model_plan_ids: [], rules: [{action: 'a', resource: 'r'}], interrupted: 'update'};
-    const p = await h.page(s.handle);
-    assert.deepStrictEqual(p.summary(), {sentence: 'Setup paused while OpenAbstractions updated.', facts: 'ComfyUI\'s permissions are not saved yet.', button: 'Install', disabled: false});
-  }
-
   // A step still waiting continues on its timer; Cancel records the cancel
   // and the page leaves the work.
   {
@@ -689,15 +372,31 @@ const later = ms => new Date(Date.now() + ms).toISOString();
   // provider_configuring left set by an ended preparation, not configured.
   // The step asks the service to configure; the service resolves the stale
   // marker under its operation lock and prepares the model.
-  const preparing = () => ({engine: 'pytorch', plan: {id: 'klein-compact'}, choice_status: {},
+  const preparing = s => ({engine: 'pytorch', enabled: true, setup_plan_id: s.state.plan.id, plan: {id: 'klein-compact'}, choice_status: {},
     status: {approved: true, provider_configuring: true, provider_configured: false, assets: [{id: 'main', phase: 'verified', transfer: {state: 'complete', done: 8.27 * GB, total: 8.27 * GB}}]}});
+  // Prepared files on arrival are still retained when the runtime cannot
+  // prove their current use. Reading that diagnosis must start no work.
+  {
+    const observation = {readiness_state: 'could_not_check', readiness_reason: 'Current model files and route are unverified.'};
+    const over = h.ownerOverview();
+    over.picture_models = [{...h.compact(), prepared: true, ...observation}, h.full()];
+    over.engines = over.engines.map(engine => engine.id === 'pytorch' ? {...engine, ...observation} : engine);
+    const s = server({overview: over});
+    const p = await h.page(s.handle);
+    for (const id of ['pytorch', 'model:klein-compact']) {
+      assert.strictEqual(p.parts(id).line, "Couldn't check");
+      assert.strictEqual(p.parts(id).bar.hidden, true);
+      assert(h.allText(p.parts(id).body).includes('Error: ' + observation.readiness_reason));
+    }
+    assert.strictEqual(p.requests.filter(r => r.body).length, 0, 'Catalog observation does not retry or download');
+  }
   {
     const s = server();
     let prepared = false;
-    const configured = () => { const r = preparing(); r.status = {...r.status, provider_configuring: false, provider_configured: true, ready: true}; return r; };
+    const configured = () => { const r = preparing(s); r.status = {...r.status, provider_configuring: false, provider_configured: true, ready: true}; return r; };
     s.handle = (orig => (path, body) => {
       if (path === '/setup/model/configure') { prepared = true; return configured(); }
-      if (path === '/setup/model/start' || path.startsWith('/setup/model?')) return prepared ? configured() : preparing();
+      if (path === '/setup/model/start' || path.startsWith('/setup/model?')) return prepared ? configured() : preparing(s);
       return orig(path, body);
     })(s.handle);
     const p = await h.page(s.handle);
@@ -708,13 +407,207 @@ const later = ms => new Date(Date.now() + ms).toISOString();
     assert.strictEqual(p.summary().sentence, 'Changes applied.', 'the install finishes');
   }
 
+  // Catalog keeps the model pending until the runtime recognises its provider.
+  // A configured but unready model is observed again without replaying Configure.
+  {
+    const s = server();
+    let prepared = false, ready = false;
+    const configured = (default_pending = false) => {
+      const r = preparing(s);
+      r.default_pending = default_pending;
+      r.status = {...r.status, provider_configuring: false, provider_configured: true, ready,
+        readiness_state: ready ? '' : 'starting', readiness_reason: ready ? '' : 'Waiting for the picture provider to become ready'};
+      return r;
+    };
+    s.handle = (orig => (path, body) => {
+      if (path === '/setup/model/configure') { prepared = true; return configured(); }
+      if (path === '/setup/model/reconcile') return configured();
+      if (path === '/setup/model/start' || path.startsWith('/setup/model?')) return prepared ? configured(true) : preparing(s);
+      return orig(path, body);
+    })(s.handle);
+    const p = await h.page(s.handle);
+    await p.tick('model:klein-compact');
+    await p.click();
+    for (let i = 0; i < 5; i++) await h.settled();
+    assert.notStrictEqual(p.summary().sentence, 'Changes applied.', 'configuration alone cannot finish Install');
+    assert.strictEqual(p.parts('model:klein-compact').line, 'Preparing');
+    await p.runTimers();
+    assert.strictEqual(p.parts('model:klein-compact').line, 'Preparing');
+    assert.strictEqual(p.posts('/setup/model/configure').length, 1);
+    assert.strictEqual(p.posts('/setup/model/reconcile').length, 0, 'no recovery or default edit while the provider is unready');
+    ready = true;
+    await p.runTimers();
+    assert.strictEqual(p.summary().sentence, 'Changes applied.');
+    assert.strictEqual(p.posts('/setup/model/configure').length, 1);
+    assert.strictEqual(p.posts('/setup/model/reconcile').length, 1, 'read the existing pending default once the provider is ready');
+  }
+
+  // A sibling observation cannot paint the saved model's row or reopen its install.
+  for (const [slot, engine] of [['starter', 'pytorch'], ['choice', 'pytorch'], ['starter', 'lemonade']]) {
+    const s = server({overview: {picture_models: [{...h.compact(), prepared: true}, h.full()]}});
+    s.record = {plan_id: s.state.plan.id, model_plan_id: 'klein-compact', picture_model_plan_ids: [], rules: [], granted: true};
+    const reply = {...preparing(s), engine};
+    const sibling = {...reply.status, plan: {id: 'klein-full'}, provider_configuring: false, provider_configured: true,
+      ready: false, readiness_state: 'engine_check_needed', readiness_reason: 'The other model needs a check.'};
+    if (slot === 'starter') {
+      reply.status = sibling;
+    } else {
+      reply.plan = {id: 'klein-full'};
+      reply.choice_status['klein-compact'] = sibling;
+    }
+    s.handle = (orig => (path, body) => {
+      if (path === '/setup/install' && !body) return {...orig(path, body), model_engine: engine};
+      if (path.startsWith('/setup/model?')) return reply;
+      return orig(path, body);
+    })(s.handle);
+    const p = await h.page(s.handle);
+    assert(p.requests.some(r => r.path === '/setup/model?engine=' + engine && !r.body), engine);
+    assert.strictEqual(p.parts('model:klein-compact').line, "Couldn't check", slot);
+    assert(!h.allText(p.parts('model:klein-compact').body).includes(sibling.readiness_reason), slot);
+    assert(p.summary().button !== 'Install' || p.summary().disabled, slot);
+    assert.strictEqual(p.requests.filter(r => r.body).length, 0, 'opening Catalog reads status only');
+  }
+
+  // A prepared model with a stale saved check needs an explicit Install.
+  // A provider that starts after Configure may be observed again, but it
+  // does not get a second Configure under the same click.
+  for (const outcome of ['ready', 'needs check after starting', 'approval changed', 'wrong model before Configure', 'wrong model after Configure']) {
+    const s = server({overview: {picture_models: [{...h.compact(), prepared: true}, h.full()]}});
+    s.record = {plan_id: s.state.plan.id, model_plan_id: 'klein-compact', picture_model_plan_ids: [], rules: [], granted: true};
+    let state = 'engine_check_needed', planID = s.state.plan.id, modelPlanID = 'klein-compact';
+    const needsCheck = 'The current PyTorch engine and model need their engine check';
+    const reply = () => {
+      const r = preparing(s);
+      r.enabled = true;
+      r.setup_plan_id = planID;
+      r.status = {...r.status, plan: {id: modelPlanID}, provider_configured: true, provider_configuring: false, ready: state === '',
+        readiness_state: state, readiness_reason: state === 'engine_check_needed' ? needsCheck : ''};
+      return r;
+    };
+    s.handle = (orig => (path, body) => {
+      if (path === '/setup/model/configure') {
+        state = ['ready', 'wrong model after Configure'].includes(outcome) ? '' : 'starting';
+        if (outcome === 'wrong model after Configure') modelPlanID = 'klein-full';
+        return reply();
+      }
+      if (path.startsWith('/setup/model?')) return reply();
+      return orig(path, body);
+    })(s.handle);
+    const p = await h.page(s.handle);
+    assert.strictEqual(p.summary().button, 'Install');
+    assert.strictEqual(p.summary().disabled, false);
+    assert.strictEqual(p.parts('model:klein-compact').line, needsCheck);
+    assert.strictEqual(p.parts('model:klein-compact').bar.hidden, true);
+    assert.strictEqual(p.requests.filter(r => r.body).length, 0, 'opening Catalog reads status only');
+    if (outcome === 'approval changed') planID = 'unrelated-plan';
+    if (outcome === 'wrong model before Configure') modelPlanID = 'klein-full';
+    await p.click();
+    for (let i = 0; i < 5; i++) await h.settled();
+    const requests = ['approval changed', 'wrong model before Configure'].includes(outcome) ? [] :
+      [{plan_id: 'klein-compact', setup_plan_id: s.record.plan_id, engine: 'pytorch'}];
+    assert.deepStrictEqual(p.posts('/setup/model/configure').map(r => r.body), requests);
+    assert.strictEqual(p.posts('/setup/model/start').length, 0);
+    assert.strictEqual(p.posts('/setup/model/advance').length, 0);
+    assert.strictEqual(p.posts('/setup/model/reconcile').length, 0);
+    if (outcome === 'ready') {
+      assert.strictEqual(p.summary().sentence, 'Changes applied.');
+    } else if (outcome === 'needs check after starting') {
+      assert.strictEqual(p.parts('model:klein-compact').line, 'Preparing');
+      state = 'engine_check_needed';
+      await p.runTimers();
+      assert.strictEqual(p.summary().sentence, "Couldn't check");
+      assert.strictEqual(p.parts('model:klein-compact').bar.hidden, true);
+      assert(h.allText(p.parts('model:klein-compact').body).includes('Error: ' + needsCheck));
+      assert.strictEqual(p.posts('/setup/model/configure').length, 1, 'wait polling cannot authorize another check');
+      assert(!p.timers.some(fn => String(fn).includes('setupInstallDrive')));
+    } else {
+      assert.strictEqual(p.summary().sentence, "Couldn't check");
+      assert(h.allText(p.parts('model:klein-compact').body).includes('The current model status does not match the approved picture setup.'));
+      assert(!p.timers.some(fn => String(fn).includes('setupInstallDrive')));
+    }
+  }
+
+  // A settled readiness status is neither a running preparation nor an
+  // install failure. It leaves the approved model and engine on their rows.
+  for (const [readiness_state, readiness_reason] of [
+    ['program_missing', 'Install Diffusers Image for OpenAbstractions from its own installer.'],
+    ['turned_off', 'Turned off'],
+    ['program_question', 'Waiting for your answer'],
+    ['registration_missing', "Can't make pictures: a registration is missing."],
+  ]) {
+    const s = server();
+    let prepared = false;
+    const blocked = () => {
+      const r = preparing(s);
+      r.status = {...r.status, provider_configuring: false, provider_configured: false, ready: false,
+        readiness_state, readiness_reason};
+      return r;
+    };
+    s.handle = (orig => (path, body) => {
+      if (path === '/setup/model/configure') { prepared = true; return blocked(); }
+      if (path === '/setup/model/start' || path.startsWith('/setup/model?')) return prepared ? blocked() : preparing(s);
+      return orig(path, body);
+    })(s.handle);
+    const p = await h.page(s.handle);
+    await p.tick('model:klein-compact');
+    await p.click();
+    for (let i = 0; i < 5; i++) await h.settled();
+    assert.strictEqual(p.summary().sentence, readiness_reason, readiness_state);
+    assert.strictEqual(p.summary().button, '');
+    for (const id of ['pytorch', 'model:klein-compact']) {
+      const line = readiness_state !== 'turned_off' ? readiness_reason : id.startsWith('model:')
+        ? 'Turned off · Turn on its engine to use this model.'
+        : "Turned off · Catalog couldn't confirm a registration to turn on.";
+      assert.strictEqual(p.parts(id).line, line);
+      assert.strictEqual(p.parts(id).bar.hidden, true);
+      assert(!h.allText(p.row(id)).includes('Set up'));
+    }
+    assert.strictEqual(p.posts('/setup/model/configure').length, 1);
+    assert.strictEqual(p.posts('/setup/model/reconcile').length, 0);
+    assert.strictEqual(p.posts('/setup/install/failed').length, 0);
+    assert(!p.timers.some(fn => String(fn).includes('setupInstallDrive')));
+  }
+
+  // A readiness failure shows its check-specific line with the technical
+  // reason on the model row, and ends the poll.
+  for (const [readiness_state, readiness_reason] of [
+    ['could_not_check', 'picture store inventory could not be read'],
+    ['engine_check_unavailable', 'The PyTorch model check needs loose files. It cannot check this model from its packs.'],
+  ]) {
+    const s = server();
+    const failedCheck = () => {
+      const r = preparing(s);
+      r.status = {...r.status, provider_configuring: false, readiness_state, readiness_reason};
+      return r;
+    };
+    s.handle = (orig => (path, body) => {
+      if (path === '/setup/model/configure') return failedCheck();
+      if (path.startsWith('/setup/model?') && readiness_state === 'could_not_check') return failedCheck();
+      if (path === '/setup/model/start' || path.startsWith('/setup/model?')) return preparing(s);
+      return orig(path, body);
+    })(s.handle);
+    const p = await h.page(s.handle);
+    await p.tick('model:klein-compact');
+    await p.click();
+    for (let i = 0; i < 5; i++) await h.settled();
+    assert.strictEqual(p.summary().button, 'Try again');
+    assert.strictEqual(p.summary().sentence, "Couldn't check");
+    assert.strictEqual(p.parts('model:klein-compact').line, "Couldn't check");
+    assert.strictEqual(p.parts('pytorch').line, "Couldn't check");
+    assert.strictEqual(p.parts('model:klein-compact').bar.hidden, true);
+    assert(h.allText(p.parts('model:klein-compact').body).includes('Error: ' + readiness_reason));
+    assert.strictEqual(p.posts('/setup/install/failed').length, 1);
+    assert.strictEqual(p.posts('/setup/model/configure').length, readiness_state === 'could_not_check' ? 0 : 1);
+    assert(!p.timers.some(fn => String(fn).includes('setupInstallDrive')));
+  }
+
   // A preparation the service still reports as running after the configure
   // request ends in the stall sentence with Try again.
   {
     let now = Date.parse('2026-11-09T12:00:00Z');
     class FakeDate extends Date { static now() { return now; } }
     const s = server();
-    s.handle = (orig => (path, body) => path === '/setup/model/start' || path === '/setup/model/configure' || path.startsWith('/setup/model?') ? preparing() : orig(path, body))(s.handle);
+    s.handle = (orig => (path, body) => path === '/setup/model/start' || path === '/setup/model/configure' || path.startsWith('/setup/model?') ? preparing(s) : orig(path, body))(s.handle);
     const p = await h.page(s.handle, {Date: FakeDate});
     await p.tick('model:klein-compact');
     await p.click();
@@ -789,37 +682,126 @@ const later = ms => new Date(Date.now() + ms).toISOString();
     assert(h.allText(p.parts('pytorch').body).includes('Technical details   Folder: C:\\pt Error: step apps: ' + refusal), h.allText(p.parts('pytorch').body));
   }
 
-  // The model host's pinned ZIP recovery sits in its row (Models links it
-  // as #setup-modelhost); an engine not prepared yet says so, with Prepare
-  // when OpenAbstractions carries it.
+  // An empty Apps group is hidden. Catalog displays download and publisher
+  // details only when their values are known.
+  {
+    const coding={id:'coding-unknown',title:'Coding model',download_bytes:0};
+    const s=server({overview:{desktop_integration:null,coding_model:coding}});
+    const p=await h.page(s.handle);
+    assert.strictEqual(p.get('setup-choices').hidden,true);
+    assert.deepStrictEqual(p.rowIDs('setup-app-rows'),[]);
+    assert.strictEqual(p.parts('coding').line,'');
+    assert(!h.facts(p.parts('coding').body).some(f=>/^(Download|Publisher):/.test(f)));
+    s.over.coding_model={...coding,download_bytes:2*GB,repository:'test-publisher/model'};
+    await p.context.setupReload();
+    assert.strictEqual(p.parts('coding').line,'2 GB download');
+    assert(h.facts(p.parts('coding').body).includes('Publisher: test publisher'));
+    assert(h.facts(p.parts('coding').body).includes('Download: 2 GB'));
+  }
+
+  // A clearable, turned-off package can be selected for removal. Turn on
+  // always uses the observed registration and disappears if it is unavailable.
+  {
+    const target = {name:'thenoise-image', revision:'providers-v2:review-off'};
+    const engine = {...h.engines().find(e => e.id === 'thenoise'), adapter:{installed:true},
+      readiness_state:'turned_off', readiness_reason:'Turned off', turn_on:target};
+    const s = server({overview:{engines:[...h.engines().filter(e => e.id !== 'thenoise'), engine]}});
+    let turnOn, refuse = true;
+    s.handle = (orig => (path, body) => {
+      if (path === '/registry/providers') {
+        turnOn = body;
+        if (refuse) return {Outcome:'unavailable', Reason:'registration_review'};
+        delete engine.turn_on;
+        return {Outcome:'applied'};
+      }
+      return orig(path, body);
+    })(s.handle);
+    const p = await h.page(s.handle);
+    const summary = p.row('thenoise').children[0];
+    const button = summary.children.find(n => n.id === 'setup-turn-on-thenoise');
+    assert.strictEqual(button.textContent, 'Turn on');
+    assert.strictEqual(button.hidden, false);
+    assert.strictEqual(summary.children[0].disabled, false, 'the installed package checkbox can be cleared');
+    await p.tick('thenoise', false);
+    assert.strictEqual(p.parts('thenoise').line, 'Turned off · Will be removed');
+    assert.strictEqual(button.disabled, true);
+    assert.strictEqual(p.summary().sentence, 'Removes TheNoise.');
+    await p.tick('thenoise', true);
+    await press(button);
+    assert.strictEqual(p.parts('thenoise').line, 'Turned off · This engine needs a registration and your approval before it can be turned on.');
+    assert(h.allText(p.parts('thenoise').body).includes('Error: registration_review'));
+    refuse = false;
+    await press(button);
+    assert.deepStrictEqual(turnOn, {edit:'turn_on', name:target.name, revision:target.revision});
+    assert.strictEqual(button.hidden, true);
+    assert.strictEqual(p.parts('thenoise').line, "Turned off · Catalog couldn't confirm a registration to turn on.");
+
+    delete engine.can_remove;
+    await p.context.setupReload();
+    assert.strictEqual(summary.children[0].disabled, true, 'remove requires the owning Setup capability');
+    assert(h.facts(p.parts('thenoise').body).includes('Remove: Catalog cannot remove this installation.'));
+  }
+
+  // The coding row keeps the model's name when known and the recommendation caption.
+  for (const [coding_model, title] of [[{}, 'Coding model'], [{title:'Qwen3.6 35B'}, 'Qwen3.6 35B']]) {
+    const p = await h.page(server({overview:{coding_model}}).handle);
+    assert.strictEqual(p.parts('coding').title, title);
+    assert.strictEqual(p.parts('coding').caption, 'Recommended for this computer');
+  }
+
+  // The pinned ZIP recovery stays on the package row. A verifiable package
+  // is ready to set up. A staged package has its own verified state.
   {
     const s = server();
     let staged = false;
     s.handle = (orig => (path, body) => path === '/setup/modelhost/chat' ? {available: true, plan_id: 'plan-1', feature: {installed: true}, engine: {staged, approval: 'Stage it', approval_digest: 'd', bundled: {available: true, approval_digest: 'b'}}, pin: {archive: 'llama.zip', release: 'b8000', size: 1000, sha256: 'e'.repeat(64)}}
       : path === '/setup/modelhost/engine/bundled' ? (staged = true, {staged: true}) : orig(path, body))(s.handle);
     const p = await h.page(s.handle, {location: {search: '?k=panel-key', hash: '#setup-modelhost'}});
-    assert.strictEqual(p.parts('modelhost').line, 'Not prepared yet.');
+    assert.strictEqual(p.parts('modelhost').line, 'Needs setting up before first use.');
     assert.strictEqual(p.parts('modelhost').details.open, true, 'the link opens the model host row under the Engines heading');
     const body = JSON.stringify(h.facts(p.parts('modelhost').body));
     assert(body.includes('Choose the engine ZIP…'), body);
     const prepare = p.row('modelhost').children[0].children[2];
-    assert.strictEqual(prepare.textContent, 'Prepare');
-    assert.strictEqual(prepare.hidden, false, 'Prepare shows while llama.cpp is not prepared');
+    assert.strictEqual(prepare.textContent, 'Set up');
+    assert.strictEqual(prepare.hidden, false, 'the current plan can prepare the bundled package');
     await prepare.onclick({preventDefault() {}});
     await h.settled();
     assert.deepStrictEqual(p.posts('/setup/modelhost/engine/bundled').map(r => r.body), [{plan_id: 'plan-1', approval_digest: 'b', confirm: true}]);
-    assert.strictEqual(p.parts('modelhost').line, 'Included with OpenAbstractions · Ready');
+    assert.strictEqual(p.parts('modelhost').line, 'Ready');
     assert.strictEqual(prepare.hidden, true);
   }
 
-  // A read that fails says nothing on the row: the runtime-down banner
-  // speaks for the page.
   {
     const s = server();
-    s.handle = (orig => (path, body) => path === '/setup/modelhost/chat' ? new Error('service resolution: runtime_unavailable') : orig(path, body))(s.handle);
-    const p = await h.page(s.handle);
+    s.handle = (orig => (path, body) => path === '/setup/modelhost/chat' ? {available: true, feature: {installed: true}, engine: {staged: false, bundled: {available: true, approval_digest: 'b'}}} : orig(path, body))(s.handle);
+    const warnings=[];
+    const p = await h.page(s.handle,{console:{...console,warn:message=>warnings.push(message)}});
+    const prepare = p.row('modelhost').children[0].children[2];
+    assert.strictEqual(p.parts('modelhost').line, '');
+    assert(warnings.includes('Catalog could not determine the local engine package status'));
+    assert.strictEqual(prepare.hidden, true, 'the bundled action needs a current plan');
+    await prepare.onclick({preventDefault() {}});
+    assert.deepStrictEqual(p.posts('/setup/modelhost/engine/bundled'), []);
+  }
+
+  // A failed reread both logs the gap and clears a previous Set up action.
+  {
+    const s = server();
+    let fail=false;
+    s.handle = (orig => (path, body) => path === '/setup/modelhost/chat'
+      ? fail ? new Error('service resolution: runtime_unavailable') : {available:true,plan_id:'p',feature:{installed:true},engine:{bundled:{available:true,approval_digest:'b'}}}
+      : orig(path, body))(s.handle);
+    const warnings=[];
+    const p = await h.page(s.handle,{console:{...console,warn:message=>warnings.push(message)}});
+    assert.strictEqual(p.parts('modelhost').line, 'Needs setting up before first use.');
+    const prepare=p.row('modelhost').children[0].children[2];
+    fail=true;await p.context.setupReadHost();
     assert.strictEqual(p.parts('modelhost').line, '');
     assert.strictEqual(p.parts('modelhost').lineState, 'idle');
+    assert(prepare.hidden);
+    assert(warnings.includes('Catalog could not determine the local engine package status'));
+    await prepare.onclick({preventDefault() {}});
+    assert.deepStrictEqual(p.posts('/setup/modelhost/engine/bundled'),[]);
   }
   done = true;
   console.log('setup page: ok');

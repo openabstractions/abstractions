@@ -48,14 +48,14 @@ func TestPanelNativeBlockedOutputRetiresAndJoins(t *testing.T) {
 	go func() { done <- frames.receive([]byte("input")) }()
 	select {
 	case <-output.entered:
-	case <-time.After(time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("controlled write did not start")
 	}
 	retired := make(chan struct{})
 	go func() { frames.retire(); close(retired) }()
 	select {
 	case <-retired:
-	case <-time.After(time.Second):
+	case <-time.After(testWait(t)):
 		_ = writer.Close() // settle the owned negative without leaving a blocked worker
 		<-done
 		<-retired
@@ -66,7 +66,7 @@ func TestPanelNativeBlockedOutputRetiresAndJoins(t *testing.T) {
 		if err == nil {
 			t.Fatal("closed output reported success")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("original writer did not join")
 	}
 	if err := frames.close(); err != nil {
@@ -119,7 +119,7 @@ func TestPanelNativeFaultUsesOriginalChildAck(t *testing.T) {
 	go func() { done <- child.frames.fault("1") }()
 	select {
 	case <-started:
-	case <-time.After(time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("fault did not reach original private child")
 	}
 	writer.mu.Lock()
@@ -177,7 +177,7 @@ func TestPanelNativePriorActivationCannotBlockCompletionAck(t *testing.T) {
 	go func() { completion <- child.frames.complete("1", []byte(`{"outcome":"applied","reason":""}`)) }()
 	select {
 	case <-first:
-	case <-time.After(time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("controlled completion did not start")
 	}
 	reader := make(chan error, 1)
@@ -193,7 +193,7 @@ func TestPanelNativePriorActivationCannotBlockCompletionAck(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testWait(t)):
 		_ = child.model.acknowledge("1", "") // release this fixture's original waiter
 		<-completion
 		<-reader
@@ -208,7 +208,7 @@ func TestPanelNativePriorActivationCannotBlockCompletionAck(t *testing.T) {
 	}()
 	select {
 	case <-second:
-	case <-time.After(time.Second):
+	case <-time.After(testWait(t)):
 		t.Fatal("second completion did not start")
 	}
 	if err := bridge.accept(nativeAsksReply{Kind: "owned-core-completed", ID: "2"}, nil); err != nil {

@@ -36,8 +36,7 @@ func messageConsentRecord(t *testing.T, run *selfRegisteredRun, subject rwire.Su
 // AB-1m, VISION 2026-10-31: only the person allows one assistant to message
 // or wake another, on this computer or from a paired one. Every enrolled
 // assistant, a party to the pair or not, reads forbidden on those questions,
-// never sees them listed, and leaves them pending without a permit, while the
-// unrelated one still answers a routine question.
+// never sees them listed, and leaves them pending without a permit.
 func TestMessageConsentQuestionsStayWithThePerson(t *testing.T) {
 	run := messagePartiesFixture(t)
 	f := run.f
@@ -47,10 +46,6 @@ func TestMessageConsentQuestionsStayWithThePerson(t *testing.T) {
 	f.enroll(t, f.comfy)
 	f.enroll(t, f.cli)
 	messagePartyGrant(t, run, false, true)
-	routine := f.ask(t, f.lemonade, inference.ActionComplete, "host:lemonade")
-	if !f.answerable(answerer{subject: f.cli}, routine, "allow") {
-		t.Fatal("control: the unrelated enrolled assistant cannot answer a routine question")
-	}
 	paired := rwire.Subject{Account: f.answerer.Account, Program: "remote:" + strings.Repeat("a", 64)}
 	start := "app:receiver/start:" + strings.Repeat("b", 64)
 	questions := []struct {
@@ -88,10 +83,10 @@ func TestMessageConsentQuestionsStayWithThePerson(t *testing.T) {
 	}
 }
 
-// AB-1m step 3, ASK-R3: an exact, expiring delegation answers no question of
-// a program its holder is paired with for messages, in either direction, and
-// answers again once the pair ends.
-func TestMessagingPairRefusesExactDelegation(t *testing.T) {
+// A stored exact delegation remains available as a Rights record. The party
+// check refuses either message direction, and the preview keeps permission
+// questions with the person even after the message permit is revoked.
+func TestMessagingPairAndStoredExactDelegation(t *testing.T) {
 	for _, reverse := range []bool{false, true} {
 		t.Run(map[bool]string{false: "forward", true: "reverse"}[reverse], func(t *testing.T) {
 			run := messagePartiesFixture(t)
@@ -106,19 +101,23 @@ func TestMessagingPairRefusesExactDelegation(t *testing.T) {
 			if _, err := f.a.rights.policy.ChangeRule(f.revision(t), f.answerer, asks.AnswerAction, resource, rights.RuleEdit{Permit: &permit, By: f.panel, TTL: 5 * time.Minute}, func() error { return nil }); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := f.a.authorizeAnswerer(run.ctx, f.me(), q, f.a.scope, "allow"); err != nil {
-				t.Fatal("control: exact delegation refused before the pair", err)
+			if grant, err := f.a.exactDelegation(f.answerer, f.comfy.Program, inference.ActionComplete, "host:lemonade", "allow"); err != nil || grant == nil {
+				t.Fatal("control: exact delegation was not stored", err)
 			}
+			parties := asks.FirstUseParties(q, f.comfy.Program)
 			messagePartyGrant(t, run, reverse, true)
-			if _, err := f.a.authorizeAnswerer(run.ctx, f.me(), q, f.a.scope, "allow"); !errors.Is(err, asks.ErrAnswererForbidden) {
-				t.Fatal("paired exact delegation", err)
+			if err := f.a.checkAnswerParties(run.ctx, f.me(), parties); !errors.Is(err, asks.ErrAnswererForbidden) {
+				t.Fatal("current messaging pair", err)
 			}
 			if outcome, _ := f.answer(f.me(), q.ID, "allow"); outcome != "forbidden" {
 				t.Fatal("paired exact delegation answered", outcome)
 			}
 			messagePartyGrant(t, run, reverse, false)
-			if _, err := f.a.authorizeAnswerer(run.ctx, f.me(), q, f.a.scope, "allow"); err != nil {
+			if err := f.a.checkAnswerParties(run.ctx, f.me(), parties); err != nil {
 				t.Fatal("ended pair still refuses", err)
+			}
+			if outcome, _ := f.answer(f.me(), q.ID, "allow"); outcome != "forbidden" {
+				t.Fatal("delegation bypassed the preview limit after the pair ended", outcome)
 			}
 		})
 	}

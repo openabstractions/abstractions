@@ -4,7 +4,9 @@ package win
 
 import (
 	"crypto/rand"
+	"errors"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -25,20 +27,27 @@ func TestToastShowBuildsQuietToastAndRemovesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer center.Close()
+	if _, err := center.Enabled(); err != nil {
+		t.Fatalf("the notifier setting reads for any sender: %v", err)
+	}
 	toast := Toast{XML: `<toast><visual><binding template="ToastGeneric"><text>OpenAbstractions test</text></binding></visual></toast>`, Tag: "a1", Group: "g1", Expires: time.Now().Add(time.Minute), Silently: true}
 	if err = center.Show(toast); err != nil {
-		if want := "COM call slot 6"; len(err.Error()) < len(want) || err.Error()[:len(want)] != want {
+		if errors.Is(err, ErrToastsDisabled) {
+			t.Skip("Windows disabled notifications for the test sender before showing the toast")
+		}
+		if !strings.HasPrefix(err.Error(), "COM call slot 6") {
 			t.Fatalf("only IToastNotifier.Show may refuse an unregistered sender: %v", err)
 		}
 	} else if err := center.Remove("a1", "g1"); err != nil {
 		t.Fatalf("the shown test toast must be removable: %v", err)
 	}
 	toast.XML = "<toast"
-	if err := center.Show(toast); err == nil || err.Error()[:9] != "toast XML" {
-		t.Fatalf("a malformed document is refused at load: %v", err)
+	err = center.Show(toast)
+	if errors.Is(err, ErrToastsDisabled) {
+		t.Skip("Windows disabled notifications for the test sender before loading malformed XML")
 	}
-	if _, err := center.Enabled(); err != nil {
-		t.Fatalf("the notifier setting reads for any sender: %v", err)
+	if err == nil || !strings.HasPrefix(err.Error(), "toast XML:") {
+		t.Fatalf("a malformed document is refused at load: %v", err)
 	}
 }
 

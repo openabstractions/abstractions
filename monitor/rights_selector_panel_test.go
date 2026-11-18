@@ -92,7 +92,7 @@ func TestServicePanelSelectorRightsUsesNativePublicPolicy(t *testing.T) {
 			t.Fatal("typed-only Read offered as a legacy exact permission")
 		}
 	}
-	checker, err := panelMachine().ResolveRightsSelector(context.Background(), exploreLocal)
+	checker, err := panelMachine().ResolveRightsAuthorizationV2(context.Background(), exploreLocal)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,15 +107,21 @@ func TestServicePanelSelectorRightsUsesNativePublicPolicy(t *testing.T) {
 			}
 			request.Resources = append(request.Resources, wire.ConcreteResource{Permission: key, Target: raw})
 		}
-		result, err := checker.CheckBatchContext(context.Background(), request)
+		result, err := checker.WithContext(context.Background()).CheckBatch(request)
 		if err != nil || result.Outcome != wire.BatchCheckOutcomeChecked || result.Revision != revision || len(result.Outcomes) != 2 || result.Outcomes[0] != wantAlpha || result.Outcomes[1] != wantBeta {
 			t.Fatalf("native public decisions %+v %v, want %s/%s", result, err, wantAlpha, wantBeta)
 		}
 	}
 	allDraft := use(empty.Revision, "all", "", true)
 	allDraft.TTLMS, allDraft.Why = 300000, "installation"
+	// A typed Allow saved from the Panel lasts until removed (architect ruling
+	// 31(b)); a lifetime on it is refused before the service.
+	if r := panelRequest(t, h, "/rights", allDraft); r.Code != 400 {
+		t.Fatalf("a timed typed Allow reached the service: %d %s", r.Code, r.Body.Bytes())
+	}
+	allDraft.TTLMS = 0
 	all := edit(allDraft)
-	if all.Outcome != "applied" || len(all.Current) != 1 || all.Current[0].Selector.Scope != "all" || all.Current[0].SetBy == nil || all.Current[0].SetBy.Account != target.Account || all.Current[0].SetBy.Program != target.Program || all.Current[0].Expires == "" || all.Current[0].Why != "installation" {
+	if all.Outcome != "applied" || len(all.Current) != 1 || all.Current[0].Selector.Scope != "all" || all.Current[0].SetBy == nil || all.Current[0].SetBy.Account != target.Account || all.Current[0].SetBy.Program != target.Program || all.Current[0].Expires != "" || all.Current[0].Why != "installation" {
 		t.Fatalf("All provenance/lifetime %+v", all)
 	}
 	check(all.Revision, credentials.ActionApply, credentials.ScopedUseResourceProfile, wire.DecisionOutcomePermitted, wire.DecisionOutcomePermitted)
@@ -145,7 +151,12 @@ func TestServicePanelSelectorRightsUsesNativePublicPolicy(t *testing.T) {
 		t.Fatalf("remove One %+v", removed)
 	}
 	check(removed.Revision, credentials.ActionApply, credentials.ScopedUseResourceProfile, wire.DecisionOutcomePermitted, wire.DecisionOutcomePermitted)
-	bundle := edit(rightsEdit{Edit: "set", Revision: removed.Revision, Account: target.Account, Program: target.Program, BundleRef: credentials.FullControlBundle, Scope: "one", CredentialName: "alpha", Permit: true, TTLMS: 300000, Why: "finite operation test"})
+	timedBundle := rightsEdit{Edit: "set", Revision: removed.Revision, Account: target.Account, Program: target.Program, BundleRef: credentials.FullControlBundle, Scope: "one", CredentialName: "alpha", Permit: true, TTLMS: 300000, Why: "finite operation test"}
+	if r := panelRequest(t, h, "/rights", timedBundle); r.Code != 400 {
+		t.Fatalf("a timed bundle Allow reached the service: %d %s", r.Code, r.Body.Bytes())
+	}
+	timedBundle.TTLMS = 0
+	bundle := edit(timedBundle)
 	if bundle.Outcome != "applied" || len(bundle.Current) != 6 || bundle.BundleOrigin == nil || bundle.BundleOrigin.Original != 6 || bundle.BundleOrigin.Digest != empty.Bundles[0].DefinitionDigest {
 		t.Fatalf("frozen bundle %+v", bundle)
 	}

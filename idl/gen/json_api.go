@@ -54,6 +54,11 @@ func goJSONAPI(b *strings.Builder, s *Definition) {
 	b.WriteString("\n// FromJSON reads one record from data into v, a pointer to a record of this\n// package. A refused input returns *Refusal.\nfunc FromJSON(data []byte, v any) error {\n\tr := &reader{buf: data}\n\tr.ws()\n\tswitch p := v.(type) {\n")
 	for _, st := range recs {
 		fmt.Fprintf(b, "\tcase *%s:\n\t\tif p == nil {\n\t\t\treturn &Refusal{Word: \"wrong_type\"}\n\t\t}\n\t\tx, err := r.decode%s()\n\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n\t\tr.ws()\n\t\tif r.pos < len(r.buf) {\n\t\t\treturn r.refuse(\"trailing_bytes\")\n\t\t}\n", st.Name, st.Name)
+		if check := membersOneNamed(s, st, "go"); check != "" {
+			check = strings.ReplaceAll(check, "v.", "x.")
+			check = strings.ReplaceAll(check, "return nil, r.refuse", "return r.refuse")
+			b.WriteString(indentLines(check, "\t"))
+		}
 		if derivesDocument(s, st) {
 			b.WriteString("\t\tif err := r.derive(x); err != nil {\n\t\t\treturn err\n\t\t}\n")
 		}
@@ -101,6 +106,9 @@ def from_json(kind, data):
 		if derivesDocument(s, st) {
 			fmt.Fprintf(b, "    if kind is %s:\n        _derive(r, v)\n", pyClass(s, st.Name))
 		}
+		if check := membersOneNamed(s, st, "python"); check != "" {
+			fmt.Fprintf(b, "    if kind is %s:\n%s", pyClass(s, st.Name), indentLines(check, "    "))
+		}
 	}
 	b.WriteString("    return v\n")
 }
@@ -141,6 +149,9 @@ export function fromJson(kind, data) {
 		if derivesDocument(s, st) {
 			fmt.Fprintf(b, "  if (kind === %q) derive(r, v);\n", jsStem(st.Name))
 		}
+		if check := membersOneNamed(s, st, "javascript"); check != "" {
+			fmt.Fprintf(b, "  if (kind === %q) {\n%s  }\n", jsStem(st.Name), indentLines(check, "  "))
+		}
 	}
 	b.WriteString("  return v;\n}\n")
 }
@@ -175,6 +186,7 @@ func rsJSONAPI(b *strings.Builder, s *Definition) {
 		}
 		fmt.Fprintf(b, "\nimpl JsonRecord for %s {\n    fn to_json(&self) -> ::std::vec::Vec<u8> {\n        let mut out = ::std::vec::Vec::new();\n        enc_%s(&mut out, self, 0);\n        out\n    }\n", st.Name, fn)
 		fmt.Fprintf(b, "    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {\n        let mut r = Reader { buf: data, pos: 0, depth: 0 };\n        r.skip_ws();\n        %s = decode_%s(&mut r)?;\n        r.skip_ws();\n        if r.pos < r.buf.len() {\n            return r.refuse(\"trailing_bytes\");\n        }\n", bind, fn)
+		b.WriteString(indentLines(membersOneNamed(s, st, "rust"), "    "))
 		if derivesDocument(s, st) {
 			b.WriteString("        derive(&r, &mut v)?;\n")
 		}
@@ -192,6 +204,7 @@ func cppJSONAPI(b *strings.Builder, s *Definition) {
 		fn := cppFn(st.Name)
 		fmt.Fprintf(b, "\ninline std::string to_json(const %s& v) {\n    std::string out;\n    detail::enc_%s(out, v, 0);\n    return out;\n}\n", st.Name, fn)
 		fmt.Fprintf(b, "\ntemplate <> inline %s from_json<%s>(std::string_view data) {\n    detail::Reader r{data};\n    r.skip_ws();\n    %s v = detail::decode_%s(r);\n    r.skip_ws();\n    if (r.pos < r.buf.size()) r.refuse(\"trailing_bytes\");\n", st.Name, st.Name, st.Name, fn)
+		b.WriteString(membersOneNamed(s, st, "cpp"))
 		if derivesDocument(s, st) {
 			b.WriteString("    detail::derive(r, v);\n")
 		}

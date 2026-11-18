@@ -8,14 +8,12 @@ import (
 
 	wire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
-	facade "github.com/openabstractions/abstraction-facade/go"
 	"github.com/openabstractions/abstraction-identity/listen"
 )
 
-// pageServer is a fake asks frame server: every call answers with page.
-func pageServer(t *testing.T, page wire.OperatorPage, calls *int) listen.FrameClient {
+// pageServer is a fake asks frame server: every call answers with encoded.
+func pageServer(t *testing.T, encoded []byte, calls *int) listen.FrameClient {
 	t.Helper()
-	encoded := wire.EncodeOperatorPage(&page)
 	return listen.FrameClient{Endpoint: "explicit-fixture", Dialer: func(context.Context, string) (net.Conn, error) {
 		*calls++
 		caller, server := net.Pipe()
@@ -47,21 +45,17 @@ func pageServer(t *testing.T, page wire.OperatorPage, calls *int) listen.FrameCl
 	}}
 }
 
-// An unavailable question book is unavailable to the tray after one call.
-// The earlier tray reader re-read the first page 64 times and reported an
+// An unavailable question book is an error to the tray after one call. The
+// earlier tray reader re-read the first page 64 times and reported an
 // available runtime with no pending questions.
-func TestTrayPollReportsUnavailableBook(t *testing.T) {
+func TestTrayObserveReportsUnavailableBook(t *testing.T) {
 	for _, outcome := range []wire.OperatorPageOutcome{wire.OperatorPageOutcomeUnavailable, wire.OperatorPageOutcomeForbidden} {
 		calls := 0
-		transport := pageServer(t, wire.OperatorPage{Outcome: outcome}, &calls)
-		previous := resolveTrayOperator
-		resolveTrayOperator = func(context.Context, *facade.Machine) (*askclient.Operator, error) {
-			return askclient.NewOperatorWithTransport(transport), nil
-		}
-		fresh, operator, unavailable := pollTray(context.Background(), nil, newTrayAnnouncer())
-		resolveTrayOperator = previous
-		if !unavailable || fresh != nil || operator != nil || calls != 1 {
-			t.Fatalf("%s: fresh=%v unavailable=%v calls=%d", outcome, fresh, unavailable, calls)
+		transport := pageServer(t, wire.EncodeOccurrenceChangePage(&wire.OccurrenceChangePage{Outcome: outcome, Changes: []wire.OccurrenceChange{}}), &calls)
+		operator := askclient.NewOperatorWithTransport(transport)
+		observed, err := observeTray(t.Context(), operator, defaultPresenterPermissions, "", 0, newTrayAnnouncer())
+		if err == nil || observed.fresh != nil || calls != 1 {
+			t.Fatalf("%s: observed=%+v err=%v calls=%d", outcome, observed, err, calls)
 		}
 	}
 }

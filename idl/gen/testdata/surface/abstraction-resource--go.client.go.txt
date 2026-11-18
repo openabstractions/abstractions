@@ -26,10 +26,31 @@ const EvidenceVerified
 const EvidenceClaimed
 func EvidenceValues() []Evidence
 func ParseEvidence(word string) (Evidence, bool)
+type GroupChangeOutcome wire.GroupChangeOutcome
+const GroupChangeOutcomeApplied
+const GroupChangeOutcomeUnknownLease
+const GroupChangeOutcomeNotPermitted
+const GroupChangeOutcomeOtherPool
+const GroupChangeOutcomeFull
+const GroupChangeOutcomeInvalid
+const GroupChangeOutcomeUnavailable
+const GroupChangeOutcomeForbidden
+func GroupChangeOutcomeValues() []GroupChangeOutcome
+func ParseGroupChangeOutcome(word string) (GroupChangeOutcome, bool)
+type GroupChangeResult wire.GroupChangeResult
 type Holder wire.Holder
 var KnownResources
 type Lease wire.Lease
 type LeaseChange wire.LeaseChange
+type PendingAcquire wire.PendingAcquire
+type PendingOutcome wire.PendingOutcome
+const PendingOutcomeWaiting
+const PendingOutcomeNone
+const PendingOutcomeInvalid
+const PendingOutcomeForbidden
+const PendingOutcomeUnavailable
+func PendingOutcomeValues() []PendingOutcome
+func ParsePendingOutcome(word string) (PendingOutcome, bool)
 type ProcessBindOutcome wire.ProcessBindOutcome
 const ProcessBindOutcomeBound
 const ProcessBindOutcomeUnverifiable

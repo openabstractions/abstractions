@@ -15,7 +15,7 @@ import (
 	"unicode/utf8"
 
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
-	"github.com/openabstractions/abstraction-facade/go/client"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
@@ -30,10 +30,8 @@ import (
 // promotes it to a retained chat, whose existing start path then runs.
 
 const (
-	messageDiscoveryFresh   = 60 * time.Second
-	messageDiscoveryWait    = 2 * time.Second
-	messageDiscoveryStale   = 10 * time.Minute
-	messageDiscoveryRefresh = 15 * time.Second
+	messageDiscoveryFresh = 60 * time.Second
+	messageDiscoveryStale = 10 * time.Minute
 	// messageDiscoveryForceGap is the least time between two refreshes a Send
 	// to an unknown conversation may force for one agent.
 	messageDiscoveryForceGap = 10 * time.Second
@@ -42,10 +40,15 @@ const (
 // messageDiscovery keeps one snapshot of each agent's conversations with at
 // most one refresh in flight per agent.
 type messageDiscovery struct {
-	mu    sync.Mutex
-	apps  map[string]*messageDiscoverySnapshot
-	fetch func(context.Context, string) ([]applicationAttachSession, error)
-	now   func() time.Time
+	mu   sync.Mutex
+	apps map[string]*messageDiscoverySnapshot
+	// lifetime is the runtime's context. A refresh is shared by every
+	// caller that waits for it and has no caller of its own: it runs until
+	// the runtime ends or the launcher's registered recipe bound ends it.
+	// Each caller's wait ends with that caller's context.
+	lifetime context.Context
+	fetch    func(context.Context, string) ([]applicationAttachSession, error)
+	now      func() time.Time
 }
 
 type messageDiscoverySnapshot struct {
@@ -54,11 +57,11 @@ type messageDiscoverySnapshot struct {
 	done      chan struct{}
 }
 
-func newMessageDiscovery(fetch func(context.Context, string) ([]applicationAttachSession, error), now func() time.Time) *messageDiscovery {
+func newMessageDiscovery(lifetime context.Context, fetch func(context.Context, string) ([]applicationAttachSession, error), now func() time.Time) *messageDiscovery {
 	if now == nil {
 		now = time.Now
 	}
-	return &messageDiscovery{apps: map[string]*messageDiscoverySnapshot{}, fetch: fetch, now: now}
+	return &messageDiscovery{apps: map[string]*messageDiscoverySnapshot{}, lifetime: lifetime, fetch: fetch, now: now}
 }
 
 // start begins a refresh of the agent's snapshot when it is older than 60
@@ -96,19 +99,15 @@ func (m *messageDiscovery) current(application string) []applicationAttachSessio
 	return snap.sessions
 }
 
-// wait waits for every given refresh until one shared 2-second deadline,
-// and reports whether every refresh ended in time.
+// messageDiscoveryAwait waits for every given refresh to end, within the
+// caller's context, and reports whether every one ended before it.
 func messageDiscoveryAwait(ctx context.Context, pending []<-chan struct{}) bool {
-	timer := time.NewTimer(messageDiscoveryWait)
-	defer timer.Stop()
 	for _, done := range pending {
 		if done == nil {
 			continue
 		}
 		select {
 		case <-done:
-		case <-timer.C:
-			return false
 		case <-ctx.Done():
 			return false
 		}
@@ -116,27 +115,42 @@ func messageDiscoveryAwait(ctx context.Context, pending []<-chan struct{}) bool 
 	return true
 }
 
+// awaited starts the agent's refresh as start allows and returns the one the
+// caller waits for: a forced refresh, or the refresh of an agent that has no
+// usable snapshot yet. An agent with a usable snapshot answers from it while
+// its refresh runs.
+func (m *messageDiscovery) awaited(application string, force bool) <-chan struct{} {
+	done := m.start(application, force)
+	if force || done == nil {
+		return done
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if snap := m.apps[application]; snap != nil && !snap.at.IsZero() && m.now().Sub(snap.at) <= messageDiscoveryStale {
+		return nil
+	}
+	return done
+}
+
 // sessions answers one agent's snapshot, refreshing it as start allows.
 func (m *messageDiscovery) sessions(ctx context.Context, application string, force bool) []applicationAttachSession {
-	messageDiscoveryAwait(ctx, []<-chan struct{}{m.start(application, force)})
+	messageDiscoveryAwait(ctx, []<-chan struct{}{m.awaited(application, force)})
 	return m.current(application)
 }
 
-// warm starts every agent's refresh first and then waits once, so a listing
-// over several agents waits at most 2 seconds in all. It reports whether
-// every refresh ended within that wait.
+// warm starts every agent's refresh first and then waits once for those
+// without a usable snapshot, within the caller's context. It reports whether
+// every awaited refresh ended before the caller's context did.
 func (m *messageDiscovery) warm(ctx context.Context, applications []string) bool {
 	pending := make([]<-chan struct{}, 0, len(applications))
 	for _, application := range applications {
-		pending = append(pending, m.start(application, false))
+		pending = append(pending, m.awaited(application, false))
 	}
 	return messageDiscoveryAwait(ctx, pending)
 }
 
 func (m *messageDiscovery) refresh(application string, snap *messageDiscoverySnapshot, done chan struct{}) {
-	ctx, cancel := context.WithTimeout(context.Background(), messageDiscoveryRefresh)
-	defer cancel()
-	sessions, err := m.fetch(ctx, application)
+	sessions, err := m.fetch(m.lifetime, application)
 	m.mu.Lock()
 	if err == nil {
 		snap.sessions, snap.at = sessions, m.now()
@@ -202,7 +216,7 @@ func discoveredSessions(raw []byte, name func(string) string) ([]applicationAtta
 			continue
 		}
 		session := applicationAttachSession{Context: name(s.Chat), Updated: s.Updated, Chat: s.Chat, Origin: s.Origin, Mode: s.Mode}
-		session.Title, _ = client.NormalizeChatTitle(s.Title)
+		session.Title, _ = appservice.NormalizeChatTitle(s.Title)
 		if filepath.IsAbs(s.Cwd) && utf8.ValidString(s.Cwd) && len(s.Cwd) <= 4096 {
 			cwd := filepath.Clean(s.Cwd)
 			session.Folder = filepath.Base(cwd)
@@ -440,15 +454,15 @@ func (h *applicationsHost) messageChatKnown(ctx context.Context, actor messageAc
 	}
 	for _, row := range rows {
 		if row.Context == contextName {
-			return true, nil, nil
+			return !row.Archived, nil, nil
 		}
 	}
 	if !discover {
 		return false, nil, nil
 	}
 	// The sender's and the receiver's refreshes start together under one
-	// 2-second wait, as a listing's do. A forced refresh runs only when that
-	// wait ended in time: a Send waits about 2 seconds at most.
+	// wait within the caller's context, as a listing's do. A forced refresh
+	// runs only when that wait ended before the caller's context did.
 	d := h.directory
 	var project string
 	var sessions []applicationAttachSession
@@ -489,10 +503,13 @@ func (h *applicationsHost) messageChatKnown(ctx context.Context, actor messageAc
 // promoteDiscoveredChat writes the retained binding a bind would write for a
 // discovered conversation, from its discovered facts. Its name stays the one
 // the listing showed.
-func (h *applicationsHost) promoteDiscoveredChat(ctx context.Context, program string, s applicationAttachSession) error {
+func (h *applicationsHost) promoteDiscoveredChat(ctx context.Context, receiver applicationAgentImage, s applicationAttachSession) error {
+	if receiver.enrollmentIdentity == "" {
+		return errMessageChatEnrollmentUnproven
+	}
 	row := discoveredChatRecord(s)
 	claim := &msg.ChatBinding{ChatID: s.Chat, ChatTitle: s.Title, Launch: row.Launch}
-	name, err := h.messages.contextForChat(ctx, h.directory.owner, program, s.Chat, claim)
+	name, err := h.messages.contextForAdmittedChat(ctx, h.directory.owner, receiver.Program, s.Chat, messageChatAdmission{Identity: receiver.enrollmentIdentity, KeptMs: receiver.enrollmentKeptMs}, claim)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,57 @@
+{
+   "magic": 7,
+   "tags": [
+      "a",
+      "b.c",
+      "x:y"
+   ],
+   "colors": [
+      "red",
+      "BLUE-ish",
+      "green"
+   ],
+   "inner": {
+      "small": -5,
+      "note": "n",
+      "extra": {
+         "deep": [
+            1,
+            2,
+            {
+               "a": null
+            }
+         ]
+      }
+   },
+   "inners": [
+      {
+         "small": 0
+      },
+      {
+         "small": 1,
+         "note": ""
+      }
+   ],
+   "default": "kw",
+   "moods": [
+      "calm",
+      "weird"
+   ],
+   "color": "green",
+   "shade": "red",
+   "mood": "x",
+   "temper": "busy",
+   "count": 0,
+   "level": 3,
+   "flag": false,
+   "lit": true,
+   "extra": {
+      "small": 5
+   },
+   "name": "ab",
+   "words": [
+      "",
+      "x",
+      "\u00e9\"\\"
+   ]
+}

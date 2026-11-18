@@ -1,7 +1,7 @@
 // Inert C ABI recorder: exercises public client headers without native IPC.
 // This fixture supplies the ABI itself, including when SDK targets use a DLL.
 #undef ABSTRACTION_IPC_SHARED
-#include <abstraction/facade/inference.hpp>
+#include <abstraction/facade/client.hpp>
 #include <cstring>
 #include <iostream>
 namespace ipc=abstraction::ipc;
@@ -76,8 +76,8 @@ int main(){try{
  resolver=resolver.with_cancellation(cancellation.token()).with_server_expectation(ipc::ServerExpectation{2,"1000","/trusted/runtime"});
  for(int operation=0;operation<3;operation++){
   for(int limit: {2000,120000,0}){
-   auto chat=limit?facade::resolve_inference(resolver,{},facade::Scope::Local,ipc::Clock::now()+std::chrono::milliseconds(limit))
-                  :facade::resolve_inference(resolver,{},facade::Scope::Local);
+   auto chat=limit?facade::resolve_inference_chat(resolver,{},facade::Scope::Local,ipc::Clock::now()+std::chrono::milliseconds(limit))
+                  :facade::resolve_inference_chat(resolver,{},facade::Scope::Local);
    calls.clear();invoke(chat,operation);
    check(calls.size()==1,"one call without retry");
    auto call=calls.back();
@@ -116,7 +116,7 @@ int main(){try{
   check(refused&&calls.empty(),"expired operator deadline reached transport");
  }
 #endif
- auto chat=facade::resolve_inference(resolver,{},facade::Scope::Local);
+ auto chat=facade::resolve_inference_chat(resolver,{},facade::Scope::Local);
  auto client=facade::resolve_inference_operator(resolver,{},facade::Scope::Local);
  cancellation.cancel();
  for(int operation=0;operation<3;operation++){

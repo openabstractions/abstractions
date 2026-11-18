@@ -119,6 +119,12 @@ func TestNativeCompletionRefusesImageForSelectedTextOnlyModel(t *testing.T) {
 	cfg := fixture.NewConfig("capability")
 	cfg.JobRoot, cfg.ChatV3, cfg.Allowed = filepath.Join(dir, "jobs"), true, []string{binary}
 	cfg.Hosts = []*router.Host{host}
+	cfg.LocalHTTP = func(_ context.Context, selected *router.Host) (*http.Client, error) {
+		if selected.Name != host.Name || selected.Base != host.Base {
+			return nil, errors.New("unexpected image capability fixture host")
+		}
+		return engine.Client(), nil
+	}
 	var requestedRoutes atomic.Int64
 	var denyInventory, denyHost atomic.Bool
 	cfg.CompletePolicy = func(_ inference.Subject, resource string) bool {

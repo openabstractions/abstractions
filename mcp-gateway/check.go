@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 
 	"github.com/openabstractions/abstraction-facade/go-core/childproc"
 	"strings"
@@ -129,6 +130,14 @@ func checkConnection(ctx context.Context, output io.Writer, selectEndpoint func(
 	}()
 	checkLine(output, "MCP: connected")
 	tools, err := session.ListTools(ctx, nil)
+	if err == nil && tools != nil && slices.ContainsFunc(tools.Tools, func(tool *mcp.Tool) bool { return tool != nil && tool.Name == gateway.ToolToolsMore }) &&
+		!slices.ContainsFunc(tools.Tools, func(tool *mcp.Tool) bool { return tool != nil && tool.Name == gateway.ToolApplications }) {
+		// oa_applications_list joins the session's list with its group
+		// (MCPG-T1).
+		if _, err = session.CallTool(ctx, &mcp.CallToolParams{Name: gateway.ToolToolsMore, Arguments: map[string]any{"group": "applications"}}); err == nil {
+			tools, err = session.ListTools(ctx, nil)
+		}
+	}
 	if err != nil || !checkReadTools(tools) {
 		checkLine(output, "MCP tools: unavailable or invalid read-only declarations; OA reads not attempted")
 		return 1

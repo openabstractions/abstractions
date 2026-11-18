@@ -58,7 +58,7 @@ func checkWords(e emitted) error {
 	// Intrinsic endpoint records retain the canonical base definition's own
 	// refusal vocabulary. Target-schema reachability remains independent.
 	intrinsic := map[string]bool{}
-	if (e.lang == "go" || e.lang == "cpp") && !e.def.NoIPC && hasReplies(e.def) {
+	if usesIntrinsicEndpoint(e.def, e.lang) {
 		for _, word := range endpointTypes().Words() {
 			intrinsic[word] = true
 		}
@@ -72,7 +72,7 @@ func checkWords(e emitted) error {
 		whole = e.def
 	}
 	reachabilityBody := e.whole
-	if (e.lang == "go" || e.lang == "cpp") && !whole.NoIPC && hasReplies(whole) {
+	if usesIntrinsicEndpoint(whole, e.lang) {
 		schema := *whole
 		schema.SuppressIntrinsicEndpoint = true
 		for _, backend := range backends {
@@ -91,13 +91,16 @@ func checkWords(e emitted) error {
 		reachable[m[1]] = true
 	}
 	var undeclared, unreachable []string
+	selectedCRecords := e.lang == "c" && e.def.Document == "" && whole.Document != ""
 	for w := range said {
 		if !declared[w] && !intrinsic[w] {
 			undeclared = append(undeclared, w)
 		}
 	}
 	for w := range declared {
-		if !reachable[w] {
+		// C selects only the records its codec profile can represent. Refusal
+		// numbering still comes from the owner, including words used by its IPC.
+		if !reachable[w] && !selectedCRecords {
 			unreachable = append(unreachable, w)
 		}
 	}

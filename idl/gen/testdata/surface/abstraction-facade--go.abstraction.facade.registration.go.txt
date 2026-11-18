@@ -132,6 +132,32 @@ func (DescriptionOutcome) UnmarshalJSON(data []byte) error
 func DescriptionOutcomeValues() []DescriptionOutcome
 func (DescriptionOutcome) IsKnown() bool
 func (DescriptionOutcome) Known() bool
+type SettingKind string
+const SettingKindBoolean
+const SettingKindInteger
+const SettingKindBytes
+const SettingKindDuration
+const SettingKindText
+const SettingKindChoice
+func SettingKindValues() []SettingKind
+func (SettingKind) IsKnown() bool
+func (SettingKind) Known() bool
+type PanelSectionKind string
+const PanelSectionKindStatus
+const PanelSectionKindCommands
+const PanelSectionKindSettings
+const PanelSectionKindFolders
+const PanelSectionKindPane
+const PanelSectionKindAgent
+func PanelSectionKindValues() []PanelSectionKind
+func (PanelSectionKind) IsKnown() bool
+func (PanelSectionKind) Known() bool
+type PanelInputSource string
+const PanelInputSourceEntity
+const PanelInputSourceFolder
+func PanelInputSourceValues() []PanelInputSource
+func (PanelInputSource) IsKnown() bool
+func (PanelInputSource) Known() bool
 type CleanupState uint32
 const CleanupStateDone
 const CleanupStatePending
@@ -173,6 +199,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode
 func (ServiceErrorCode) IsKnown() bool
 func (ServiceErrorCode) Known() bool
@@ -294,6 +321,21 @@ type ModelRecipe struct
   Engine string
   Modalities []string
   Objects []RecipeObject
+type OfferFile struct
+  Role string
+  Name string
+  Artifact oaImported2
+  Sources []oaImported3
+type ModelOffer struct
+  Model string
+  Title string
+  Engine string
+  Modalities []string
+  License string
+  Terms string
+  Files []OfferFile
+type ModelOffers struct
+  Offers []ModelOffer
 type ScopedModel struct
   Modality string
   Model string
@@ -320,7 +362,7 @@ type ServerFacet struct
   Hosted bool
   Modalities []string
   Credential string
-  Ceiling *oaImported2
+  Ceiling *oaImported4
 type RemoteFacet struct
   Name string
   Endpoint string
@@ -333,7 +375,7 @@ type HostRecipe struct
   ReadinessDeadlineMs int32
 type ActivationVerb struct
   Name string
-  Class oaImported3
+  Class oaImported5
   InputSchema Raw
 type RequestedPermission struct
   Action string
@@ -348,19 +390,66 @@ type ModelNeed struct
   Placement Placement
   Reserve int64
 type Needs struct
-  Files []oaImported4
+  Files []oaImported6
   Models []ModelNeed
 type Chooser struct
   Name string
   Modality string
 type Choosers struct
   Entries []Chooser
+type SettingDeclaration struct
+  Key string
+  Kind SettingKind
+  Description string
+  Minimum *int64
+  Maximum *int64
+  Choices []string
+  Lockable bool
+  DefaultBoolean bool
+  DefaultNumber *int64
+  DefaultText string
+type PanelInput struct
+  Command string
+  Member string
+  Source PanelInputSource
+type PanelPane struct
+  Bundle string
+  SHA256 string
+  API string
+type PanelSection struct
+  ID string
+  Title string
+  Kind PanelSectionKind
+  Context string
+  Keys []string
+  Setup bool
+  Pane *PanelPane
+  Inputs []PanelInput
+  Commands []string
+type PanelDeclaration struct
+  Sections []PanelSection
+type AgentHost struct
+  Program string
+  Signer string
+  UninstallKey string
+type BoxWidening struct
+  Kind string
+  Reason string
+type BoxDeclaration struct
+  Widenings []BoxWidening
+  Host *AgentHost
+type PanelManifest struct
+  Name string
+  Settings []SettingDeclaration
+  Panel *PanelDeclaration
+  AgentHost *AgentHost
+  Box *BoxDeclaration
 type Manifest struct
   Version string
   Name string
   Title string
   Description string
-  Offers oaImported5
+  Offers oaImported7
   Host HostRecipe
   ScriptHost bool
   Requests []RequestedPermission
@@ -386,7 +475,7 @@ type Publisher struct
 type ApplicationReading struct
   Name string
   ManifestDigest string
-  Instances []oaImported6
+  Instances []oaImported8
   OwnedInstances []string
 type FacetReference struct
   Kind FacetKind
@@ -434,6 +523,13 @@ type Page struct
   Removals []RemovalReceipt
   Reason string
   Refusal *oaImported1
+type ProviderOffers struct
+  Provider string
+  Offers []ModelOffer
+type OffersPage struct
+  Outcome Outcome
+  Providers []ProviderOffers
+  Next string
 type EndpointRefusalDetail struct
   Source EndpointRefusalSource
   Decision EndpointRefusalDecision
@@ -479,6 +575,8 @@ type FrameWriter interface
   WriteFrame(frame []byte) error
 type DispatchError string
 func (DispatchError) Error() string
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
 func ServiceName(frame []byte) (string, error)
 func ServiceMethod(frame []byte) (service string, method string, err error)
 type FrameExchanger interface
@@ -498,6 +596,7 @@ type ServedService interface
   ServiceContract() string
 func ServeEndpoint(frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error)
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
 type EndpointV2 interface
@@ -508,6 +607,8 @@ type EndpointV2Client struct
 func NewEndpointV2Client(t EndpointV2Transport) *EndpointV2Client
 type EndpointV2Dispatcher struct
   Handler EndpointV2
+  HandlerFor func(ctx context.Context) EndpointV2
+func (EndpointV2Client) WithContext(ctx context.Context) *EndpointV2Client
 func (EndpointV2Dispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (EndpointV2Client) Describe() (result Description, err error)
 func (EndpointV2Dispatcher) DescribeService() (contract string, ready bool, why string)
@@ -516,6 +617,7 @@ func (EndpointV2Dispatcher) ServiceContract() string
 func (EndpointV2Dispatcher) DescribeServiceDefinitionHash() string
 func (EndpointV2Dispatcher) WriteFrame(frame []byte) error
 func (EndpointV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (EndpointV2Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type RegistryV3 interface
   Registrations(cursor string, limit int64) (Page, error)
   Register(registration RegistrationSpec) (Change, error)
@@ -523,12 +625,16 @@ type RegistryV3 interface
   Remove(expectedRevision string, facet FacetReference) (Change, error)
   SetEnabled(expectedRevision string, facet FacetReference, enabled bool) (Change, error)
   Observe(cursor string, waitMs int64) (Page, error)
+  DeclareOffers(provider string, offers []ModelOffer) (Change, error)
+  ListOffers(cursor string) (OffersPage, error)
 type RegistryV3Transport interface
   FrameExchanger
 type RegistryV3Client struct
 func NewRegistryV3Client(t RegistryV3Transport) *RegistryV3Client
 type RegistryV3Dispatcher struct
   Handler RegistryV3
+  HandlerFor func(ctx context.Context) RegistryV3
+func (RegistryV3Client) WithContext(ctx context.Context) *RegistryV3Client
 func (RegistryV3Dispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (RegistryV3Client) Registrations(cursor string, limit int64) (result Page, err error)
 func (RegistryV3Client) Register(registration RegistrationSpec) (result Change, err error)
@@ -536,12 +642,15 @@ func (RegistryV3Client) Replace(expectedRevision string, registration Registrati
 func (RegistryV3Client) Remove(expectedRevision string, facet FacetReference) (result Change, err error)
 func (RegistryV3Client) SetEnabled(expectedRevision string, facet FacetReference, enabled bool) (result Change, err error)
 func (RegistryV3Client) Observe(cursor string, waitMs int64) (result Page, err error)
+func (RegistryV3Client) DeclareOffers(provider string, offers []ModelOffer) (result Change, err error)
+func (RegistryV3Client) ListOffers(cursor string) (result OffersPage, err error)
 func (RegistryV3Dispatcher) DescribeService() (contract string, ready bool, why string)
 func (RegistryV3Dispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (RegistryV3Dispatcher) ServiceContract() string
 func (RegistryV3Dispatcher) DescribeServiceDefinitionHash() string
 func (RegistryV3Dispatcher) WriteFrame(frame []byte) error
 func (RegistryV3Dispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (RegistryV3Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 func DecodeProducerCheckAt(in []byte, depth, limit int) (*ProducerCheck, int, error)
 func EncodeProducerCheckAt(v *ProducerCheck, depth int) []byte
 func EncodeProducerCheck(v *ProducerCheck) []byte
@@ -566,6 +675,18 @@ func DecodeModelRecipeAt(in []byte, depth, limit int) (*ModelRecipe, int, error)
 func EncodeModelRecipeAt(v *ModelRecipe, depth int) []byte
 func EncodeModelRecipe(v *ModelRecipe) []byte
 func DecodeModelRecipe(in []byte) (*ModelRecipe, error)
+func DecodeOfferFileAt(in []byte, depth, limit int) (*OfferFile, int, error)
+func EncodeOfferFileAt(v *OfferFile, depth int) []byte
+func EncodeOfferFile(v *OfferFile) []byte
+func DecodeOfferFile(in []byte) (*OfferFile, error)
+func DecodeModelOfferAt(in []byte, depth, limit int) (*ModelOffer, int, error)
+func EncodeModelOfferAt(v *ModelOffer, depth int) []byte
+func EncodeModelOffer(v *ModelOffer) []byte
+func DecodeModelOffer(in []byte) (*ModelOffer, error)
+func DecodeModelOffersAt(in []byte, depth, limit int) (*ModelOffers, int, error)
+func EncodeModelOffersAt(v *ModelOffers, depth int) []byte
+func EncodeModelOffers(v *ModelOffers) []byte
+func DecodeModelOffers(in []byte) (*ModelOffers, error)
 func DecodeScopedModelAt(in []byte, depth, limit int) (*ScopedModel, int, error)
 func EncodeScopedModelAt(v *ScopedModel, depth int) []byte
 func EncodeScopedModel(v *ScopedModel) []byte
@@ -618,6 +739,42 @@ func DecodeChoosersAt(in []byte, depth, limit int) (*Choosers, int, error)
 func EncodeChoosersAt(v *Choosers, depth int) []byte
 func EncodeChoosers(v *Choosers) []byte
 func DecodeChoosers(in []byte) (*Choosers, error)
+func DecodeSettingDeclarationAt(in []byte, depth, limit int) (*SettingDeclaration, int, error)
+func EncodeSettingDeclarationAt(v *SettingDeclaration, depth int) []byte
+func EncodeSettingDeclaration(v *SettingDeclaration) []byte
+func DecodeSettingDeclaration(in []byte) (*SettingDeclaration, error)
+func DecodePanelInputAt(in []byte, depth, limit int) (*PanelInput, int, error)
+func EncodePanelInputAt(v *PanelInput, depth int) []byte
+func EncodePanelInput(v *PanelInput) []byte
+func DecodePanelInput(in []byte) (*PanelInput, error)
+func DecodePanelPaneAt(in []byte, depth, limit int) (*PanelPane, int, error)
+func EncodePanelPaneAt(v *PanelPane, depth int) []byte
+func EncodePanelPane(v *PanelPane) []byte
+func DecodePanelPane(in []byte) (*PanelPane, error)
+func DecodePanelSectionAt(in []byte, depth, limit int) (*PanelSection, int, error)
+func EncodePanelSectionAt(v *PanelSection, depth int) []byte
+func EncodePanelSection(v *PanelSection) []byte
+func DecodePanelSection(in []byte) (*PanelSection, error)
+func DecodePanelDeclarationAt(in []byte, depth, limit int) (*PanelDeclaration, int, error)
+func EncodePanelDeclarationAt(v *PanelDeclaration, depth int) []byte
+func EncodePanelDeclaration(v *PanelDeclaration) []byte
+func DecodePanelDeclaration(in []byte) (*PanelDeclaration, error)
+func DecodeAgentHostAt(in []byte, depth, limit int) (*AgentHost, int, error)
+func EncodeAgentHostAt(v *AgentHost, depth int) []byte
+func EncodeAgentHost(v *AgentHost) []byte
+func DecodeAgentHost(in []byte) (*AgentHost, error)
+func DecodeBoxWideningAt(in []byte, depth, limit int) (*BoxWidening, int, error)
+func EncodeBoxWideningAt(v *BoxWidening, depth int) []byte
+func EncodeBoxWidening(v *BoxWidening) []byte
+func DecodeBoxWidening(in []byte) (*BoxWidening, error)
+func DecodeBoxDeclarationAt(in []byte, depth, limit int) (*BoxDeclaration, int, error)
+func EncodeBoxDeclarationAt(v *BoxDeclaration, depth int) []byte
+func EncodeBoxDeclaration(v *BoxDeclaration) []byte
+func DecodeBoxDeclaration(in []byte) (*BoxDeclaration, error)
+func DecodePanelManifestAt(in []byte, depth, limit int) (*PanelManifest, int, error)
+func EncodePanelManifestAt(v *PanelManifest, depth int) []byte
+func EncodePanelManifest(v *PanelManifest) []byte
+func DecodePanelManifest(in []byte) (*PanelManifest, error)
 func DecodeManifestAt(in []byte, depth, limit int) (*Manifest, int, error)
 func EncodeManifestAt(v *Manifest, depth int) []byte
 func EncodeManifest(v *Manifest) []byte
@@ -662,3 +819,11 @@ func DecodePageAt(in []byte, depth, limit int) (*Page, int, error)
 func EncodePageAt(v *Page, depth int) []byte
 func EncodePage(v *Page) []byte
 func DecodePage(in []byte) (*Page, error)
+func DecodeProviderOffersAt(in []byte, depth, limit int) (*ProviderOffers, int, error)
+func EncodeProviderOffersAt(v *ProviderOffers, depth int) []byte
+func EncodeProviderOffers(v *ProviderOffers) []byte
+func DecodeProviderOffers(in []byte) (*ProviderOffers, error)
+func DecodeOffersPageAt(in []byte, depth, limit int) (*OffersPage, int, error)
+func EncodeOffersPageAt(v *OffersPage, depth int) []byte
+func EncodeOffersPage(v *OffersPage) []byte
+func DecodeOffersPage(in []byte) (*OffersPage, error)

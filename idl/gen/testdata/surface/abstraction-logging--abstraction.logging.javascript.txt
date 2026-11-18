@@ -3,11 +3,40 @@ class ApplicationHistoryObserverClient
 object ApplicationHistoryObserverService {wireName, Client}
 class ApplicationHistoryReaderClient
   read(target, cursor, maxRecords, maxBytes)
+  readComplete(target, cursor, maxRecords, maxBytes)
   readAboutCaller(since, cursor, maxRecords, maxBytes)
+  observeAboutCaller(since, cursor, maxRecords, maxBytes, waitMs)
+  observeAboutCallerPages(since, cursor, maxRecords, maxBytes, waitMs)
+  readMemory(target, cursor, maxRecords, maxBytes, memoryOnly, waitMs)
 object ApplicationHistoryReaderService {wireName, Client}
 enum ApplicationLogSelection
   OneApp
   AllApps
+enum CompleteLogOutcome
+  Page
+  Gap
+  Unavailable
+  Invalid
+  RecordTooLarge
+  Corrupt
+  Unsupported
+  Forbidden
+  NotPermitted
+  OsAuthorizationRequired
+  OsAuthorizationPending
+  Incomplete
+enum CrashKind
+  Panic
+  Exception
+  Fatal
+enum CrashOutcome
+  Recorded
+  Unavailable
+  Forbidden
+  Invalid
+class CrashReporterClient
+  report(crash)
+object CrashReporterService {wireName, Client}
 class DispatchError
 class HistoryObserverClient
   observe(cursor, maxRecords, maxBytes, waitMs)
@@ -34,6 +63,28 @@ enum HistoryUsageOutcome
   Corrupt
   Forbidden
   Invalid
+enum PackageItemState
+  Included
+  Refused
+  Unavailable
+enum PackageOutcome
+  Accepted
+  Invalid
+  Busy
+  Unavailable
+  Forbidden
+enum PackageReadOutcome
+  Data
+  Preparing
+  Failed
+  Unknown
+  Invalid
+  Unavailable
+  Forbidden
+class PackagerClient
+  prepare(request)
+  read(id, offset, waitMs)
+object PackagerService {wireName, Client}
 enum PageOutcome
   Page
   Gap
@@ -51,6 +102,7 @@ enum ServiceErrorCode
   UnknownService
   UnknownMethod
   WrongMode
+  Internal
   CallerUnavailable
   IdentityRequired
   WrongUser
@@ -80,14 +132,42 @@ class SourceReaderClient
   sources()
   read(sourceId, cursor, maxRecords, maxBytes)
   startAtEnd(sourceId)
+  followSource(cursor, waitMs)
+  followSourcePages(cursor, waitMs)
 object SourceReaderService {wireName, Client}
+enum ViewOutcome
+  Page
+  Invalid
+  Unavailable
+  Forbidden
+class ViewReaderClient
+  read(selection, cursor, maxRows)
+  observe(selection, cursor, maxRows, waitMs)
+object ViewReaderService {wireName, Client}
+enum ViewTier
+  Memory
+  Disk
+  Native
+number crashFlushTimeoutMs
+bigint crashLevel
+number crashReportTimeoutMs
 function decode(data)
 function decodeApplicationLogPage(data)
 function decodeApplicationLogResource(data)
 function decodeApplicationLogTarget(data)
+function decodeApplicationMemoryPage(data)
 function decodeAttestation(data)
+function decodeCompleteLogPage(data)
+function decodeCrash(data)
 function decodeHistoryUsage(data)
 function decodeHistoryUsageResult(data)
+function decodePackageChunk(data)
+function decodePackageCount(data)
+function decodePackageItem(data)
+function decodePackageManifest(data)
+function decodePackageMember(data)
+function decodePackagePreparation(data)
+function decodePackageRequest(data)
 function decodePage(data)
 function decodeProducerClaim(data)
 function decodeRecord(data)
@@ -95,7 +175,11 @@ function decodeSourceCatalog(data)
 function decodeSourceDescriptor(data)
 function decodeSourcePage(data)
 function decodeSourceRecord(data)
+function decodeViewPage(data)
+function decodeViewRow(data)
+function decodeViewSelection(data)
 number defaultAsyncCapacity
+number defaultCloseTimeoutMs
 number defaultInitialBackoffMs
 number defaultMaxBackoffMs
 number defaultWriteTimeoutMs
@@ -103,9 +187,19 @@ function encode(v)
 function encodeApplicationLogPage(v)
 function encodeApplicationLogResource(v)
 function encodeApplicationLogTarget(v)
+function encodeApplicationMemoryPage(v)
 function encodeAttestation(v)
+function encodeCompleteLogPage(v)
+function encodeCrash(v)
 function encodeHistoryUsage(v)
 function encodeHistoryUsageResult(v)
+function encodePackageChunk(v)
+function encodePackageCount(v)
+function encodePackageItem(v)
+function encodePackageManifest(v)
+function encodePackageMember(v)
+function encodePackagePreparation(v)
+function encodePackageRequest(v)
 function encodePage(v)
 function encodeProducerClaim(v)
 function encodeRecord(v)
@@ -113,10 +207,33 @@ function encodeSourceCatalog(v)
 function encodeSourceDescriptor(v)
 function encodeSourcePage(v)
 function encodeSourceRecord(v)
+function encodeViewPage(v)
+function encodeViewRow(v)
+function encodeViewSelection(v)
 function fromJson(kind, data)
 const historyCursorWords
 const historyErrorCodes
 const historyIdentityErrorCodes
+bigint historyMaxBytes
+bigint historyMaxRecords
+bigint historyMaxWaitMs
+bigint historyMemoryMaxBytes
+function installCrashHook(client, program)
+bigint levelDebug
+bigint levelError
+bigint levelInfo
+bigint levelWarn
+string loggingCrashContract
+string loggingObserverContract
+string loggingObserverV2Contract
+string loggingPackageContract
+string loggingReaderContract
+string loggingReaderV2Contract
+string loggingSinkContract
+string loggingSourceReaderContract
+string loggingViewContract
+number maxMessageBytes
+number nativeRecheckIntervalMs
 function newApplicationLogPage()
   outcome
   records
@@ -128,6 +245,12 @@ function newApplicationLogResource()
 function newApplicationLogTarget()
   selection
   program
+function newApplicationMemoryPage()
+  outcome
+  records
+  next
+  atEnd
+  missed
 function newAttestation()
   by
   verified
@@ -141,6 +264,18 @@ function newAttestation()
   pid
   key
   mac
+function newCompleteLogPage()
+  outcome
+  records
+  next
+  atEnd
+function newCrash()
+  kind
+  stack
+  value
+  thread
+  program
+  time
 function newHistoryUsage()
   retainedBytes
   oldest
@@ -149,6 +284,47 @@ function newHistoryUsage()
 function newHistoryUsageResult()
   outcome
   usage
+function newPackageChunk()
+  outcome
+  offset
+  total
+  data
+  eof
+function newPackageCount()
+  kind
+  count
+function newPackageItem()
+  name
+  state
+  count
+function newPackageManifest()
+  format
+  version
+  since
+  until
+  prepared
+  runtimeVersion
+  os
+  programs
+  sources
+  counts
+  gaps
+  redactions
+  members
+function newPackageMember()
+  name
+  size
+  sha256
+function newPackagePreparation()
+  outcome
+  id
+function newPackageRequest()
+  programs
+  allPrograms
+  since
+  until
+  sources
+  privateValues
 function newPage()
   outcome
   records
@@ -186,6 +362,42 @@ function newSourceRecord()
   sourceId
   record
   producer
+function newViewPage()
+  outcome
+  rows
+  next
+  follow
+  atEnd
+  gaps
+  refused
+function newViewRow()
+  source
+  record
+  producer
+  tier
+  program
+function newViewSelection()
+  programs
+  sources
+  includeOa
+  minLevel
+  text
+  since
+  until
+bigint packageChunkBytes
+string packageFormat
+bigint packageFormatVersion
+bigint packageKeptMs
+bigint packageWindowMs
+function resolveLoggingCrash(machine, options)
+function resolveLoggingObserver(machine, options)
+function resolveLoggingObserverV2(machine, options)
+function resolveLoggingPackage(machine, options)
+function resolveLoggingReader(machine, options)
+function resolveLoggingReaderV2(machine, options)
+function resolveLoggingSink(machine, options)
+function resolveLoggingSourceReader(machine, options)
+function resolveLoggingView(machine, options)
 function toJson(kind, value)
 number writerBackoffJitterPercent
 string writerGapMessage

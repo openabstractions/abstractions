@@ -83,6 +83,8 @@ class NotificationOperatorClient
   dismiss(id)
   withdrawProgram(program)
   listNotifiers(cursor, limit)
+  observe(cursor, waitMs)
+  observePages(cursor, waitMs)
 object NotificationOperatorService {wireName, Client}
 enum NotificationOutcome
   Scheduled
@@ -115,6 +117,19 @@ enum ObservationOutcome
   Conflict
   Forbidden
   Unavailable
+enum OccurrenceKind
+  Question
+  Permission
+  Choice
+  Notification
+  Terms
+  Link
+enum OccurrenceState
+  Pending
+  Answered
+  Enforced
+  Withdrawn
+  Expired
 enum OperatorDecisionOutcome
   Answered
   Conflict
@@ -180,6 +195,8 @@ class QuestionOperatorClient
   readQuestionAsker(id)
   answerQuestionIfPending(id, option)
   listAnswers(cursor, limit)
+  observe(cursor, waitMs)
+  observePages(cursor, waitMs)
 object QuestionOperatorService {wireName, Client}
 class QuestionResponderClient
   listAnswerable(cursor, limit)
@@ -203,6 +220,15 @@ enum ServiceErrorCode
   UnknownService
   UnknownMethod
   WrongMode
+  Internal
+string asksApplicationContract
+string asksApplicationV2Contract
+string asksNotificationContract
+string asksNotificationOperatorContract
+string asksOperatorContract
+string asksPermissionContract
+string asksPermissionOperatorContract
+string asksResponderContract
 function decode(data)
 function decodeAnswer(data)
 function decodeAnswerContent(data)
@@ -225,6 +251,7 @@ function decodeChoiceRead(data)
 function decodeChoiceRecord(data)
 function decodeChoiceRequest(data)
 function decodeNotificationAction(data)
+function decodeNotificationChangePage(data)
 function decodeNotificationDecision(data)
 function decodeNotificationObservation(data)
 function decodeNotificationPage(data)
@@ -235,6 +262,8 @@ function decodeNotificationResult(data)
 function decodeNotifierCount(data)
 function decodeNotifierDay(data)
 function decodeNotifierPage(data)
+function decodeOccurrenceChange(data)
+function decodeOccurrenceChangePage(data)
 function decodeOperatorDecision(data)
 function decodeOperatorPage(data)
 function decodeOperatorQuestion(data)
@@ -279,6 +308,7 @@ function encodeChoiceRead(v)
 function encodeChoiceRecord(v)
 function encodeChoiceRequest(v)
 function encodeNotificationAction(v)
+function encodeNotificationChangePage(v)
 function encodeNotificationDecision(v)
 function encodeNotificationObservation(v)
 function encodeNotificationPage(v)
@@ -289,6 +319,8 @@ function encodeNotificationResult(v)
 function encodeNotifierCount(v)
 function encodeNotifierDay(v)
 function encodeNotifierPage(v)
+function encodeOccurrenceChange(v)
+function encodeOccurrenceChangePage(v)
 function encodeOperatorDecision(v)
 function encodeOperatorPage(v)
 function encodeOperatorQuestion(v)
@@ -417,10 +449,16 @@ function newChoiceRequest()
   title
   options
   pendingUntilMs
+function newIdempotencyKey()
 function newNotificationAction()
   id
   title
   activation
+function newNotificationChangePage()
+  outcome
+  records
+  removed
+  next
 function newNotificationDecision()
   outcome
   record
@@ -479,6 +517,14 @@ function newNotifierPage()
   notifiers
   next
   complete
+function newOccurrenceChange()
+  id
+  kind
+  state
+function newOccurrenceChangePage()
+  outcome
+  changes
+  next
 function newOperatorDecision()
   outcome
   record
@@ -586,5 +632,13 @@ function newTypedPermissionDetails()
   display
 const operations
 const refusalCodes
+function resolveAsksApplication(machine, options)
+function resolveAsksApplicationV2(machine, options)
+function resolveAsksNotification(machine, options)
+function resolveAsksNotificationOperator(machine, options)
+function resolveAsksOperator(machine, options)
+function resolveAsksPermission(machine, options)
+function resolveAsksPermissionOperator(machine, options)
+function resolveAsksResponder(machine, options)
 const resourceActions
 function toJson(kind, value)

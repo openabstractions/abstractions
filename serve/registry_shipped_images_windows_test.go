@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -14,7 +15,9 @@ import (
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstraction-identity/listen"
 )
 
 // These are private disposable images, never installed programs or host state.
@@ -40,10 +43,108 @@ func shippedImageFixture(t *testing.T) (string, string, string) {
 	return runtime, program, shippedTestRecord(map[string]string{"provider.exe": hex.EncodeToString(digest[:])})
 }
 
+// Machine upgrade fixtures use the runtime's real tools boundary, native
+// image holds and digest roster. Only the MSI custody verdict is supplied by
+// the same isolated owner seam used in registry_core_install_windows_test.go.
+func shippedMachineTestProgram(t *testing.T) string {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := os.CreateTemp(filepath.Dir(self), "oa-shipped-provider-*.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := image.Name()
+	t.Cleanup(func() {
+		_ = os.Remove(program)
+		_ = os.Remove(program + ".previous")
+	})
+	_, writeErr := image.Write(data)
+	if err := errors.Join(writeErr, image.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return program
+}
+
+// shippedKeepDiscoveredEngine answers the Keep that discovery asks for a new
+// installation engine (ruling 2026-12-03-provider-turn-on, addendum 2), as
+// the person did before the upgrade these fixtures model.
+func shippedKeepDiscoveredEngine(t *testing.T, d *applicationDirectory, program string) {
+	t.Helper()
+	rows, _, _, _, _, err := d.programRegistrations(t.Context())
+	if err != nil || len(rows) != 1 || rows[0].State != registration.StatePendingApproval {
+		t.Fatal("discovery did not ask for Keep", rows, err)
+	}
+	const question = "shipped-fixture-keep"
+	if !d.setProgramQuestion(t.Context(), rows[0].Key, program, question, rows[0].Revision) || !d.keepProgramOwned(t.Context(), rows[0].Key, program, question) {
+		t.Fatal("fixture Keep failed")
+	}
+}
+
+func replaceShippedMachineTestProgram(t *testing.T, program string) string {
+	t.Helper()
+	previous, err := fileid.FileKey(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(program, program+".previous"); err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, 1)
+	if err := os.WriteFile(program, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := fileid.FileKey(program); err != nil || current == previous {
+		t.Fatal("replacement did not get a new native file key", current, err)
+	}
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
+}
+
+func admitShippedMachineTestPrograms(t *testing.T, programs map[string]string, beforeProof func(context.Context)) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	roster := make(map[string]string, len(programs))
+	paths := make(map[string]string, len(programs))
+	for program, pin := range programs {
+		name := filepath.Base(program)
+		roster[name], paths[name] = pin, program
+	}
+	previousRoster, previousProof := shippedProviderImages, observeMachineCoreImage
+	t.Cleanup(func() { shippedProviderImages, observeMachineCoreImage = previousRoster, previousProof })
+	shippedProviderImages = shippedTestRecord(roster)
+	observeMachineCoreImage = func(ctx context.Context, runtime, image *heldApplicationManifest) error {
+		if !identity.SameSubjectProgram(runtime.program, self) || !identity.SameSubjectProgram(image.program, paths[filepath.Base(image.program)]) {
+			return errors.New("outside the disposable machine component roster")
+		}
+		if beforeProof != nil {
+			action := beforeProof
+			beforeProof = nil
+			action(ctx)
+		}
+		return errors.Join(runtime.Recheck(ctx), image.Recheck(ctx))
+	}
+}
+
 func TestShippedProviderHeldNativeProof(t *testing.T) {
 	runtime, program, record := shippedImageFixture(t)
 	prior := &applicationV3Source{Program: program, FileKey: "predecessor"}
-	verification, source, recheck, close := observeShippedRegistrationImageAt(t.Context(), program, prior, runtime, record)
+	reported := runtime
+	current := func() (string, error) { return reported, nil }
+	verification, source, recheck, close := observeShippedRegistrationImageAtCause(t.Context(), program, prior, current, record, false, nil)
 	if source == nil || verification != registration.VerificationUnverified {
 		t.Fatal(verification, source)
 	}
@@ -61,6 +162,11 @@ func TestShippedProviderHeldNativeProof(t *testing.T) {
 	if err := recheck(); err != nil {
 		t.Fatal(err)
 	}
+	reported = program
+	if err := recheck(); err == nil {
+		t.Fatal("the registration recheck accepted a changed runtime image name")
+	}
+	reported = runtime
 	if err := close(); err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +199,17 @@ func TestUnsignedPyTorchSetupRecipesRequireEmbeddedImage(t *testing.T) {
 	file := providerFile{Declaration: providerDeclaration{Name: pytorchName, Program: installed}}
 	if p.shippedProvider(file) || !p.shippedPyTorchAt(file, executable, record) {
 		t.Fatal("the private unsigned Setup image did not use its embedded recipe proof")
+	}
+	observed := 0
+	moved := func() (string, error) {
+		observed++
+		if observed == 1 {
+			return runtime, nil
+		}
+		return installed, nil
+	}
+	if p.shippedPyTorchAt(file, moved, record) || observed != 2 {
+		t.Fatalf("embedded recipe proof accepted a changed runtime image name, observations %d", observed)
 	}
 	if p.shippedPyTorchAt(file, executable, "") {
 		t.Fatal("an unsigned local image acquired recipes without an embedded record")
@@ -158,7 +275,7 @@ func TestShippedProviderAdoptionHealsWholeRegistrationAndPreservesIntent(t *test
 	for _, disabled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "enabled", true: "disabled"}[disabled], func(t *testing.T) {
 			p, d, _ := registry3LegacyFixture(t)
-			runtime, program, record := shippedImageFixture(t)
+			program := shippedMachineTestProgram(t)
 			file := registry3LegacyFile("models", program)
 			file.Declaration.Models = []string{"chat:one", "chat:two", "chat:three", "chat:four", "chat:five"}
 			registry3WriteLegacy(t, p.dir, file)
@@ -175,6 +292,7 @@ func TestShippedProviderAdoptionHealsWholeRegistrationAndPreservesIntent(t *test
 				t.Fatal(rows, err)
 			}
 			key := rows[0].Key
+			previous := d.v3.programSources[key]
 			removed := []byte(`{"version":1,"models":["person-removed"]}`)
 			p.removedPath = filepath.Join(t.TempDir(), "removed.json")
 			if err := os.WriteFile(p.removedPath, removed, 0600); err != nil {
@@ -182,8 +300,6 @@ func TestShippedProviderAdoptionHealsWholeRegistrationAndPreservesIntent(t *test
 			}
 			out := d.editProgramRegistration(t.Context(), func(s *applicationV3Registrations, _ map[string]applicationV3Registration) (registration.Change, error) {
 				r := s.programs[key]
-				r.Verification = registration.VerificationChanged
-				r.VerificationReason = "identity:changed"
 				if disabled {
 					r.State = registration.StateDisabled
 					conditions := maps.Clone(s.programFacetConditions[key])
@@ -194,9 +310,6 @@ func TestShippedProviderAdoptionHealsWholeRegistrationAndPreservesIntent(t *test
 					s.programFacetConditions[key] = conditions
 				}
 				s.programs[key] = r
-				source := s.programSources[key]
-				source.FileKey = "old-native-image"
-				s.programSources[key] = source
 				return registration.Change{Outcome: registration.OutcomeApplied}, nil
 			})
 			if out.Outcome != registration.OutcomeApplied {
@@ -207,9 +320,8 @@ func TestShippedProviderAdoptionHealsWholeRegistrationAndPreservesIntent(t *test
 				t.Fatal(err)
 			}
 			conditions := maps.Clone(d.v3.programFacetConditions[key])
-			p.observeShippedImage = func(ctx context.Context, p string, prior *applicationV3Source) (registration.Verification, *applicationV3Source, func() error, func() error) {
-				return observeShippedRegistrationImageAt(ctx, p, prior, runtime, record)
-			}
+			pin := replaceShippedMachineTestProgram(t, program)
+			admitShippedMachineTestPrograms(t, map[string]string{program: pin}, nil)
 			activities := 0
 			p.shippedImageUpdated = func() { activities++ }
 			if err := p.adoptProgramRegistrations(t.Context()); err != nil {
@@ -222,10 +334,11 @@ func TestShippedProviderAdoptionHealsWholeRegistrationAndPreservesIntent(t *test
 			if after[0].Verification != registration.VerificationUnverified || after[0].State != before[0].State || !reflect.DeepEqual(after[0].Spec, before[0].Spec) || !reflect.DeepEqual(conditions, d.v3.programFacetConditions[key]) {
 				t.Fatal("whole registration intent changed", before, after)
 			}
-			if d.v3.programSources[key].FileKey == "old-native-image" || activities != 1 {
-				t.Fatal("native source not rebound once", activities)
+			source := d.v3.programSources[key]
+			if source.FileKey == previous.FileKey || !source.MachineCore || source.ImageSHA256 != pin || activities != 1 {
+				t.Fatal("native source not rebound once", source, activities)
 			}
-			held, err := recaptureProgramKeepImage(t.Context(), d.v3.programSources[key])
+			held, err := recaptureProgramKeepImage(t.Context(), source)
 			if err != nil {
 				t.Fatal("activation rejected freshly rebound source", err)
 			}
@@ -233,9 +346,7 @@ func TestShippedProviderAdoptionHealsWholeRegistrationAndPreservesIntent(t *test
 				t.Fatal(err)
 			}
 			held.Close()
-			stale := d.v3.programSources[key]
-			stale.FileKey = "old-native-image"
-			if held, err := recaptureProgramKeepImage(t.Context(), stale); err == nil {
+			if held, err := recaptureProgramKeepImage(t.Context(), previous); err == nil {
 				held.Close()
 				t.Fatal("activation accepted predecessor source")
 			}
@@ -254,7 +365,7 @@ func TestShippedProviderAdoptionHealsWholeRegistrationAndPreservesIntent(t *test
 
 func TestShippedProviderAdoptionCASConflictThenRebind(t *testing.T) {
 	p, d, _ := registry3LegacyFixture(t)
-	runtime, program, record := shippedImageFixture(t)
+	program := shippedMachineTestProgram(t)
 	registry3WriteLegacy(t, p.dir, registry3LegacyFile("models", program))
 	if err := p.adoptProgramRegistrations(t.Context()); err != nil {
 		t.Fatal(err)
@@ -264,47 +375,27 @@ func TestShippedProviderAdoptionCASConflictThenRebind(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := rows[0].Key
-	d.editProgramRegistration(t.Context(), func(s *applicationV3Registrations, _ map[string]applicationV3Registration) (registration.Change, error) {
-		source := s.programSources[key]
-		source.FileKey = "old"
-		s.programSources[key] = source
-		return registration.Change{Outcome: registration.OutcomeApplied}, nil
-	})
-	first := true
-	p.observeShippedImage = func(ctx context.Context, p string, prior *applicationV3Source) (registration.Verification, *applicationV3Source, func() error, func() error) {
-		v, s, r, c := observeShippedRegistrationImageAt(ctx, p, prior, runtime, record)
-		if first {
-			first = false
-			out := d.editProgramRegistration(ctx, func(s *applicationV3Registrations, _ map[string]applicationV3Registration) (registration.Change, error) {
-				v := s.programs[key]
-				v.Revision = "concurrent-person-revision"
-				v.State = registration.StateDisabled
-				s.programs[key] = v
-				conditions := maps.Clone(s.programFacetConditions[key])
-				for facet, condition := range conditions {
-					condition.Disabled = true
-					conditions[facet] = condition
-				}
-				s.programFacetConditions[key] = conditions
-				return registration.Change{Outcome: registration.OutcomeApplied}, nil
-			})
-			if out.Outcome != registration.OutcomeApplied {
-				t.Fatal(out)
-			}
+	previous := d.v3.programSources[key]
+	pin := replaceShippedMachineTestProgram(t, program)
+	enabled := false
+	admitShippedMachineTestPrograms(t, map[string]string{program: pin}, func(ctx context.Context) {
+		out := d.changeProgramFacet(ctx, rows[0].Revision, registration.FacetReference{Kind: registration.FacetKindProvider, Name: "models"}, &enabled)
+		if out.Outcome != registration.OutcomeApplied {
+			t.Fatal(out)
 		}
-		return v, s, r, c
-	}
+	})
 	if err := p.adoptProgramRegistrations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if d.v3.programSources[key].FileKey != "old" {
+	if d.v3.programSources[key] != previous {
 		t.Fatal("conflict overwrote image")
 	}
 	if err := p.adoptProgramRegistrations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	rows, _, _, _, _, err = d.programRegistrations(t.Context())
-	if err != nil || rows[0].State != registration.StateDisabled || d.v3.programSources[key].FileKey == "old" {
+	image := d.v3.programSources[key]
+	if err != nil || len(rows) != 1 || rows[0].State != registration.StateDisabled || image.FileKey == previous.FileKey || !image.MachineCore || image.ImageSHA256 != pin {
 		t.Fatal(rows, err)
 	}
 }
@@ -399,7 +490,7 @@ func TestShippedProviderAdoptionPreservesPendingApproval(t *testing.T) {
 
 func TestShippedProviderRetainedProgramWithoutLegacyFile(t *testing.T) {
 	p, d, _ := registry3LegacyFixture(t)
-	runtime, program, record := shippedImageFixture(t)
+	program := shippedMachineTestProgram(t)
 	registry3WriteLegacy(t, p.dir, registry3LegacyFile("retained", program))
 	if err := p.adoptProgramRegistrations(t.Context()); err != nil {
 		t.Fatal(err)
@@ -409,35 +500,21 @@ func TestShippedProviderRetainedProgramWithoutLegacyFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := rows[0].Key
-	files, err := os.ReadDir(p.dir)
-	if err != nil {
+	previous := d.v3.programSources[key]
+	if err := os.Remove(filepath.Join(p.dir, "retained.json")); err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range files {
-		if err := os.Remove(filepath.Join(p.dir, file.Name())); err != nil {
-			t.Fatal(err)
-		}
-	}
-	out := d.editProgramRegistration(t.Context(), func(s *applicationV3Registrations, _ map[string]applicationV3Registration) (registration.Change, error) {
-		source := s.programSources[key]
-		source.FileKey = "old"
-		s.programSources[key] = source
-		return registration.Change{Outcome: registration.OutcomeApplied}, nil
-	})
-	if out.Outcome != registration.OutcomeApplied {
-		t.Fatal(out)
-	}
-	p.observeShippedImage = func(ctx context.Context, p string, prior *applicationV3Source) (registration.Verification, *applicationV3Source, func() error, func() error) {
-		return observeShippedRegistrationImageAt(ctx, p, prior, runtime, record)
-	}
+	pin := replaceShippedMachineTestProgram(t, program)
+	admitShippedMachineTestPrograms(t, map[string]string{program: pin}, nil)
 	if err := p.adoptProgramRegistrations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if d.v3.programSources[key].FileKey == "old" {
-		t.Fatal("canonical PROGRAM without legacy file was skipped")
+	source := d.v3.programSources[key]
+	if source.FileKey == previous.FileKey || !source.MachineCore || source.ImageSHA256 != pin {
+		t.Fatal("canonical PROGRAM without legacy file was skipped", source)
 	}
 	after, _, _, _, _, err := d.programRegistrations(t.Context())
-	if err != nil || !reflect.DeepEqual(rows[0].Spec, after[0].Spec) {
+	if err != nil || len(after) != 1 || !reflect.DeepEqual(rows[0].Spec, after[0].Spec) {
 		t.Fatal(after, err)
 	}
 }
@@ -589,26 +666,35 @@ func TestShippedProviderOpenFailureKeepsIdentityUnavailable(t *testing.T) {
 	if err := os.WriteFile(outside, data, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, test := range []struct{ name, runtime, program, want string }{
-		{"runtime unavailable", runtime + ".missing", program, "identity:unavailable"},
-		{"program unavailable", runtime, program + ".missing", "identity:unavailable"},
-		{"proven outside", runtime, outside, "shipped:outside"},
+	for _, test := range []struct{ name, runtime, program, after, want string }{
+		{"runtime unavailable", runtime + ".missing", program, "", "identity:unavailable"},
+		{"program unavailable", runtime, program + ".missing", "", "identity:unavailable"},
+		{"proven outside", runtime, outside, "", "shipped:outside"},
+		{"runtime name changed during proof", runtime, program, outside, "identity:unavailable"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			cause := ""
-			v, source, _, close := observeShippedRegistrationImageAtCause(t.Context(), test.program, &applicationV3Source{FileKey: "old"}, test.runtime, record, &cause)
+			admission := shippedImageAdmission{}
+			reported := test.runtime
+			current := func() (string, error) {
+				name := reported
+				if test.after != "" {
+					reported = test.after
+				}
+				return name, nil
+			}
+			v, source, _, close := observeShippedRegistrationImageAtCause(t.Context(), test.program, &applicationV3Source{FileKey: "old"}, current, record, false, &admission)
 			if close != nil {
 				close()
 			}
-			if v != 0 || source != nil || cause != test.want {
-				t.Fatal("unproven image misclassified", v, source, cause, test.want)
+			if v != 0 || source != nil || admission.cause != test.want {
+				t.Fatal("unproven image misclassified", v, source, admission.cause, test.want)
 			}
 		})
 	}
 }
 
 func TestShippedProviderTwoAdoptionsPreserveExistingDeclarationAuthority(t *testing.T) {
-	runtime, program, record := shippedImageFixture(t)
+	program := shippedMachineTestProgram(t)
 	var results []registration.Registration
 	var conditions []map[registration.FacetReference]registrationFacetCondition
 	for _, rebind := range []bool{false, true} {
@@ -619,6 +705,8 @@ func TestShippedProviderTwoAdoptionsPreserveExistingDeclarationAuthority(t *test
 		if err := p.adoptProgramRegistrations(t.Context()); err != nil {
 			t.Fatal(err)
 		}
+		registry3KeptLegacyFixtureImage(t, d, program)
+		shippedKeepDiscoveredEngine(t, d, program)
 		rows, _, _, _, _, err := d.programRegistrations(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -628,23 +716,16 @@ func TestShippedProviderTwoAdoptionsPreserveExistingDeclarationAuthority(t *test
 		file.Declaration.Models = []string{"chat:existing", "chat:wider"}
 		registry3WriteLegacy(t, p.installation, file)
 		if rebind {
-			out := d.editProgramRegistration(t.Context(), func(s *applicationV3Registrations, _ map[string]applicationV3Registration) (registration.Change, error) {
-				source := s.programSources[key]
-				source.FileKey = "predecessor"
-				s.programSources[key] = source
-				return registration.Change{Outcome: registration.OutcomeApplied}, nil
-			})
-			if out.Outcome != registration.OutcomeApplied {
-				t.Fatal(out)
-			}
-			p.observeShippedImage = func(ctx context.Context, p string, prior *applicationV3Source) (registration.Verification, *applicationV3Source, func() error, func() error) {
-				return observeShippedRegistrationImageAt(ctx, p, prior, runtime, record)
-			}
+			previous := d.v3.programSources[key]
+			pin := replaceShippedMachineTestProgram(t, program)
+			admitShippedMachineTestPrograms(t, map[string]string{program: pin}, nil)
 			if err := p.adoptProgramRegistrations(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			rows, _, _, _, _, err = d.programRegistrations(t.Context())
-			if err != nil || reflect.DeepEqual(before, rows[0].Spec) || len(rows[0].Spec.Providers[0].Models) != 2 {
+			source := d.v3.programSources[key]
+			if err != nil || len(rows) != 1 || reflect.DeepEqual(before, rows[0].Spec) || len(rows[0].Spec.Providers[0].Models) != 2 ||
+				source.FileKey == previous.FileKey || !source.MachineCore || source.ImageSHA256 != pin {
 				t.Fatal("upgrade pass left the installation's widened declaration for a later start", rows, err)
 			}
 		}
@@ -671,7 +752,7 @@ func TestShippedProviderTwoAdoptionsPreserveExistingDeclarationAuthority(t *test
 // keeps the person's facet and a declaration the person turned off.
 func TestShippedProviderUpgradeAppliesInstalledDeclarationInSamePass(t *testing.T) {
 	p, d, _ := registry3LegacyFixture(t)
-	runtime, program, record := shippedImageFixture(t)
+	program := shippedMachineTestProgram(t)
 	stores := registry3LegacyFile("stores", program)
 	stores.Declaration.Models = []string{"chat:ollama"}
 	quiet := registry3LegacyFile("quiet", program)
@@ -680,6 +761,8 @@ func TestShippedProviderUpgradeAppliesInstalledDeclarationInSamePass(t *testing.
 	if err := p.adoptProgramRegistrations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	registry3KeptLegacyFixtureImage(t, d, program)
+	shippedKeepDiscoveredEngine(t, d, program)
 	_, revision, err := p.readCached()
 	if err != nil {
 		t.Fatal(err)
@@ -705,22 +788,13 @@ func TestShippedProviderUpgradeAppliesInstalledDeclarationInSamePass(t *testing.
 		t.Fatal("fixture did not turn quiet off")
 	}
 	// The installer replaces the program and its declarations together.
-	out := d.editProgramRegistration(t.Context(), func(s *applicationV3Registrations, _ map[string]applicationV3Registration) (registration.Change, error) {
-		source := s.programSources[key]
-		source.FileKey = "previous-installer-image"
-		s.programSources[key] = source
-		return registration.Change{Outcome: registration.OutcomeApplied}, nil
-	})
-	if out.Outcome != registration.OutcomeApplied {
-		t.Fatal(out)
-	}
+	previous := d.v3.programSources[key]
+	pin := replaceShippedMachineTestProgram(t, program)
+	admitShippedMachineTestPrograms(t, map[string]string{program: pin}, nil)
 	stores.Declaration.Models = []string{"chat:ollama", "chat:lemonade", "chat:swarmui"}
 	quiet.Declaration.Models = []string{"chat:quiet-next"}
 	registry3WriteLegacy(t, p.installation, stores)
 	registry3WriteLegacy(t, p.installation, quiet)
-	p.observeShippedImage = func(ctx context.Context, p string, prior *applicationV3Source) (registration.Verification, *applicationV3Source, func() error, func() error) {
-		return observeShippedRegistrationImageAt(ctx, p, prior, runtime, record)
-	}
 	if err := p.adoptProgramRegistrations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -740,8 +814,9 @@ func TestShippedProviderUpgradeAppliesInstalledDeclarationInSamePass(t *testing.
 	if !reflect.DeepEqual(models["mine"], []string{"person"}) || !d.v3.programFacetConditions[key][quietFacet].Disabled {
 		t.Fatal("upgrade overwrote the person's facets", models, d.v3.programFacetConditions[key])
 	}
-	if d.v3.programSources[key].FileKey == "previous-installer-image" {
-		t.Fatal("image was not rebound")
+	source := d.v3.programSources[key]
+	if source.FileKey == previous.FileKey || !source.MachineCore || source.ImageSHA256 != pin {
+		t.Fatal("image was not rebound", source)
 	}
 	upgraded := rows[0].Revision
 	if err := p.adoptProgramRegistrations(t.Context()); err != nil {
@@ -805,9 +880,9 @@ func TestShippedProviderFailedProofKeepsTheOldDeclaration(t *testing.T) {
 	}
 }
 
-func TestShippedProviderRemovedRecordRecreatedWithDisabledDeclaration(t *testing.T) {
+func TestShippedProviderStaleRebindPreservesRemovalAndInstalledOffChoice(t *testing.T) {
 	p, d, _ := registry3LegacyFixture(t)
-	runtime, program, record := shippedImageFixture(t)
+	program := shippedMachineTestProgram(t)
 	file := registry3LegacyFile("removed", program)
 	registry3WriteLegacy(t, p.dir, file)
 	if err := p.adoptProgramRegistrations(t.Context()); err != nil {
@@ -818,74 +893,75 @@ func TestShippedProviderRemovedRecordRecreatedWithDisabledDeclaration(t *testing
 		t.Fatal(err)
 	}
 	key := rows[0].Key
-	oldKey := d.v3.programSources[key].FileKey
 	revision := rows[0].Revision
-	data, err := os.ReadFile(program)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(program, program+".previous"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(program, data, 0700); err != nil {
-		t.Fatal(err)
-	}
+	pin := replaceShippedMachineTestProgram(t, program)
 	if err := os.Remove(filepath.Join(p.dir, "removed.json")); err != nil {
 		t.Fatal(err)
 	}
 	registry3WriteLegacy(t, p.installation, file)
-	if err := os.WriteFile(p.disabledPath, []byte(`["removed"]`), 0600); err != nil {
+	off := []byte(`["removed"]`)
+	if err := os.WriteFile(p.disabledPath, off, 0600); err != nil {
 		t.Fatal(err)
 	}
-	p.observeShippedImage = func(ctx context.Context, p string, prior *applicationV3Source) (registration.Verification, *applicationV3Source, func() error, func() error) {
+	facet := registration.FacetReference{Kind: registration.FacetKindProvider, Name: "removed"}
+	var receipt string
+	admitShippedMachineTestPrograms(t, map[string]string{program: pin}, func(ctx context.Context) {
 		// Remove wins after the source observation and before receiving CAS.
-		// The local prior remains captured even when the record is now absent.
-		out := d.changeProgramFacet(ctx, revision, registration.FacetReference{Kind: registration.FacetKindProvider, Name: "removed"}, nil)
-		if out.Outcome != registration.OutcomeApplied {
+		out := d.changeProgramFacet(ctx, revision, facet, nil)
+		if out.Outcome != registration.OutcomeApplied || out.Removal == nil {
 			t.Fatal(out)
 		}
-		return observeShippedRegistrationImageAt(ctx, p, prior, runtime, record)
+		receipt = out.Removal.ID
+	})
+	activities := 0
+	p.shippedImageUpdated = func() { activities++ }
+	if err := p.adoptProgramRegistrations(t.Context()); err != nil {
+		t.Fatal(err)
 	}
+	rows, removals, _, _, _, err := d.programRegistrations(t.Context())
+	if err != nil || len(rows) != 0 || len(removals) != 1 || receipt == "" || removals[0].ID != receipt || removals[0].Facet != facet || activities != 0 {
+		t.Fatal("stale rebind changed the removal", rows, removals, activities, err)
+	}
+	if data, err := os.ReadFile(p.disabledPath); err != nil || !reflect.DeepEqual(data, off) {
+		t.Fatal("stale rebind changed the installed off choice", err)
+	}
+	// A later pass leaves the independently owned installation engine
+	// undiscovered while the person's off list holds it (ruling
+	// 2026-12-03-provider-turn-on, addendum 2): no row, no old image or Keep.
 	if err := p.adoptProgramRegistrations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	rows, _, _, _, _, err = d.programRegistrations(t.Context())
-	if err != nil || len(rows) != 1 {
-		t.Fatal(rows, err)
+	if err != nil || len(rows) != 0 || d.v3.programApprovals[key].KeptGeneration != "" {
+		t.Fatal("an off-listed installation engine was registered", rows, err)
 	}
-	condition := d.v3.programFacetConditions[key][registration.FacetReference{Kind: registration.FacetKindProvider, Name: "removed"}]
-	if !condition.Disabled || rows[0].State != registration.StateDisabled || d.v3.programSources[key].FileKey == oldKey {
-		t.Fatal("recreated declaration lost disabled intent", rows, condition)
+	if data, err := os.ReadFile(p.disabledPath); err != nil || !reflect.DeepEqual(data, off) {
+		t.Fatal("a later pass changed the installed off choice", err)
 	}
 }
 
 func TestShippedProviderTwoRebindsEmitOneActivity(t *testing.T) {
 	p, d, _ := registry3LegacyFixture(t)
-	type fixture struct{ runtime, record string }
-	images := map[string]fixture{}
+	previous := map[string]string{}
+	var programs []string
 	for _, name := range []string{"one", "two"} {
-		runtime, program, record := shippedImageFixture(t)
-		// The upgrade pass observes each program by its record's subject spelling.
-		images[fileid.NormalizeSubjectProgram(program)] = fixture{runtime, record}
+		program := shippedMachineTestProgram(t)
+		programs = append(programs, program)
 		registry3WriteLegacy(t, p.dir, registry3LegacyFile(name, program))
 	}
 	if err := p.adoptProgramRegistrations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	out := d.editProgramRegistration(t.Context(), func(s *applicationV3Registrations, _ map[string]applicationV3Registration) (registration.Change, error) {
-		for key, source := range s.programSources {
-			source.FileKey = "old"
-			s.programSources[key] = source
+	pins := map[string]string{}
+	for _, program := range programs {
+		key := fileid.NormalizeSubjectProgram(program)
+		previous[key] = d.v3.programSources[key].FileKey
+		if previous[key] == "" {
+			t.Fatal("initial provider image is missing", key)
 		}
-		return registration.Change{Outcome: registration.OutcomeApplied}, nil
-	})
-	if out.Outcome != registration.OutcomeApplied {
-		t.Fatal(out)
+		pins[program] = replaceShippedMachineTestProgram(t, program)
 	}
-	p.observeShippedImage = func(ctx context.Context, p string, prior *applicationV3Source) (registration.Verification, *applicationV3Source, func() error, func() error) {
-		f := images[p]
-		return observeShippedRegistrationImageAt(ctx, p, prior, f.runtime, f.record)
-	}
+	admitShippedMachineTestPrograms(t, pins, nil)
 	activities := 0
 	p.shippedImageUpdated = func() { activities++ }
 	if err := p.adoptProgramRegistrations(t.Context()); err != nil {
@@ -894,14 +970,16 @@ func TestShippedProviderTwoRebindsEmitOneActivity(t *testing.T) {
 	if activities != 1 {
 		t.Fatal("one upgrade pass emitted repeated Activity", activities)
 	}
-	for _, source := range d.v3.programSources {
-		if source.FileKey == "old" {
-			t.Fatal("program was not rebound")
+	for program, pin := range pins {
+		key := fileid.NormalizeSubjectProgram(program)
+		source := d.v3.programSources[key]
+		if source.FileKey == previous[key] || !source.MachineCore || source.ImageSHA256 != pin {
+			t.Fatal("program was not rebound", source)
 		}
 	}
 }
 
-func TestShippedProviderOutsideChangedAdopterRemainsFacadeReviewable(t *testing.T) {
+func TestShippedProviderOutsideChangedAdopterRequiresNativePanelReview(t *testing.T) {
 	p, d, _ := registry3LegacyFixture(t)
 	_, program, _ := shippedImageFixture(t) // outside the actual test runtime tools folder
 	registry3WriteLegacy(t, p.dir, registry3LegacyFile("adopter", program))
@@ -938,14 +1016,42 @@ func TestShippedProviderOutsideChangedAdopterRemainsFacadeReviewable(t *testing.
 	r.providers = p
 	r.operator.providers = p
 	r.operator.credentials.owner = caller.Account
-	r.operator.credentials.runtimeRights.applications = d
+	rights := r.operator.credentials.runtimeRights
+	rights.applications = d
 	out = r.registerProgram(t.Context(), caller, rows[0].Revision, false, rows[0].Spec, fileid.Self)
+	if out.Outcome != registration.OutcomeForbidden || out.Reason != "approval:panel_review" || d.v3.programSources[key].FileKey != "old" {
+		t.Fatal("outside review from an operator without native Panel identity changed the saved registration", out)
+	}
+	peer, _ := applicationV3NativePeer(t)
+	out = r.registerProgram(t.Context(), caller, rows[0].Revision, false, rows[0].Spec, peer)
+	if out.Outcome != registration.OutcomeForbidden || out.Reason != "approval:panel_review" || d.v3.programSources[key].FileKey != "old" {
+		t.Fatal("native operator outside the Panel roster changed the saved registration", out)
+	}
+	admitShippedTestPanel(t, rights, peer)
+	out = r.registerProgram(t.Context(), caller, rows[0].Revision, false, rows[0].Spec, peer)
 	if out.Outcome != registration.OutcomeApplied || out.Reason != "approval:pending" || d.v3.programSources[key].FileKey == "old" {
-		t.Fatal("ordinary Facade fresh review was blocked", out)
+		t.Fatal("ordinary native Panel review was blocked", out)
 	}
 }
 
-func TestShippedProviderCommittedKeepRetainsConfigDecisionOnlyForProvenImage(t *testing.T) {
+func admitShippedTestPanel(t *testing.T, rights *runtimeRights, peer *identity.Peer) {
+	t.Helper()
+	path, err := peer.Path.AtLeast(listen.Program.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	panel, err := openPanelImage(t.Context(), peer, path, fileid.RefuseLinks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rights.panels = panelRoster{images: []fileid.Handle{panel}, imagePaths: []string{path}}
+	t.Cleanup(rights.close)
+	if !rights.isPanelPeer(t.Context(), peer) {
+		t.Fatal("fixture did not authenticate the native Panel")
+	}
+}
+
+func TestShippedProviderUnsignedReplacementCannotUseCommittedConfigKeep(t *testing.T) {
 	for _, proven := range []bool{true, false} {
 		t.Run(map[bool]string{true: "proven", false: "unproven"}[proven], func(t *testing.T) {
 			p, d, _ := registry3LegacyFixture(t)
@@ -985,29 +1091,18 @@ func TestShippedProviderCommittedKeepRetainsConfigDecisionOnlyForProvenImage(t *
 				t.Fatal(err)
 			}
 			candidates, err := d.providerConfigCandidates(t.Context(), program, "logging.enabled")
-			if !proven {
-				if err == nil || len(candidates) != 0 {
-					t.Fatal("unproven image consumed committed config decision", candidates)
-				}
-				return
+			if err == nil || len(candidates) != 0 || d.v3.programApprovals[key] != approval || d.v3.programSources[key].FileKey != "old" {
+				t.Fatal("unsigned replacement used committed config decision", candidates, err)
 			}
-			if err != nil || len(candidates) != 1 || candidates[0].Managed || candidates[0].Epoch != epoch || d.v3.programApprovals[key] != approval {
-				t.Fatal("committed decision was lost", candidates, err)
-			}
-			held, err := recaptureProgramKeepImage(t.Context(), candidates[0].Source)
-			if err != nil {
-				t.Fatal("current image cannot use retained decision", err)
-			}
-			held.Close()
 		})
 	}
 }
 
-func TestShippedProviderOwnerStateThroughRealKeepAndTwoStarts(t *testing.T) {
+func TestShippedProviderUnsignedReplacementRequiresFreshReviewAcrossStarts(t *testing.T) {
 	for _, changed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "same-declaration", true: "changed-declaration"}[changed], func(t *testing.T) {
 			p, d, _ := registry3LegacyFixture(t)
-			runtime, program, _ := shippedImageFixture(t)
+			_, program, _ := shippedImageFixture(t)
 			file := registry3LegacyFile("owner-model-service", program)
 			file.Declaration.Models = []string{"chat:owner-existing"}
 			registry3WriteLegacy(t, p.installation, file)
@@ -1030,8 +1125,11 @@ func TestShippedProviderOwnerStateThroughRealKeepAndTwoStarts(t *testing.T) {
 			r.providers = p
 			r.operator.providers = p
 			r.operator.credentials.owner = caller.Account
-			r.operator.credentials.runtimeRights.applications = d
-			replaced := r.registerProgram(t.Context(), caller, installed.Revision, false, installed.Spec, fileid.Self)
+			rights := r.operator.credentials.runtimeRights
+			rights.applications = d
+			peer, _ := applicationV3NativePeer(t)
+			admitShippedTestPanel(t, rights, peer)
+			replaced := r.registerProgram(t.Context(), caller, installed.Revision, false, installed.Spec, peer)
 			if replaced.Outcome != registration.OutcomeApplied || replaced.Reason != "approval:pending" {
 				t.Fatal("real Replace failed", replaced)
 			}
@@ -1056,8 +1154,6 @@ func TestShippedProviderOwnerStateThroughRealKeepAndTwoStarts(t *testing.T) {
 			if err := os.WriteFile(program, data, 0700); err != nil {
 				t.Fatal(err)
 			}
-			digest := sha256.Sum256(data)
-			record := shippedTestRecord(map[string]string{"provider.exe": hex.EncodeToString(digest[:])})
 			newKey, err := fileid.FileKey(program)
 			if err != nil || newKey == oldImage.FileKey {
 				t.Fatal("replacement did not acquire a new native key", newKey, err)
@@ -1066,51 +1162,40 @@ func TestShippedProviderOwnerStateThroughRealKeepAndTwoStarts(t *testing.T) {
 				file.Declaration.Models = []string{"chat:owner-next-declaration"}
 				registry3WriteLegacy(t, p.installation, file)
 			}
-			activities, grouped := 0, 0
-			observe := func(ctx context.Context, p string, prior *applicationV3Source) (registration.Verification, *applicationV3Source, func() error, func() error) {
-				return observeShippedRegistrationImageAt(ctx, p, prior, runtime, record)
-			}
+			activities := 0
+			var review []shippedImageReviewCandidate
 			activity := func() { activities++ }
-			group := func(_ context.Context, candidates []shippedImageReviewCandidate) { grouped += len(candidates) }
-			p.observeShippedImage, p.shippedImageUpdated, p.shippedImagesUnresolved = observe, activity, group
+			group := func(_ context.Context, candidates []shippedImageReviewCandidate) { review = candidates }
+			p.shippedImageUpdated, p.shippedImagesUnresolved = activity, group
+			check := func() {
+				t.Helper()
+				row := read()
+				if row.State != registration.StateEnabled || row.Verification != registration.VerificationChanged ||
+					row.Revision != kept.Revision || row.Epoch != kept.Epoch || !reflect.DeepEqual(row.Spec, kept.Spec) ||
+					d.v3.programApprovals[kept.Key] != approval || d.v3.programSources[kept.Key] != oldImage {
+					t.Fatal("unsigned replacement crossed the committed Keep", kept, row)
+				}
+				if activities != 0 || len(review) != 0 {
+					t.Fatal("outside unsigned replacement entered grouped review", activities, review)
+				}
+				files, _, err := p.readCached()
+				if err != nil || len(files) != 1 || !files[0].Disabled || files[0].disabledWhy != programChangedReason {
+					t.Fatal("outside unsigned replacement was eligible before Panel Review", files, err)
+				}
+			}
 			if err := p.adoptProgramRegistrations(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			rebound := read()
-			if rebound.State != registration.StateEnabled || rebound.Verification != registration.VerificationUnverified || d.v3.programApprovals[kept.Key] != approval || d.v3.programSources[kept.Key].FileKey != newKey {
-				t.Fatal("image rebind changed the committed owner decision", kept, rebound)
-			}
-			if !changed && (!reflect.DeepEqual(rebound.Spec, kept.Spec) || rebound.Revision != kept.Revision || rebound.Epoch != kept.Epoch) {
-				t.Fatal("unchanged upgrade altered the registration", kept, rebound)
-			}
-			if changed && (rebound.Spec.Providers[0].Models[0].Model != "owner-next-declaration" || rebound.Epoch == kept.Epoch || rebound.Revision == kept.Revision) {
-				t.Fatal("upgrade pass left the changed installation declaration for a later start", rebound)
-			}
-			if activities != 1 || grouped != 0 || len(d.programSelfEntries()) != 0 {
-				t.Fatal("proven owner upgrade asked again or repeated Activity", activities, grouped)
-			}
+			check()
 			// A second runtime owner reads the persisted registration and declarations.
 			d = registration1459Directory(t, filepath.Dir(d.dir))
 			p = &runtimeProviders{dir: p.dir, installation: p.installation, disabledPath: p.disabledPath, removedPath: p.removedPath, report: p.report, supervisors: map[string]*providerSupervisor{}, retiring: map[string]*providerSupervisor{}, changes: make(chan struct{})}
 			p.registrationDirectory = func() *applicationDirectory { return d }
-			p.observeShippedImage, p.shippedImageUpdated, p.shippedImagesUnresolved = observe, activity, group
+			p.shippedImageUpdated, p.shippedImagesUnresolved = activity, group
 			if err := p.adoptProgramRegistrations(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			second := read()
-			if second.State != registration.StateEnabled || second.Verification != registration.VerificationUnverified || d.v3.programSources[kept.Key].FileKey != newKey || activities != 1 || grouped != 0 || len(d.programSelfEntries()) != 0 {
-				t.Fatal("second start lost eligibility or asked again", second, activities, grouped)
-			}
-			if !changed {
-				if !reflect.DeepEqual(second.Spec, kept.Spec) || second.Revision != kept.Revision || second.Epoch != kept.Epoch || d.v3.programApprovals[kept.Key].KeptGeneration != second.Epoch {
-					t.Fatal("unchanged second start altered the committed decision", second)
-				}
-			} else {
-				if !reflect.DeepEqual(second.Spec, rebound.Spec) || second.Revision != rebound.Revision || second.Epoch != rebound.Epoch || d.v3.programApprovals[kept.Key].KeptGeneration != kept.Epoch {
-					t.Fatal("second start changed the reconciled upgrade", rebound, second)
-				}
-				t.Log("N2 retained: the upgrade pass renews Epoch while KeptGeneration remains the committed prior Epoch; eligibility remains Unverified/enabled")
-			}
+			check()
 		})
 	}
 }

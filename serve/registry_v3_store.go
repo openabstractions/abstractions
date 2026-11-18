@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"time"
 
@@ -28,6 +29,49 @@ type registrationProgramIndex struct {
 	Removals []registrationProgramFile            `json:"removals"`
 	Revision string                               `json:"revision"`
 	Prepared []registrationProgramFile            `json:"prepared,omitempty"`
+}
+
+// inventoryRegistryGeneration is independent of the directory's presence
+// notices. The separate lock lets a reader arm this generation before the
+// descriptor CAS read without taking the directory lock twice.
+func (d *applicationDirectory) inventoryRegistryGeneration() <-chan struct{} {
+	d.inventoryRegistryMu.Lock()
+	defer d.inventoryRegistryMu.Unlock()
+	if d.inventoryRegistryEpoch == nil {
+		d.inventoryRegistryEpoch = make(chan struct{})
+	}
+	return d.inventoryRegistryEpoch
+}
+
+func (d *applicationDirectory) invalidateInventoryRegistry() {
+	d.inventoryRegistryMu.Lock()
+	defer d.inventoryRegistryMu.Unlock()
+	if d.inventoryRegistryEpoch != nil {
+		close(d.inventoryRegistryEpoch)
+		d.inventoryRegistryEpoch = make(chan struct{})
+	}
+}
+
+func programIndexReferencesChanged(before, after []byte) bool {
+	if bytes.Equal(before, after) {
+		return false
+	}
+	var old, next registrationProgramIndex
+	if (len(before) != 0 && json.Unmarshal(before, &old) != nil) || json.Unmarshal(after, &next) != nil {
+		return true
+	}
+	return !slices.Equal(old.Programs, next.Programs) || !slices.Equal(old.Removals, next.Removals)
+}
+
+// writeProgramIndex retires path authority before a write that can change
+// authoritative program or removal references. The directory lock still
+// serializes a fresh discovery with the write, including an error after
+// replacement. Readback and provider projection can finish later.
+func (s *applicationV3Registrations) writeProgramIndex(ctx context.Context, path string, base store.Value, data []byte) error {
+	if s.invalidateInventory != nil && programIndexReferencesChanged(base.Data, data) {
+		s.invalidateInventory()
+	}
+	return (store.BoundedFileStore{MaxBytes: applicationV3IndexLimit}).WriteContext(ctx, path, base, data)
 }
 
 type registrationProgramFile struct {
@@ -180,16 +224,8 @@ func registrationStrict(raw []byte, v any) error {
 	if applicationV3Strict(raw, v) == nil {
 		return nil
 	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if err := d.Decode(v); err != nil {
-		return err
-	}
-	canonical, err := registrationJSON(v)
-	if err != nil || !bytes.Equal(raw, canonical) {
-		return errors.New("registrations: invalid retained encoding")
-	}
-	return nil
+	reflect.ValueOf(v).Elem().SetZero()
+	return retainedStrict(raw, v, registrationJSON, errors.New("registrations: invalid retained encoding"))
 }
 
 func registrationTime(t time.Time) string { return registration.FormatTimestamp(t) }
@@ -205,6 +241,21 @@ func registrationEncoded[T any](encode func(*T) []byte, value *T) (b []byte, err
 }
 
 func (s *applicationV3Registrations) readProgramIndex(ctx context.Context, raw []byte) (map[string]applicationV3Registration, error) {
+	entries, unreadable, err := s.readProgramIndexTolerant(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(unreadable) > 0 {
+		return nil, unreadable[0].err
+	}
+	return entries, nil
+}
+
+// readProgramIndexTolerant reads the index and every record it names. A
+// program record or removal receipt that cannot be read is left out of the
+// state and answered in unreadable; the others are read as usual. err is an
+// index that cannot be read as a whole.
+func (s *applicationV3Registrations) readProgramIndexTolerant(ctx context.Context, raw []byte) (map[string]applicationV3Registration, []registryUnreadable, error) {
 	s.programs = map[string]registration.Registration{}
 	s.programFiles = map[string]registrationProgramFile{}
 	s.programSources = map[string]applicationV3Source{}
@@ -224,124 +275,145 @@ func (s *applicationV3Registrations) readProgramIndex(ctx context.Context, raw [
 	s.preparedFiles = []registrationProgramFile{}
 	entries := map[string]applicationV3Registration{}
 	if raw == nil {
-		return entries, nil
+		return entries, nil, nil
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil {
-		return nil, errors.New("registrations: corrupt index")
+		return nil, nil, errors.New("registrations: corrupt index")
 	}
 	if version, ok := fields["version"]; !ok || len(version) > 0 && version[0] == '{' {
 		if applicationV3Strict(raw, &entries) != nil {
-			return nil, errors.New("applications@3: corrupt index")
+			return nil, nil, errors.New("applications@3: corrupt index")
 		}
-		return entries, nil
+		return entries, nil, nil
 	}
 	var index registrationProgramIndex
 	if registrationStrict(raw, &index) != nil || index.Version != 1 || index.Programs == nil || index.Entries == nil || len(index.Programs) > registrationMaximumPrograms || len(index.Removals) > 64 || len(index.Revision) != 48 {
-		return nil, errors.New("registrations: invalid program index")
+		return nil, nil, errors.New("registrations: invalid program index")
 	}
 	if len(index.Prepared) > maxProviders+1 {
-		return nil, errors.New("registrations: preparation capacity")
+		return nil, nil, errors.New("registrations: preparation capacity")
 	}
 	for _, ref := range index.Prepared {
 		if !registrationFileReferenceValid(ref) || ref.Bytes < 1 {
-			return nil, errors.New("registrations: invalid preparation reference")
+			return nil, nil, errors.New("registrations: invalid preparation reference")
 		}
 	}
 	s.preparedFiles = index.Prepared
+	var unreadable []registryUnreadable
 	providerCount := 0
 	for _, ref := range index.Programs {
-		b, err := s.readProgramFile(ctx, ref)
-		if err != nil {
-			return nil, err
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
 		}
-		v, image, err := decodeProgramPayload(b)
-		payload, payloadErr := decodeRetainedProgramEnvelope(b)
-		if payloadErr != nil {
-			return nil, errors.New("registrations: invalid payload")
+		if err := s.readProgramRecord(ctx, ref, &providerCount); err != nil {
+			unreadable = append(unreadable, registryUnreadable{kind: "program", ref: ref, err: err})
 		}
-		if err != nil || v.Revision == "" || v.Epoch == "" || payload.Legacy == nil && registrationSpecValid(v.Spec) != "" {
-			return nil, errors.New("registrations: invalid program record")
-		}
-		if _, ok := s.programFiles[v.Key]; ok {
-			return nil, errors.New("registrations: duplicate program")
-		}
-		if payload.Legacy == nil {
-			providerCount += len(v.Spec.Providers) + len(v.Spec.Servers) + len(v.Spec.Remotes)
-		} else {
-			providerCount += len(payload.LegacyFiles)
-		}
-		if providerCount > maxProviders || len(payload.FacetSources) > maxProviders+64 {
-			return nil, errors.New("registrations: existing directory capacity")
-		}
-		if payload.Legacy == nil {
-			s.programs[v.Key] = *v
-		} else {
-			s.legacyPrograms[v.Key] = *v
-			for _, ref := range payload.LegacyFiles {
-				data, err := s.readMeasuredProgramFile(ctx, ref)
-				if err != nil {
-					return nil, err
-				}
-				file, err := decodeLegacyFacetPayload(data)
-				if err != nil {
-					return nil, err
-				}
-				s.programCompatibility[v.Key] = append(s.programCompatibility[v.Key], file)
-			}
-			s.legacyProgramFiles[v.Key] = payload.LegacyFiles
-		}
-		s.programFiles[v.Key] = ref
-		if image != nil {
-			s.programSources[v.Key] = *image
-		}
-		s.programDeclarers[v.Key] = payload.DeclaredBy
-		if payload.Approval != nil {
-			s.programApprovals[v.Key] = *payload.Approval
-		}
-		if payload.Legacy == nil {
-			s.programCompatibility[v.Key] = payload.Compatibility
-		}
-		s.programInputDigests[v.Key] = payload.InputDigest
-		sources := map[registration.FacetReference]registration.Source{}
-		for _, ref := range registrationReferences(v.Spec) {
-			sources[ref] = v.Source
-		}
-		for _, fact := range payload.FacetSources {
-			if payload.Legacy == nil && !registrationHasFacet(v.Spec, fact.Facet) || !fact.Source.Known() || !fact.Facet.Kind.Known() || !providerName.MatchString(fact.Facet.Name) {
-				return nil, errors.New("registrations: invalid facet provenance")
-			}
-			sources[fact.Facet] = fact.Source
-		}
-		s.programFacetSources[v.Key] = sources
-		digests := map[registration.FacetReference]string{}
-		for _, fact := range payload.FacetSources {
-			digests[fact.Facet] = fact.Digest
-		}
-		s.programFacetDigests[v.Key] = digests
-		conditions := map[registration.FacetReference]registrationFacetCondition{}
-		for _, facet := range registrationReferences(v.Spec) {
-			conditions[facet] = registrationFacetCondition{Disabled: v.State == registration.StateDisabled, Pending: v.State == registration.StatePendingApproval}
-		}
-		for _, fact := range payload.FacetSources {
-			conditions[fact.Facet] = registrationFacetCondition{Disabled: fact.Disabled, Pending: fact.Pending}
-		}
-		s.programFacetConditions[v.Key] = conditions
 	}
 	for _, ref := range index.Removals {
-		b, err := s.readProgramFile(ctx, ref)
-		if err != nil {
-			return nil, err
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
 		}
-		v, err := registration.DecodeRemovalReceipt(b)
+		b, err := s.readProgramFile(ctx, ref)
+		var v *registration.RemovalReceipt
+		if err == nil {
+			v, err = registration.DecodeRemovalReceipt(b)
+		}
 		if err != nil {
-			return nil, err
+			unreadable = append(unreadable, registryUnreadable{kind: "removal", ref: ref, err: err})
+			continue
 		}
 		s.removals = append(s.removals, *v)
 		s.removalFiles = append(s.removalFiles, ref)
 	}
 	s.revision = index.Revision
-	return index.Entries, nil
+	return index.Entries, unreadable, nil
+}
+
+// readProgramRecord reads one program record into the state. A record that
+// cannot be read changes nothing and answers why.
+func (s *applicationV3Registrations) readProgramRecord(ctx context.Context, ref registrationProgramFile, providerCount *int) error {
+	b, err := s.readProgramFile(ctx, ref)
+	if err != nil {
+		return err
+	}
+	v, image, err := decodeProgramPayload(b)
+	payload, payloadErr := decodeRetainedProgramEnvelope(b)
+	if payloadErr != nil {
+		return errors.New("registrations: invalid payload")
+	}
+	if err != nil || v.Revision == "" || v.Epoch == "" || payload.Legacy == nil && registrationSpecValid(v.Spec) != "" {
+		return errors.New("registrations: invalid program record")
+	}
+	if _, ok := s.programFiles[v.Key]; ok {
+		return errors.New("registrations: duplicate program")
+	}
+	count := *providerCount
+	if payload.Legacy == nil {
+		count += len(v.Spec.Providers) + len(v.Spec.Servers) + len(v.Spec.Remotes)
+	} else {
+		count += len(payload.LegacyFiles)
+	}
+	if count > maxProviders || len(payload.FacetSources) > maxProviders+64 {
+		return errors.New("registrations: existing directory capacity")
+	}
+	var compatibility []providerFile
+	if payload.Legacy != nil {
+		for _, ref := range payload.LegacyFiles {
+			data, err := s.readMeasuredProgramFile(ctx, ref)
+			if err != nil {
+				return err
+			}
+			file, err := decodeLegacyFacetPayload(data)
+			if err != nil {
+				return err
+			}
+			compatibility = append(compatibility, file)
+		}
+	}
+	sources := map[registration.FacetReference]registration.Source{}
+	for _, ref := range registrationReferences(v.Spec) {
+		sources[ref] = v.Source
+	}
+	for _, fact := range payload.FacetSources {
+		if payload.Legacy == nil && !registrationHasFacet(v.Spec, fact.Facet) || !fact.Source.Known() || !fact.Facet.Kind.Known() || !providerName.MatchString(fact.Facet.Name) {
+			return errors.New("registrations: invalid facet provenance")
+		}
+		sources[fact.Facet] = fact.Source
+	}
+	*providerCount = count
+	if payload.Legacy == nil {
+		s.programs[v.Key] = *v
+		s.programCompatibility[v.Key] = payload.Compatibility
+	} else {
+		s.legacyPrograms[v.Key] = *v
+		s.programCompatibility[v.Key] = append(s.programCompatibility[v.Key], compatibility...)
+		s.legacyProgramFiles[v.Key] = payload.LegacyFiles
+	}
+	s.programFiles[v.Key] = ref
+	if image != nil {
+		s.programSources[v.Key] = *image
+	}
+	s.programDeclarers[v.Key] = payload.DeclaredBy
+	if payload.Approval != nil {
+		s.programApprovals[v.Key] = *payload.Approval
+	}
+	s.programInputDigests[v.Key] = payload.InputDigest
+	s.programFacetSources[v.Key] = sources
+	digests := map[registration.FacetReference]string{}
+	for _, fact := range payload.FacetSources {
+		digests[fact.Facet] = fact.Digest
+	}
+	s.programFacetDigests[v.Key] = digests
+	conditions := map[registration.FacetReference]registrationFacetCondition{}
+	for _, facet := range registrationReferences(v.Spec) {
+		conditions[facet] = registrationFacetCondition{Disabled: v.State == registration.StateDisabled, Pending: v.State == registration.StatePendingApproval}
+	}
+	for _, fact := range payload.FacetSources {
+		conditions[fact.Facet] = registrationFacetCondition{Disabled: fact.Disabled, Pending: fact.Pending}
+	}
+	s.programFacetConditions[v.Key] = conditions
+	return nil
 }
 
 // projectApplicationEntry projects one applications@3 entry into its
@@ -440,6 +512,13 @@ func (s *applicationV3Registrations) projectApplicationEntry(states map[string]r
 // that could see it, and with them its removal. The next write persists the
 // record.
 func (s *applicationV3Registrations) projectUncoveredLocked(ctx context.Context) error {
+	_, err := s.projectUncoveredNamedLocked(ctx)
+	return err
+}
+
+// projectUncoveredNamedLocked is projectUncoveredLocked that also names the
+// entry whose projection failed, or "" for another failure.
+func (s *applicationV3Registrations) projectUncoveredNamedLocked(ctx context.Context) (string, error) {
 	covered := map[string]bool{}
 	for _, v := range s.programs {
 		for _, f := range v.Spec.Applications {
@@ -449,7 +528,7 @@ func (s *applicationV3Registrations) projectUncoveredLocked(ctx context.Context)
 	for key := range s.legacyPrograms {
 		spec, err := s.programSpec(ctx, key, s.entries)
 		if err != nil {
-			return err
+			return "", err
 		}
 		for _, f := range spec.Applications {
 			covered[f.Name] = true
@@ -463,14 +542,14 @@ func (s *applicationV3Registrations) projectUncoveredLocked(ctx context.Context)
 		key := identity.NormalizeSubjectProgram(s.files[name].Source.Program)
 		_, kept := s.programs[key]
 		if err := s.projectApplicationEntry(s.programs, name, e, applicationV3Registration{}, false, s.files[name], true); err != nil {
-			return err
+			return name, err
 		}
 		if v, ok := s.programs[key]; ok && !kept {
 			v.State = registrationIntent(v.Spec, s.programFacetConditions[key], v.State)
 			s.programs[key] = v
 		}
 	}
-	return nil
+	return "", nil
 }
 
 // dropMovedApplicationFacets keeps each applications@3 entry's facet on the
@@ -573,7 +652,7 @@ func (s *applicationV3Registrations) encodeProgramIndex(ctx context.Context, ent
 		for _, f := range v.Spec.Applications {
 			if e, ok := entries[f.Name]; ok {
 				e.Revision = v.Revision
-				if e.State != "removing" {
+				if e.State != "removing" && e.servesApplication(f.Name) {
 					condition, has := conditions[registration.FacetReference{Kind: registration.FacetKindApplication, Name: f.Name}]
 					if has {
 						switch {
@@ -791,7 +870,7 @@ func (s *applicationV3Registrations) prepareProgramFile(ctx context.Context, ref
 		if err != nil {
 			return err
 		}
-		index = registrationProgramIndex{Version: 1, Entries: maps.Clone(s.entries), Programs: []registrationProgramFile{}, Removals: []registrationProgramFile{}, Revision: revision}
+		index = registrationProgramIndex{Version: 1, Entries: maps.Clone(entriesWithoutDeclarationStages(s.entries)), Programs: []registrationProgramFile{}, Removals: []registrationProgramFile{}, Revision: revision}
 		if index.Entries == nil {
 			index.Entries = map[string]applicationV3Registration{}
 		}

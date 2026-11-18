@@ -87,17 +87,17 @@ func (f *actingNotifierOperator) ActContext(_ context.Context, id, action, token
 	f.acted = append(f.acted, action+"/"+token)
 	switch {
 	case token != f.record.Presentation:
-		return askclient.NotificationDecision{Outcome: askclient.NotificationDecisionStale}, nil
+		return askclient.NotificationDecision{Outcome: askclient.NotificationDecisionOutcomeStale}, nil
 	case f.record.State == askclient.NotificationStateExpired:
-		return askclient.NotificationDecision{Outcome: askclient.NotificationDecisionExpired}, nil
+		return askclient.NotificationDecision{Outcome: askclient.NotificationDecisionOutcomeExpired}, nil
 	case f.record.State == askclient.NotificationStateActed:
 		r := f.record
-		return askclient.NotificationDecision{Outcome: askclient.NotificationDecisionConflict, Record: &r}, nil
+		return askclient.NotificationDecision{Outcome: askclient.NotificationDecisionOutcomeConflict, Record: &r}, nil
 	}
 	f.record.State = askclient.NotificationStateActed
 	f.record.Result = &askclient.NotificationResult{ID: id, State: askclient.NotificationStateActed, Action: action}
 	r := f.record
-	return askclient.NotificationDecision{Outcome: askclient.NotificationDecisionActed, Record: &r}, nil
+	return askclient.NotificationDecision{Outcome: askclient.NotificationDecisionOutcomeActed, Record: &r}, nil
 }
 
 func actPanel(t *testing.T, operator *actingNotifierOperator) *servicePanel {

@@ -132,7 +132,7 @@ type windowsActivation struct {
 // per-session service instance is started through the SCM when this sign-in
 // has one. Otherwise, per-user or in the session that installed for everyone,
 // the windowless image beside this program is launched detached as
-// `serve supervisor`. The upgrade exclusion refuses first, with exit status 3.
+// `serve supervisor`. The upgrade exclusion refuses first, with exit status 1.
 func activateWindows(ctx context.Context, a windowsActivation) error {
 	twin, err := windowlessImage(a.executable, a.stat)
 	if err != nil {
@@ -206,8 +206,9 @@ const (
 // and job objects: an application's kill-on-close job must not take the shared
 // host with it. It breaks away from the caller's job when that job allows it.
 // When the job forbids breakaway, this account's desktop shell starts the
-// host as its own child, outside every job of the caller. With no such shell
-// the host starts in the caller's job and a log line says so. It does not
+// host as its own child, outside every job of the caller, and a log line says
+// so. With no such shell the host starts in the caller's job and a log line
+// says so. It does not
 // wait; `start` observes readiness through the resolver.
 func launchDetached(image string, args ...string) error {
 	return launchOutsideCallerJob(image, args, startDetached, launchThroughShell, os.Stderr)
@@ -218,6 +219,10 @@ func launchOutsideCallerJob(image string, args []string, start func(string, []st
 	err := start(image, args, flags|createBreakawayFromJob)
 	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		err = shell(image, filepath.Dir(image), args...)
+		if err == nil {
+			// The start output records which launch path ran.
+			fmt.Fprintln(log, "start: the caller's job forbids breakaway; the desktop shell started the runtime")
+		}
 		if err != nil {
 			fmt.Fprintln(log, "start: the caller's job forbids breakaway and the desktop shell cannot start the runtime ("+err.Error()+"); the runtime shares the caller's job")
 			err = start(image, args, flags)

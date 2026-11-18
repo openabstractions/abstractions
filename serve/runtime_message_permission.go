@@ -13,7 +13,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 func capturedMessageAgent(entry applications.AgentEnrollment, image applicationAgentImage) applications.CapturedAgentApplication {
@@ -207,7 +207,10 @@ func (a *runtimeAsks) retainedMessageQuestion(subject rwire.Subject, key, receiv
 	}
 	for _, name := range names {
 		if name == receiver {
-			return asks.CloneTypedPermission(*record.TypedPermission), true
+			// A retained question the codec refuses is not reused; the
+			// request asks again.
+			p, err := asks.CloneTypedPermission(*record.TypedPermission)
+			return p, err == nil
 		}
 	}
 	return asks.TypedPermission{}, false
@@ -228,7 +231,7 @@ func (a *runtimeAsks) prepareMessagePermission(ctx context.Context, peer *identi
 	if err != nil {
 		return refuse(askswire.PermissionOutcomeInvalid)
 	}
-	subject, err := rightsclient.SubjectFromPeer(peer)
+	subject, err := enforce.SubjectFromPeer(peer)
 	if err != nil || a.rights == nil || a.rights.policy == nil || subject.Account != a.rights.owner || a.rights.applications == nil {
 		return refuse(askswire.PermissionOutcomeForbidden)
 	}
@@ -296,8 +299,8 @@ func (a *runtimeAsks) prepareMessagePermission(ctx context.Context, peer *identi
 		// the agent to continue saves the permission instead of asking again.
 		switch completed, state := a.completeRetainedMessageAllow(ctx, p); state {
 		case retainedAllowFailed:
-			// The unsaved Allow could not be released either; it still
-			// stands, and a later recheck retries it.
+			// The Allow stands. A later recheck reads current receipts
+			// and rules before trying to complete it.
 			return refuse(askswire.PermissionOutcomeUnavailable)
 		case retainedAllowSaved:
 			decision = completed
@@ -334,8 +337,7 @@ const (
 // pair it covers, and has no completion receipt, is written. A later Don't
 // allow wins, and Undo or Remove keep the receipt, so neither is re-granted.
 // The rule records that Allow's ID as its consent through the guarded path.
-// An Allow whose save fails here is released and the person asked afresh
-// (owner, 2026-11-09).
+// A proved-unsaved Allow can be released and the person asked afresh.
 func (a *runtimeAsks) completeRetainedMessageAllow(ctx context.Context, p asks.TypedPermission) (rwire.BatchDecision, retainedAllowState) {
 	wanted, ok := grants.AgentMessageReceivers(p.Effect)
 	if !ok {
@@ -403,14 +405,18 @@ func (a *runtimeAsks) completeRetainedMessageAllow(ctx context.Context, p asks.T
 			state = retainedAllowFailed
 			continue
 		}
-		edit, attempted, err := a.savePermissionEffect(ctx, a.rights.self(), revision, c.record.ID, func() error { return ctx.Err() }, false)
+		edit, releaseCandidate, err := a.saveRecheckedMessagePermissionEffect(ctx, revision, c.record.ID)
 		if messageConsentChanged(err) {
 			continue
 		}
 		if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
-			a.reportPermission(fmt.Errorf("recorded message Allow %s not saved on recheck: outcome=%s: %v", c.record.ID, edit.Outcome, err))
+			if edit.Outcome == rwire.PolicyEditOutcomeApplied {
+				a.reportPermission(fmt.Errorf("recorded message Allow %s on recheck: outcome=%s: %v", c.record.ID, edit.Outcome, err))
+			} else {
+				a.reportPermission(fmt.Errorf("recorded message Allow %s not saved on recheck: outcome=%s: %v", c.record.ID, edit.Outcome, err))
+			}
 			// The released Allow no longer stands: this request asks afresh.
-			if !attempted || !allowNotSaved(edit.Outcome, err) || !a.releaseUnsavedAllow(c.record.ID, a.rights.self(), edit.Outcome.String(), err, func() error { return nil }) {
+			if !releaseCandidate || !allowNotSaved(edit.Outcome, err) || !a.releaseUnsavedAllow(c.record.ID, a.rights.self(), edit.Outcome.String(), err, func() error { return nil }) {
 				state = retainedAllowFailed
 			}
 			continue

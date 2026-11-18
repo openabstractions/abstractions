@@ -5,12 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstraction-provider-kit/go/modelpack"
+	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
 	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 )
@@ -28,13 +36,14 @@ const (
 	pictureStoreContract = "abstraction.storage/inventory-source@1"
 )
 
-// pictureStoreRecord is Setup's registration of the picture store in its
-// journal: the exact declaration, and whether the registry confirmed it. A
-// confirmed registration the registry no longer lists is the person's
-// removal and is never declared again.
+// pictureStoreRecord is Setup's exact picture-store declaration. A
+// confirmed registration the registry no longer lists stays absent.
+// DeclareUnresolved records an attempt that may have reached Registry.
+// An older unconfirmed record without this marker can still be declared.
 type pictureStoreRecord struct {
-	Declaration fwire.DeclarationWithExtensions `json:"declaration"`
-	Confirmed   bool                            `json:"confirmed,omitempty"`
+	Declaration       fwire.DeclarationWithExtensions `json:"declaration"`
+	Confirmed         bool                            `json:"confirmed,omitempty"`
+	DeclareUnresolved bool                            `json:"declare_unresolved,omitempty"`
 }
 
 // pictureStoreRoot is OA's picture model folder, the parent of every set
@@ -85,156 +94,583 @@ func pictureStoreDeclaration(program, config string) fwire.DeclarationWithExtens
 		Activation: fwire.ActivationOnDemand, Role: fwire.DeclarationRoleProvider}, SupportedExtensions: []fwire.DeclarationExtension{}}
 }
 
-// registerPictureStore registers OA's picture store with the installed
-// inventoryd beside this Panel. It does nothing for an isolated runtime or
-// without an installed inventoryd.
-func registerPictureStore(ctx context.Context, journal Journal) error {
-	home, err := CurrentHome()
-	if err != nil || home.Isolated {
-		return nil
-	}
+// installedPictureStoreProgram finds inventoryd beside the Panel. Tests supply
+// the sibling path from their isolated installation.
+var installedPictureStoreProgram = func() (string, error) {
 	panel, err := os.Executable()
 	if err != nil {
-		return err
+		return "", err
 	}
 	program := filepath.Join(filepath.Dir(panel), "inventoryd.exe")
 	if info, err := os.Lstat(program); err != nil || !info.Mode().IsRegular() {
-		return nil
+		return "", nil
 	}
-	return registerPictureStoreAt(ctx, journal, home, program)
+	return program, nil
 }
 
-// registerPictureStoreAt writes the store's configuration for this
-// version's catalogue and declares its provider once. A folder Setup never
-// staged a model in needs no store. A registration the person removed
-// stays removed; one an earlier version declared differently is replaced.
-func registerPictureStoreAt(ctx context.Context, journal Journal, home Home, program string) error {
-	root := pictureStoreRoot(home)
-	if info, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	} else if !info.IsDir() {
-		return errors.New("OA's picture model folder is not a folder")
-	}
-	selected, err := localsource.NewSetupInventoryRoot(root, localsource.SetupPictureStore)
+// installedPictureStoreDeclaration is the exact store declaration for the
+// installed inventoryd beside this Panel.
+func installedPictureStoreDeclaration(home Home) (fwire.DeclarationWithExtensions, error) {
+	program, err := installedPictureStoreProgram()
 	if err != nil {
-		return err
+		return fwire.DeclarationWithExtensions{}, err
 	}
-	selected.Files, selected.Models = pictureStoreCatalogue()
-	config, err := localsource.SetupInventoryRootConfig(selected)
-	if err != nil {
-		return err
+	if program == "" {
+		return fwire.DeclarationWithExtensions{}, errPictureStoreProgramUnavailable
 	}
-	configPath := pictureStoreConfig(home)
-	if err := writePictureStoreConfig(ctx, configPath, config); err != nil {
-		return err
-	}
-	declaration := pictureStoreDeclaration(program, configPath)
+	return pictureStoreDeclaration(program, pictureStoreConfig(home)), nil
+}
+
+// registerPictureStoreAt refreshes the catalogue during Configure, finishes a
+// first registration and confirms Setup's record only after the accepted
+// inventory read. Use the same Registry snapshot for checking the engine and
+// for the store registration revision.
+func registerPictureStoreAt(ctx context.Context, journal Journal, home Home, program string, checkEngine func(fwire.DeclarationListV2, State) error) error {
 	state, err := journal.Load(ctx)
 	if err != nil {
 		return err
 	}
 	registry, err := setupEngineRegistry(ctx)
 	if err != nil {
+		return errors.New("the provider registry is unavailable")
+	}
+	page, err := pictureSetupDeclarations(ctx, registry)
+	if err != nil {
 		return err
 	}
-	if prior := state.PictureStore; prior != nil {
-		page, found, err := registryDeclaration(ctx, registry, prior.Declaration)
-		if errors.Is(err, errRegistryProgramMissing) {
-			found, err = true, nil
+	if checkEngine != nil {
+		if err := checkEngine(page, state); err != nil {
+			return err
 		}
+	}
+	if program == "" {
+		return errPictureStoreProgramUnavailable
+	}
+	if _, err := os.Stat(pictureStoreRoot(home)); errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: the verified picture folder is missing", errPictureStoreInventory)
+	}
+	declaration := wireEmptyLists(pictureStoreDeclaration(program, pictureStoreConfig(home)))
+	row, err := pictureRegistryRow(page, pictureStoreProvider)
+	if err != nil {
+		return err
+	}
+	prior := state.PictureStore
+	if row == nil && prior != nil && prior.DeclareUnresolved {
+		return fmt.Errorf("%w: an earlier declaration has no exact registry readback", errPictureStoreInventory)
+	}
+	if row != nil || prior != nil && prior.Confirmed {
+		if err := checkListedPictureStore(row, declaration); err != nil {
+			return err
+		}
+	}
+	if config, err := refreshPictureStoreConfig(ctx, home); err != nil || config == "" {
+		if err != nil && !errors.Is(err, errPictureStoreConfigWrite) {
+			return err
+		}
+		return errors.Join(errPictureStoreConfigWrite, diagnoseListedPictureStore(page, declaration))
+	}
+	if row == nil {
+		prior, err = declarePictureStore(ctx, journal, registry, page.Revision, prior, declaration, func(readback fwire.DeclarationListV2) error {
+			if checkEngine != nil {
+				return checkEngine(readback, state)
+			}
+			return nil
+		})
 		if err != nil {
 			return err
 		}
-		if !found && prior.Confirmed {
-			return nil
-		}
-		if found && sameEngineDeclaration(prior.Declaration, declaration) {
-			if !prior.Confirmed {
-				return journal.savePictureStore(ctx, &pictureStoreRecord{Declaration: prior.Declaration, Confirmed: true})
-			}
-			return nil
-		}
-		if found {
-			change, err := registry.Withdraw(ctx, page.Revision, prior.Declaration.Declaration.Name)
-			if err != nil {
-				return err
-			}
-			if change.Outcome != fwire.DeclarationEditOutcomeApplied {
-				return errors.New("the registry did not withdraw Setup's earlier picture store")
-			}
-		}
 	}
-	page, found, err := registryDeclaration(ctx, registry, declaration)
+	// The catalogue CAS and a cold store start can take time. Recheck both
+	// registrations at the accepted inventory read before confirming.
+	page, err = waitPictureStoreRead(ctx, registry, declaration, pictureStoreWait)
 	if err != nil {
 		return err
 	}
-	if found {
-		return journal.savePictureStore(ctx, &pictureStoreRecord{Declaration: declaration, Confirmed: true})
-	}
-	if err := journal.savePictureStore(ctx, &pictureStoreRecord{Declaration: declaration}); err != nil {
-		return err
-	}
-	change, err := registry.Declare(ctx, page.Revision, declaration)
-	if err != nil {
-		return err
-	}
-	if change.Outcome != fwire.DeclarationEditOutcomeApplied {
-		// A refused declaration is no registration the person could remove.
-		if clearErr := journal.savePictureStore(ctx, nil); clearErr != nil {
-			return clearErr
+	if checkEngine != nil {
+		if err := checkEngine(page, state); err != nil {
+			return err
 		}
-		return errors.New("the registry did not confirm OA's picture store: " + change.Outcome.String())
 	}
-	return journal.savePictureStore(ctx, &pictureStoreRecord{Declaration: declaration, Confirmed: true})
+	return journal.changePictureStore(ctx, prior, &pictureStoreRecord{Declaration: declaration, Confirmed: true})
 }
 
-// writePictureStoreConfig replaces the configuration when it differs.
+// declarePictureStore saves an unresolved mark before its one Declare
+// (engine ruling, question 57). Only a clear conflict or invalid reply
+// clears the mark; every other outcome keeps it.
+func declarePictureStore(ctx context.Context, journal Journal, registry engineRegistry, revision string, prior *pictureStoreRecord, declaration fwire.DeclarationWithExtensions, checkEngine func(fwire.DeclarationListV2) error) (*pictureStoreRecord, error) {
+	intent := &pictureStoreRecord{Declaration: declaration, DeclareUnresolved: true}
+	if err := journal.changePictureStore(ctx, prior, intent); err != nil {
+		return nil, err
+	}
+	change, declareErr := registry.Declare(ctx, revision, declaration)
+	var refused error
+	if declareErr == nil && change.Outcome != fwire.DeclarationEditOutcomeApplied {
+		refused = errors.New("the registry did not confirm OA's picture store: " + change.Outcome.String())
+	}
+	readback, err := pictureSetupDeclarations(ctx, registry)
+	if err == nil {
+		err = diagnoseListedPictureStore(readback, declaration)
+	}
+	if err == nil {
+		err = checkEngine(readback)
+	}
+	if declareErr == nil && (change.Outcome == fwire.DeclarationEditOutcomeConflict || change.Outcome == fwire.DeclarationEditOutcomeInvalid) {
+		// Registry explicitly rejected this edit. A later Configure can
+		// retry from the unconfirmed record and a fresh absence read.
+		declined := &pictureStoreRecord{Declaration: declaration}
+		refused = errors.Join(refused, journal.changePictureStore(ctx, intent, declined))
+	}
+	if err != nil || refused != nil {
+		return nil, errors.Join(declareErr, refused, err)
+	}
+	return intent, nil
+}
+
+var errPictureStoreConfigWrite = errors.New("the picture store configuration could not be updated")
+
+// refreshPictureStoreConfig writes Setup's fixed catalogue after validating
+// its model folder and pins. Configuration errors use one path-free result.
+func refreshPictureStoreConfig(ctx context.Context, home Home) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	root := pictureStoreRoot(home)
+	info, err := os.Stat(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil || !info.IsDir() {
+		return "", errPictureStoreConfigWrite
+	}
+	selected, err := localsource.NewSetupInventoryRoot(root, localsource.SetupPictureStore)
+	if err != nil {
+		return "", errPictureStoreConfigWrite
+	}
+	selected.Files, selected.Models = pictureStoreCatalogue()
+	config, err := localsource.SetupInventoryRootConfig(selected)
+	if err != nil {
+		return "", errPictureStoreConfigWrite
+	}
+	file := pictureStoreConfig(home)
+	if err := writePictureStoreConfig(ctx, file, config); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", errPictureStoreConfigWrite
+	}
+	return file, nil
+}
+
+// writePictureStoreConfig writes Setup's fixed private catalogue through
+// the same CAS as its other records. Repairing an unreadable old value does
+// not read it. A bounded readback can reconcile a completed replacement
+// whose final filesystem operation returned an error.
 func writePictureStoreConfig(ctx context.Context, file string, config []byte) error {
-	if current, err := os.ReadFile(file); err == nil && bytes.Equal(current, config) {
+	const limit = 1 << 20
+	if len(config) > limit {
+		return cas.ErrTooLarge
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err := cas.ChangeLimitContext(ctx, file, limit, func([]byte) ([]byte, error) { return config, nil })
+	if err != nil && ctx.Err() == nil {
+		// An old value Setup cannot read, such as an oversized file or a link
+		// a confined read refuses, is replaced in place without reading it.
+		err = cas.ReplaceLimit(file, limit, config)
+	}
+	if err == nil {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-		return err
+	if ctx.Err() == nil {
+		current, readErr := cas.ReadLimitContext(ctx, file, limit)
+		if readErr == nil && bytes.Equal(current, config) {
+			return nil
+		}
 	}
-	return cas.ChangeLimitContext(ctx, file, 1<<20, func([]byte) ([]byte, error) { return config, nil })
+	return err
 }
 
-// savePictureStore records Setup's picture store registration.
-func (j Journal) savePictureStore(ctx context.Context, record *pictureStoreRecord) error {
+// changePictureStore records a registration against the loaded journal row.
+func (j Journal) changePictureStore(ctx context.Context, prior, record *pictureStoreRecord) error {
 	return cas.ChangeLimitContext(ctx, j.Path, maxJournalBytes, func(raw []byte) ([]byte, error) {
 		state, err := decodeState(raw)
 		if err != nil {
 			return nil, err
+		}
+		if !reflect.DeepEqual(state.PictureStore, prior) {
+			return nil, errors.New("the picture store record changed during registration")
+		}
+		if reflect.DeepEqual(state.PictureStore, record) {
+			return raw, nil
 		}
 		state.PictureStore = record
 		return json.Marshal(state)
 	})
 }
 
-// ReconcilePictureEngine brings Setup's picture engine to this version, as
-// the presenter starts after an install, an upgrade or a sign-in: OA's
-// picture store is registered with this version's catalogue, and Setup's own
-// PyTorch registration, while the registry still lists it, serves the pair
-// of installed picture sets (reconcilePyTorchRegistration). It keeps the
-// earlier registration until the storage inventory has read the store and
-// says so (errPictureStoreUnread). A registration the person removed stays
-// removed. Without a Setup-installed PyTorch engine it does nothing.
+var (
+	errPictureStoreRegistrationMissing = errors.New("the picture store registration is missing")
+	errPictureStoreRegistrationChanged = errors.New("the listed picture store differs from the approved declaration")
+	errPictureStoreProgramUnavailable  = errors.New("the installed picture store program is unavailable")
+	errPictureStoreStarting            = errors.New("Waiting for the picture provider to become ready")
+	errPictureStoreInventory           = errors.New("Couldn't check OA's picture store inventory")
+)
+
+func readPictureSetupDeclarations(ctx context.Context) (fwire.DeclarationListV2, error) {
+	registry, err := setupEngineRegistry(ctx)
+	if err != nil {
+		return fwire.DeclarationListV2{}, errors.New("the provider registry is unavailable")
+	}
+	return pictureSetupDeclarations(ctx, registry)
+}
+
+func pictureSetupDeclarations(ctx context.Context, registry engineRegistry) (fwire.DeclarationListV2, error) {
+	page, err := registry.Declarations(ctx)
+	if err != nil || page.Outcome != fwire.DeclarationListOutcomePage || page.Revision == "" {
+		return fwire.DeclarationListV2{}, errors.New("the provider registry refused its current declarations")
+	}
+	return page, nil
+}
+
+func pictureRegistryRow(page fwire.DeclarationListV2, name string) (*fwire.DeclarationStateV2, error) {
+	var found *fwire.DeclarationStateV2
+	for _, row := range page.Declarations {
+		if row.State.Declaration.Name != name {
+			continue
+		}
+		if found != nil {
+			return nil, errors.New("the provider registry returned an ambiguous picture registration")
+		}
+		found = &row
+	}
+	return found, nil
+}
+
+func pictureRegistrationBlocked(row fwire.DeclarationState) error {
+	if (row.Readiness == fwire.DeclarationReadinessReady || row.Readiness == fwire.DeclarationReadinessIdle) && row.Why == "" {
+		return nil
+	}
+	if row.Why != "" {
+		return fmt.Errorf("registration %s (%s)", row.Readiness, row.Why)
+	}
+	return fmt.Errorf("registration %s", row.Readiness)
+}
+
+func diagnoseListedPictureStore(page fwire.DeclarationListV2, wanted fwire.DeclarationWithExtensions) error {
+	row, err := pictureRegistryRow(page, pictureStoreProvider)
+	if err != nil {
+		return err
+	}
+	return checkListedPictureStore(row, wanted)
+}
+
+func checkListedPictureStore(row *fwire.DeclarationStateV2, wanted fwire.DeclarationWithExtensions) error {
+	if row == nil {
+		return errPictureStoreRegistrationMissing
+	}
+	if err := pictureRegistrationBlocked(row.State); err != nil {
+		if !startingPictureStore(row.State.Readiness) || row.State.Readiness == fwire.DeclarationReadinessIdle {
+			return err
+		}
+	}
+	// This rejects named origins early. Only the runtime's accepted store
+	// observation establishes canonical facet ownership.
+	if !filepath.IsAbs(row.State.DeclaredBy) {
+		return errors.New("the listed picture store names a non-operator origin")
+	}
+	actual := fwire.DeclarationWithExtensions{Declaration: row.State.Declaration, SupportedExtensions: row.SupportedExtensions}
+	if !samePictureStoreDeclaration(actual, wanted) {
+		return errPictureStoreRegistrationChanged
+	}
+	if row.State.Readiness != fwire.DeclarationReadinessReady && len(row.State.Accepted) != 0 {
+		return errPictureStoreInventory
+	}
+	return nil
+}
+
+func startingPictureStore(readiness fwire.DeclarationReadiness) bool {
+	switch readiness {
+	case fwire.DeclarationReadinessIdle, fwire.DeclarationReadinessStarting, fwire.DeclarationReadinessRestarting:
+		return true
+	}
+	return false
+}
+
+func samePictureStoreDeclaration(actual, wanted fwire.DeclarationWithExtensions) bool {
+	if !filepath.IsAbs(actual.Declaration.Program) || !filepath.IsAbs(wanted.Declaration.Program) {
+		return false
+	}
+	if actual.Declaration.Program != wanted.Declaration.Program {
+		same, err := identity.SameFile(actual.Declaration.Program, wanted.Declaration.Program)
+		if err != nil || !same {
+			return false
+		}
+		actual.Declaration.Program = wanted.Declaration.Program
+	}
+	return reflect.DeepEqual(wireEmptyLists(actual), wireEmptyLists(wanted))
+}
+
+func acceptedPictureStore(page fwire.DeclarationListV2, wanted fwire.DeclarationWithExtensions) (*fwire.DeclarationStateV2, error) {
+	row, err := pictureRegistryRow(page, pictureStoreProvider)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkListedPictureStore(row, wanted); err != nil {
+		return nil, err
+	}
+	if startingPictureStore(row.State.Readiness) {
+		return nil, errPictureStoreStarting
+	}
+	if !slices.Equal(row.State.Accepted, []string{"store:" + localsource.SetupPictureStore}) {
+		return nil, errPictureStoreInventory
+	}
+	return row, nil
+}
+
+// checkCurrentPictureStore brackets one full inventory snapshot with the
+// same accepted registry revision and exact declaration. Retry once when
+// the observation changes, then keep the previous registration intact.
+func checkCurrentPictureStore(ctx context.Context, registry engineRegistry, wanted fwire.DeclarationWithExtensions) (fwire.DeclarationListV2, error) {
+	for attempt := range 2 {
+		before, err := pictureSetupDeclarations(ctx, registry)
+		if err != nil {
+			return before, errors.Join(errPictureStoreInventory, err)
+		}
+		original, err := acceptedPictureStore(before, wanted)
+		if err != nil {
+			return before, err
+		}
+		read, readErr := pictureStoreRead(ctx)
+		after, err := pictureSetupDeclarations(ctx, registry)
+		if err != nil {
+			return after, errors.Join(errPictureStoreInventory, err)
+		}
+		current, err := acceptedPictureStore(after, wanted)
+		if err == nil && readErr == nil && read && before.Revision == after.Revision && reflect.DeepEqual(original, current) {
+			return after, nil
+		}
+		if attempt == 1 && err != nil {
+			return after, err
+		}
+	}
+	return fwire.DeclarationListV2{}, errors.Join(errPictureStoreInventory, errPictureStoreUnread)
+}
+
+func confirmPictureStoreForWrite(ctx context.Context, registry engineRegistry, wanted fwire.DeclarationWithExtensions, revision string) error {
+	page, err := checkCurrentPictureStore(ctx, registry, wanted)
+	if err != nil {
+		return err
+	}
+	if page.Revision != revision {
+		return fmt.Errorf("%w: the registry changed before the PyTorch write", errPictureStoreInventory)
+	}
+	return nil
+}
+
+func waitPictureStoreRead(ctx context.Context, registry engineRegistry, wanted fwire.DeclarationWithExtensions, wait time.Duration) (fwire.DeclarationListV2, error) {
+	if wait <= 0 {
+		return checkCurrentPictureStore(ctx, registry, wanted)
+	}
+	bounded, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	var cursor string
+	if observer, ok := registry.(registryObserver); ok {
+		if first, err := observer.Observe(bounded, ""); err == nil {
+			cursor = first
+		}
+	}
+	for {
+		page, err := checkCurrentPictureStore(bounded, registry, wanted)
+		if !errors.Is(err, errPictureStoreStarting) {
+			if ctx.Err() != nil {
+				return page, ctx.Err()
+			}
+			return page, err
+		}
+		// The next read follows the registry's own change signal, or the
+		// end of the bounded wait when the registry offers none.
+		observer, ok := registry.(registryObserver)
+		if ok {
+			cursor, err = observer.Observe(bounded, cursor)
+		}
+		if !ok || err != nil || bounded.Err() != nil {
+			<-bounded.Done()
+			if ctx.Err() != nil {
+				return page, ctx.Err()
+			}
+			return page, errors.Join(errPictureStoreStarting, errPictureStoreUnread)
+		}
+	}
+}
+
+// registryObserver waits for the engine registry to change after cursor
+// and answers the new cursor. An empty cursor answers at once.
+type registryObserver interface {
+	Observe(ctx context.Context, cursor string) (string, error)
+}
+
+// ReconcilePictureEngine refreshes the private catalogue at Presenter start
+// and checks the accepted inventory. Configure owns record confirmation.
 func ReconcilePictureEngine(ctx context.Context, journal Journal) error {
 	state, err := journal.Load(ctx)
 	if err != nil {
 		return err
 	}
-	effect := state.Effects["pytorch-engine"]
-	if state.Plan.ID == "" || !planHasPyTorch(state.Plan) || effect.Phase != Installed || effect.Removing {
+	if state.Effects["pytorch-engine"].Removing {
+		return errors.New("PyTorch removal is in progress")
+	}
+	if !presenterPictureInstalled(state) {
 		return nil
 	}
-	controller, err := DefaultPyTorchController(journal)
+	home, err := CurrentHome()
 	if err != nil {
 		return err
 	}
-	return controller.withProviderOperation(ctx, func() error {
-		return errors.Join(registerPictureStore(ctx, journal), reconcilePyTorchRegistration(ctx, journal, 0))
+	if home.Isolated {
+		return errIsolatedProvider
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	program := filepath.Join(filepath.Dir(executable), "inventoryd.exe")
+	return reconcilePresenterPictureEngineAt(ctx, journal, home, program)
+}
+
+func presenterPictureInstalled(state State) bool {
+	effect := state.Effects["pytorch-engine"]
+	return state.Plan.ID != "" && planHasPyTorch(state.Plan) && effect.Phase == Installed && !effect.Removing
+}
+
+func reconcilePresenterPictureEngineAt(ctx context.Context, journal Journal, home Home, program string) error {
+	// Configure and removal use the same native CAS lock. Presenter only
+	// takes the lock and leaves the operation's state record untouched.
+	unlock, err := cas.LockContext(ctx, pyTorchOperationLock(journal), false)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	state, err := journal.Load(ctx)
+	if err != nil {
+		return err
+	}
+	if !presenterPictureInstalled(state) {
+		return errors.New("picture Setup state changed before Presenter startup")
+	}
+
+	file, configErr := refreshPictureStoreConfig(ctx, home)
+	page, err := readPictureSetupDeclarations(ctx)
+	if err != nil {
+		return errors.Join(configErr, err)
+	}
+	wanted := pictureStoreDeclaration(program, pictureStoreConfig(home))
+	storeErr := diagnoseListedPictureStore(page, wanted)
+	if configErr == nil && file == "" {
+		storeErr = errors.Join(storeErr, errors.New("the picture store has no staged model folder"))
+	}
+	if info, err := os.Lstat(program); err != nil || !info.Mode().IsRegular() {
+		storeErr = errors.Join(storeErr, errPictureStoreProgramUnavailable)
+	}
+	if configErr == nil && storeErr == nil {
+		// Presenter only reads: Configure owns record confirmation.
+		registry, err := setupEngineRegistry(ctx)
+		if err == nil {
+			_, err = checkCurrentPictureStore(ctx, registry, wanted)
+		}
+		storeErr = err
+	}
+	torchErr := diagnoseListedPyTorch(page, state, state.EngineDeclarations[PyTorch])
+	return errors.Join(configErr, storeErr, torchErr)
+}
+
+func diagnoseListedPyTorch(page fwire.DeclarationListV2, state State, recorded fwire.DeclarationWithExtensions) error {
+	if err := checkListedPyTorchRegistration(page, recorded); err != nil {
+		return err
+	}
+	a, err := activeArtifact(state, "pytorch-engine")
+	if err != nil {
+		return fmt.Errorf("PyTorch: %w", err)
+	}
+	_, err = recordedPyTorchSets(recorded, a)
+	return err
+}
+
+func checkListedPyTorchRegistration(page fwire.DeclarationListV2, recorded fwire.DeclarationWithExtensions) error {
+	row, err := pictureRegistryRow(page, pyTorchProviderID)
+	if err != nil {
+		return err
+	}
+	if row == nil {
+		return errPyTorchRegistrationMissing
+	}
+	if row.State.Readiness == fwire.DeclarationReadinessDisabled && row.State.Why == registryProgramMissing {
+		return fmt.Errorf("PyTorch: %w (%s)", errRegistryProgramMissing, registryProgramMissing)
+	}
+	if err := pictureRegistrationBlocked(row.State); err != nil {
+		return fmt.Errorf("PyTorch: %w", err)
+	}
+	actual := fwire.DeclarationWithExtensions{Declaration: row.State.Declaration, SupportedExtensions: row.SupportedExtensions}
+	if !sameEngineDeclaration(actual, recorded) {
+		return fmt.Errorf("PyTorch: %w", errForeignDeclaration)
+	}
+	return nil
+}
+
+// picturesComplete is the pinned models every file of which lies beneath
+// root at its pinned size, or whose digest packaged holds.
+func picturesComplete(pinned localsource.Pinned, root string, packaged map[string]bool) []string {
+	placed := pinned.CompleteAt(root)
+	if len(packaged) == 0 {
+		return placed
+	}
+	dir, err := fileid.Open(context.Background(), fileid.Self, root, fileid.Options{})
+	opened := err == nil
+	if opened {
+		defer dir.Close()
+	}
+	return pinned.Complete(func(p string) (int64, bool) {
+		if opened {
+			if file, err := dir.Beneath(p, fileid.Options{}); err == nil {
+				info, err := file.File().Stat()
+				//unchecked: closing a file opened only to read its size
+				file.Close()
+				if err == nil && info.Mode().IsRegular() {
+					return info.Size(), true
+				}
+			}
+		}
+		if f, ok := pinned.Files[p]; ok && packaged["sha256:"+f.SHA256] {
+			return f.Size, true
+		}
+		return 0, false
 	})
+}
+
+// picturePackaged is the digests OA's model store holds as admitted,
+// fill-proven packages a loader fills from: a picture model file whose
+// plain copy the runtime removed (provider kit INF-MP16). A machine with no
+// store yet holds none; a store that cannot be read is the error. Tests
+// replace it.
+var picturePackaged = func() (map[string]bool, error) {
+	store := modelplace.DefaultModelStore(os.Getenv)
+	if store == "" {
+		return nil, nil
+	}
+	loader, err := modelpack.OpenLoader(store, modelpack.LoaderOptions{Name: "setup", Logf: func(string, ...any) {}})
+	if errors.Is(err, modelpack.ErrNoStore) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("OA's model store could not be read: %w", err)
+	}
+	objects, err := loader.Packaged()
+	if err != nil {
+		return nil, fmt.Errorf("OA's model store's packages could not be listed: %w", err)
+	}
+	held := map[string]bool{}
+	for _, object := range objects {
+		held[object] = true
+	}
+	return held, nil
 }

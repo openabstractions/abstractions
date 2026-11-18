@@ -9,23 +9,11 @@ import (
 
 // beginOpenWaiting runs one agent Activate of the stopped fixture through a
 // caller that waits up to wait, and returns once the runtime admitted its
-// open question.
+// open question. wait is the caller's own wait under test; the poll for the
+// question lasts as long as the test may.
 func beginOpenWaiting(t *testing.T, f *applicationV3GatewayFixture, permission *answererFixture, n int, wait time.Duration) (<-chan openReceived, asks.Record) {
 	t.Helper()
-	key := receiptKey(n, time.Now())
-	done := make(chan openReceived, 1)
-	client := f.client(wait)
-	go func() {
-		result, err := client.Activate(key, openRequest)
-		done <- openReceived{result, err}
-	}()
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-		if record := openAdmission(f, permission, key); record.ID != "" {
-			return done, record
-		}
-	}
-	t.Fatalf("open %d admitted no question", n)
-	return nil, asks.Record{}
+	return beginOpenKey(t, f, permission, receiptKey(n, time.Now()), f.client(wait))
 }
 
 // Installed check 2026-11-21: every "Open ComfyUI?" question was withdrawn
@@ -60,7 +48,7 @@ func TestApplicationV3GatewayOpenQuestionLastsWhileCallerWaits(t *testing.T) {
 	answerOpen(t, permission, question.ID, "once")
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(openTestWait(t)):
 		t.Fatal("the answered open did not finish")
 	}
 	if launches.Load() != 1 {

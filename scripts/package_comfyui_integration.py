@@ -37,33 +37,33 @@ except ImportError:
 
 PURE_WHEELS = {
     "abstraction_asks_protocol-0.0.0-py3-none-any.whl",
-    "abstraction_config_protocol-0.0.0-py3-none-any.whl",
-    "abstraction_download_request_protocol-0.0.0-py3-none-any.whl",
+    "abstraction_config-0.0.0-py3-none-any.whl",
+    "abstraction_download-0.0.0-py3-none-any.whl",
     "abstraction_facade_client-0.0.0-py3-none-any.whl",
     "abstraction_inference_protocol-0.0.0-py3-none-any.whl",
-    "abstraction_job_protocol-0.0.0-py3-none-any.whl",
+    "abstraction_job-0.0.0-py3-none-any.whl",
     "abstraction_logging_protocol-0.0.0-py3-none-any.whl",
     "abstraction_model_protocol-0.0.0-py3-none-any.whl",
     "abstraction_resource_protocol-0.0.0-py3-none-any.whl",
-    "abstraction_rights_protocol-0.0.0-py3-none-any.whl",
+    "abstraction_rights-0.0.0-py3-none-any.whl",
     "abstraction_router_protocol-0.0.0-py3-none-any.whl",
     "abstraction_storage_content-0.0.0-py3-none-any.whl",
 }
 PURE_SOURCES = {
     "abstraction_asks_protocol": "openabstractions-flat/abstraction-asks/py",
     # abstraction-facade-client[config] and [all] require it.
-    "abstraction_config_protocol": "openabstractions-flat/abstraction-config/py",
-    "abstraction_download_request_protocol": "openabstractions-flat/abstraction-download/py",
+    "abstraction_config": "openabstractions-flat/abstraction-config/py",
+    "abstraction_download": "openabstractions-flat/abstraction-download/py",
     "abstraction_facade_client": "openabstractions-flat/abstraction-facade/py",
     "abstraction_inference_protocol": "openabstractions-flat/abstraction-inference/py",
-    "abstraction_job_protocol": "openabstractions-flat/abstraction-job/py",
+    "abstraction_job": "openabstractions-flat/abstraction-job/py",
     # ABSTRACTION_COMFYUI_LOGGING=service sends ComfyUI logging through it (oa_logging.py).
     "abstraction_logging_protocol": "openabstractions-flat/abstraction-logging/py",
     "abstraction_model_protocol": "openabstractions-flat/abstraction-model/py",
     # The node's card extra: ABSTRACTION_COMFYUI_CARD=service leases through it (oa_card.py).
     "abstraction_resource_protocol": "openabstractions-flat/abstraction-resource/py",
     # abstraction-asks-protocol requires it: the asks codec imports abstraction.rights.
-    "abstraction_rights_protocol": "openabstractions-flat/abstraction-rights/py",
+    "abstraction_rights": "openabstractions-flat/abstraction-rights/py",
     # OAVideoGenerate lists the models OA offers for video through router@1 Offer.
     "abstraction_router_protocol": "openabstractions-flat/abstraction-router/py",
     "abstraction_storage_content": "openabstractions-flat/abstraction-storage/py",
@@ -204,15 +204,15 @@ def require_native_only_wheelhouse(wheel_paths, native_name):
 LEGACY_PUBLIC_DISTRIBUTIONS = {
     "abstraction-ipc": "abstraction_ipc",
     "abstraction-asks-protocol": "abstraction_asks_protocol",
-    "abstraction-config-protocol": "abstraction_config_protocol",
-    "abstraction-download-request-protocol": "abstraction_download_request_protocol",
+    "abstraction-config": "abstraction_config",
+    "abstraction-download": "abstraction_download",
     "abstraction-facade-client": "abstraction_facade_client",
     "abstraction-inference-protocol": "abstraction_inference_protocol",
-    "abstraction-job-protocol": "abstraction_job_protocol",
+    "abstraction-job": "abstraction_job",
     "abstraction-logging-protocol": "abstraction_logging_protocol",
     "abstraction-model-protocol": "abstraction_model_protocol",
     "abstraction-resource-protocol": "abstraction_resource_protocol",
-    "abstraction-rights-protocol": "abstraction_rights_protocol",
+    "abstraction-rights": "abstraction_rights",
     "abstraction-router-protocol": "abstraction_router_protocol",
     "abstraction-storage-content": "abstraction_storage_content",
 }
@@ -226,9 +226,12 @@ PUBLIC_DISTRIBUTIONS = {
 
 
 def public_distributions(candidate_version, *, appmodel=False):
+    from npm_packages import ships_provider_engine
     from py_wheels import pure_wheel_version
     selected = dict(LEGACY_PUBLIC_DISTRIBUTIONS if pure_wheel_version(candidate_version) == '0.0.0'
                     else PUBLIC_DISTRIBUTIONS)
+    if ships_provider_engine(candidate_version):
+        selected['abstraction-provider-engine'] = 'abstraction_provider_engine'
     if appmodel:
         selected[FACADE_NATIVE] = FACADE_NATIVE_WHEEL
     return selected
@@ -686,7 +689,7 @@ def main():
                          "signal = Cancellation(library); signal.signal(); signal.close()")
                 if appmodel_selected:
                     smoke += ("; from appmodel import Registry; registry = Registry('integration-package-smoke'); "
-                              "assert registry._lib.abi_version() == 2; registry.close(); registry.dispose()")
+                              "assert registry._lib.abi_version() == 3; registry.close(); registry.dispose()")
                 subprocess.run([sys.executable, '-I', '-S', '-B', "-c", smoke, str(target)], check=True)
 
             manifest = {

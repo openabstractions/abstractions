@@ -14,28 +14,15 @@ import (
 )
 
 // Journey suite, 2026-11-10: a second step-starting Setup request sent while
-// a removal runs is refused at once with the running step; it never waits
-// for the step and never starts another one.
+// a step runs is refused at once with the running step; it never waits for
+// the step and never starts another one.
 func TestSetupRefusesASecondStepWhileOneRuns(t *testing.T) {
-	old := nativeUninstallStep
-	t.Cleanup(func() { nativeUninstallStep = old })
-	release, ended := make(chan struct{}), make(chan struct{})
-	calls := 0
-	nativeUninstallStep = func(_ *servicePanel, ctx context.Context, _ setup.Runner, _, _ string) error {
-		calls++
-		<-release
-		close(ended)
-		return nil
-	}
 	p := &servicePanel{}
 	p.setupActionMu.Lock()
-	if _, err := p.startNativeUninstall(setup.Runner{}, setup.Journal{}, "comfyui-app"); err != nil {
-		p.setupActionMu.Unlock()
-		t.Fatal(err)
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	_, end := p.beginSetupStep("pytorch-engine", "install", ctx, cancel)
 	body := `{"component_id":"lemonade","plan_id":"plan-1","confirm":true}`
 	for name, handler := range map[string]http.HandlerFunc{
-		"uninstall":      p.setupUninstall,
 		"settle-removal": p.setupSettleRemoval,
 		"install":        p.setupInstall,
 		"advance-next":   p.setupAdvanceNext,
@@ -51,26 +38,13 @@ func TestSetupRefusesASecondStepWhileOneRuns(t *testing.T) {
 		if w.Code != http.StatusConflict || json.Unmarshal(w.Body.Bytes(), &reply) != nil || !reply.Busy || reply.Error != "Another Catalog step is running." {
 			t.Fatalf("%s: %d %s", name, w.Code, w.Body)
 		}
-		if a := reply.Actions["comfyui-app"]; a.Kind != "remove" || len(reply.Actions) != 1 {
+		if a := reply.Actions["pytorch-engine"]; a.Kind != "install" || len(reply.Actions) != 1 {
 			t.Fatalf("%s: running steps %+v", name, reply.Actions)
 		}
 	}
-	close(release)
-	<-ended
-	deadline := time.Now().Add(5 * time.Second)
-	for !p.setupActionMu.TryLock() {
-		if time.Now().After(deadline) {
-			t.Fatal("the step kept the lock")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	end()
+	cancel()
 	p.setupActionMu.Unlock()
-	if calls != 1 {
-		t.Fatalf("%d removal steps ran", calls)
-	}
-	if o := p.setupOutcomesNow()["comfyui-app"]; o.Failure != "" {
-		t.Fatalf("the first step's outcome changed: %+v", o)
-	}
 	if _, ok := p.setupOutcomesNow()["lemonade"]; ok {
 		t.Fatal("a refused request recorded an outcome")
 	}
@@ -89,7 +63,7 @@ func TestSetupReadsDoNotWaitOnTheStepLock(t *testing.T) {
 		go func() { answered <- call("GET", path, "").Code }()
 		select {
 		case <-answered:
-		case <-time.After(time.Second):
+		case <-time.After(testWait(t)):
 			t.Fatalf("GET %s waited behind the step lock", path)
 		}
 	}

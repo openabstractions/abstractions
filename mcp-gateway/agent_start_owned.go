@@ -39,11 +39,11 @@ func confirmNativeReceiverStart(ctx context.Context, p startprofile.Profile) err
 		return errors.New("dedicated_receiver_required")
 	}
 	machine := receiverStartMachine()
-	directory, err := machine.ResolveApplications(ctx, client.Requirements{Scope: client.ScopeLocal})
+	directory, err := machine.ResolveApplicationsV2(ctx, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		return err
 	}
-	page, err := directory.Observe(ctx, "", 0)
+	page, err := directory.WithContext(ctx).Observe("", 0)
 	if err != nil || page.Outcome != wire.ApplicationOutcomePage {
 		return errors.New("registration_unavailable")
 	}
@@ -162,7 +162,7 @@ func serveReceiverStartOwned(ctx context.Context, in io.ReadCloser, out io.Write
 	if len(list) == 1 && list[0] != nil {
 		// The read-only listing of the agent's existing conversations, on the
 		// same confirmed owned invocation; it starts nothing.
-		s.AddTool(&mcp.Tool{Name: "receiver_sessions", Description: "List the registered agent's existing conversations.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}}, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		s.AddTool(&mcp.Tool{Name: "receiver_sessions", Description: "List the registered agent's existing conversations.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}}, func(requestCtx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if request.Params == nil || !bytes.Equal(bytes.TrimSpace(request.Params.Arguments), []byte("{}")) {
 				return nil, errors.New("receiver sessions: fixed empty payload required")
 			}
@@ -170,7 +170,15 @@ func serveReceiverStartOwned(ctx context.Context, in io.ReadCloser, out io.Write
 			if err != nil {
 				return nil, err
 			}
-			sessions, err := list[0](ctx, binding)
+			// The SDK's transport context does not carry the launcher's deadline
+			// into the request. Honor both the launcher and an MCP cancellation.
+			call, cancel := context.WithCancel(ctx)
+			defer cancel()
+			defer context.AfterFunc(requestCtx, cancel)()
+			if err := requestCtx.Err(); err != nil {
+				return nil, err
+			}
+			sessions, err := list[0](call, binding)
 			if err != nil {
 				return nil, err
 			}

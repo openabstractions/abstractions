@@ -4,16 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 
 	identity "github.com/openabstractions/abstraction-identity"
 	job "github.com/openabstractions/abstraction-job/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rwire "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	"github.com/openabstractions/abstraction-resource/go/instrument"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
@@ -54,12 +56,13 @@ func runtimeDownloadWakeEnforcer(ctx context.Context, peer *identity.Peer, actio
 // CONTRACT.md RES-T1 forbids inventing one.
 const claimedHostPrefix = "host:"
 
-// resourceFiles are the lease book and its audit inside the runtime's state
-// directory.
-const (
-	leaseBookFile  = "leases.json"
-	leaseAuditFile = "audit.jsonl"
-)
+// leaseBookFile is the lease book inside the runtime's state directory.
+const leaseBookFile = "leases.json"
+
+// legacyLeaseAudits are the lease audit files earlier versions wrote beside
+// the book. The book's records are the runtime's log records now (resource
+// RES-L10), and the runtime removes these once at start.
+var legacyLeaseAudits = []string{"audit.jsonl", "audit.jsonl.1"}
 
 // hostClaims is each host adapter's resident model list as claims of card:0.
 // hosts is the router's last survey, read and never provoked: the router's own
@@ -91,8 +94,9 @@ func hostClaims(hosts func() []router.HostState) resourceservice.Claims {
 type runtimeResources struct {
 	table *resourceservice.Table
 	book  *resourceservice.Book
-	audit *resourceservice.Audit
-	path  string
+	// log carries the book's records into the runtime's own log.
+	log  *slog.Logger
+	path string
 	// unhookStanding removes the rights change hook that rechecks the
 	// book's leases (recheckLeasesOnChange).
 	unhookStanding func()
@@ -101,8 +105,6 @@ type runtimeResources struct {
 func (r *runtimeResources) close() {
 	if r != nil {
 		r.stopStanding()
-		//unchecked: shutdown path with no caller to report a close failure to
-		r.audit.Close()
 	}
 }
 
@@ -115,10 +117,11 @@ func (r *runtimeResources) stopStanding() {
 // composeResources builds the table this runtime serves over this platform's
 // instrument, and the lease book that grants and asks back what the table
 // reports. The book's claims go into the table, so one reader sees the grants
-// and the holds together.
-func composeResources(state string, r *router.Router, rights *runtimeRights, report func(error)) *runtimeResources {
+// and the holds together. Every ask, yield and refusal is a record in logs,
+// the runtime's own log; a nil logs records nothing.
+func composeResources(state string, r *router.Router, rights *runtimeRights, logs logstore.Sink, report func(error)) *runtimeResources {
 	hosts := func() []router.HostState {
-		states, _, _, _, _ := r.Residency(false)
+		states, _, _, _, _ := r.CommittedResidency()
 		return states
 	}
 	composed := &runtimeResources{}
@@ -143,13 +146,10 @@ func composeResources(state string, r *router.Router, rights *runtimeRights, rep
 		return composed
 	}
 	composed.path = filepath.Join(state, "resources")
-	audit, err := resourceservice.OpenAudit(filepath.Join(composed.path, leaseAuditFile))
-	if err != nil {
-		report(fmt.Errorf("runtime resources: %w", err))
-	} else {
-		audit.OnError = func(err error) { report(fmt.Errorf("runtime resources: audit: %w", err)) }
-		composed.audit = audit
+	if logs != nil {
+		composed.log = slog.New(&recordHandler{sink: logs, report: func(err error) { report(fmt.Errorf("runtime resources: record: %w", err)) }})
 	}
+	removeLegacyLeaseAudits(composed.path, report)
 	book, err := resourceservice.OpenBook(leaseBookOptions(composed, r, rights, job.PlatformGPU, job.Platform))
 	if err != nil {
 		report(fmt.Errorf("runtime resources: %w", err))
@@ -161,7 +161,7 @@ func composeResources(state string, r *router.Router, rights *runtimeRights, rep
 }
 
 // leaseBookOptions is the lease book composeResources opens: the table, the
-// audit and book files under the runtime's state, the
+// runtime's log, the book file under the runtime's state, the
 // rights decisions, and wake, the platform's idle-sleep inhibitor an
 // acquired wake lease keeps (resource CONTRACT.md RES-A1). GPU work alone
 // takes the wake lease (RES-G5), so the runtime passes job.PlatformGPU,
@@ -174,7 +174,7 @@ func leaseBookOptions(composed *runtimeResources, r *router.Router, rights *runt
 	}
 	return resourceservice.BookOptions{
 		Table:           composed.table,
-		Audit:           composed.audit,
+		Log:             composed.log,
 		Path:            filepath.Join(composed.path, leaseBookFile),
 		Hold:            holdPolicy(rights),
 		Yield:           yieldPolicy(rights),
@@ -182,6 +182,80 @@ func leaseBookOptions(composed *runtimeResources, r *router.Router, rights *runt
 		KeepSystemAwake: keepAwake(systemWake),
 		Standing:        standingPolicy(rights),
 	}
+}
+
+// removeLegacyLeaseAudits removes the lease audit files an earlier version
+// left in dir. Only regular files go; a link, or a dir that is no plain
+// folder, is left alone. One INFO line names the count.
+func removeLegacyLeaseAudits(dir string, report func(error)) {
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return
+	}
+	removed := 0
+	for _, name := range legacyLeaseAudits {
+		path := filepath.Join(dir, name)
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			report(fmt.Errorf("runtime resources: leftover lease audit: %w", err))
+			continue
+		}
+		removed++
+	}
+	if removed > 0 {
+		runtimeDiagnostic(logstore.LevelInfo, fmt.Sprintf("runtime: removed %d leftover lease audit files; lease records are in the runtime log now", removed))
+	}
+}
+
+// recordHandler writes each slog record as one record to sink, the runtime's
+// own log, at the record's level with its attributes as strings.
+type recordHandler struct {
+	sink   logstore.Sink
+	report func(error)
+	attrs  []slog.Attr
+	group  string
+}
+
+func (h *recordHandler) Enabled(_ context.Context, level slog.Level) bool {
+	return level >= slog.LevelInfo
+}
+
+func (h *recordHandler) Handle(_ context.Context, r slog.Record) error {
+	attrs := map[string]string{}
+	add := func(a slog.Attr) bool {
+		key := a.Key
+		if h.group != "" {
+			key = h.group + "." + key
+		}
+		attrs[key] = a.Value.Resolve().String()
+		return true
+	}
+	for _, a := range h.attrs {
+		add(a)
+	}
+	r.Attrs(add)
+	err := h.sink.Write(logstore.Record{Schema: logstore.SchemaVersion, Time: logstore.At(r.Time), Level: logstore.Level(r.Level), Msg: r.Message, Attrs: attrs})
+	if err != nil && h.report != nil {
+		h.report(err)
+	}
+	return err
+}
+
+func (h *recordHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	c := *h
+	c.attrs = append(append([]slog.Attr(nil), h.attrs...), attrs...)
+	return &c
+}
+
+func (h *recordHandler) WithGroup(name string) slog.Handler {
+	c := *h
+	if c.group != "" {
+		name = c.group + "." + name
+	}
+	c.group = name
+	return &c
 }
 
 // standingPolicy decides ActionHold again for a live lease's holder by the
@@ -194,6 +268,9 @@ func standingPolicy(rights *runtimeRights) resourceservice.SubjectPolicy {
 		if rights == nil {
 			return resourceservice.ErrPolicyUnavailable
 		}
+		// A renewal decides for the caller the lease service proved; its
+		// peer binds the decision as the acquire's did.
+		ctx = withCallerPeer(ctx, resourceservice.CallerPeer(ctx))
 		decision := rights.decide(ctx, rightswire.Subject{Account: who.Account, Program: who.Program}, action, resource)
 		return resourceStandingRefusal(decision.Outcome, who, resource)
 	}
@@ -203,7 +280,7 @@ func resourceStandingRefusal(outcome rightswire.DecisionOutcome, who resourceser
 	if outcome == rightswire.DecisionOutcomePermitted {
 		return nil
 	}
-	if rightsclient.Evaluated(outcome) {
+	if enforce.Evaluated(outcome) {
 		return errors.New("no rule permits " + who.Program + " to hold " + resource)
 	}
 	return fmt.Errorf("%w: %s", resourceservice.ErrPolicyUnavailable, outcome)
@@ -212,8 +289,8 @@ func resourceStandingRefusal(outcome rightswire.DecisionOutcome, who resourceser
 // recheckLeasesOnChange has every committed rights change end the leases it
 // revoked before the edit replies, so the person's revoke in the Panel or on
 // the command line ends a card or wake hold at once (resource RES-L7, RES-A1;
-// rights RIGHTS-R23). An expiry commits nothing; the resource host's clock
-// ends it. The returned function removes the hook.
+// rights RIGHTS-R23). A rule's expiry reaches the book the same way, from
+// the decision policy's timer. The returned function removes the hook.
 func recheckLeasesOnChange(rights *runtimeRights, book *resourceservice.Book) func() {
 	if rights == nil || rights.policy == nil || book == nil {
 		return func() {}
@@ -262,7 +339,7 @@ func yieldPolicy(rights *runtimeRights) resourceservice.HolderPolicy {
 		if rights == nil {
 			return resourceservice.ErrPolicyUnavailable
 		}
-		decision := rights.decide(ctx, rights.self(), resourceservice.ActionYield, program)
+		decision := rights.decideOwn(ctx, resourceservice.ActionYield, program)
 		return yieldRefusal(decision.Outcome, program)
 	}
 }
@@ -271,7 +348,7 @@ func yieldRefusal(outcome rightswire.DecisionOutcome, program string) error {
 	switch {
 	case outcome == rightswire.DecisionOutcomeDenied:
 		return errors.New("the person keeps " + program + "'s memory")
-	case rightsclient.Evaluated(outcome):
+	case enforce.Evaluated(outcome):
 		return nil
 	}
 	return fmt.Errorf("%w: %s", resourceservice.ErrPolicyUnavailable, outcome)
@@ -280,8 +357,8 @@ func yieldRefusal(outcome rightswire.DecisionOutcome, program string) error {
 // holdRefusal separates an evaluated refusal from a decision that was never
 // obtained. Only the second reads unavailable; Rights owns the evaluated set.
 func holdRefusal(err error) error {
-	var decision *rightsclient.DecisionError
-	if errors.As(err, &decision) && rightsclient.Evaluated(decision.DecisionOutcome()) {
+	var decision *enforce.DecisionError
+	if errors.As(err, &decision) && enforce.Evaluated(decision.DecisionOutcome()) {
 		return err
 	}
 	return fmt.Errorf("%w: %v", resourceservice.ErrPolicyUnavailable, err)

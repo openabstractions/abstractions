@@ -47,6 +47,10 @@ pub enum FitOutcome
   pub const ALL: [Self; 4]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub mod representation_kind
+  pub const PLAIN: &str
+  pub const OA_ARCHIVE: &str
+  pub const ALL: [&str; 2]
 pub mod service_error_code
   pub const HANDLER_ERROR: &str
   pub const INVALID_RESULT: &str
@@ -54,7 +58,8 @@ pub mod service_error_code
   pub const UNKNOWN_SERVICE: &str
   pub const UNKNOWN_METHOD: &str
   pub const WRONG_MODE: &str
-  pub const ALL: [&str; 6]
+  pub const INTERNAL: &str
+  pub const ALL: [&str; 7]
 pub const RESOLVER_OPERATIONS: [&str; 2]
 pub const REGISTRY_OPERATIONS: [&str; 3]
 pub struct Ref
@@ -71,6 +76,12 @@ pub struct ManifestResult
   outcome: ManifestOutcome
   manifest: ::std::option::Option<OAImported1>
   resolved_revision: ::std::string::String
+pub struct Representation
+  kind: ::std::string::String
+  digest: ::std::string::String
+  size: i64
+  entry: ::std::string::String
+  encodings: ::std::vec::Vec<::std::string::String>
 pub struct FitEntry
   title: ::std::string::String
   family: ::std::string::String
@@ -83,11 +94,29 @@ pub struct FitEntry
   license: ::std::string::String
   source: Ref
   digest: ::std::string::String
+  representations: ::std::vec::Vec<Representation>
 pub struct FitResult
   outcome: FitOutcome
   catalog_version: ::std::string::String
   pool_bytes: i64
   entries: ::std::vec::Vec<FitEntry>
+  pick: ::std::option::Option<i64>
+  smallest: ::std::option::Option<i64>
+pub struct RecipeFit
+  recipe: ::std::string::String
+  title: ::std::string::String
+  fit: ::std::string::String
+  availability: Availability
+  need_bytes: i64
+  download_bytes: i64
+  complete: bool
+  estimate_seconds: ::std::option::Option<i64>
+pub struct RecipeFitResult
+  outcome: FitOutcome
+  catalog_version: ::std::string::String
+  pool_bytes: i64
+  recipes: ::std::vec::Vec<RecipeFit>
+  pick: ::std::option::Option<i64>
 pub fn encode(v: &Ref) -> ::std::vec::Vec<u8>
 pub struct Refusal
   word: &'static str
@@ -120,6 +149,7 @@ pub struct ModelManifestClient<T>
 pub trait ModelCatalog
   type Error
   fn fit(&self, model_use: CatalogUse) -> ::std::result::Result<FitResult, Self::Error>
+  fn fit_recipes(&self, model_use: CatalogUse, width: i64, height: i64, frames: i64) -> ::std::result::Result<RecipeFitResult, Self::Error>
 pub struct ModelCatalogClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
@@ -129,10 +159,16 @@ pub fn encode_lookup_result_document(v: &LookupResult) -> ::std::result::Result<
 pub fn decode_lookup_result_document(data: &[u8]) -> ::std::result::Result<LookupResult, Refusal>
 pub fn encode_manifest_result_document(v: &ManifestResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_manifest_result_document(data: &[u8]) -> ::std::result::Result<ManifestResult, Refusal>
+pub fn encode_representation_document(v: &Representation) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_representation_document(data: &[u8]) -> ::std::result::Result<Representation, Refusal>
 pub fn encode_fit_entry_document(v: &FitEntry) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_fit_entry_document(data: &[u8]) -> ::std::result::Result<FitEntry, Refusal>
 pub fn encode_fit_result_document(v: &FitResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_fit_result_document(data: &[u8]) -> ::std::result::Result<FitResult, Refusal>
+pub fn encode_recipe_fit_document(v: &RecipeFit) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_recipe_fit_document(data: &[u8]) -> ::std::result::Result<RecipeFit, Refusal>
+pub fn encode_recipe_fit_result_document(v: &RecipeFitResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_recipe_fit_result_document(data: &[u8]) -> ::std::result::Result<RecipeFitResult, Refusal>
 pub mod internal
   pub fn decode_ref_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Ref, usize), super::Refusal>
   pub fn check_ref(v: &super::Ref, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
@@ -143,9 +179,18 @@ pub mod internal
   pub fn decode_manifest_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ManifestResult, usize), super::Refusal>
   pub fn check_manifest_result(v: &super::ManifestResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_manifest_result_at(v: &super::ManifestResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_representation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Representation, usize), super::Refusal>
+  pub fn check_representation(v: &super::Representation, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_representation_at(v: &super::Representation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_fit_entry_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::FitEntry, usize), super::Refusal>
   pub fn check_fit_entry(v: &super::FitEntry, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_fit_entry_at(v: &super::FitEntry, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_fit_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::FitResult, usize), super::Refusal>
   pub fn check_fit_result(v: &super::FitResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_fit_result_at(v: &super::FitResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_recipe_fit_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::RecipeFit, usize), super::Refusal>
+  pub fn check_recipe_fit(v: &super::RecipeFit, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_recipe_fit_at(v: &super::RecipeFit, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_recipe_fit_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::RecipeFitResult, usize), super::Refusal>
+  pub fn check_recipe_fit_result(v: &super::RecipeFitResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_recipe_fit_result_at(v: &super::RecipeFitResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

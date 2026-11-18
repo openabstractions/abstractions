@@ -82,8 +82,8 @@ func TestANativeProviderOnALimitedPlatformIsUnavailableOnceAndRemovable(t *testi
 	if got.Readiness != fwire.DeclarationReadinessNotReady || got.Why != want || got.Restarts != 0 || s.pid() != 0 {
 		t.Fatalf("reading %+v pid %d, want not_ready %q with no launch", got, s.pid(), want)
 	}
-	if _, err := os.Stat(providerLogPath(p.dir, modelHostName)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a launch was attempted: provider log %v", err)
+	if _, err := os.Stat(providerCrashFolder(p.dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a launch was attempted: provider crash folder %v", err)
 	}
 	mu.Lock()
 	said := 0

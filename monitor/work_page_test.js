@@ -15,9 +15,12 @@ function goConst(file, name) {
  return src.slice(start + marker.length, src.indexOf('`', start + marker.length));
 }
 const plain = goConst('panel_shell.go', 'plainScript').split('<script>')[1].split('</script>')[0];
+const exitGo = fs.readFileSync(__dirname + '/activity_agent_exits.go', 'utf8');
+assert(exitGo.includes('<div id="agent-exit-results" hidden>'), 'the run table starts hidden');
 const workGo = fs.readFileSync(__dirname + '/work_page.go', 'utf8');
 const markup = workGo.slice(workGo.indexOf('var workPage'), workGo.indexOf('const workScript'));
 const script = goConst('activity_messages_page.go', 'messageActivityScript') +
+ goConst('activity_message_loops_page.go', 'messageLoopScript') +
  goConst('activity_agent_exits.go', 'agentExitActivityScript') + goConst('work_page.go', 'workScript');
 
 assert(!/Refresh|Next page/.test(markup), 'Activity updates live: no Refresh or Next page button');
@@ -41,7 +44,7 @@ const fields = new Map();
 function element(id) {
  if (!fields.has(id)) {
   const n = new FakeNode('div');
-  if (id === 'timeline-table'||id==='request-table') { n.tagName = 'TABLE'; n.tbody = new FakeNode('tbody'); n.append(n.tbody); n.parentNode = new FakeNode('div'); n.parentNode.className = 'oa-table'; }
+  if (id === 'timeline-table'||id==='request-table'||id==='agent-exit-table') { n.tagName = 'TABLE'; n.tbody = new FakeNode('tbody'); n.append(n.tbody); n.parentNode = new FakeNode('div'); n.parentNode.className = 'oa-table'; }
   fields.set(id, n);
  }
  return fields.get(id);
@@ -89,12 +92,21 @@ const appRequestsPage = { outcome: 'page', complete: true, events: [] };
 const elevatedPage = { outcome: 'page', complete: true, events: [] };
 const memoryPage = { outcome: 'page', complete: true, events: [] };
 const keepUndoCalls = [];
+// unit is one row of downloads and background work: a unit of work
+// (abstraction-job JOB-Y10), here one job.
+const unit = (id, label, state, extra) => ({ Head: id, Label: label, State: state, Operations: 1, Complete: true, Progress: { Done: 0, Total: 0 }, ...extra });
 const job = (id, label, state, extra) => ({ Label: label, State: state, Receipt: { OperationID: id, LogicalOwner: 'owner', Identity: { Key: 'k-' + id, HistoryEpoch: 'e' } }, ...extra });
 const accountQueue = [
- { Outcome: 'page', Snapshots: [job('op-1', 'download model.gguf', 'running')], Next: 'c2', Complete: false },
+ { Outcome: 'page', Units: [unit('op-1', 'download model.gguf', 'running')], Next: 'c2', Complete: false },
 ];
-const accountNext = { Outcome: 'page', Snapshots: [job('op-2', 'second job', 'accepted')], Next: '', Complete: true };
-let accountDefault = { Outcome: 'page', Snapshots: [job('op-1', 'download model.gguf', 'running')], Next: 'c2', Complete: false };
+const accountNext = { Outcome: 'page', Units: [unit('op-2', 'second job', 'accepted')], Next: '', Complete: true };
+let accountDefault = { Outcome: 'page', Units: [unit('op-1', 'download model.gguf', 'running')], Next: 'c2', Complete: false };
+// A four-file model install is one unit: its first file the others' parent.
+const node = (id, label, state, depth, done, total) => ({ Snapshot: { ...job(id, label, state), Progress: { Done: done, Total: total } }, Parent: depth ? 'op-m1' : '', Group: 'g', Depth: depth });
+const unitTree = { Outcome: 'observed', Progress: { Done: 300, Total: 1000 }, Complete: true, Nodes: [
+ node('op-m1', 'model.safetensors', 'running', 0, 200, 400), node('op-m2', 'text_encoder.safetensors', 'running', 1, 100, 300),
+ node('op-m3', 'vae.safetensors', 'pending', 1, 0, 200), node('op-m4', 'config.json', 'pending', 1, 0, 100)] };
+const unitReads = [];
 const accountReplies = [{ Outcome: 'forbidden' }, { Outcome: 'requested' }, { Outcome: 'already_terminal' }];
 const inventoryPage = { Outcome: 'page', Next: '', Complete: true, Snapshots: [
  job('op-a', 'huggingface.co · model.safetensors', 'running', { LabelDerived: true }),
@@ -104,19 +116,36 @@ const inventoryPage = { Outcome: 'page', Next: '', Complete: true, Snapshots: [
 const actionReplies = [{ Outcome: 'observed', Snapshot: { State: 'running' } }, { Outcome: 'forbidden' }];
 const actionCalls = [];
 const calls = [];
+const downloaded = [];
 const storagePage={outcome:'page',events:[]}, restoreCalls=[];
-let intervals = [];
+const agentRuns={
+ claude:{outcome:'page',complete:true,events:[{at:now-5000,result:'Claude finished'}]},
+ codex:{outcome:'page',complete:true,events:[{at:now-1000,result:'Codex finished'}]},
+};
+const followedAgents=[];
+// The page follows /activity/changes (activity_changes.go): the first answer
+// fixes the cursor and each later wait stays open until changed() answers it
+// with the sections that changed.
+const changeWaits = [];
+let changeCursor = 0;
 let hold = null; // when set, /account-work waits on this promise
 const context = {
  AbortController,
  URLSearchParams, console, Date, Math, Number, JSON, String, Promise, Set, Map, Error, setImmediate, addEventListener() {},
  document: { getElementById: element, createElement: t => new FakeNode(t), visibilityState: 'visible', addEventListener() {}, documentElement: { dataset: {} } },
  location: { search: '?k=test', href: '' },
- setInterval: fn => { intervals.push(fn); return intervals.length; }, clearInterval() {},
+ setInterval() { return 1; }, clearInterval() {},
+ oaSavePanelBlob: (blob, name) => downloaded.push({ blob, name }),
  fetch: async (path, opts) => {
-  calls.push(path);
+  if (path !== '/activity/changes') calls.push(path);
   const reply = v => ({ ok: true, json: async () => v });
   if (path.startsWith('/apps/registrations')) return reply(apps);
+  if (path === '/activity/changes') {
+   const change=JSON.parse(opts.body);
+   followedAgents.push(change.agent);
+   if (!change.wait_ms) return reply({ after: 'c0', sections: [] });
+   return reply(await new Promise(res => changeWaits.push(res)));
+  }
   if (path.startsWith('/inference/requests')) {const p=auditPages[Number(path.split('=')[1])] || auditEmpty;return reply({...p,Entries:(p.Entries||[]).map(r=>r.Entry?r:{Entry:r})});}
   if (path.startsWith('/activity/answers?cursor=')) return reply(answerPages[decodeURIComponent(path.split('=')[1])]);
   if (path.startsWith('/activity/starts?cursor=')) return reply(startsPage);
@@ -135,14 +164,25 @@ const context = {
    return reply(storagePage);
   }
   if (path.startsWith('/activity/messages?cursor=')) return reply({outcome:'page',events:[],next:'',atEnd:true});
+  if (path === '/activity/messages/loops') return reply({outcome:'page',revision:'fixture',replies:6,pairs:[]});
+  if (path.startsWith('/activity/agent-exits?')) {
+   const params=new URLSearchParams(path.split('?')[1]),agent=params.get('agent');
+   assert(Object.hasOwn(agentRuns,agent),'combined display reads only exact agent scopes');
+   return reply(agentRuns[agent]);
+  }
   if (path.startsWith('/account-work')) {
    if (opts && opts.body) return reply(accountReplies.shift());
+   if (path.includes('?unit=')) { unitReads.push(path); return reply(unitTree); }
    if (hold) await hold;
    return reply(path.endsWith('=c2') ? accountNext : (accountQueue.shift() || accountDefault));
   }
   if (path.startsWith('/inventory')) return reply(inventoryPage);
   if (path.startsWith('/binding')) return reply({ endpoint: 'e', history: { LogicalOwner: 'owner' } });
   if (path.startsWith('/action')) { actionCalls.push(JSON.parse(opts.body)); return reply(actionReplies.shift()); }
+  if (path.startsWith('/result?')) {
+   assert.strictEqual(opts.headers['X-Panel-Key'], 'test');
+   return { ok: true, headers: { get: () => 'application/octet-stream' }, blob: async () => 'fixture-result' };
+  }
   if (path.startsWith('/logging')) return reply({ mode: 'read', outcome: 'page', records: [], atEnd: true, next: '' });
   throw Error('unexpected ' + path);
  },
@@ -153,8 +193,36 @@ vm.runInNewContext(goConst('service_page.go', 'serviceCommonScript') + script + 
 
 const rows = () => element('timeline-table').tbody.children.map(tr => tr.children.map(td => td.textContent));
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r)); };
+// changed answers the page's open follow with sections and lets it read them.
+const changed = async (sections) => {
+ await settle();
+ assert(changeWaits.length === 1, 'the page holds exactly one follow open');
+ changeWaits.shift()({ after: 'c' + (++changeCursor), sections });
+ await settle();
+};
 (async () => {
  await context.workReady;
+ const agentResults=()=>element('agent-exit-table').tbody.children.map(row=>row.children.slice(1).map(cell=>cell.textContent));
+ assert.deepStrictEqual(agentResults(),[['Codex','Codex finished'],['Claude','Claude finished']]);
+ assert.strictEqual(element('agent-exit-status').textContent,'');
+ assert.strictEqual(element('agent-exit-results').hidden,false);
+ assert.strictEqual(followedAgents[0],'all','Activity follows both enrolled programs on arrival');
+ agentRuns.codex.events=[{at:now,result:'Another Codex run'}];
+ await changed(['exits']);
+ assert.deepStrictEqual(agentResults(),[['Codex','Another Codex run'],['Claude','Claude finished']]);
+ element('agent-exit-agent').value='claude';
+ await element('agent-exit-agent').onchange();
+ assert.deepStrictEqual(agentResults(),[['Claude','Claude finished']]);
+ agentRuns.claude.events=[];
+ await changed(['exits']);
+ assert.strictEqual(followedAgents.at(-1),'claude','the next watch uses the chosen agent');
+ assert.strictEqual(element('agent-exit-status').textContent,'No runs yet.');
+ assert.strictEqual(element('agent-exit-results').hidden,true);
+ assert.deepStrictEqual(agentResults(),[]);
+ element('agent-exit-agent').value='all';
+ await element('agent-exit-agent').onchange();
+ assert.strictEqual(element('agent-exit-results').hidden,false);
+ assert.deepStrictEqual(agentResults(),[['Codex','Another Codex run']]);
  // The first pass read the audit to its end, past eight pages.
  assert(calls.includes('/inference/requests?cursor=10'), 'the first pass reads requests until AtEnd');
  // Both owners were paged by cursor.
@@ -204,9 +272,11 @@ const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(r => 
  assert.deepStrictEqual(actionCalls[0], { action: 'observe', endpoint: 'e', owner: 'owner', identity: { Key: 'k-op-a', HistoryEpoch: 'e' } });
  await inv[0].control.children[1].onclick();
  assert.strictEqual(inv[0].status.textContent, 'You are not authorized to cancel this; nothing was changed.');
- inv[1].control.children[2].onclick();
- assert.strictEqual(inv[1].status.textContent, 'Downloading the result.');
- assert.match(context.location.href, /^\/result\?k=test&key=k-op-b&epoch=e&owner=owner&endpoint=e$/);
+ await inv[1].control.children[2].onclick();
+ assert.strictEqual(inv[1].status.textContent, 'The result is in your downloads.');
+ assert(calls.includes('/result?key=k-op-b&epoch=e&owner=owner&endpoint=e'));
+ assert.deepStrictEqual(downloaded, [{ blob: 'fixture-result', name: 'operation-result.bin' }]);
+ assert.strictEqual(context.location.href, '');
  assert.strictEqual(element('next').hidden, true, 'one page: no Show more');
 
  // Downloads and background work: Cancel writes into the row; refusals read
@@ -226,10 +296,10 @@ const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(r => 
   click: () => first.control.children[0].onclick(),
   change: () => {
    context.document.activeElement = first.control.children[0];
-   accountDefault = { ...accountDefault, Snapshots: [job('op-1', 'download model.gguf', 'cancelling')] };
+   accountDefault = { ...accountDefault, Units: [unit('op-1', 'download model.gguf', 'cancelling')] };
   },
   data: () => accountDefault,
-  tick: async () => { await intervals[0](); await settle(); },
+  tick: () => changed(['account']),
   row: () => element('account').children[0],
   status: (row) => row.status,
   label: 'Activity, downloads and background work',
@@ -241,19 +311,50 @@ const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(r => 
  await first.control.children[0].onclick();
  assert.strictEqual(first.status.textContent, 'Already finished.');
  // A finished job offers no Cancel.
- assert.strictEqual(context.accountRow(job('op-done', 'model.gguf', 'complete')).cancel.hidden, true, 'a complete download has no Cancel');
- assert.strictEqual(context.accountRow(job('op-run', 'model.gguf', 'running')).cancel.hidden, false, 'a running download keeps Cancel');
+ assert.strictEqual(context.accountRow(unit('op-done', 'model.gguf', 'complete')).cancel.hidden, true, 'a complete download has no Cancel');
+ assert.strictEqual(context.accountRow(unit('op-run', 'model.gguf', 'running')).cancel.hidden, false, 'a running download keeps Cancel');
+ const picture = context.accountRow(unit('op-picture', 'Picture', 'running', { Waiting: 'model:loading' }));
+ assert.strictEqual(picture.caption.textContent, 'Running (loading the model)');
+ assert.strictEqual(picture.bar.hidden, true);
+ assert.strictEqual(context.accountRow(unit('op-picture', 'Picture', 'running', { Progress: { Done: 40, Total: 100 } })), picture);
+ assert.strictEqual(picture.caption.textContent, 'Running · 40%');
+ assert.strictEqual(picture.bar.hidden, false);
+ assert.strictEqual(picture.bar.value, 40);
 
- // Ticks do not overlap: a tick while a pass is reading is skipped.
+ // A unit of several jobs is one row: its count, its combined progress and
+ // Cancel in the header; it opens to its jobs, indented by depth.
+ const model = context.accountRow(unit('op-m1', 'Z-Image-Turbo', 'running', { Operations: 4, Group: true, Progress: { Done: 300, Total: 1000 } }));
+ assert.strictEqual(model.tagName, 'DETAILS');
+ assert.strictEqual(model.label.textContent, 'Z-Image-Turbo');
+ assert.strictEqual(model.caption.textContent, 'Running · 4 jobs · 30%');
+ assert.strictEqual(model.bar.hidden, false);
+ assert.strictEqual(model.bar.value, 300);
+ assert.strictEqual(model.bar.max, 1000);
+ assert.strictEqual(model.cancel.hidden, false);
+ model.open = true;
+ await model.listeners.toggle[0]();
+ assert.deepStrictEqual(unitReads, ['/account-work?unit=op-m1']);
+ const files = model.body.children;
+ assert.deepStrictEqual(files.map(r => r.label.textContent), ['model.safetensors', 'text_encoder.safetensors', 'vae.safetensors', 'config.json']);
+ assert.strictEqual(files[0].caption.textContent, 'Running · 50%');
+ assert.strictEqual(files[0].children[0].style.marginLeft, '0px');
+ assert.strictEqual(files[1].children[0].style.marginLeft, '24px', 'a child is indented by its depth');
+ assert.strictEqual(context.accountRow(unit('op-m1', 'Z-Image-Turbo', 'complete', { Operations: 4, Group: true, Progress: { Done: 1000, Total: 1000 } })), model, 'a reread keeps the open row');
+ assert.strictEqual(model.bar.hidden, true, 'a finished unit hides its bar');
+ assert.strictEqual(model.cancel.hidden, true);
+
+ // Reads do not overlap: a change while a pass is reading is kept and read
+ // once that pass ends.
  let release; hold = new Promise(res => { release = res; });
  const before = calls.length;
- const pass = intervals[0](); await settle();
+ await changed(['account', 'requests']);
  const during = calls.length;
- await intervals[0](); await settle();
- assert.strictEqual(calls.length, during, 'a second tick reads nothing while the first is in flight');
- release(); hold = null; await pass; await settle();
- assert(calls.slice(before).some(p => p.startsWith('/inference/requests')), 'a live tick rereads model calls');
- assert(!calls.slice(before).some(p => p.startsWith('/activity/answers') || p.startsWith('/activity/starts')), 'answers and starts reread every 30 seconds, not every tick');
+ await changed(['account']);
+ assert.strictEqual(calls.length, during, 'a second change reads nothing while the first pass is in flight');
+ release(); hold = null; await settle();
+ assert(calls.slice(during).some(p => p.startsWith('/account-work')), 'the kept change is read once the pass ends');
+ assert(calls.slice(before).some(p => p.startsWith('/inference/requests')), 'a requests change rereads model calls');
+ assert(!calls.slice(before).some(p => p.startsWith('/activity/answers') || p.startsWith('/activity/starts')), 'only the named sections are reread');
  assert.strictEqual(element('timeline-table').tbody.children[0], keptRow, 'a live reread keeps each timeline row');
 
  // Show more appears past the first page and hides at the end.
@@ -286,7 +387,7 @@ const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(r => 
  grantsPage.events = [{ at: now - 60e3, app: 'Coder', program: coder, what: setupWhat, result: 'Allowed', undo }];
  const RealDate = Date;
  context.Date = class extends RealDate { static now() { return RealDate.now() + 31e3; } };
- await intervals[0](); await settle();
+ await changed(['grants']);
  const grantRow = element('timeline-table').tbody.children.find(tr => tr.children[2].textContent === setupWhat);
  assert(grantRow, 'the Setup permission is a timeline row');
  const cell = grantRow.children[3];
@@ -302,7 +403,7 @@ const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(r => 
  const keepUndo = { at: now - 30e3, apps: ['opencode'] };
  appRequestsPage.events = [{ at: now - 30e3, app: 'OpenCode', program: coder, what: keptWhat, result: 'Kept', undo: keepUndo }];
  context.Date = class extends RealDate { static now() { return RealDate.now() + 62e3; } };
- await intervals[0](); await settle();
+ await changed(['app-requests']);
  const keepLineRow = element('timeline-table').tbody.children.find(tr => tr.children[2].textContent === keptWhat);
  assert(keepLineRow, 'the Setup Keep is a timeline row');
  assert.strictEqual(keepLineRow.children[3].undoButton.textContent, 'Undo');
@@ -314,7 +415,7 @@ const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(r => 
  // OpenAbstractions didn't ask (rights RIGHTS-R27).
  elevatedPage.events = [{ at: now - 20e3, app: 'Tool', program: coder, what: 'Ran as administrator', result: "OpenAbstractions didn't ask" }];
  context.Date = class extends RealDate { static now() { return RealDate.now() + 124e3; } };
- await intervals[0](); await settle();
+ await changed(['elevated']);
  const adminRow = element('timeline-table').tbody.children.find(tr => tr.children[2].textContent === 'Ran as administrator');
  assert(adminRow, 'the administrator line is a timeline row');
  assert.strictEqual(adminRow.children[3].textContent, "OpenAbstractions didn't ask");
@@ -323,7 +424,7 @@ const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(r => 
  const freed = 'OpenAbstractions freed memory in Painter (Wan 2.2) for LTX-2.5, which Coder asked for.';
  memoryPage.events = [{ at: now - 10e3, app: 'Memory', program: coder, also: painter, what: freed, result: '' }];
  context.Date = class extends RealDate { static now() { return RealDate.now() + 186e3; } };
- await intervals[0](); await settle();
+ await changed(['memory']);
  const memoryRow = element('timeline-table').tbody.children.find(tr => tr.children[2].textContent === freed);
  assert(memoryRow, 'the Memory line is a timeline row');
  assert.strictEqual(memoryRow.children[1].textContent, 'Memory');
@@ -336,7 +437,7 @@ const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(r => 
 
  // A forbidden account listing reads one sentence and lists nothing.
  accountDefault = { Outcome: 'forbidden' };
- await intervals[0](); await settle();
+ await changed(['account']);
  // Show more paged the list, so the live pass leaves it; read it as the
  // page does after a reload.
  await context.accountList(false);

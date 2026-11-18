@@ -11,6 +11,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from workspace import ReadinessOutput
 
 
+def caller_wait():
+    """Seconds a wait for an event this test caused may take.
+
+    The bound is what remains of the invoking runner's deadline
+    (OA_CHECK_TEST_DEADLINE), or five minutes without one. A loaded machine
+    delays the event, and the wait ends when the event arrives.
+    """
+    import os
+    import time
+    deadline = os.environ.get("OA_CHECK_TEST_DEADLINE")
+    if deadline is None:
+        return 300.0
+    return max(float(deadline) - time.time(), 0.0)
+
+
 class OwnedProcess:
     def __init__(self, stdout='READY\n', stderr='', code=None, fail_cleanup=False):
         self.stdout = io.StringIO(stdout)
@@ -87,7 +102,7 @@ class ReadinessTests(unittest.TestCase):
 
     def test_no_stdout_before_timeout_is_bounded(self):
         output = ReadinessOutput(OwnedProcess())
-        output.first.get(timeout=1)
+        output.first.get(timeout=caller_wait())
         with self.assertRaisesRegex(RuntimeError, 'timeout'):
             try:
                 output.line(timeout=0.001)
@@ -144,7 +159,7 @@ class ReadinessTests(unittest.TestCase):
         # Real drain threads finish on these inert streams before substituting
         # reader owners that model a blocked TextIOWrapper read lock.
         for thread in output.threads:
-            thread.join(timeout=1)
+            thread.join(timeout=caller_wait())
             self.assertFalse(thread.is_alive())
         class BlockedReader:
             def join(self, timeout): pass

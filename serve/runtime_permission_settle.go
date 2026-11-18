@@ -4,16 +4,11 @@ import (
 	"context"
 	watch "github.com/openabstractions/abstraction-watch/go"
 	"sync"
-	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
-
-// settlePassBudget bounds one settling pass: a decision that does not read in
-// time keeps its request pending until the next change.
-const settlePassBudget = 30 * time.Second
 
 // permissionSettler withdraws pending typed permission requests the person
 // no longer needs to answer (asks ASK-A13): after every committed rights
@@ -53,7 +48,7 @@ func (a *runtimeAsks) followRights(ctx context.Context) (stop func()) {
 			return a.permissionDecision(ctx, effect, "")
 		}
 	}
-	s.recheck = watch.NewRecheck(ctx, settlePassBudget, a.withdrawSettledPermissions)
+	s.recheck = watch.NewRecheck(ctx, 0, a.withdrawSettledPermissions)
 	s.recheck.After = func() {
 		s.mu.Lock()
 		done := s.done
@@ -65,10 +60,17 @@ func (a *runtimeAsks) followRights(ctx context.Context) (stop func()) {
 	recheck := s.recheck
 	s.mu.Unlock()
 	remove := a.rights.policy.OnChange(func() { a.book.Gate().Advance(); a.settleSoon() })
+	// An answered Allow whose rule landed under the answer's own edit is
+	// noted on the pass its answer requests (ASK-O18).
+	a.book.OnAwaitingEnforcement(a.settleSoon)
 	a.settleSoon()
 	return func() {
 		remove()
+		// A pass holds the Book while it decides; cancel and join it before
+		// taking the Book to clear the signal. A signal in between requests
+		// nothing from the stopped recheck.
 		recheck.Stop()
+		a.book.OnAwaitingEnforcement(nil)
 	}
 }
 
@@ -89,6 +91,7 @@ func (a *runtimeAsks) settleSoon() {
 // cannot be read, that still lacks a grant, or that the pass's context ended,
 // keeps the request pending.
 func (a *runtimeAsks) withdrawSettledPermissions(ctx context.Context) {
+	a.noteEnforced(ctx)
 	decide := a.settler.decide
 	if decide == nil {
 		return
@@ -115,6 +118,29 @@ func (a *runtimeAsks) withdrawSettledPermissions(ctx context.Context) {
 		})
 		if err != nil {
 			a.report(err)
+		}
+	}
+}
+
+// noteEnforced reports each answered Allow whose rule now stands to the Book's
+// operator observations (ASK-O18). Rights' durable completion receipts decide:
+// a typed effect's or a first-use Allow's. A receipt that cannot be read
+// leaves the Allow awaiting the next change.
+func (a *runtimeAsks) noteEnforced(ctx context.Context) {
+	for _, id := range a.book.AwaitingEnforcement() {
+		if ctx.Err() != nil {
+			return
+		}
+		applied, err := a.rights.policy.AppliedPermissionEffect(id)
+		if err == nil && !applied {
+			applied, err = a.rights.policy.AppliedFirstUseAllow(id)
+		}
+		if err != nil {
+			a.report(err)
+			continue
+		}
+		if applied {
+			a.book.NoteEnforced(id)
 		}
 	}
 }

@@ -31,15 +31,12 @@ func genInterfaceOnly(s *Definition, lang string) string {
 		case "go":
 			fmt.Fprintf(&api, "\ntype %s interface{\n", svc.Name)
 			for _, method := range svc.Methods {
-				fmt.Fprintf(&api, "%s(%s)%s\n", goName(method.Name), goArgs(s, method, false), goReturn(s, method, false))
+				fmt.Fprintf(&api, "%s(%s)%s\n", goName(method.Name), goArgs(s, legacyServiceMethod(method), false), goReturn(s, method, false))
 			}
 			api.WriteString("}\n")
 		case "cpp":
-			fmt.Fprintf(&api, "\nstruct %s{virtual ~%s()=default;\n", svc.Name, svc.Name)
-			for _, method := range svc.Methods {
-				fmt.Fprintf(&api, "virtual %s %s(%s)=0;\n", cppReturn(s, method), cppMethod(method), cppArgs(s, method))
-			}
-			api.WriteString("};\n")
+			api.WriteByte('\n')
+			cppServiceInterface(&api, s, svc)
 		case "python":
 			if len(svc.Methods) > 0 {
 				pyInterface(&api, s, svc)

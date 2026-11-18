@@ -149,6 +149,10 @@ func TestInstallerActionFailureIsRecordedBestEffort(t *testing.T) {
 		{serviceRequest{command: "start", scope: "user", folder: testFolder, version: "0.8.0"}, "start --user", "user"},
 		{serviceRequest{command: "start", scope: "machine"}, "start --machine", "machine"},
 		{serviceRequest{command: "upgrade-check"}, "", ""},
+		{serviceRequest{command: "remove-sandboxes", scope: "user"}, "remove-sandboxes", "user"},
+		{serviceRequest{command: "remove-sandboxes", scope: "machine"}, "remove-sandboxes --all-accounts", "machine"},
+		{serviceRequest{command: "remove-sandboxes", scope: "machine", records: true}, "remove-sandboxes --records", "machine"},
+		{serviceRequest{command: "repair-machine-folder", scope: "machine"}, "repair-machine-folder", "machine"},
 	} {
 		if command, scope := installerAction(tc.request); command != tc.command || scope != tc.scope {
 			t.Fatalf("%+v: %q %q", tc.request, command, scope)

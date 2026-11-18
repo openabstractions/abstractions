@@ -177,7 +177,7 @@ func TestBunBindingCallsAnIsolatedRuntimeThroughTheSharedLibrary(t *testing.T) {
 // into one resolvable tree, as the OpenCode provider staging does.
 func stageBunProbe(t *testing.T) string {
 	t.Helper()
-	sources, err := findOpenCodeProviderSources(filepath.Clean(".."))
+	sources, err := findJavaScriptPackageSources(filepath.Clean(".."))
 	if err != nil {
 		t.Fatal(err)
 	}

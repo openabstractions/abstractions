@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,6 +21,7 @@ import (
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsservice "github.com/openabstractions/abstraction-rights/go/authorization"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 type exploreReply struct {
@@ -33,9 +33,7 @@ type exploreReply struct {
 // process is the enforcer, and the operator while operator is set.
 func panelExploreRuntime(t *testing.T, operator *atomic.Bool) {
 	t.Helper()
-	if runtime.GOOS == "darwin" {
-		t.Skip("Program proof unavailable")
-	}
+	skipWithoutProgramProof(t, "Program proof on macOS needs XPC (ruling 11)")
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "decisions.json"), rwire.ResourceActions)
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +51,7 @@ func panelExploreRuntime(t *testing.T, operator *atomic.Bool) {
 			return nil
 		}
 		o.RightsEnforcer = func(_ context.Context, peer *identity.Peer, _, _ string) bool { return self(peer) }
-		o.ConfigEditPolicy = host.ConfigEditPolicyFromRights(rightsclient.New(o.RightsEndpoint))
+		o.ConfigEditPolicy = host.ConfigEditPolicyFromRights(ipcDecider{rightsclient.NewWithTransport(listen.FrameClient{Endpoint: o.RightsEndpoint})})
 	})
 }
 
@@ -183,4 +181,12 @@ func TestPanelExploreWithNoRuntime(t *testing.T) {
 			t.Fatalf("%s %s rule with no runtime %+v", p.Capability, p.Operation, reply.Rule)
 		}
 	}
+}
+
+// ipcDecider decides through the IPC decision service with enforce.Require
+// over an authorization@1 client.
+type ipcDecider struct{ c *rightsclient.Client }
+
+func (d ipcDecider) Require(ctx context.Context, peer *identity.Peer, action, resource string) error {
+	return enforce.Require(ctx, d.c, peer, action, resource)
 }

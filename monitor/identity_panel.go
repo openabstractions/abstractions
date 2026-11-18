@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os/user"
 	"regexp"
@@ -17,8 +18,8 @@ import (
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	identity "github.com/openabstractions/abstraction-identity"
-	logging "github.com/openabstractions/abstraction-logging/go"
 	loggingwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
 
 // platformDeclaration is docs/platforms.json, copied beside the Panel so the
@@ -282,11 +283,11 @@ func (p *servicePanel) loggingIdentity(ctx context.Context, runtimeView callerVi
 	failed := func(err error) loggingIdentityView {
 		return loggingIdentityView{Absent: isAbsent(err), Error: failureText(err), Outcome: "error"}
 	}
-	reader, err := panelMachine().ResolveLogReader(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	reader, err := panelMachine().ResolveLoggingReader(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return failed(err)
 	}
-	end, err := reader.ReadContext(ctx, logging.EndCursor, 1, logPageBytes)
+	end, err := reader.WithContext(ctx).Read(logstore.EndCursor, 1, logPageBytes)
 	if err != nil {
 		return failed(err)
 	}
@@ -300,16 +301,16 @@ func (p *servicePanel) loggingIdentity(ctx context.Context, runtimeView callerVi
 	// the person anything; at INFO it was the Panel's own noise crowding the
 	// Logging page's default view (task 2026-09-23, finding 4). The page's
 	// level filter now also defaults to INFO and above (logging_page.go).
-	if err := p.log.record(ctx, logging.LevelDebug, "panel identity check", map[string]string{"panel.probe": nonce}); err != nil {
+	if err := p.log.record(ctx, slog.LevelDebug, "panel identity check", map[string]string{"panel.probe": nonce}); err != nil {
 		return failed(err)
 	}
-	observer, err := panelMachine().ResolveLogObserver(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	observer, err := panelMachine().ResolveLoggingObserver(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return failed(err)
 	}
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
-		page, err := observer.ObserveContext(ctx, cursor, logPageRecords, logPageBytes, 1000)
+		page, err := observer.WithContext(ctx).Observe(cursor, logPageRecords, logPageBytes, 1000)
 		if err != nil {
 			return failed(err)
 		}
@@ -325,7 +326,7 @@ func (p *servicePanel) loggingIdentity(ctx context.Context, runtimeView callerVi
 			result := loggingIdentityView{Outcome: "found", Record: &presented}
 			for i := range presented.Hops {
 				hop := presented.Hops[i]
-				if hop.Hop == 0 && hop.By == logging.BySelf {
+				if hop.Hop == 0 && hop.By == logstore.BySelf {
 					result.Claim = &hop
 				}
 				if hop.Hop == 1 {

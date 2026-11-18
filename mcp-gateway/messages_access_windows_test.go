@@ -24,9 +24,15 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 )
+
+// messagesAccessPersonWait is the caller's deadline for a first access
+// request that stays pending (IPC-D1). The request returns pending within
+// a second in the focused runs; four seconds leaves a fourfold margin under
+// parallel load and stays far inside the test context.
+const messagesAccessPersonWait = 4 * time.Second
 
 var messagesAccessEndpoints atomic.Uint64
 
@@ -60,7 +66,7 @@ func newMessageAccessFixture(t *testing.T, roots ...string) (*asks.Book, *rights
 		t.Fatal(err)
 	}
 	err = host.EnablePermission(func(ctx context.Context, peer *identity.Peer, intent askswire.PermissionIntent) (asksservice.PreparedPermission, error) {
-		subject, err := rightsclient.SubjectFromPeer(peer)
+		subject, err := enforce.SubjectFromPeer(peer)
 		if err != nil {
 			return asksservice.PreparedPermission{}, err
 		}
@@ -89,6 +95,23 @@ func newMessageAccessFixture(t *testing.T, roots ...string) (*asks.Book, *rights
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The runtime's observation of an answered Allow: permitted once its rule
+	// stands, and a rights change wakes waiting observations (ASK-A15).
+	err = host.EnablePermissionObservation(func(ctx context.Context, _ *identity.Peer, record asks.Record) (askswire.PermissionObservation, error) {
+		projected, _, ok := grants.AgentMessageLegacyEffect(record.TypedPermission.Effect)
+		if !ok {
+			return askswire.PermissionObservation{Outcome: askswire.PermissionOutcomeUnavailable}, nil
+		}
+		decision := policy.CheckLegacyPermissionEffectContext(ctx, projected, "")
+		if len(decision.Outcomes) == 1 && decision.Outcomes[0] == rwire.DecisionOutcomePermitted {
+			return askswire.PermissionObservation{Outcome: askswire.PermissionOutcomePermitted, PolicyRevision: decision.Revision}, nil
+		}
+		return askswire.PermissionObservation{Outcome: askswire.PermissionOutcomePending}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(policy.OnChange(func() { book.Gate().Advance() }))
 	if err = host.EnableOperator(func(context.Context, *identity.Peer) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -105,8 +128,8 @@ func newMessageAccessFixture(t *testing.T, roots ...string) (*asks.Book, *rights
 			t.Error("permission fixture did not drain")
 		}
 	})
-	client := askclient.NewPermission(endpoint)
-	operator := askclient.NewPermissionOperator(endpoint)
+	client := askclient.NewPermissionWithTransport(listen.FrameClient{Endpoint: endpoint})
+	operator := askclient.NewPermissionOperatorWithTransport(listen.FrameClient{Endpoint: endpoint})
 	return book, policy, client, operator, &captureRevision
 }
 
@@ -213,8 +236,9 @@ func TestMessagesAccessSameBackendReconciliationAndFreshReview(t *testing.T) {
 
 type countedMessagePermission struct {
 	*askclient.PermissionClient
-	requests atomic.Int64
-	observes atomic.Int64
+	requests  atomic.Int64
+	observes  atomic.Int64
+	onObserve func(context.Context)
 }
 
 func (p *countedMessagePermission) RequestContext(ctx context.Context, intent askswire.PermissionIntent) (askswire.PermissionObservation, error) {
@@ -223,7 +247,42 @@ func (p *countedMessagePermission) RequestContext(ctx context.Context, intent as
 }
 func (p *countedMessagePermission) ObserveContext(ctx context.Context, key string, wait int64) (askswire.PermissionObservation, error) {
 	p.observes.Add(1)
+	if p.onObserve != nil {
+		p.onObserve(ctx)
+	}
 	return p.PermissionClient.ObserveContext(ctx, key, wait)
+}
+
+func TestMessagesAccessUsesCallerDeadlineAfterRequest(t *testing.T) {
+	book, _, client, _, _ := newMessageAccessFixture(t)
+	// Use a caller budget longer than admission's cap. Cancel on the first
+	// observation so the test never waits for either budget to expire.
+	ctx, cancel := context.WithTimeout(t.Context(), messageAccessAdmissionBudget+listen.DefaultFrameTimeout)
+	defer cancel()
+	callerDeadline, _ := ctx.Deadline()
+	var admissionDeadline, observationDeadline time.Time
+	counted := &countedMessagePermission{PermissionClient: client, onObserve: func(ctx context.Context) {
+		observationDeadline, _ = ctx.Deadline()
+		cancel()
+	}}
+	backend := &messagesBackend{
+		contextName: "caller-budget",
+		permission: func(ctx context.Context) (messagePermissionClient, error) {
+			admissionDeadline, _ = ctx.Deadline()
+			return counted, nil
+		},
+	}
+	_, err := backend.MessagesRequestAccess(ctx, gateway.MessagesAccessInput{Receiver: "Claude", IdempotencyKey: "caller-budget"})
+	if !errors.Is(err, context.Canceled) || counted.requests.Load() != 1 || counted.observes.Load() != 1 {
+		t.Fatalf("access returned %v with %d requests and %d observations", err, counted.requests.Load(), counted.observes.Load())
+	}
+	if admissionDeadline.IsZero() || !admissionDeadline.Before(callerDeadline) || !observationDeadline.Equal(callerDeadline) {
+		t.Fatalf("admission deadline %v, observation deadline %v, caller deadline %v", admissionDeadline, observationDeadline, callerDeadline)
+	}
+	pending, err := book.PendingTypedPermissions()
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("cancellation left %d admitted questions, want one: %v", len(pending), err)
+	}
 }
 
 func TestMessagesAccessWaitsForDelayedPersonAndCurrentEffect(t *testing.T) {
@@ -239,15 +298,14 @@ func TestMessagesAccessWaitsForDelayedPersonAndCurrentEffect(t *testing.T) {
 			effectReady := make(chan struct{})
 			backend := &messagesBackend{contextName: "active-native-call", permission: func(context.Context) (messagePermissionClient, error) { return counted, nil },
 				checkAccess: func(ctx context.Context, receiver string) (askswire.PermissionObservation, error) {
-					check := checked.Add(1)
+					if checked.Add(1) == 1 {
+						close(initialCheck)
+					}
 					if mode == "check-deadline" || mode == "check-cancel" {
-						if check == 1 {
-							close(initialCheck)
-						}
 						<-ctx.Done()
 						return askswire.PermissionObservation{}, ctx.Err()
 					}
-					if mode == "revoke" && check > 1 {
+					if mode == "revoke" {
 						select {
 						case <-effectReady:
 						case <-ctx.Done():
@@ -269,9 +327,6 @@ func TestMessagesAccessWaitsForDelayedPersonAndCurrentEffect(t *testing.T) {
 						return askswire.PermissionObservation{}, errors.New("fixture projection")
 					}
 					decision := policy.CheckLegacyPermissionEffectContext(ctx, projected, "")
-					if check == 1 {
-						close(initialCheck)
-					}
 					if len(decision.Outcomes) == 1 && decision.Outcomes[0] == rwire.DecisionOutcomePermitted {
 						return askswire.PermissionObservation{Outcome: askswire.PermissionOutcomePermitted, PolicyRevision: decision.Revision}, nil
 					}
@@ -351,32 +406,32 @@ func TestMessagesAccessWaitsForDelayedPersonAndCurrentEffect(t *testing.T) {
 				if _, err := operator.AnswerPermissionIfPendingContext(ctx, record.ID, option); err != nil {
 					t.Fatal(err)
 				}
-				if mode == "check-cancel" {
-					select {
-					case <-initialCheck:
-						cancel()
-					case <-ctx.Done():
-						t.Fatal("confirmation not reached")
-					}
-				}
-				if mode == "allow" || mode == "revoke" {
-					// Ensure the active call observes the answer before the effect
-					// owner commits its separate result.
-					select {
-					case <-initialCheck:
-					case <-ctx.Done():
-						t.Fatal("answer not observed")
-					}
+				if mode != "refuse" && mode != "allow-without-effect" {
+					// Observe holds the Allow until its rule stands (ASK-A15):
+					// the call neither returns nor reads access before then.
 					select {
 					case early := <-finished:
 						t.Fatal("Allow alone claimed permission", early)
 					default:
+					}
+					if checked.Load() != 0 {
+						t.Fatal("access was read before the rule stood", checked.Load())
 					}
 					projected, _, _ := grants.AgentMessageLegacyEffect(record.TypedPermission.Effect)
 					revision, _, _ := policy.SelectorSnapshotContext(ctx)
 					edit, err := policy.ApplyLegacyPermissionEffect(ctx, revision, projected, rights.RuleEdit{By: projected.Subject, Exact: true}, record.ID, []string{record.ID}, func() error { return nil })
 					if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
 						t.Fatal(edit, err)
+					}
+					if mode == "revoke" || mode == "check-cancel" {
+						select {
+						case <-initialCheck:
+						case <-ctx.Done():
+							t.Fatal("confirmation not reached")
+						}
+					}
+					if mode == "check-cancel" {
+						cancel()
 					}
 					if mode == "revoke" {
 						undo, err := policy.UndoLegacyPermissionEffect(ctx, edit.Revision, projected, nil, record.ID, func() error { return nil })
@@ -400,10 +455,23 @@ func TestMessagesAccessWaitsForDelayedPersonAndCurrentEffect(t *testing.T) {
 			if got.err != nil {
 				t.Fatal(got.err)
 			}
+			// One enforcing read follows the rule; none follows an Allow
+			// whose rule never stood.
+			want := int64(1)
+			if mode == "refuse" || mode == "deadline" || mode == "allow-without-effect" {
+				want = 0
+			}
+			if checked.Load() != want {
+				t.Fatal("enforcing reads", checked.Load(), want)
+			}
 			switch mode {
 			case "allow":
 				if got.out.Outcome != askswire.PermissionOutcomePermitted || got.out.PolicyRevision == "" {
 					t.Fatal(got.out)
+				}
+			case "allow-without-effect":
+				if got.out.Outcome != askswire.PermissionOutcomePending || got.out.Answer == nil || !got.out.Answer.Pending {
+					t.Fatal("an Allow whose rule never stood", got.out)
 				}
 			case "refuse":
 				if got.out.Outcome != askswire.PermissionOutcomeAnswered || got.out.Answer == nil || got.out.Answer.Option != "refuse" {
@@ -512,14 +580,17 @@ func TestMessagesAccessAllowPersistsAndPrepareUsesSameTarget(t *testing.T) {
 			defer cancel()
 			counted := &countedMessagePermission{PermissionClient: permission}
 			prime := &messagesBackend{contextName: "opencode-chat", requestAccess: permission.RequestContext}
-			// Exercise the real post-admission budget once, with no answer
+			// Exercise the real post-admission wait once, with no answer
 			// arriving until the initial caller has already received pending.
+			// The caller's deadline is the wait (IPC-D1).
 			if tc.receiver == "OpenCode" {
 				prime.permission = func(context.Context) (messagePermissionClient, error) { return counted, nil }
 			}
 			in := gateway.MessagesAccessInput{Receiver: tc.receiver, IdempotencyKey: "person-message-claude"}
 			started := time.Now()
-			first, err := prime.MessagesRequestAccess(ctx, in)
+			wait, cancelWait := context.WithTimeout(ctx, messagesAccessPersonWait)
+			first, err := prime.MessagesRequestAccess(wait, in)
+			cancelWait()
 			if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 				t.Fatal(first, err)
 			}

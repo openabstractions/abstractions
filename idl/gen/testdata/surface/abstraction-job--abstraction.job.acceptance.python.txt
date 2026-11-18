@@ -12,6 +12,11 @@ dataclass AcceptanceResult
   outcome: AcceptanceOutcome | None
   receipt: Receipt | None
   reason: str
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
 enum CancellationOutcome
   REQUESTED = 'requested'
   ALREADY_TERMINAL = 'already_terminal'
@@ -21,6 +26,9 @@ enum CancellationOutcome
   UNAVAILABLE = 'unavailable'
 dataclass CancellationResult
   outcome: CancellationOutcome | None
+enum DependencyOn
+  COMPLETE = 'complete'
+  TERMINAL = 'terminal'
 class DispatchError(ValueError)
   __init__(code)
 enum FailureCause
@@ -35,6 +43,7 @@ enum FailureCause
   TRANSPORT = 'transport'
   RESULT_LOST = 'result_lost'
   CREDENTIAL = 'credential'
+  DEPENDENCY = 'dependency'
 enum FailureClass
   RETRYABLE = 'retryable'
   PERMANENT = 'permanent'
@@ -44,6 +53,16 @@ dataclass HistoryWindow
   history_epoch: str
   minimum_retention_ms: int
   result_retention_ms: int
+dataclass InventoryObservation
+  outcome: InventoryObservationOutcome | None
+  next: str
+enum InventoryObservationOutcome
+  CHANGED = 'changed'
+  UNCHANGED = 'unchanged'
+  GAP = 'gap'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
 enum InventoryOutcome
   PAGE = 'page'
   GAP = 'gap'
@@ -57,16 +76,48 @@ dataclass InventoryPage
   complete: bool
 class JobInventory
   list_work(cursor: str, limit: int) -> InventoryPage
+  observe_inventory(after: str, wait_ms: int) -> InventoryObservation
 class JobInventoryClient(JobInventory)
   __init__(transport)
   list_work(cursor: str, limit: int) -> InventoryPage
+  observe_inventory(after: str, wait_ms: int) -> InventoryObservation
+  observe_inventory_pages(after: str, wait_ms: int)
+class JobInventoryDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class JobOperator
   list_account_work(cursor: str, limit: int) -> InventoryPage
   cancel_operation(operation_id: str) -> OperatorCancellation
+  list_account_units(cursor: str, limit: int) -> WorkUnitPage
+  read_account_unit(operation_id: str) -> WorkTree
+  pause_operation(operation_id: str) -> OperatorIntent
+  resume_operation(operation_id: str) -> OperatorIntent
+  observe_account_inventory(after: str, wait_ms: int) -> InventoryObservation
 class JobOperatorClient(JobOperator)
   __init__(transport)
   list_account_work(cursor: str, limit: int) -> InventoryPage
   cancel_operation(operation_id: str) -> OperatorCancellation
+  list_account_units(cursor: str, limit: int) -> WorkUnitPage
+  read_account_unit(operation_id: str) -> WorkTree
+  pause_operation(operation_id: str) -> OperatorIntent
+  resume_operation(operation_id: str) -> OperatorIntent
+  observe_account_inventory(after: str, wait_ms: int) -> InventoryObservation
+  observe_account_inventory_pages(after: str, wait_ms: int)
+class JobOperatorDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
+dataclass JobSet
+  members: list[SetMember]
+  group: bool
+  label: str
 enum LinkOutcome
   LINKED = 'linked'
   NOT_READY = 'not_ready'
@@ -94,6 +145,9 @@ class OperationControl
   follow_work(identity: RequestIdentity, after: str, wait_ms: int) -> WorkObservation
   read_result(identity: RequestIdentity, offset: int, max_bytes: int) -> ResultRead
   link_result(identity: RequestIdentity, destination: str) -> ResultLink
+  children(parent: RequestIdentity, cursor: str) -> InventoryPage
+  tree(identity: RequestIdentity) -> WorkTree
+  follow_job(identity: RequestIdentity, after: str, wait_ms: int) -> WorkObservation
 class OperationControlClient(OperationControl)
   __init__(transport)
   observe_work(identity: RequestIdentity) -> ObservationResult
@@ -101,6 +155,17 @@ class OperationControlClient(OperationControl)
   follow_work_pages(identity: RequestIdentity, after: str, wait_ms: int)
   read_result(identity: RequestIdentity, offset: int, max_bytes: int) -> ResultRead
   link_result(identity: RequestIdentity, destination: str) -> ResultLink
+  children(parent: RequestIdentity, cursor: str) -> InventoryPage
+  tree(identity: RequestIdentity) -> WorkTree
+  follow_job(identity: RequestIdentity, after: str, wait_ms: int) -> WorkObservation
+  follow_job_pages(identity: RequestIdentity, after: str, wait_ms: int)
+class OperationControlDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass OperationSnapshot
   receipt: Receipt
   state: WorkState | None
@@ -119,6 +184,17 @@ enum OperatorCancellationOutcome
   FORBIDDEN = 'forbidden'
   INVALID = 'invalid'
   UNAVAILABLE = 'unavailable'
+dataclass OperatorIntent
+  outcome: OperatorIntentOutcome | None
+enum OperatorIntentOutcome
+  REQUESTED = 'requested'
+  ALREADY_TERMINAL = 'already_terminal'
+  CANCEL_REQUESTED = 'cancel_requested'
+  UNSUPPORTED = 'unsupported'
+  UNKNOWN = 'unknown'
+  FORBIDDEN = 'forbidden'
+  INVALID = 'invalid'
+  UNAVAILABLE = 'unavailable'
 const RESOURCE_ACTIONS
 dataclass Receipt
   identity: RequestIdentity
@@ -131,12 +207,23 @@ class RecoverableAcceptance
   submit(submission: Submission) -> AcceptanceResult
   reconcile(identity: RequestIdentity) -> AcceptanceResult
   cancel_work(identity: RequestIdentity) -> CancellationResult
+  submit_set(job_set: JobSet) -> SetAcceptance
+  submit_with_extensions(request: SubmissionWithExtensions) -> AcceptanceResult
 class RecoverableAcceptanceClient(RecoverableAcceptance)
   __init__(transport)
   get_history_window() -> HistoryWindow
   submit(submission: Submission) -> AcceptanceResult
   reconcile(identity: RequestIdentity) -> AcceptanceResult
   cancel_work(identity: RequestIdentity) -> CancellationResult
+  submit_set(job_set: JobSet) -> SetAcceptance
+  submit_with_extensions(request: SubmissionWithExtensions) -> AcceptanceResult
+class RecoverableAcceptanceDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class Refusal(ValueError)
   __init__(word, offset)
 dataclass RequestIdentity
@@ -173,13 +260,33 @@ enum ServiceErrorCode
   UNKNOWN_SERVICE = 'unknown_service'
   UNKNOWN_METHOD = 'unknown_method'
   WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
   FORBIDDEN = 'forbidden'
+dataclass SetAcceptance
+  outcome: AcceptanceOutcome | None
+  receipts: list[Receipt]
+  reason: str
+  group: str
+dataclass SetMember
+  submission: Submission
+  parent: str
+  after: list[str]
+  on: DependencyOn | None
+  extensions: dict[str, bytes | str]
 dataclass Submission
   identity: RequestIdentity
   kind: str
   spec: bytes
   required_guarantees: list[str]
   label: str
+dataclass SubmissionWithExtensions
+  submission: Submission
+  extensions: dict[str, bytes | str]
+dataclass TreeNode
+  snapshot: OperationSnapshot
+  parent: str
+  group: str
+  depth: int
 dataclass WorkFailure
   classification: FailureClass | None
   message: str
@@ -211,40 +318,84 @@ enum WorkState
   COMPLETE = 'complete'
   FAILED = 'failed'
   CANCELLED = 'cancelled'
+dataclass WorkTree
+  outcome: ObservationOutcome | None
+  progress: WorkProgress
+  nodes: list[TreeNode]
+  complete: bool
+dataclass WorkUnit
+  head: str
+  group: bool
+  state: WorkState | None
+  progress: WorkProgress
+  operations: int
+  complete: bool
+  cancellation_requested: bool
+  label: str
+  waiting: str
+  failure: WorkFailure | None
+dataclass WorkUnitPage
+  outcome: InventoryOutcome | None
+  units: list[WorkUnit]
+  next: str
+  complete: bool
+def call_context()
 def decode(data)
 def decode_acceptance_result(data)
 def decode_cancellation_result(data)
 def decode_history_window(data)
+def decode_inventory_observation(data)
 def decode_inventory_page(data)
+def decode_job_set(data)
 def decode_observation_result(data)
 def decode_operation_snapshot(data)
 def decode_operator_cancellation(data)
+def decode_operator_intent(data)
 def decode_receipt(data)
 def decode_request_identity(data)
 def decode_result_chunk(data)
 def decode_result_link(data)
 def decode_result_read(data)
+def decode_set_acceptance(data)
+def decode_set_member(data)
 def decode_submission(data)
+def decode_submission_with_extensions(data)
+def decode_tree_node(data)
 def decode_work_failure(data)
 def decode_work_observation(data)
 def decode_work_progress(data)
+def decode_work_tree(data)
+def decode_work_unit(data)
+def decode_work_unit_page(data)
 def encode(v)
 def encode_acceptance_result(v)
 def encode_cancellation_result(v)
 def encode_history_window(v)
+def encode_inventory_observation(v)
 def encode_inventory_page(v)
+def encode_job_set(v)
 def encode_observation_result(v)
 def encode_operation_snapshot(v)
 def encode_operator_cancellation(v)
+def encode_operator_intent(v)
 def encode_receipt(v)
 def encode_request_identity(v)
 def encode_result_chunk(v)
 def encode_result_link(v)
 def encode_result_read(v)
+def encode_set_acceptance(v)
+def encode_set_member(v)
 def encode_submission(v)
+def encode_submission_with_extensions(v)
+def encode_tree_node(v)
 def encode_work_failure(v)
 def encode_work_observation(v)
 def encode_work_progress(v)
+def encode_work_tree(v)
+def encode_work_unit(v)
+def encode_work_unit_page(v)
 def from_json(kind, data)
+def new_idempotency_key()
+def serve_endpoint(frame, program, version, *services, closed)
 def service_name(frame)
 def to_json(value)

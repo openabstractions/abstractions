@@ -234,6 +234,7 @@ export const ServiceErrorCode = Object.freeze({
   UnknownService: "unknown_service",
   UnknownMethod: "unknown_method",
   WrongMode: "wrong_mode",
+  Internal: "internal",
 });
 
 export const declarationResourceKinds = ["store", "host", "profile", "card"];
@@ -1722,6 +1723,28 @@ function writeOARegistryWithdrawArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOARegistryTurnOnDeclarationArguments(out, v, depth) {
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.revision).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.revision)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "name");
+  out.ascii(": ");
+  esc(out, v.name);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "revision");
+  out.ascii(": ");
+  esc(out, v.revision);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOARegistryObserveArguments(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -1984,6 +2007,8 @@ function writeOAApplicationsListStartsArguments(out, v, depth) {
 }
 
 function writeOAServiceFrame(out, v, depth) {
+  if (v.timeoutMs !== undefined && (typeof v.timeoutMs !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.timeoutMs !== undefined && v.timeoutMs !== null && (v.timeoutMs < -9223372036854775808n || v.timeoutMs > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -2008,6 +2033,14 @@ function writeOAServiceFrame(out, v, depth) {
   esc(out, "arguments");
   out.ascii(": ");
   for (const byte of (typeof v.arguments === "string" ? ENC.encode(v.arguments) : v.arguments)) out.byte(byte);
+  if (v.timeoutMs !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "timeout_ms");
+    out.ascii(": ");
+    num(out, v.timeoutMs);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -2140,6 +2173,18 @@ function writeOARegistryDeclareResult(out, v, depth) {
 }
 
 function writeOARegistryWithdrawResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeDeclarationChange(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOARegistryTurnOnDeclarationResult(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -3146,6 +3191,10 @@ function newOARegistryWithdrawArguments() {
   return { expectedRevision: "", name: "" };
 }
 
+function newOARegistryTurnOnDeclarationArguments() {
+  return { name: "", revision: "" };
+}
+
 function newOARegistryObserveArguments() {
   return { cursor: "", waitMs: 0n };
 }
@@ -3219,7 +3268,7 @@ function newOAApplicationsListStartsArguments() {
 }
 
 function newOAServiceFrame() {
-  return { version: 0, service: "", method: "", arguments: "" };
+  return { version: 0, service: "", method: "", arguments: "", timeoutMs: undefined };
 }
 
 function newOAServiceReply() {
@@ -3255,6 +3304,10 @@ function newOARegistryDeclareResult() {
 }
 
 function newOARegistryWithdrawResult() {
+  return { value: newDeclarationChange() };
+}
+
+function newOARegistryTurnOnDeclarationResult() {
   return { value: newDeclarationChange() };
 }
 
@@ -5603,6 +5656,49 @@ function readOARegistryWithdrawArguments(r) {
   return v;
 }
 
+function readOARegistryTurnOnDeclarationArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOARegistryTurnOnDeclarationArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "name") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.name = r.string();
+      } else if (key === "revision") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.revision = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.revision).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.revision)) throw r.refuse("bad_value");
+  return v;
+}
+
 function readOARegistryObserveArguments(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -6299,6 +6395,10 @@ function readOAServiceFrame(r) {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.arguments = r.rawValue();
+      } else if (key === "timeout_ms") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.timeoutMs = r.integer(-9223372036854775808n, 9223372036854775807n);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -6619,6 +6719,41 @@ function readOARegistryWithdrawResult(r) {
   r.enter();
   r.pos++;
   const v = newOARegistryWithdrawResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readDeclarationChange(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOARegistryTurnOnDeclarationResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOARegistryTurnOnDeclarationResult();
   let seen = 0;
   r.ws();
   if (r.at() !== 0x7d) {
@@ -7407,7 +7542,7 @@ function _serviceCheck(kind, value, depth = 0) {
     if (valid) for (const [name,type,omit] of fields) {
       if (!Object.hasOwn(value,name)) throw new Refusal("missing_field",0);
       const item = value[name];
-      if (omit === "absent" && item === null) continue;
+      if (omit === "absent" && (["i32","i64","bool"].includes(type) ? item === undefined : item === null)) continue;
       _serviceCheck(type,item,depth+1);
     }
   }
@@ -7464,6 +7599,7 @@ _serviceRecords["OAEndpointDescribeArguments"] = [];
 _serviceRecords["OARegistryDeclarationsArguments"] = [];
 _serviceRecords["OARegistryDeclareArguments"] = [["expectedRevision","string","never"],["declaration","Declaration","never"],];
 _serviceRecords["OARegistryWithdrawArguments"] = [["expectedRevision","string","never"],["name","string","never"],];
+_serviceRecords["OARegistryTurnOnDeclarationArguments"] = [["name","string","never"],["revision","string","never"],];
 _serviceRecords["OARegistryObserveArguments"] = [["cursor","string","never"],["waitMs","i64","never"],];
 _serviceRecords["OARegistryV2DeclarationsArguments"] = [];
 _serviceRecords["OARegistryV2DeclareArguments"] = [["expectedRevision","string","never"],["declaration","DeclarationWithExtensions","never"],];
@@ -7482,7 +7618,7 @@ _serviceRecords["OAApplicationsWithdrawArguments"] = [["application","string","n
 _serviceRecords["OAApplicationsObserveArguments"] = [["cursor","string","never"],["waitMs","i64","never"],];
 _serviceRecords["OAApplicationsActivateArguments"] = [["application","string","never"],];
 _serviceRecords["OAApplicationsListStartsArguments"] = [["cursor","string","never"],["limit","i64","never"],];
-_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],];
+_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],["timeoutMs","i64","absent"],];
 _serviceRecords["OAServiceReply"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["ok","bool","never"],["payload","json","never"],];
 _serviceRecords["OAServiceError"] = [["code","string","never"],["message","string","never"],];
 _serviceRecords["OAResolverResolveResult"] = [["value","ResolveResult","never"],];
@@ -7492,6 +7628,7 @@ _serviceRecords["OAEndpointDescribeResult"] = [["value","Description","never"],]
 _serviceRecords["OARegistryDeclarationsResult"] = [["value","DeclarationList","never"],];
 _serviceRecords["OARegistryDeclareResult"] = [["value","DeclarationChange","never"],];
 _serviceRecords["OARegistryWithdrawResult"] = [["value","DeclarationChange","never"],];
+_serviceRecords["OARegistryTurnOnDeclarationResult"] = [["value","DeclarationChange","never"],];
 _serviceRecords["OARegistryObserveResult"] = [["value","DeclarationObservation","never"],];
 _serviceRecords["OARegistryV2DeclarationsResult"] = [["value","DeclarationListV2","never"],];
 _serviceRecords["OARegistryV2DeclareResult"] = [["value","DeclarationChange","never"],];
@@ -7511,12 +7648,24 @@ _serviceRecords["OAApplicationsObserveResult"] = [["value","ApplicationPage","ne
 _serviceRecords["OAApplicationsActivateResult"] = [["value","ApplicationActivationResult","never"],];
 _serviceRecords["OAApplicationsListStartsResult"] = [["value","ApplicationStartPage","never"],];
 
-function _serviceRequest(service, method, argumentsBytes) {
+function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   return _serviceEncode(writeOAServiceFrame, {
-    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes)
+    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes), timeoutMs
   },0);
 }
 
+function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+  const timedExchange = transport.exchangeFrameTimed;
+  if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
+  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
+  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
+  // The generated depth-zero writer ends its last member with 0, LF, and }.
+  const at = timed.length - 3;
+  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+    throw new Refusal("malformed", Math.max(0,at));
+  }
+  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+}
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
   const reply = _serviceDecode(readOAServiceReply, frame, 0);
@@ -7540,7 +7689,8 @@ export class ResolverClient {
     const _payload = _serviceEncode(writeOAResolverResolveArguments, _args, 1);
     _serviceDecode(readOAResolverResolveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/resolver@1", "Resolve", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/resolver@1", "Resolve");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/resolver@1", "Resolve", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/resolver@1", "Resolve");
     const _result = _serviceDecode(readOAResolverResolveResult, _reply, 1);
     return _result.value;
   }
@@ -7553,7 +7703,8 @@ export class ResolverClient {
     const _payload = _serviceEncode(writeOAResolverResolveOnMachineArguments, _args, 1);
     _serviceDecode(readOAResolverResolveOnMachineArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/resolver@1", "ResolveOnMachine", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/resolver@1", "ResolveOnMachine");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/resolver@1", "ResolveOnMachine", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/resolver@1", "ResolveOnMachine");
     const _result = _serviceDecode(readOAResolverResolveOnMachineResult, _reply, 1);
     return _result.value;
   }
@@ -7569,7 +7720,8 @@ export class CallerClient {
     const _payload = _serviceEncode(writeOACallerObserveArguments, _args, 1);
     _serviceDecode(readOACallerObserveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/caller@1", "Observe", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/caller@1", "Observe");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/caller@1", "Observe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/caller@1", "Observe");
     const _result = _serviceDecode(readOACallerObserveResult, _reply, 1);
     return _result.value;
   }
@@ -7585,7 +7737,8 @@ export class EndpointClient {
     const _payload = _serviceEncode(writeOAEndpointDescribeArguments, _args, 1);
     _serviceDecode(readOAEndpointDescribeArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/endpoint@1", "Describe", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/endpoint@1", "Describe");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/endpoint@1", "Describe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/endpoint@1", "Describe");
     const _result = _serviceDecode(readOAEndpointDescribeResult, _reply, 1);
     return _result.value;
   }
@@ -7601,7 +7754,8 @@ export class RegistryClient {
     const _payload = _serviceEncode(writeOARegistryDeclarationsArguments, _args, 1);
     _serviceDecode(readOARegistryDeclarationsArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@1", "Declarations", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@1", "Declarations");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@1", "Declarations", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@1", "Declarations");
     const _result = _serviceDecode(readOARegistryDeclarationsResult, _reply, 1);
     return _result.value;
   }
@@ -7614,7 +7768,8 @@ export class RegistryClient {
     const _payload = _serviceEncode(writeOARegistryDeclareArguments, _args, 1);
     _serviceDecode(readOARegistryDeclareArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@1", "Declare", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@1", "Declare");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@1", "Declare", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@1", "Declare");
     const _result = _serviceDecode(readOARegistryDeclareResult, _reply, 1);
     return _result.value;
   }
@@ -7627,8 +7782,23 @@ export class RegistryClient {
     const _payload = _serviceEncode(writeOARegistryWithdrawArguments, _args, 1);
     _serviceDecode(readOARegistryWithdrawArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@1", "Withdraw", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@1", "Withdraw");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@1", "Withdraw", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@1", "Withdraw");
     const _result = _serviceDecode(readOARegistryWithdrawResult, _reply, 1);
+    return _result.value;
+  }
+
+  async turnOnDeclaration(name, revision) {
+    const _args = newOARegistryTurnOnDeclarationArguments();
+    _args.name = name;
+    _args.revision = revision;
+    _serviceCheck("OARegistryTurnOnDeclarationArguments", _args);
+    const _payload = _serviceEncode(writeOARegistryTurnOnDeclarationArguments, _args, 1);
+    _serviceDecode(readOARegistryTurnOnDeclarationArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.facade/registry@1", "TurnOnDeclaration", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@1", "TurnOnDeclaration", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@1", "TurnOnDeclaration");
+    const _result = _serviceDecode(readOARegistryTurnOnDeclarationResult, _reply, 1);
     return _result.value;
   }
 
@@ -7640,7 +7810,8 @@ export class RegistryClient {
     const _payload = _serviceEncode(writeOARegistryObserveArguments, _args, 1);
     _serviceDecode(readOARegistryObserveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@1", "Observe", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@1", "Observe");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@1", "Observe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@1", "Observe");
     const _result = _serviceDecode(readOARegistryObserveResult, _reply, 1);
     return _result.value;
   }
@@ -7656,7 +7827,8 @@ export class RegistryV2Client {
     const _payload = _serviceEncode(writeOARegistryV2DeclarationsArguments, _args, 1);
     _serviceDecode(readOARegistryV2DeclarationsArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@2", "Declarations", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@2", "Declarations");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "Declarations", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "Declarations");
     const _result = _serviceDecode(readOARegistryV2DeclarationsResult, _reply, 1);
     return _result.value;
   }
@@ -7669,7 +7841,8 @@ export class RegistryV2Client {
     const _payload = _serviceEncode(writeOARegistryV2DeclareArguments, _args, 1);
     _serviceDecode(readOARegistryV2DeclareArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@2", "Declare", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@2", "Declare");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "Declare", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "Declare");
     const _result = _serviceDecode(readOARegistryV2DeclareResult, _reply, 1);
     return _result.value;
   }
@@ -7682,7 +7855,8 @@ export class RegistryV2Client {
     const _payload = _serviceEncode(writeOARegistryV2WithdrawArguments, _args, 1);
     _serviceDecode(readOARegistryV2WithdrawArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@2", "Withdraw", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@2", "Withdraw");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "Withdraw", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "Withdraw");
     const _result = _serviceDecode(readOARegistryV2WithdrawResult, _reply, 1);
     return _result.value;
   }
@@ -7695,7 +7869,8 @@ export class RegistryV2Client {
     const _payload = _serviceEncode(writeOARegistryV2ObserveArguments, _args, 1);
     _serviceDecode(readOARegistryV2ObserveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@2", "Observe", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@2", "Observe");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "Observe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "Observe");
     const _result = _serviceDecode(readOARegistryV2ObserveResult, _reply, 1);
     return _result.value;
   }
@@ -7706,7 +7881,8 @@ export class RegistryV2Client {
     const _payload = _serviceEncode(writeOARegistryV2DeclarationsPinnedArguments, _args, 1);
     _serviceDecode(readOARegistryV2DeclarationsPinnedArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@2", "DeclarationsPinned", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@2", "DeclarationsPinned");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "DeclarationsPinned", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "DeclarationsPinned");
     const _result = _serviceDecode(readOARegistryV2DeclarationsPinnedResult, _reply, 1);
     return _result.value;
   }
@@ -7719,7 +7895,8 @@ export class RegistryV2Client {
     const _payload = _serviceEncode(writeOARegistryV2DeclarePinnedArguments, _args, 1);
     _serviceDecode(readOARegistryV2DeclarePinnedArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@2", "DeclarePinned", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@2", "DeclarePinned");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "DeclarePinned", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "DeclarePinned");
     const _result = _serviceDecode(readOARegistryV2DeclarePinnedResult, _reply, 1);
     return _result.value;
   }
@@ -7732,7 +7909,8 @@ export class RegistryV2Client {
     const _payload = _serviceEncode(writeOARegistryV2ReplacePinnedArguments, _args, 1);
     _serviceDecode(readOARegistryV2ReplacePinnedArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@2", "ReplacePinned", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@2", "ReplacePinned");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "ReplacePinned", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "ReplacePinned");
     const _result = _serviceDecode(readOARegistryV2ReplacePinnedResult, _reply, 1);
     return _result.value;
   }
@@ -7745,7 +7923,8 @@ export class RegistryV2Client {
     const _payload = _serviceEncode(writeOARegistryV2ObservePinnedArguments, _args, 1);
     _serviceDecode(readOARegistryV2ObservePinnedArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@2", "ObservePinned", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@2", "ObservePinned");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "ObservePinned", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "ObservePinned");
     const _result = _serviceDecode(readOARegistryV2ObservePinnedResult, _reply, 1);
     return _result.value;
   }
@@ -7756,7 +7935,8 @@ export class RegistryV2Client {
     const _payload = _serviceEncode(writeOARegistryV2StandingsArguments, _args, 1);
     _serviceDecode(readOARegistryV2StandingsArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/registry@2", "Standings", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/registry@2", "Standings");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "Standings", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "Standings");
     const _result = _serviceDecode(readOARegistryV2StandingsResult, _reply, 1);
     return _result.value;
   }
@@ -7773,7 +7953,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsRegisterArguments, _args, 1);
     _serviceDecode(readOAApplicationsRegisterArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@2", "Register", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@2", "Register");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@2", "Register", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "Register");
     const _result = _serviceDecode(readOAApplicationsRegisterResult, _reply, 1);
     return _result.value;
   }
@@ -7785,7 +7966,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsAskConfirmationArguments, _args, 1);
     _serviceDecode(readOAApplicationsAskConfirmationArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@2", "AskConfirmation", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@2", "AskConfirmation");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@2", "AskConfirmation", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "AskConfirmation");
     const _result = _serviceDecode(readOAApplicationsAskConfirmationResult, _reply, 1);
     return _result.value;
   }
@@ -7797,7 +7979,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsRemoveArguments, _args, 1);
     _serviceDecode(readOAApplicationsRemoveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@2", "Remove", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@2", "Remove");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@2", "Remove", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "Remove");
     const _result = _serviceDecode(readOAApplicationsRemoveResult, _reply, 1);
     return _result.value;
   }
@@ -7809,7 +7992,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsAnnounceArguments, _args, 1);
     _serviceDecode(readOAApplicationsAnnounceArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@2", "Announce", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@2", "Announce");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@2", "Announce", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "Announce");
     const _result = _serviceDecode(readOAApplicationsAnnounceResult, _reply, 1);
     return _result.value;
   }
@@ -7822,7 +8006,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsWithdrawArguments, _args, 1);
     _serviceDecode(readOAApplicationsWithdrawArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@2", "Withdraw", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@2", "Withdraw");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@2", "Withdraw", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "Withdraw");
     const _result = _serviceDecode(readOAApplicationsWithdrawResult, _reply, 1);
     return _result.value;
   }
@@ -7835,7 +8020,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsObserveArguments, _args, 1);
     _serviceDecode(readOAApplicationsObserveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@2", "Observe", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@2", "Observe");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@2", "Observe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "Observe");
     const _result = _serviceDecode(readOAApplicationsObserveResult, _reply, 1);
     return _result.value;
   }
@@ -7847,7 +8033,8 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsActivateArguments, _args, 1);
     _serviceDecode(readOAApplicationsActivateArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@2", "Activate", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@2", "Activate");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@2", "Activate", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "Activate");
     const _result = _serviceDecode(readOAApplicationsActivateResult, _reply, 1);
     return _result.value;
   }
@@ -7860,12 +8047,40 @@ export class ApplicationsClient {
     const _payload = _serviceEncode(writeOAApplicationsListStartsArguments, _args, 1);
     _serviceDecode(readOAApplicationsListStartsArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.facade/applications@2", "ListStarts", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.facade/applications@2", "ListStarts");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@2", "ListStarts", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "ListStarts");
     const _result = _serviceDecode(readOAApplicationsListStartsResult, _reply, 1);
     return _result.value;
   }
 }
 export const ApplicationsService = Object.freeze({wireName:"abstraction.facade/applications@2",Client:ApplicationsClient});
+
+/** The contract identity resolveRegistry requests. */
+export const registryContract = "abstraction.facade/registry@1";
+/** Bind abstraction.facade/registry@1 through a facade Machine. The runtime's one directory of the programs it knows, for operator tools: providers it launches or attaches to, foreign HTTP engines the router reaches, and other runtimes over mutual TLS. */
+export async function resolveRegistry(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(registryContract, {guarantees, scope, waitMs: 30000});
+  return new RegistryClient(binding);
+}
+
+/** The contract identity resolveRegistryV2 requests. */
+export const registryV2Contract = "abstraction.facade/registry@2";
+/** Bind abstraction.facade/registry@2 through a facade Machine. The local operator registry with extension inventory and explicit remote server pins. */
+export async function resolveRegistryV2(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(registryV2Contract, {guarantees, scope, waitMs: 30000});
+  return new RegistryV2Client(binding);
+}
+
+/** The contract identity resolveApplicationsV2 requests. */
+export const applicationsV2Contract = "abstraction.facade/applications@2";
+/** Bind abstraction.facade/applications@2 through a facade Machine. [Applications](https://openabstractions.github.io/reference.html#concept-facade.applications-rpc): Experimental application-presence profile owned by the OA service. */
+export async function resolveApplicationsV2(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(applicationsV2Contract, {guarantees, scope, waitMs: 30000});
+  return new ApplicationsClient(binding);
+}
 
 const _namedRecords = Object.create(null);
 _namedRecords["ResolveRequest"] = [["capability","string","never"],["contracts","list<string>","never"],["guarantees","list<string>","never"],["scope","string","never"],];

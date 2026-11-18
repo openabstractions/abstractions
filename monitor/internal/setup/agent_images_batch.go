@@ -45,7 +45,7 @@ func HoldCurrentPublishedAgentImage(ctx context.Context, machine *client.Machine
 		c.sourcePin, err = pinAgentImage(ctx, source)
 	}
 	if err == nil && (c.oldPin.Hash != c.sourcePin.Hash || c.oldPin.Bytes != c.sourcePin.Bytes) {
-		err = errors.New("companion repair requires current published helper bytes")
+		err = AgentStop(ErrAgentStopCheck, errors.New("companion repair requires current published helper bytes"))
 	}
 	if err == nil {
 		err = c.Check(ctx)
@@ -62,7 +62,7 @@ func (c *CurrentAgentImage) Check(ctx context.Context) error {
 		return errors.New("positive connection ownership required")
 	}
 	if c.oldPin.Hash != c.sourcePin.Hash || c.oldPin.Bytes != c.sourcePin.Bytes {
-		return errors.New("companion repair requires current published helper bytes")
+		return AgentStop(ErrAgentStopCheck, errors.New("companion repair requires current published helper bytes"))
 	}
 	if err := errors.Join(c.Old.Check(ctx), c.Source.Check(ctx), c.verify(ctx, c.Old.Program(), c.Old.FileKey())); err != nil {
 		return err
@@ -76,7 +76,7 @@ func (c *CurrentAgentImage) Check(ctx context.Context) error {
 		return err
 	}
 	if !sameAgentPin(old, c.oldPin) || !sameAgentPin(source, c.sourcePin) {
-		return errors.New("current helper or published source changed; companion preserved")
+		return AgentStop(ErrAgentStopChanged, errors.New("current helper or published source changed; companion preserved"))
 	}
 	return ctx.Err()
 }
@@ -161,7 +161,7 @@ func deleteAgentImagePinned(ctx context.Context, program string, pinned fileid.F
 		return err
 	}
 	if !id.Equal(pinned) || id.Links() != 1 || id.IsDir() {
-		return errors.New("staged connection changed; preserved")
+		return AgentStop(ErrAgentStopChanged, errors.New("staged connection changed; preserved"))
 	}
 	disposition := struct{ DeleteFile bool }{true}
 	if err := ctx.Err(); err != nil {
@@ -200,7 +200,7 @@ func (s *StagedAgentUpdate) Check(ctx context.Context) error {
 			return err
 		}
 		if !sameAgentPin(actual, item.pin) {
-			return errors.New("connection update image changed; existing objects preserved")
+			return AgentStop(ErrAgentStopCheck, errors.New("connection update image changed; existing objects preserved"))
 		}
 	}
 	return ctx.Err()
@@ -245,7 +245,7 @@ func stageHeldAgentUpdate(ctx context.Context, old *EnrolledAgentImage, source *
 	}
 	s := &StagedAgentUpdate{Old: old, Source: source, Image: image, oldPin: previous, sourcePin: installed, imagePin: staged, verify: verify, ResumeRequired: resume}
 	if staged.ID.Equal(previous.ID) || staged.Hash != installed.Hash || staged.Bytes != installed.Bytes {
-		return nil, errors.Join(errors.New("staged connection differs from installed component"), image.Close())
+		return nil, errors.Join(AgentStop(ErrAgentStopCheck, errors.New("staged connection differs from installed component")), image.Close())
 	}
 	if err := s.Check(ctx); err != nil {
 		return nil, errors.Join(err, image.Close())

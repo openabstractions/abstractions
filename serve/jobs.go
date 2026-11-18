@@ -16,20 +16,10 @@ import (
 
 	fwire "github.com/openabstractions/abstraction-facade/go-core/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-identity/go/recordfile"
 	"github.com/openabstractions/abstraction-identity/listen"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
-)
-
-// Exit codes of `openabstractions download` and the service-backed `jobs`
-// commands. `jobs migrate-legacy` keeps the separate codes declared beside it.
-const (
-	exitNotResolved = 1   // no runtime resolved, transport failure, inventory gap twice, output error
-	exitRefusedCall = 3   // forbidden, invalid, key_conflict, definitely_not_accepted, unsupported, absent id
-	exitUnavailable = 4   // unavailable: no effect was established; repeat the same command later
-	exitEnded       = 5   // work ended failed or cancelled
-	exitUncertain   = 6   // unknown: acceptance or observation is uncertain
-	exitWaiting     = 7   // waiting budget expired, or the result is not ready
-	exitInterrupted = 130 // interrupted while waiting; the work continues
+	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
 )
 
 // callBudget bounds one service call. The waiting budget is the caller's
@@ -43,9 +33,6 @@ var (
 	resultSink  = func(f *os.File) io.Writer { return f }
 	linkResults = true
 )
-
-// pollInterval is how often a wait observes an operation.
-const pollInterval = 500 * time.Millisecond
 
 // inventoryPage is the page size for ListWork traversals.
 const inventoryPage = 64
@@ -72,16 +59,17 @@ through the runtime's job service.
 Every command accepts --endpoint, --timeout and --json. The endpoint is
 --endpoint if given, else ABSTRACTION_RUNTIME_ENDPOINT if set, else the
 installed runtime. --timeout D is a deadline for the whole command; work
-still running when it passes continues (exit 7). An operation is named by
+still running when it passes continues (exit 6). An operation is named by
 its id, or by the request identity --key K [--epoch E] [--attempt N] the
 submitting command printed; without --attempt, --key names its latest
 attempt.
 
 With --endpoint, --runtime-program PATH verifies that absolute executable under this account.
 
-Exit codes: 0 done, 1 runtime not resolved or transport failure, 2 usage,
-3 typed refusal, 4 unavailable (repeat later), 5 work failed or was cancelled,
-6 acceptance or observation uncertain, 7 still waiting, 130 interrupted.
+Exit codes: 0 done, 1 not now (runtime not resolved, transport failure or
+unavailable: repeat later), 2 misuse, 3 refused (a typed refusal), 4 unknown
+(acceptance or observation uncertain), 5 failed (the work failed or was
+cancelled), 6 still waiting, 130 interrupted.
 
 Run "openabstractions jobs migrate-legacy --help" for its own commands and codes.
 Learn more: https://github.com/openabstractions/abstraction-job/blob/main/CONTRACT.md
@@ -126,6 +114,17 @@ func (o serviceOptions) machine(diagnostics io.Writer, command, usage string) (*
 	default:
 		return client.Discover(), source, nil
 	}
+}
+
+// verifiedMachine binds a readback's named endpoint to the runtime's program
+// under the current account. Installed discovery carries its own proof.
+func (o serviceOptions) verifiedMachine(diagnostics io.Writer, command, usage string) (*client.Machine, endpointSource, error) {
+	endpoint, source := resolveEndpoint(o.endpoint)
+	if source != endpointInstalled && o.runtimeProgram == "" {
+		return nil, source, flagMistake(diagnostics, command, usage, "a named endpoint requires --runtime-program")
+	}
+	machine, err := (probeOptions{endpoint: endpoint, runtimeProgram: o.runtimeProgram}).machine(diagnostics, command, usage)
+	return machine, source, err
 }
 
 func admission() client.Requirements {
@@ -262,16 +261,14 @@ func (w *waiting) expired(command, id string) error {
 	return &exitError{exitWaiting, fmt.Errorf("%s: still running: openabstractions jobs wait %s", command, id)}
 }
 
-// sleep waits one poll interval or until the budget ends.
-func (w *waiting) sleep() bool {
-	timer := time.NewTimer(pollInterval)
-	defer timer.Stop()
-	select {
-	case <-w.ctx.Done():
-		return false
-	case <-timer.C:
-		return true
+// followWait is the wait_ms of one follow read: the budget left, at most the
+// 30 s a follow read waits. Zero means the budget has ended.
+func (w *waiting) followWait() int64 {
+	deadline, ok := w.ctx.Deadline()
+	if !ok {
+		return 30000
 	}
+	return min(max(time.Until(deadline).Milliseconds(), 0), 30000)
 }
 
 // JSON projections. The generated contract types carry no JSON names, and the
@@ -361,7 +358,7 @@ func describeFailure(s *api.OperationSnapshot) string {
 // which a conforming runtime never sends, is shown as "-" so it cannot reshape
 // the terminal output.
 func describeLabel(s *api.OperationSnapshot) string {
-	text, err := api.NormalizeLabel(s.Label)
+	text, err := acceptanceprovider.NormalizeLabel(s.Label)
 	if err != nil || text == "" {
 		return "-"
 	}
@@ -692,15 +689,57 @@ func latestAttempt(w *waiting, command string, jobs *client.JobsClient, id api.R
 	return latest, &exitError{exitNotResolved, fmt.Errorf("%s: %s has more than %d attempts", command, id.Key, maxAttemptProbe)}
 }
 
-// follow observes until the work ends or the waiting budget does. Reporting
-// progress is the caller's, through report.
-func follow(w *waiting, command string, jobs *client.JobsClient, id api.RequestIdentity, report func(*api.OperationSnapshot) error) (*api.OperationSnapshot, error) {
+// jobFollower is the operations@1 long-poll pair a wait reads through.
+type jobFollower interface {
+	FollowJob(ctx context.Context, id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error)
+	FollowWork(ctx context.Context, id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error)
+}
+
+// follow waits for the work to end or the waiting budget to. Each read waits
+// at the runtime for the next change after the cursor the last one returned.
+// Without report it follows the job's own state (FollowJob, JOB-N3); with
+// report it follows progress too (FollowWork, JOB-N2) and reports each
+// change. A runtime that predates the follow read answers unsupported.
+func follow(w *waiting, command string, jobs jobFollower, id api.RequestIdentity, report func(*api.OperationSnapshot) error) (*api.OperationSnapshot, error) {
+	read := jobs.FollowJob
+	if report != nil {
+		read = jobs.FollowWork
+	}
 	var last *api.OperationSnapshot
-	for {
-		snapshot, err := observe(w, command, jobs, id)
-		if err != nil {
-			return last, err
+	expired := func() error {
+		if last != nil {
+			return w.expired(command, last.Receipt.OperationID)
 		}
+		return w.expired(command, id.Key)
+	}
+	after := ""
+	for {
+		wait := w.followWait()
+		if w.ctx.Err() != nil || after != "" && wait == 0 {
+			return last, expired()
+		}
+		page, err := read(w.ctx, id, after, wait)
+		if err != nil {
+			if w.ctx.Err() != nil {
+				return last, expired()
+			}
+			return last, &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		}
+		switch page.Outcome {
+		case api.WorkObservationOutcomeChanged:
+		case api.WorkObservationOutcomeUnchanged:
+			continue
+		case api.WorkObservationOutcomeGap:
+			// The runtime restarted: a fresh read returns the present state.
+			after = ""
+			continue
+		case api.WorkObservationOutcomeUnsupported:
+			return last, refusal(command, "unsupported", "this runtime cannot follow work; update OpenAbstractions")
+		default:
+			return last, refusal(command, page.Outcome.String(), "the runtime holds no observable acceptance for this identity")
+		}
+		after = page.Next
+		snapshot := page.Snapshot
 		if report != nil && (last == nil || last.State != snapshot.State || last.Progress != snapshot.Progress) {
 			if err := report(snapshot); err != nil {
 				return snapshot, err
@@ -710,9 +749,6 @@ func follow(w *waiting, command string, jobs *client.JobsClient, id api.RequestI
 		switch snapshot.State {
 		case api.WorkStateComplete, api.WorkStateFailed, api.WorkStateCancelled:
 			return snapshot, nil
-		}
-		if !w.sleep() {
-			return snapshot, w.expired(command, snapshot.Receipt.OperationID)
 		}
 	}
 }
@@ -731,7 +767,7 @@ func copyResult(w *waiting, command string, jobs *client.JobsClient, id api.Requ
 		//unchecked: a missing partial is the state the copy wants
 		os.Remove(partial)
 	} else if written, linked := linkResult(w, jobs, id, partial); linked {
-		return written, finishResult(command, partial, sink, verify)
+		return written, finishResult(w, command, partial, sink, verify)
 	}
 	file, err := os.Create(partial)
 	if err != nil {
@@ -755,7 +791,7 @@ func copyResult(w *waiting, command string, jobs *client.JobsClient, id api.Requ
 		os.Remove(partial)
 		return written, &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, closeErr)}
 	}
-	return written, finishResult(command, partial, sink, verify)
+	return written, finishResult(w, command, partial, sink, verify)
 }
 
 // linkResult asks the runtime for a hard link of the result at partial. A
@@ -777,7 +813,7 @@ func linkResult(w *waiting, jobs *client.JobsClient, id api.RequestIdentity, par
 
 // finishResult verifies partial, when verify is supplied, and renames it
 // over sink. A refused or failed partial is removed.
-func finishResult(command, partial, sink string, verify func(string) error) error {
+func finishResult(w *waiting, command, partial, sink string, verify func(string) error) error {
 	if verify != nil {
 		if err := verify(partial); err != nil {
 			//unchecked: best-effort temp-file cleanup on an error path that already returns a definite error
@@ -785,7 +821,12 @@ func finishResult(command, partial, sink string, verify func(string) error) erro
 			return err
 		}
 	}
-	if err := os.Rename(partial, sink); err != nil {
+	call, done := w.call()
+	// A real-time scanner holding the fresh file delays the replace within
+	// the call's deadline.
+	err := recordfile.Replace(call, partial, sink)
+	done()
+	if err != nil {
 		//unchecked: best-effort temp-file cleanup on an error path that already returns a definite error
 		os.Remove(partial)
 		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
@@ -952,7 +993,7 @@ func jobsShow(w *waiting, command string, jobs *client.JobsClient, id api.Reques
 }
 
 func jobsWait(w *waiting, command string, jobs *client.JobsClient, id api.RequestIdentity, options serviceOptions, output io.Writer) error {
-	report := func(s *api.OperationSnapshot) error { return nil }
+	var report func(*api.OperationSnapshot) error
 	if !options.asJSON {
 		report = func(s *api.OperationSnapshot) error {
 			_, err := fmt.Fprintf(output, "%-10s %d / %d\n", s.State, s.Progress.Done, s.Progress.Total)

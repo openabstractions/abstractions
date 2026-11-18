@@ -82,7 +82,7 @@ func (child *nativePanelOwnedChild) accept(reply nativeAsksReply) error {
 			return nil
 		}
 		child.started = true
-		run, err := newPanelRun("credentials")
+		run, err := newPanelRun(child.bridge.ctx, "credentials")
 		if err != nil {
 			return err
 		}

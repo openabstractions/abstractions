@@ -66,7 +66,12 @@ func declaredRustTargets(t *testing.T) ([]rustTarget, bool) {
 			continue
 		}
 		flags, rust := rustTargetOptions(words[2:])
-		if !rust {
+		// An adoption-only or queued-only line emits facade files and no
+		// rec.rs; its crate tests compile them (rust-logging src/tests.rs,
+		// src/async_writer/tests.rs, tests/readme.rs and tests/adopt.rs). A
+		// resolve-only line emits a crate root's typed resolvers, which the
+		// crate's own build compiles.
+		if !rust || slices.Contains(words, "--adopt-only") || slices.Contains(words, "--queued-only") || slices.Contains(words, "--resolve-only") {
 			continue
 		}
 		def, err := filepath.Abs(filepath.Join(root, filepath.FromSlash(words[0])))

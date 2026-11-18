@@ -11,7 +11,7 @@ import (
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
 )
 
@@ -20,7 +20,7 @@ func TestMessageStartConfirmationRequiresExactNativeOccurrenceAndCurrentAdmissio
 		t.Run(mode, func(t *testing.T) {
 			peer, recheck := applicationV3NativePeer(t)
 			session, _ := applicationV3PendingSession(t, peer)
-			subject, err := rightsclient.SubjectFromPeer(peer)
+			subject, err := enforce.SubjectFromPeer(peer)
 			if err != nil {
 				t.Fatal(err)
 			}

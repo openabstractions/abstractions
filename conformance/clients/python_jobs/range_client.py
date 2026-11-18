@@ -11,7 +11,7 @@ import abstraction.job.acceptance as job  # noqa: E402
 import abstraction.download.request as download  # noqa: E402
 
 endpoint, mode = sys.argv[2:4]
-jobs = Machine(endpoint, timeout=90).resolve_jobs(scope=Scope.LOCAL)
+jobs = Machine(endpoint, timeout=90).resolve_job_acceptance(scope=Scope.LOCAL)
 
 if mode == "submit":
     url, size, digest, key = sys.argv[4:8]

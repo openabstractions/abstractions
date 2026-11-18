@@ -24,7 +24,7 @@ var selfProgramSites = map[string]string{
 	"panelProgramPath":                         "the Panel for launchActivityPanel, launchQuestionPanel and launchProgramRepairPanel (questionPanelCommand passes -runtime-endpoint, -runtime-program and -runtime-state-dir), and for launchSetupStep and launchSetupStepFor, which run only where panelExplicit is nil (the presenter's resume and request watch, setupStepState's POST)",
 	"presenterExecutable":                      "the presenter for launchPresenter and presentThroughPresenter, which pass explicitRuntimeArgs(panelExplicit)",
 	"openAbstractionsCommand":                  "launches openabstractions; modelHostOpenAbstractions appends --endpoint and --runtime-program",
-	"servicePanel.modelHostPrograms":           "locates the installed modelhostd and inventoryd; launches none",
+	"servicePanel.modelHostExecutable":         "locates the installed modelhostd and inventoryd; launches none",
 	"servicePanel.reviewClaudeBackgroundScope": "names this Panel's program in a question; launches none",
 	"exploreSelfProgram":                       "names this Panel's program; launches none",
 	"oaOwnPrograms":                            "titles this Panel and its runtime programs; launches none",

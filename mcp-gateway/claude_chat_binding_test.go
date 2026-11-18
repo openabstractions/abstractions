@@ -16,12 +16,21 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 )
 
+// Preserve the transport, ready, and teardown limits used by these
+// in-memory gateway fixtures. The transport budget also covers the
+// accompanying local diagnostic file observations.
+const (
+	claudeTestReceiverBudget  = time.Second
+	claudeTestTitleBudget     = 3 * time.Second
+	claudeTestTransportBudget = 5 * time.Second
+)
+
 func TestClaudeNativeSessionLifecycleBindsOnlyDocumentedChildIdentity(t *testing.T) {
 	for _, id := range []string{"", "invalid\n", strings.Repeat("x", 257), codexAttachThread, "local_a9343ad9"} {
 		t.Run(id, func(t *testing.T) {
 			t.Setenv("CLAUDE_CODE_SESSION_ID", id)
 			_, diagnosticContext, diagnosticDir := diagnosticFixture(t)
-			ctx, cancel := context.WithTimeout(diagnosticContext, 5*time.Second)
+			ctx, cancel := context.WithTimeout(diagnosticContext, claudeTestTransportBudget)
 			defer cancel()
 			runtime := newChaosRuntime()
 			presence, err := runtime.Announce(ctx, facade.ApplicationPresence{Application: "oa-claude-integration", LeaseMs: 60000, Contexts: []facade.ApplicationContext{{Name: "source"}}})
@@ -107,7 +116,7 @@ func TestClaudeNativeSessionLifecycleBindsOnlyDocumentedChildIdentity(t *testing
 				if statErr != nil || !beforeID.Equal(afterID) || !before.ModTime().Equal(after.ModTime()) {
 					t.Fatal("identical successful start rewrote the lifecycle receipt", statErr)
 				}
-				until := time.Now().Add(time.Second)
+				until := time.Now().Add(claudeTestReceiverBudget)
 				for receiver.inboxInstance() == "" && time.Now().Before(until) {
 					time.Sleep(time.Millisecond)
 				}
@@ -135,7 +144,7 @@ func TestClaudeNativeSessionLifecycleBindsOnlyDocumentedChildIdentity(t *testing
 			cancel()
 			select {
 			case <-done:
-			case <-time.After(time.Second):
+			case <-time.After(claudeTestReceiverBudget):
 				t.Fatal("server lifecycle did not join")
 			}
 		})
@@ -166,7 +175,7 @@ func TestClaudeOpaqueCorrelationPreservesBoundsAndCodexGrammar(t *testing.T) {
 func TestClaudeLifecycleDiagnosticRecordsReceiverFailureAndRetirement(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "opaque-vendor-session")
 	_, diagnosticContext, dir := diagnosticFixture(t)
-	ctx, cancel := context.WithTimeout(diagnosticContext, 5*time.Second)
+	ctx, cancel := context.WithTimeout(diagnosticContext, claudeTestTransportBudget)
 	defer cancel()
 	// The existing receiver factory refuses an absent presence owner.
 	b := &messagesBackend{application: "oa-claude-integration"}
@@ -200,6 +209,64 @@ func TestClaudeLifecycleDiagnosticRecordsReceiverFailureAndRetirement(t *testing
 	check(claudeSessionStartTool, map[string]any{}, claudeBindingDiagnostic{"start", "unavailable", "retired"})
 }
 
+// Security review CLAUDE-SESSION-TOOLS-HIDDEN 2026-11-28, finding 1: once
+// the Mod registered its adapter key at start, end needs that key, so a
+// model that reached the tool under another server name cannot end the
+// chat's receiving.
+func TestClaudeSessionEndNeedsTheModsAdapterKey(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "opaque-vendor-session")
+	_, diagnosticContext, dir := diagnosticFixture(t)
+	ctx, cancel := context.WithTimeout(diagnosticContext, claudeTestTransportBudget)
+	defer cancel()
+	b := &messagesBackend{application: "oa-claude-integration"}
+	st, ct := mcp.NewInMemoryTransports()
+	done := make(chan error, 1)
+	go func() { done <- runClaudeChatServer(ctx, gateway.NewServer(b), b, st) }()
+	client, err := mcp.NewClient(&mcp.Implementation{Name: "fixture", Version: "1"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { client.Close(); cancel(); <-done }()
+	call := func(name string, input map[string]any) (map[string]string, claudeBindingDiagnostic) {
+		t.Helper()
+		out, err := client.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: input})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result map[string]string
+		if json.Unmarshal([]byte(out.Content[0].(*mcp.TextContent).Text), &result) != nil {
+			t.Fatal(out)
+		}
+		rows := readAgentDiagnostics(ctx, dir)
+		if len(rows) != 1 || rows[0].ClaudeBinding == nil {
+			t.Fatalf("diagnostics %+v", rows)
+		}
+		return result, *rows[0].ClaudeBinding
+	}
+	key := strings.Repeat("ab", 16)
+	start, _ := call(claudeSessionStartTool, map[string]any{"adapter_key": key})
+	if start["adapter"] != "accepted" {
+		t.Fatal("the Mod's key was not registered", start)
+	}
+	end := map[string]any{"child_instance": start["child_instance"], "session_id": start["session_id"], "retire": true}
+	for _, adapterKey := range []any{nil, strings.Repeat("cd", 16)} {
+		input := map[string]any{}
+		for k, v := range end {
+			input[k] = v
+		}
+		if adapterKey != nil {
+			input["adapter_key"] = adapterKey
+		}
+		if got, diagnostic := call(claudeSessionEndTool, input); got["outcome"] != "unavailable" || diagnostic != (claudeBindingDiagnostic{"end", "unavailable", "adapter_key"}) {
+			t.Fatal("an end without the Mod's key", adapterKey, got, diagnostic)
+		}
+	}
+	end["adapter_key"] = key
+	if got, diagnostic := call(claudeSessionEndTool, end); got["outcome"] != "retired" || diagnostic != (claudeBindingDiagnostic{"end", "retired", "none"}) {
+		t.Fatal("the Mod's own end", got, diagnostic)
+	}
+}
+
 func TestClaudeFolderTitleReachesNativeClaim(t *testing.T) {
 	shortenAgentTiming(t)
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "opaque-vendor-chat")
@@ -228,7 +295,7 @@ func TestClaudeFolderTitleReachesNativeClaim(t *testing.T) {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(3 * time.Second):
+		case <-time.After(claudeTestTitleBudget):
 			t.Error("Claude title helper did not join")
 		}
 	})
@@ -238,7 +305,7 @@ func TestClaudeFolderTitleReachesNativeClaim(t *testing.T) {
 			t.Fatal(out, err)
 		}
 		want := hostChatTitle(title)
-		until := time.Now().Add(3 * time.Second)
+		until := time.Now().Add(claudeTestTitleBudget)
 		for {
 			runtime.mu.Lock()
 			claim := runtime.chatBindings[b.chatContext]
@@ -297,7 +364,7 @@ func TestClaudeIndependentOpaqueSessionsAndColdMCPConnection(t *testing.T) {
 			cancel()
 			select {
 			case <-done:
-			case <-time.After(time.Second):
+			case <-time.After(claudeTestReceiverBudget):
 				t.Error("Claude child did not join")
 			}
 		})
@@ -312,7 +379,7 @@ func TestClaudeIndependentOpaqueSessionsAndColdMCPConnection(t *testing.T) {
 		if err = json.Unmarshal([]byte(out.Content[0].(*mcp.TextContent).Text), &binding); err != nil || binding["session_id"] != id || binding["outcome"] != "observed" {
 			t.Fatal(binding, err)
 		}
-		until := time.Now().Add(time.Second)
+		until := time.Now().Add(claudeTestReceiverBudget)
 		for b.chatReceiver.inboxInstance() == "" && time.Now().Before(until) {
 			time.Sleep(time.Millisecond)
 		}
@@ -389,7 +456,7 @@ func TestClaudeIndependentOpaqueSessionsAndColdMCPConnection(t *testing.T) {
 	if !end(cold, oldBinding, true).IsError {
 		t.Fatal("old association callback retired reopened binding")
 	}
-	until := time.Now().Add(time.Second)
+	until := time.Now().Add(claudeTestReceiverBudget)
 	for cold.chatReceiver.inboxInstance() == "" && time.Now().Before(until) {
 		time.Sleep(time.Millisecond)
 	}

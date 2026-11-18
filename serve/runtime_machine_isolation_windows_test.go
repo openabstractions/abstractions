@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	"io"
 	"os"
@@ -116,7 +117,7 @@ func TestIsolatedRuntimeReadsNoMachineConfiguration(t *testing.T) {
 	endpoint := options.configEndpoint
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	snapshot, err := configclient.New(endpoint).ReadContext(ctx)
+	snapshot, err := configclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint}).ReadContext(ctx, configclient.RunOverrides{})
 	if err != nil {
 		t.Fatalf("isolated config read: %v\n%s", err, stderr.String())
 	}

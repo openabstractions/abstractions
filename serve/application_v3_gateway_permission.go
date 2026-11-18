@@ -39,6 +39,10 @@ type applicationV3ConsentResult struct {
 	question string
 	recheck  func(context.Context) error
 	close    func()
+	// byPerson is true when the bound Panel's call was admitted on the
+	// starter-command operator path: the person made the call (ruling
+	// 2026-11-26, person call marker).
+	byPerson bool
 }
 
 func applicationV3BodyDigest(body []byte) string {
@@ -211,10 +215,20 @@ func (a *runtimeAsks) applicationV3OneCall(ctx context.Context, r applicationV3C
 	return result
 }
 
+// authorization decides one call by its declared class. A command the kept
+// manifest restricts to the instance's starter passes the start receipt
+// first (architect ruling 2026-11-26, starter command).
 func (g *applicationV3Gateway) authorization(ctx context.Context, c applicationV3Caller, k *applicationV3Kept, v applicationV3Invocation, call appmodel.GatewayCall, key string, body []byte, replay bool) applicationV3ConsentResult {
-	if call.Tool == ownedBackendStop && isWorkflowApplication(k.manifest.Name) {
-		return g.authorizeOwnedBackendStop(ctx, c, k, v, call.Instance)
+	if class, ok := starterCommand(k.manifest, call.Tool); !v.binding && ok {
+		return g.authorizeStarterCommand(ctx, c, k, v, call, key, body, replay, class)
 	}
+	return g.classAuthorization(ctx, c, k, v, call, key, body, replay)
+}
+
+// classAuthorization is the class's ordinary decision. A command whose kept
+// manifest asks for the kept-class permission takes that exact permission in
+// place of the class's combined grant (ruling 49.4).
+func (g *applicationV3Gateway) classAuthorization(ctx context.Context, c applicationV3Caller, k *applicationV3Kept, v applicationV3Invocation, call appmodel.GatewayCall, key string, body []byte, replay bool) applicationV3ConsentResult {
 	if call.RequireReadPermit != nil && *call.RequireReadPermit {
 		check := func(ctx context.Context) error {
 			return g.quiet(ctx, c, k, "abstraction.facade/command.read")
@@ -224,36 +238,10 @@ func (g *applicationV3Gateway) authorization(ctx context.Context, c applicationV
 		}
 		return applicationV3ConsentResult{recheck: check}
 	}
-	if !v.binding && keptGraphEdit(k.manifest.Name, call.Tool, v.class) {
-		return g.graphEditAuthorization(ctx, c, k, v, call, key, body, replay)
+	if !v.binding && keptClassCommand(k.manifest, call.Tool, v.class) {
+		return g.keptClassAuthorization(ctx, c, k, v, call, key, body, replay)
 	}
 	return g.authorizationFor(ctx, c, k, v, call, key, body, replay, "Call")
-}
-
-const ownedBackendStop = "backend.stop"
-
-func (g *applicationV3Gateway) authorizeOwnedBackendStop(ctx context.Context, c applicationV3Caller, k *applicationV3Kept, v applicationV3Invocation, instance string) applicationV3ConsentResult {
-	s := g.session(k.manifest.Name, instance)
-	if !isWorkflowApplication(k.manifest.Name) || v.class != appmodel.CommandClassCommit ||
-		v.mode != appmodel.InvokeModeApply || !s.startedFor(c) {
-		return applicationV3ConsentResult{outcome: "not_permitted", reason: "start_receipt"}
-	}
-	check := func(ctx context.Context) error {
-		agent, err := g.agentSubject(ctx, c)
-		if err != nil || !agent || !c.valid(g.directory.owner) ||
-			g.session(k.manifest.Name, instance) != s || s.guard(ctx, s.bindingValue()) != nil {
-			return errors.New("start receipt changed")
-		}
-		decision := g.policy.decide(ctx, c.subject, "abstraction.facade/command.commit", "app:"+k.manifest.Name)
-		if !openClassMayProceed(decision.Outcome) {
-			return errors.New("rights")
-		}
-		return k.recheck(ctx)
-	}
-	if err := check(ctx); err != nil {
-		return applicationV3ConsentResult{outcome: "not_permitted", reason: "start_receipt"}
-	}
-	return applicationV3ConsentResult{recheck: check}
 }
 
 func (g *applicationV3Gateway) authorizationFor(ctx context.Context, c applicationV3Caller, k *applicationV3Kept, v applicationV3Invocation, call appmodel.GatewayCall, key string, body []byte, replay bool, method string) applicationV3ConsentResult {

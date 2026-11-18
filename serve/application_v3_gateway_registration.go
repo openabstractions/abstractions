@@ -10,6 +10,7 @@ import (
 	"fmt"
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/manifest"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"path/filepath"
 	"sync"
 
@@ -20,9 +21,10 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	rights "github.com/openabstractions/abstraction-rights/go"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 var errApplicationV3NotFound = errors.New("application not found")
@@ -62,7 +64,7 @@ func (g *applicationV3Gateway) parseManifest(raw []byte, program string, held *h
 			if held == nil {
 				return nil
 			}
-			if !heldSigned(held) && held.ImageSHA256 == "" || identity.SharedInterpreterProgram(program, held.Code) {
+			if !heldSigned(held) && held.ImageSHA256 == "" || identity.ScriptHostProgram(program, held.Code) {
 				return errors.New("signed_source")
 			}
 			return nil
@@ -72,6 +74,24 @@ func (g *applicationV3Gateway) parseManifest(raw []byte, program string, held *h
 				return false, errors.New("request owner unavailable")
 			}
 			catalog := g.policy.policy.Definitions
+			// A JSON object asks for the kept-class form of one command the
+			// manifest offers; the check below the parse names the command.
+			if _, ok := decodeKeptClassResource(input); ok {
+				kept, ok := catalog.SelectorDefinition(rightswire.PermissionKey{Action: action, ResourceProfile: grants.KeptApplicationClassProfile})
+				if !ok || !kept.Definition.Served {
+					return false, errors.New("request action unavailable")
+				}
+				return true, nil
+			}
+			// A JSON object with caller "starter" restricts one offered
+			// command to the instance's starter (ruling 2026-11-26). Its
+			// catalogue entry is a restriction that serves no selector.
+			if _, ok := decodeStarterCommandResource(input); ok {
+				if _, ok := catalog.SelectorDefinition(rightswire.PermissionKey{Action: action, ResourceProfile: grants.StarterCommandProfile}); !ok {
+					return false, errors.New("request action unavailable")
+				}
+				return true, nil
+			}
 			definition, ok := catalog.Lookup(action)
 			if !ok || !definition.Served {
 				return false, errors.New("request action unavailable")
@@ -96,7 +116,14 @@ func (g *applicationV3Gateway) parseManifest(raw []byte, program string, held *h
 	if retained {
 		raw, _ = applicationV3RetainedManifest(raw)
 	}
-	return manifest.ParseApplicationManifest(raw, owners)
+	parsed, err := manifest.ParseApplicationManifest(raw, owners)
+	if err == nil && !keptClassRequestsOffered(parsed) {
+		return nil, errors.New("request:kept-class command not offered")
+	}
+	if err == nil && !starterRequestsOffered(parsed) {
+		return nil, errors.New("request:starter command not offered")
+	}
+	return parsed, err
 }
 
 func (g *applicationV3Gateway) decoder(raw []byte, program string, held *heldApplicationManifest) (legacy.ApplicationDescriptor, string, error) {
@@ -175,7 +202,7 @@ func (g *applicationV3Gateway) loadDeclaration(ctx context.Context, peer *identi
 }
 
 func (g *applicationV3Gateway) listDeclarations(ctx context.Context, peer *identity.Peer) ([]*applicationV3Kept, error) {
-	subject, err := rightsclient.SubjectFromPeer(peer)
+	subject, err := enforce.SubjectFromPeer(peer)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +247,7 @@ func (g *applicationV3Gateway) change(ctx context.Context, c applicationV3Caller
 	return applicationV3NativeChange(g.directory.changeApplicationV3(ctx, c.subject, name, revision, state))
 }
 
-func enableApplicationV3(ctx context.Context, h *applicationsHost, policy *runtimeRights, questions *runtimeAsks, sink logging.Sink) error {
+func enableApplicationV3(ctx context.Context, h *applicationsHost, policy *runtimeRights, questions *runtimeAsks, sink logstore.Sink) error {
 	policy.requireApplicationRoles()
 	if h == nil || policy == nil || policy.policy == nil {
 		return errors.New("applications@3: policy unavailable")

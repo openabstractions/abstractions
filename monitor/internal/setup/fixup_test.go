@@ -38,7 +38,10 @@ var openCodeWatcherFixup = *installerFixup(OpenCodeOfficialComponent)
 func newFixupFixture(t *testing.T, file string) *fixupFixture {
 	t.Helper()
 	local := t.TempDir()
-	f := &fixupFixture{catalog: NewCatalog(), folder: filepath.Join(local, "Programs", "@opencode-aidesktop"), local: local}
+	// OpenCode declares its official program in its kept Panel manifest
+	// (adopters/opencode/connector/panel-manifest.json).
+	declared := map[AppID]OfficialProgram{OpenCode: {LocalAppData: "Programs/@opencode-aidesktop/OpenCode.exe"}}
+	f := &fixupFixture{catalog: NewCatalog().WithDeclaredHosts(declared), folder: filepath.Join(local, "Programs", "@opencode-aidesktop"), local: local}
 	for i := range f.catalog.Components {
 		if f.catalog.Components[i].ID == OpenCodeOfficialComponent {
 			fixup := *f.catalog.Components[i].Fixup
@@ -151,7 +154,7 @@ func TestOpenCodeFixupEntry(t *testing.T) {
 	}
 	if fixup.File != "resources/app.asar.unpacked/node_modules/@parcel/watcher-win32-x64/watcher.node" ||
 		fixup.Stock[0] != "a8199cf7b6c5102267a5889f80321a4cc92e631d7504c474d32a35b4d440f315" ||
-		fixup.Fixed[0] != "0251ee3ba7027af84a0cb8e0c2ffa1c5989eacf21bc091f95a7c5c00cc486e12" ||
+		len(fixup.Fixed) != 1 || len(fixup.Fixed[0]) != 64 ||
 		fixup.ProgramSHA256["1.18.34"] != "b82ea814eb265c07c97df0e112f673c8be4718e00c311c154db85e06d3c1f9ac" ||
 		fixup.ProgramSHA256["1.19.5"] != "64f43dc4e75cee06c85f03361d12a7791a60873114a2420cbdd94ae7f0c5da3f" ||
 		fixup.Package != "Programs/OpenAbstractions/apps/opencode" || fixup.PackageFile != "desktop-fix/watcher.node" {

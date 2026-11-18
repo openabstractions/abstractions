@@ -39,8 +39,8 @@ connects to the named endpoint unverified and says so once, on stderr.
 --endpoint also connects unverified; status accepts no flag to supply an
 explicit server expectation for it.
 
-Exit codes: 0 every capability resolved, 1 no runtime answered or a
-capability is unavailable or refused, 2 usage. Run
+Exit codes: 0 done (every capability resolved), 1 not now (no runtime
+answered, or a capability is unavailable or refused), 2 misuse. Run
 "openabstractions status describe --help" for its own exit codes.
 `
 

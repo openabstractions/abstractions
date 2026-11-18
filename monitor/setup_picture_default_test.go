@@ -55,10 +55,6 @@ func TestSetupFillImageDefault(t *testing.T) {
 	if err := setupFillImageDefault(ctx, journal); err != nil || len(f.puts) != 0 {
 		t.Fatalf("no picture model wrote %v: %v", f.puts, err)
 	}
-	preparePictureModel(t, journal, setup.ZImageComfyModelPlan())
-	if err := setupFillImageDefault(ctx, journal); err != nil || len(f.puts) != 0 {
-		t.Fatalf("staging-only picture model wrote %v: %v", f.puts, err)
-	}
 
 	klein := setup.PyTorchModelPlan()
 	preparePictureModel(t, journal, klein)

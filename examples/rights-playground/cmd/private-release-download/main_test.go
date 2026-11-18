@@ -171,7 +171,7 @@ func TestPrivateReleaseCLIRejectsSecretInputsAndUnsafeSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, forbidden := range []string{"os.Getenv(", "os.Environ(", "os.Stdin", "os/exec", "ResolveCredentials(", "ResolveCredentialReader(", "fixtureFor("} {
+	for _, forbidden := range []string{"os.Getenv(", "os.Environ(", "os.Stdin", "os/exec", "ResolveCredentialsHolder(", "ResolveCredentialsReader(", "fixtureFor("} {
 		if bytes.Contains(source, []byte(forbidden)) {
 			t.Fatal("token-free app acquired an unrelated input path")
 		}

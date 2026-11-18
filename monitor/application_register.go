@@ -14,7 +14,8 @@ import (
 	"runtime"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/client"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -36,7 +37,7 @@ func readApplicationManifest(path string) (fwire.ApplicationDescriptor, error) {
 		return fwire.ApplicationDescriptor{}, fmt.Errorf("the application manifest could not be read: %w", err)
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, client.MaxApplicationDescriptorBytes+1))
+	data, err := io.ReadAll(io.LimitReader(file, appservice.MaxApplicationDescriptorBytes+1))
 	if err != nil {
 		return fwire.ApplicationDescriptor{}, fmt.Errorf("the application manifest could not be read: %w", err)
 	}
@@ -50,7 +51,7 @@ func readApplicationManifest(path string) (fwire.ApplicationDescriptor, error) {
 	}
 	folders := manifestFolders{"app": filepath.Dir(absolute), "local_app_data": localAppData, "pictures": pictures}
 	official := manifestOfficialProgram(data, localAppData)
-	return client.ParseApplicationDescriptorResolving(data, func(value string, program bool) (string, error) {
+	return appservice.ParseApplicationDescriptorResolving(data, func(value string, program bool) (string, error) {
 		if program {
 			return folders.resolveProgram(value, official)
 		}
@@ -75,9 +76,12 @@ func manifestOfficialProgram(data []byte, localAppData string) officialProgram {
 	return officialProgram{Program: filepath.Join(localAppData, filepath.FromSlash(official.LocalAppData)), Signer: official.Signer}
 }
 
-// catalogOfficialProgram is setup.OfficialProgramOf; tests stand in a
-// fixture app.
-var catalogOfficialProgram = setup.OfficialProgramOf
+// catalogOfficialProgram is the compiled vendor pin registration and the
+// connection page check (product.OfficialAgentProgram), until the runtime
+// reads agent_host there too; tests stand in a fixture app.
+var catalogOfficialProgram = func(app setup.AppID) (setup.OfficialProgram, bool) {
+	return product.OfficialAgentProgram(string(app))
+}
 
 // manifestAccountFolders is accountFolders; a test names its own folders.
 var manifestAccountFolders = accountFolders
@@ -324,5 +328,5 @@ var applicationProbeProgram = func() string {
 // validApplicationName holds a removal's name to the manifest's name rule.
 func validApplicationName(name string) bool {
 	probe := fwire.ApplicationDescriptor{Name: name, Program: applicationProbeProgram, Title: "x"}
-	return client.ValidApplicationDescriptor(probe) == nil
+	return appservice.ValidApplicationDescriptor(probe) == nil
 }

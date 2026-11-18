@@ -5,6 +5,18 @@ import (
 	"testing"
 )
 
+func TestSetupInstallPinsReturnsACopy(t *testing.T) {
+	pins := SetupInstallPins()
+	if len(pins) == 0 {
+		t.Fatal("Setup install pin history is empty")
+	}
+	first := pins[0]
+	pins[0] ^= 0xff
+	if SetupInstallPins()[0] != first {
+		t.Fatal("Setup install pins share the embedded backing array")
+	}
+}
+
 func TestPictureEnginesPreferDiffusersThenLemonadeThenTheNoise(t *testing.T) {
 	want := []string{"pytorch-image", "pytorch", "lemonade-image", "thenoise-image"}
 	if got := PictureEngines(); !slices.Equal(got, want) {

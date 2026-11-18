@@ -38,7 +38,7 @@ for changed, expected in [({"contract":"wrong"},"invalid_resolution"),
     machine=Machine(endpoint,lib)
     try:
         with patch("abstraction.facade.client.wire.ResolverClient", return_value=Resolver()):
-            machine.resolve_log(guarantees=["required"],scope=Scope.LOCAL)
+            machine.resolve_logging_sink(guarantees=["required"],scope=Scope.LOCAL)
         raise AssertionError("invalid resolver reference accepted")
     except ResolutionError as error:
         assert error.status==expected,(error.status,expected)
@@ -46,16 +46,16 @@ for changed, expected in [({"contract":"wrong"},"invalid_resolution"),
 if mode == "log":
     bad = ServerExpectation(server_identity.principal_kind, server_identity.principal, server_identity.program+".wrong")
     try:
-        Machine(endpoint, lib, server=bad).resolve_log()
+        Machine(endpoint, lib, server=bad).resolve_logging_sink()
         raise AssertionError("wrong runtime image accepted")
     except ResolutionError as error:
         assert error.status == "runtime_unavailable", error.status
         assert isinstance(error.__cause__, FrameError) and error.__cause__.status == UNTRUSTED, error.__cause__
     machine = Machine(library=lib, server=server_identity, deadline=time.monotonic()+3)
-    logger = machine.resolve_log(scope=Scope.LOCAL)
+    logger = machine.resolve_logging_sink(scope=Scope.LOCAL)
     logger.write(logging.Record(schema=1, time="2026-09-12T12:00:00.000000Z", level=2,
                                 msg="python shared IPC ✓", attrs={"component":"outside-consumer"}))
-    history = machine.resolve_log_reader(scope=Scope.LOCAL)
+    history = machine.resolve_logging_reader(scope=Scope.LOCAL)
     page = history.read("", 1, 65536)
     assert page.outcome == "page" and len(page.records) == 1, page
     assert page.records[0].msg == "python shared IPC ✓"
@@ -65,13 +65,13 @@ if mode == "log":
     assert history.read("foreign:0", 1, 65536).outcome == "gap"
     assert history.read("", 1, 1).outcome == "record_too_large"
     try:
-        machine.resolve_log(guarantees=["unsupported-test-guarantee"])
+        machine.resolve_logging_sink(guarantees=["unsupported-test-guarantee"])
         raise AssertionError("requirements silently weakened")
     except ResolutionError as e:
         assert e.status == "unmet_requirements", e.status
     # The runtime is up and serves no rights capability.
     try:
-        machine.resolve_rights(scope=Scope.LOCAL)
+        machine.resolve_rights_authorization(scope=Scope.LOCAL)
         raise AssertionError("absent capability resolved")
     except ResolutionError as e:
         assert (e.status, e.capability, e.contract) == (
@@ -79,7 +79,7 @@ if mode == "log":
         assert e.looked_for.startswith("the installed runtime at ") and e.__cause__ is None, (e.looked_for, e.__cause__)
 elif mode == "absent":
     try:
-        Machine(endpoint, lib, timeout=0.2).resolve_log()
+        Machine(endpoint, lib, timeout=0.2).resolve_logging_sink()
         raise AssertionError("absent runtime succeeded")
     except ResolutionError as error:
         assert (error.status, error.capability, error.contract, error.looked_for) == (

@@ -3,9 +3,8 @@
 usage: python.exe -B -s oa_comfyui_launch.py [--records SHA256] [--state DIR] [--allow-installer]
                   -- MAIN.py [ComfyUI arguments...]
 
-Both OA launch paths run ComfyUI through this file: the application activation
-recipe (monitor/internal/setup/comfy_activation.go) and the package's
-run_openabstractions_cpu.bat (scripts/package_comfyui_app.py). It carries the
+The package's run_openabstractions_cpu.bat (scripts/package_comfyui_app.py)
+runs ComfyUI through this file. It carries the
 conditions of research/security-reviews/rocm-7.2.1-pytorch-2.9.1-python-3.12.10.md
 that apply to every ComfyUI environment on PyTorch 2.9.1.
 

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	facade "github.com/openabstractions/abstraction-facade/go/client"
 )
 
 // A local video job's clip is saved when the job ends, whether or not an
@@ -19,15 +21,10 @@ import (
 // that starts follows every local video job its state names that has no
 // saved clip yet.
 
-// videoWatchPoll is how often a followed job is read; tests shorten it.
-var videoWatchPoll = 5 * time.Second
-
-// videoWatchErrorPause bounds the wait after a failed read, such as while
-// the runtime restarts.
-var videoWatchErrorPause = 60 * time.Second
-
-// videoWatchLimit is how long a job is followed: the provider's 24 hours of
-// retention for a request (inference INF-G5) and a margin.
+// videoWatchLimit is the age of a handle record past which a starting
+// gateway leaves its job alone: the provider retains a request for 24 hours
+// (inference INF-G5), and a margin. A followed job the provider no longer
+// retains reads unknown, which ends its follow.
 const videoWatchLimit = 26 * time.Hour
 
 // videoWatch is one process's followed handles and save locks.
@@ -85,49 +82,58 @@ func (o *OA) watchVideo(handle string) {
 	}()
 }
 
-// followVideo reads the job until it ends; the read of the ended job saves
-// its clip. A read that fails, as while the runtime restarts, is tried again.
+// followVideo follows the job until it ends; the read of the ended job
+// saves its clip. Each read waits at the runtime for the job's next change.
+// A read that fails, as while the runtime restarts, waits for the runtime to
+// answer again and follows from the present state; a read that fails again
+// right after the runtime answered ends the follow. A clip another process
+// is saving is left to that process.
 func (o *OA) followVideo(ctx context.Context, handle string) {
-	ctx, cancel := context.WithTimeout(ctx, videoWatchLimit)
-	defer cancel()
-	pause := videoWatchPoll
-	for {
-		read, stop := context.WithTimeout(ctx, 2*time.Minute)
-		out, err := o.Status(read, JobHandleInput{Handle: handle})
-		stop()
+	after := ""
+	recovered := false
+	for ctx.Err() == nil {
+		out, next, changed, err := o.FollowStatus(ctx, JobHandleInput{Handle: handle}, after, 30*time.Second)
+		if err == nil {
+			recovered = false
+		}
 		switch {
+		case err != nil && recovered:
+			log.Printf("video %s: not followed further: %v; its clip is saved when its status is read or the gateway starts", handle, err)
+			return
 		case err != nil:
-			if strings.Contains(err.Error(), "unknown handle") || strings.Contains(err.Error(), "invalid handle record") {
+			if back := o.awaitRuntime(ctx); back != nil {
+				log.Printf("video %s: not followed further, the runtime did not answer: %v; its clip is saved when its status is read or the gateway starts", handle, back)
 				return
 			}
-			pause = min(pause*2, videoWatchErrorPause)
+			after, recovered = "", true
+		case !changed:
 		case out.Outcome != "observed":
-			// A job the runtime no longer shows has nothing left to save.
-			if out.Outcome == "unknown" || out.Outcome == "forbidden" || out.Outcome == "invalid" {
-				return
-			}
-			pause = min(pause*2, videoWatchErrorPause)
+			// A job the runtime no longer shows, a handle with no readable
+			// record (reason handle_gone), or a refusal has nothing to save.
+			log.Printf("video %s: not followed further: %s %s", handle, out.Outcome, out.Reason)
+			return
 		case out.State == "complete":
 			if out.Path == "" && out.Message != "" {
 				log.Printf("video %s: %s", handle, out.Message)
 			}
-			if out.Path != "" || !strings.Contains(out.Message, "being saved") {
-				return
-			}
-			pause = videoWatchPoll
+			return
 		case out.State == "failed" || out.State == "cancelled":
 			return
 		default:
-			pause = videoWatchPoll
-		}
-		timer := time.NewTimer(pause)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
+			after = next
 		}
 	}
+}
+
+// awaitRuntime waits until the runtime answers again: the activating
+// resolve starts the installed runtime and waits for it within its own
+// budget. An installer replacing the runtime refuses at once.
+func (o *OA) awaitRuntime(ctx context.Context) error {
+	if o.runtimeBack != nil {
+		return o.runtimeBack(ctx)
+	}
+	_, err := o.machine.ResolveService(ctx, facade.JobOperationsContract, facade.Requirements{Scope: facade.ScopeLocal})
+	return err
 }
 
 // WatchUnsavedVideos follows every local video job this gateway's state

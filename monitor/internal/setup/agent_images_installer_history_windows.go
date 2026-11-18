@@ -35,7 +35,7 @@ type installerGatewayHistory struct {
 func decodeInstallerGatewayHistory(body []byte) (installerGatewayHistory, error) {
 	var history installerGatewayHistory
 	if len(body) == 0 || len(body) > 16384 {
-		return history, errors.New("installer predecessor pins unavailable; Connect or remove the unknown helper")
+		return history, AgentStop(ErrAgentStopSave, errors.New("installer predecessor pins unavailable; Connect or remove the unknown helper"))
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
@@ -69,7 +69,7 @@ func currentInstallerGatewayHistory() (installerGatewayHistory, error) {
 	name, _ := windows.UTF16PtrFromString("OA_INSTALLER_GATEWAY_HISTORY")
 	resource, _, err := kernel.NewProc("FindResourceW").Call(0, uintptr(unsafe.Pointer(name)), 10)
 	if resource == 0 {
-		return installerGatewayHistory{}, fmt.Errorf("installer predecessor resource unavailable: %w", err)
+		return installerGatewayHistory{}, AgentStop(ErrAgentStopSave, fmt.Errorf("installer predecessor resource unavailable: %w", err))
 	}
 	size, _, _ := kernel.NewProc("SizeofResource").Call(0, resource)
 	if size == 0 || size > 16384 {
@@ -90,7 +90,7 @@ func currentInstallerGatewayHistory() (installerGatewayHistory, error) {
 // Existing enrolled images continue through Hold/Update at the caller.
 func ReplaceUnenrolledInstallerAgentImage(ctx context.Context, machine *client.Machine, party AgentParty) (*AgentImage, error) {
 	if party != AgentOpenCode || machine == nil {
-		return nil, errors.New("installer replacement target unavailable")
+		return nil, AgentStop(ErrAgentStopSave, errors.New("installer replacement target unavailable"))
 	}
 	application, err := agentApplicationName(party, agentImageName(party))
 	if err != nil {
@@ -133,7 +133,7 @@ func requireNoInstallerEnrollment(ctx context.Context, application string, read 
 	if result.Outcome == applications.OutcomePage && result.Enrollment != nil && result.Enrollment.Application == application && result.Enrollment.State == applications.AgentEnrollmentStateNone {
 		return nil
 	}
-	return errors.New("integration enrollment exists or is unavailable; use Connect/Update")
+	return AgentStop(ErrAgentStopSave, errors.New("integration enrollment exists or is unavailable; use Connect/Update"))
 }
 
 func replaceUnenrolledInstallerImage(ctx context.Context, root string, party AgentParty, application string, source *AgentImage, history installerGatewayHistory, read func(context.Context) (applications.AgentEnrollmentResult, error)) (*AgentImage, error) {
@@ -173,7 +173,7 @@ func replaceUnenrolledInstallerImage(ctx context.Context, root string, party Age
 		return nil, err
 	}
 	if stagedPin.Hash != installed.Hash || stagedPin.Bytes != installed.Bytes {
-		return nil, errors.New("installer staged source changed")
+		return nil, AgentStop(ErrAgentStopChanged, errors.New("installer staged source changed"))
 	}
 	if err := errors.Join(old.Close(), staged.Close()); err != nil {
 		return nil, err
@@ -192,7 +192,6 @@ func replaceUnenrolledInstallerImage(ctx context.Context, root string, party Age
 	if err != nil {
 		return nil, fmt.Errorf("installer previous image retained at %s: %w", result.Backup, errors.Join(absenceErr, err))
 	}
-	removeSetAsideAgentImages(ctx, root, nil)
 	current, err := holdAgentImageForReview(ctx, root, party)
 	if err != nil {
 		return nil, err

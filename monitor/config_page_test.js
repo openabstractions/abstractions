@@ -40,19 +40,20 @@ const control=row=>row.children[1].children,status=row=>row.children[2];
 (async()=>{
  await context.settingsReady;
  assert.deepEqual(rows('settings-rows').map(label),['Log file','Logging service']);
- assert.deepEqual(rows('settings-job-rows').map(label),['Job folder','Network job folder'],'the job stores sit under Advanced');
+ assert.deepEqual(rows('settings-job-rows').map(label),['Job folder'],'the job store sits under Advanced');
  const store=rows('settings-job-rows')[0];
  assert.equal(control(store).length,4,'the job store uses the existing location chooser');
- const nas=rows('settings-job-rows')[1];
+ const nas=store;
  // Save and Cancel appear only on a row the person changed.
  for(const row of [...rows('settings-rows'),...rows('settings-job-rows')])assert.deepEqual([control(row)[2].hidden,control(row)[3].hidden],[true,true],label(row)+' shows Save or Cancel before any change');
  control(nas)[0].value='custom';control(nas)[0].onchange();
  assert.deepEqual([control(nas)[2].hidden,control(nas)[3].hidden],[false,false],'a changed row shows Save and Cancel');
- assert.equal(control(store)[2].hidden,true,'only on the changed row');
+ assert.equal(control(rows('settings-rows')[0])[2].hidden,true,'only on the changed row');
  const beforeInvalid=writes.length;
+ control(nas)[1].value='';
  await control(nas)[2].onclick();
  assert.equal(writes.length,beforeInvalid,'an empty custom address never reaches the editor');
- assert.match(status(nas).textContent,/Enter a location for Network job folder/);
+ assert.match(status(nas).textContent,/Enter a location for Job folder/);
  assert.equal(control(nas)[2].hidden,false,'a refused save keeps the edit open');
  control(nas)[1].value='share\nfolder';
  await control(nas)[2].onclick();
@@ -124,16 +125,16 @@ const control=row=>row.children[1].children,status=row=>row.children[2];
  tick:async()=>{await context.settingsLoad();await tick()},
  row:()=>rows('settings-rows')[1],status:row=>status(row),label:'Settings, locations'});
  assert.equal(caption(svc).textContent,'For you','the row updated in place');
- // The network address uses the same revisioned full-document save.
+ // The job folder uses the same revisioned full-document save.
  control(nas)[0].value='custom';control(nas)[0].onchange();
  control(nas)[1].value='shared/jobs';
- settingsReply={Outcome:'applied',Snapshot:{Revision:'r10',Values:{...getReply.Values,NasStore:'shared/jobs'}}};
- snapshot={...snapshot,NasStore:'shared/jobs'};
+ settingsReply={Outcome:'applied',Snapshot:{Revision:'r10',Values:{...getReply.Values,Store:'shared/jobs'}}};
+ snapshot={...snapshot,Store:'shared/jobs'};
  await control(nas)[2].onclick();
- assert.equal(writes.at(-1).Values.NasStore,'shared/jobs');
- assert.equal(writes.at(-1).Values.Store,'/data/store','the other store is preserved');
+ assert.equal(writes.at(-1).Values.Store,'shared/jobs');
+ assert.ok(writes.at(-1).Values.Off,'the other values travel with it');
  assert.equal(writes.at(-1).Revision,'r9');
- assert.equal(status(nas).textContent,'Saved: Network job folder.');
+ assert.equal(status(nas).textContent,'Saved: Job folder.');
  // The real Settings follower owns one cancellable long wait, retaining only
  // service-issued cursors. No browser, owner service, or timer sleep is used.
  const events={},pending=[],requests=[],timers=new Map();let timerID=0;

@@ -108,6 +108,14 @@ func ListingOutcomeValues() []ListingOutcome
 func ParseListingOutcome(word string) (ListingOutcome, bool)
 type ListingPage api.ListingPage
 type Manifest api.Manifest
+type MissingOutcome api.MissingOutcome
+const MissingOutcomeAnswered
+const MissingOutcomeForbidden
+const MissingOutcomeInvalid
+const MissingOutcomeUnavailable
+func MissingOutcomeValues() []MissingOutcome
+func ParseMissingOutcome(word string) (MissingOutcome, bool)
+type MissingResult api.MissingResult
 type Name api.Name
 type Object api.Object
 type OpenOutcome api.OpenOutcome
@@ -144,6 +152,7 @@ const ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal
 const ServiceErrorCodeCallerUnavailable
 const ServiceErrorCodeIdentityRequired
 func ServiceErrorCodeValues() []ServiceErrorCode

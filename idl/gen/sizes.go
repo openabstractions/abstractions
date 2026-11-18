@@ -63,7 +63,7 @@ func (s *Definition) stringSize(f Field, position string, n int64) encodedSize {
 			switch c.Class {
 			case "no_control":
 				factor = min(factor, 2)
-			case "ascii_name", "ascii_lower_token":
+			case "ascii_name", "ascii_lower_token", "request_key":
 				factor = 1
 			}
 		}

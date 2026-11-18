@@ -36,27 +36,28 @@ func (o *OA) videos() (string, error) {
 // account, as oa_image_generate saves a picture, and answers its path. A
 // repeated status read answers the file saved before while it still holds
 // the clip. A clip that cannot be saved answers no path and one sentence
-// saying why; the result still carries its digest.
-func (o *OA) saveVideo(ctx context.Context, handle string, result *jobwire.JobResult) (string, string) {
+// saying why; the result still carries its digest. A clip another process
+// is saving now answers reason clip_saving.
+func (o *OA) saveVideo(ctx context.Context, handle string, result *jobwire.JobResult) (path, message, reason string) {
 	if len(result.Deliveries) != 1 {
-		return "", "Not saved: the video job delivered no single clip."
+		return "", "Not saved: the video job delivered no single clip.", ""
 	}
 	delivery := result.Deliveries[0]
 	ext, known := videoTypes[delivery.MediaType]
 	if delivery.Location != "local" {
 		// A result another trust domain holds is read through the job's
 		// content read; it never gets a path on this computer.
-		return "", "Not saved here: the clip is held elsewhere; read it by its digest through the job's content."
+		return "", "Not saved here: the clip is held elsewhere; read it by its digest through the job's content.", ""
 	}
 	if !known || delivery.Size < 1 || delivery.Size > maxVideoBytes || !validDigest(delivery.Digest) {
-		return "", "Not saved: the clip is not a WebM or AVI video of at most 64 MiB."
+		return "", "Not saved: the clip is not a WebM or AVI video of at most 64 MiB.", ""
 	}
 	folder, err := o.videos()
 	if err != nil {
-		return "", fmt.Sprintf("Not saved: this account has no Videos folder (%s).", layout.ReasonOf(err))
+		return "", fmt.Sprintf("Not saved: this account has no Videos folder (%s).", layout.ReasonOf(err)), ""
 	}
 	if info, err := os.Stat(folder); err != nil || !info.IsDir() {
-		return "", fmt.Sprintf("Not saved: the Videos folder %s does not exist.", folder)
+		return "", fmt.Sprintf("Not saved: the Videos folder %s does not exist.", folder), ""
 	}
 	record, recorded := o.savedVideoPath(handle)
 	read := o.readPicture
@@ -70,15 +71,16 @@ func (o *OA) saveVideo(ctx context.Context, handle string, result *jobwire.JobRe
 	defer unlock()
 	if recorded {
 		if path, ok := savedVideo(folder, record, delivery.Digest); ok {
-			return path, ""
+			return path, "", ""
 		}
 		release, claimed := claimSave(record)
 		if !claimed {
-			return "", "The clip is being saved; read the status again in a moment."
+			return "", "The clip is being saved; read the status again in a moment.", JobReasonClipSaving
 		}
 		defer release()
 	}
-	return saveClip(ctx, folder, record, recorded, delivery, ext, read)
+	path, message = saveClip(ctx, folder, record, recorded, delivery, ext, read)
+	return path, message, ""
 }
 
 // saveClaimStale is how old a save claim is before another process takes it

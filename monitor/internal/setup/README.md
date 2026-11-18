@@ -22,7 +22,7 @@ runtime without its state folder refuses Setup.
 ## Platforms
 
 The catalogue pins every package for Windows x64 (`catalogForTarget`,
-`install_pins.json`, `adopter_assets.json`); on every other platform each
+`mcp-gateway/product/setup_install_pins.json`, `adopter_assets.json`); on every other platform each
 component stays Pending and Setup installs nothing. The journal, archive and
 update code is the same everywhere, and its tests run on Windows, Linux and
 macOS. Every test resolves the per-user folders inside a temporary folder
@@ -77,28 +77,27 @@ is ticked, Settings starts it with
 Change, and the background presenter starts it again at sign-in while
 approved work is unfinished. One step runs per session.
 
-Which registered app gets what comes from Setup's catalog: each integrated
-app's choice carries its use, `code` (a coding model as the chat default) or
-`image` (pictures), and for pictures the engine choices they run in,
-strongest first (`Choice.Use`, `Choice.Engines`, `Catalog.StepChoices`). The
-step takes the first engine whose graphics family (`Choice.Graphics`, read
-from the display adapters' hardware ids) this computer has, whose package
-plan is preparable and whose core feature is present or can be added
-(`Runner.StepPictureEngine`), and the last engine otherwise: the PyTorch
-engine on Strix Halo, the fallback engine elsewhere. When the card fits a
-faster engine the step cannot use yet, Show details says why in one sentence.
-The PyTorch runtime inputs are a catalog package the runner downloads through
-the job service after the approval. The picture rules name that engine's host
-(`Choice.Host`). The step matches the
-registered applications against those choices and names every app in its
-question, notices and the Settings row by its registered title. Slice 1 is
+The step names no app from Setup's catalog (architect ruling 2026-11-28
+adopters-declared-only 1.7). An app asks for its use through applications@3
+`RequestSetup`; the runtime admits the request when the app's kept
+declaration carries the matching `ModelNeed` and hands it to the presenter,
+which runs the step for that use and names the app by its registered title.
+The person's own run (Models, sign-in resume) sets the account's chat
+default and, with a reviewed picture engine installed, the account's
+picture default, and names no app. Each adopter's installer asks its own
+first-run question through its helper's `RequestSetup`. For a `code`
+request, Show details adds "<App> can use this model.". When the step
+completes after Set up, the runtime writes one rule for the subject it
+verified at the request: `inference.complete` on the local chat host, with
+reason `setup` (ruling 2026-12-05 batch 2, item 6,
+`serve/setup_request_chat.go`). Not now writes nothing. Activity lists the
+rule with Undo. Slice 1 is
 the use `code` on windows-x64. The step asks
 `abstraction.model/catalog@1 Fit` for that use. It then shows one native
 question with the pick, the download and the free space it needs; licences
 sit behind Show details. Not now writes only the step journal. Set up
 records the approval in the step journal (`step.json` beside Setup's other
-journals), has the runtime ask its own Keep question about a named app that
-added itself (`AskConfirmation`), and runs the work. The journal records the
+journals), and runs the work. The journal records the
 answer and is never its authority: each run recomputes Fit and the reviewed
 plan and resumes only an answer to exactly that pick, asking again
 otherwise. Slice 1 picks only what this computer runs or serves. The work:
@@ -113,18 +112,8 @@ otherwise. Slice 1 picks only what this computer runs or serves. The work:
 3. the account default selection policy `chat` with this model first
    (`selection-operator@2 PutAccountDefault`).
 
-An app that its OpenAbstractions Setup package installed but that is not
-registered yet, because the person answered Not now to the registration
-question the package started, still counts: the package records its manifest
-(`HKCU\Software\OpenAbstractions\Applications\<name>`, value `manifest`),
-the app waits as a row in Panel → Apps with Allow and Not now, the step
-names the app by that manifest's title, and Set up asks the same
-registration question again. Its picture part waits for the registration
-its rules name.
-
-A run that stops says where in its notice: reading the step journal, reading
-the installed apps, Fit, a pick with no reviewed download, showing the
-question, saving the answer, the Keep question, the download, preparing the
+A run that stops says where in its notice: reading the step journal, Fit, a pick with no reviewed download, showing the
+question, saving the answer, the download, preparing the
 model to run, the chat default or pictures. The journal keeps that stage,
 the sentence and the error behind it under `stopped` and leaves the phase
 as it was; the Panel writes the same record to OA logging (`setup step
@@ -154,13 +143,11 @@ by this account or the machine, changeable by no other account); a copy
 other accounts can change gets the download, and Show details says "Other
 accounts can change the copy here. OpenAbstractions downloads its own."
 
-`--finish` runs the same step with `SetupStep.Finish`: a run with nothing
-to ask (already set up, or no app to set up) posts no notice, and the Panel
-window opens instead. A Finish runs work only for a question answered in
-that run: earlier answered work left to do stays stopped with "Setup
-paused while OpenAbstractions updated.", and its
-journal loses its build. Sign-in resumes approved work only for the Panel
-build that ran it (`step.json`'s `build`).
+`--finish` opens the Panel from the core installer. Model setup starts from
+Models or an app request. Earlier answered work left to do stays stopped
+with "Setup paused while OpenAbstractions updated.", and its journal loses
+its build. Sign-in resumes approved work only for the Panel build that ran
+it (`step.json`'s `build`).
 
 `--setup` and `--finish` refuse an elevated token and starts the background presenter once
 before its first notice. The download start is one `notification@1` notice
@@ -172,56 +159,48 @@ entry: the runtime's reconciler turns the presenter on once an app
 registration is confirmed.
 
 Slice 2 adds pictures to the same question (`step_pictures.go`,
-`monitor/setup_step_pictures.go`). When Applications lists an app whose use
-is `image`, the step offers the picture part if this Setup can prepare it
-here: the app's engine is the one the reviewed picture plan runs in
-(`ModelPlan.PictureEngine`), the engine package plan is preparable, the
-provider feature can be added and the app's registered program is no shared
-interpreter. The question then reads, for example, "Set up Coder and
-Painter?" with the body "About 40 GB to download." The body adds "Windows
-asks for approval once" when the picture part needs administrator approval.
-Show details starts "Coder gets Qwen3.6 35B on this computer. Painter gets
-pictures on this computer. 45 GB free needed." and adds the picture model,
-its and the engine package's licences, and the sentence of each permission
-the picture app gets. An app's own request heads the question "Set up a
-coding model for OpenCode?" or "Set up pictures for ComfyUI?" (architect
-ruling 2026-11-10, row 13). A picture app without a chat app is the picture part alone,
-with no Fit read. The journal records the picture answer for exactly the
-reviewed picture plan, Setup's engine package plan, the rules' digest and
-the program; a change to any asks again. After the chat part, the step runs
-One Install's owners in order:
+`monitor/setup_step_pictures.go`). An app's `RequestSetup("image")` brings
+the picture engine this computer fits: Setup's ranked engines
+(`Catalog.PictureEngines`, PyTorch first, then the fallback engine), the
+first whose graphics family this computer has, whose package plan is
+preparable and whose core feature is present or can be added
+(`Runner.StepPictureEngine`). When the card fits a faster engine the step
+cannot use yet, Show details says why in one sentence. The question adds
+the engine package's download and licences. The person's own run uses a
+reviewed engine already installed and installs no engine package. An app's own request
+for `image` asks "Set up the account's default picture model?", and Show
+details starts "<App> asked for this setup."; the person's run asks "Set up
+the account's default chat and picture models?" when both parts are
+offered.
+The journal records the picture answer for exactly the reviewed picture
+plan and Setup's engine package plan; a change asks again. After the chat
+part, the step installs the engine through Setup's runner (`StepEngine`,
+`AdvanceAutomatic`), downloads the reviewed plan's picture model, prepares it in the engine and makes it the
+account's picture default (`oa-image-default`). It writes no permission
+rules; an app's picture rights come from its own declaration.
 
-1. Setup's runner: the engine package plan (the journal's choices plus the
-   app's engine), the engine's provider feature and each package's automatic
-   transitions (`StepEngine`, `AdvanceAutomatic`). `Status.NextAutomatic` is
-   the one package driver: the Setup page asks `/setup/advance-next` for the
-   same choice and no longer chooses in script;
-2. the starter picture-model controller's public download jobs for the
-   reviewed plan, with one start notice bound to their operation;
-3. the controller's Prepare, recorded as the plan's configuration for that
-   engine (`ModelRequirement`);
-4. the `grants.Picture` rules on the local engine's host, written once for
-   the picture app's confirmed registration when its program is the
-   answered one.
+A picture failure is one notice. When the chat part is set up, it stays
+Ready: the journal records `pictures_stopped`, the notice says apps are
+ready and why pictures stopped, and the Settings row offers Try pictures
+again, whose run resubmits a failed picture download with no new question.
+Only Settings and a run the person starts try pictures again; an app's
+setup request leaves a stopped picture part as it is and posts no notice
+about it, so a repeated failure never sends one per request.
 
-A picture failure is one notice that names the picture app. When the chat
-part is set up, it stays Ready: the journal records `pictures_stopped`, the
-notice says the chat app is ready and why pictures stopped, and the Settings
-row offers Try pictures again, whose run resubmits a failed picture download
-with no new question. Only Settings and a run the person starts try pictures
-again; an app's setup request leaves a stopped picture part as it is and
-posts no notice about it, so a repeated failure never sends one per request.
+## The declared desktop app
 
-## The OpenCode goal
-
-The archive catalogue's `opencode-official` component remains Pending because
-the ordinary archive journal does not run the application installer. The
-person installs OpenCode from its maker; the AI apps row connects, repairs or
-updates its OpenAbstractions integration (`desktop_integration.go`). The Panel
-never opens the installed OpenAbstractions Setup.
-An absent or unverifiable cache explains the refusal and points to the normal
-installer download entry. `adopters/opencode/official-install.js` remains a
-separate read-only development diagnostic for the protected CLI session.
+Setup's desktop integration follows the app's declaration (ruling 2026-11-28
+adopters-declared-only 1.6 and 2.3). The Panel reads each application
+choice's kept Panel manifest through operator@1 `ReadPanel`; an `agent_host`
+beside an `agent` section names the official program, its P-06 publisher key
+and its uninstall entry (`Catalog.WithDeclaredHosts`,
+`monitor/setup_declared_hosts.go`). The row, its integration package step,
+Repair and the installer evidence read that program. An app that declares
+none, or whose declaration is unreadable, has no desktop row; the unreadable
+one writes one log line. The person installs the app with its own installer;
+the archive catalogue's component for it stays Pending, because the ordinary
+archive journal does not run an application installer. The Panel never opens
+the installed OpenAbstractions Setup.
 
 ## Adopter fix-ups and Repair
 
@@ -231,7 +210,7 @@ adopter's fixed digests, the supported versions with each official program's
 SHA-256, the fixed file the adopter package carries in its own folder, and
 the Windows Installer upgrade code of the adopter's per-user integration
 package. The data is outside the catalogue digest a plan binds. OpenCode's
-watcher fix is the first (`backlog/OPENCODE-WATCHER-PIN.md`, ruling 1); the
+watcher fix is the first (`done/OPENCODE-WATCHER-PIN.md`, ruling 1); the
 adopter's installer owns its values.
 
 `CheckFixups` reads each installed app's files read-only, for the overview's
@@ -286,7 +265,7 @@ the catalog also requires:
 | ComfyUI (`comfyui-app`) | paired source archive (another asset of the same release, SHA-256, size); RECORD-set digest of its private Python, passed to the launcher as `--records` |
 | Lemonade (`lemonade-engine`) | the image backend archive SHA-256 and model revision it was tested with; both must equal the release's picture-model plan |
 
-`install_pins.json` records every exact pin a Setup build has carried and only
+`mcp-gateway/product/setup_install_pins.json` records every exact pin a Setup build has carried and only
 grows. A release that changes a pin appends the new pin; all other recorded
 pins for the platform become `PreviousInstallPins`, which keep installed
 trees of earlier pins recognizable. A version folder belongs to one set of
@@ -305,7 +284,7 @@ update. The installed pin becomes the effect's `retained` version.
 | `installing` | extraction may have happened | check the new receipt |
 | `staged` | new version on disk, receipt verified, not in use | run the package health check |
 | `checked` | health check passed | activate |
-| `installed` with `retired` | new version active; the replaced one awaits removal | remove the retired version |
+| `installed` with `retired` | new version active; the earlier files stay on disk | — |
 | `installed` | update complete | — |
 
 The retained version stays on disk and is the version in use (ComfyUI launches
@@ -334,7 +313,7 @@ and accepts the provider's active package only when it is that version: its
 program lies inside the version's folder and the provider's table entry for
 it carries the pin's archive, backend archive and model revision. The bridge
 and the provider come from one OA release, and the bridge reads no other reply
-version. `lemonade_pins_test.go` refuses a release whose `install_pins.json` or
+version. `lemonade_pins_test.go` refuses a release whose `mcp-gateway/product/setup_install_pins.json` or
 catalog names a Lemonade pin the provider's `server.Packages` does not know or
 pairs differently.
 
@@ -349,23 +328,12 @@ installation used. Registration replaces only an application entry equal to
 one Setup built for a retained or retired version; any other entry is
 preserved.
 
-**Removing a version.** The version folder first moves to the sibling
-`.<version>.removing`; Windows refuses the move while a program in it runs, and
-removal waits. Setup then deletes only files whose size and SHA-256 still match
-the version's receipt, removes empty folders and the receipt, and moves any
-remaining files back to the version's folder. The step reports how many files
-it kept. ComfyUI's retired version is removed only after the Panel confirms
-that the registered `comfyui` entry starts another version. A retired Lemonade
-version is first passed to `lemonaded package retire --version <old>`, which
-removes the provider's cache, config folder and engine-file records of that
-version; it answers `held` (exit 3) while an engine launch holds the version,
-and refuses the version the provider's selection names. Either answer keeps
-the folder and the `retired` entry, and the next `Advance` retries. A version
-that never became active in the journal may still be the provider's
-selection, when an activation was overtaken by the receipt check or by
-`ReconcilePrior` of an earlier plan; Setup first runs `package activate` for
-the version in use, then `package retire`. If the provider cannot select the
-version in use again, Setup stops with that message and removes nothing.
+**Keeping an earlier version.** Setup keeps retired package files and their
+journal entries. Plain Advance leaves them in place. The automatic driver
+continues with other eligible packages. Setup shows the kept folders and
+their disk use alongside any package failure. A ComfyUI registration change
+keeps the previous files. Lemonade's package retire command refuses before
+opening the provider's setup state.
 
 **Health checks** read the receipt-verified tree and run none of its programs:
 
@@ -384,11 +352,12 @@ version in use again, Setup stops with that message and removes nothing.
   (exit 2) or another pairing retires the staged version; a provider that does
   not answer leaves it staged.
 
-A version that fails its health check, or whose files change before
-activation, is retired and removed; a retained version stays in use. `Retry`
-installs the verified download again. Removal takes the first retired version
-nothing holds, so a ComfyUI version its registration still starts does not
-keep a failed copy on disk.
+A failed health check or activation keeps the package in the journal and
+leaves its files in place. For a reviewed archive without native resources,
+an explicit Retry checks the entire failed copy. An exact tree returns to
+`staged`. An absent folder and absent moved-aside folder allow a checked
+download to return to `verified`. An unclear copy stays as it was. Both
+successful retry transitions still need their normal install checks.
 
 A version string names a folder: a trailing dot or space and reserved names
 such as `CON` are refused, and two versions that differ only in case name the
@@ -407,8 +376,8 @@ next Setup start continues from the recorded phase:
 | after the health check passed, before it was recorded | `staged` | health check again |
 | after the health check | `checked` | activation |
 | after Lemonade's `package activate`, before `installed` was recorded | `checked` | activation again; the provider finds the version selected, proves it and copies nothing |
-| after activation, before removal | `installed` with `retired` | removal |
-| during removal | `installed` with `retired`, `.<version>.removing` on disk | removal resumes from the sibling folder |
+| after activation | `installed` with `retired` | earlier files stay in place |
+| earlier build left a retirement unfinished | `installed` with `retired`, `.<version>.removing` on disk | the sibling folder stays in place |
 
 A plan approved under an earlier release resumes nothing. Its unfinished
 steps block a new plan until the person settles them with `ReconcilePrior`
@@ -416,8 +385,7 @@ steps block a new plan until the person settles them with `ReconcilePrior`
 download is cancelled through the job service; an interrupted installation
 whose exact earlier pin verifies is recorded as installed, one that left
 nothing as failed, and a folder that differs from the package is preserved
-with a refusal; a staged update that was never activated is removed while the
-version it would have replaced stays in use.
+with a refusal. A staged update that was never activated stays on disk.
 
 ## User data
 
@@ -427,5 +395,5 @@ User data lives outside the version folders:
 | Package | User data, never removed by Setup |
 |---|---|
 | ComfyUI | `%LOCALAPPDATA%\OpenAbstractions\ComfyUI\user` (settings, workflows, the OA image recipe), `...\input`, `...\temp`, `...\launch` (the launcher's RECORD-check record), and outputs in `Pictures\OpenAbstractions\ComfyUI`. Models used by the OA picture path are the Lemonade provider's. Files a person adds inside a version folder, such as `ComfyUI/models` or `custom_nodes`, are kept. |
-| Lemonade | the OA provider's private root (reported by `setup-info` as `provider_root`): the model files (`engine-models`), Setup's model downloads (`engine-downloads`, reported as `download_dir`, which the provider publishes into `engine-models` by rename; each is a second name the job service made by hard link for its own result file, so the bytes are on disk once and the service keeps its name until its retention ends; the read-only attribute is per file and shared by both names, so OA never sets it on a model file, and the provider folder's ACL protects the model), the selection and the content store, shared by every version, and per version `engine-cache\<version>` (the expanded paired backends), `engine-config\<version>` and `engine-files\<version>`, which `package retire` removes with the version |
+| Lemonade | the OA provider's private root (reported by `setup-info` as `provider_root`): the model files (`engine-models`), Setup's model downloads (`engine-downloads`, reported as `download_dir`, which the provider publishes into `engine-models` by rename; each is a second name the job service made by hard link for its own result file, so the bytes are on disk once and the service keeps its name until its retention ends; the read-only attribute is per file and shared by both names, so OA never sets it on a model file, and the provider folder's ACL protects the model), the selection and the content store, shared by every version, and per version `engine-cache\<version>` (the expanded paired backends), `engine-config\<version>` and `engine-files\<version>`, which stay in place when `package retire` refuses |
 | Setup | `%APPDATA%\OpenAbstractions\setup` (plan and model journals, staged app downloads) and `%LOCALAPPDATA%\OpenAbstractions\setup\downloads\models` (staged model files) |

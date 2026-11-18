@@ -43,12 +43,12 @@ func TestMessagesBackendKeepsJobsFollowProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	listed, err := client.ListTools(t.Context(), nil)
+	listed, err := gateway.DiscloseAll(t.Context(), client)
 	if err != nil {
 		t.Fatal(err)
 	}
 	found := false
-	for _, tool := range listed.Tools {
+	for _, tool := range listed {
 		if tool.Name == gateway.ToolJobsFollow {
 			found = true
 		}

@@ -2,11 +2,15 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
 func TestQuestionsPendingReadsOnlyQuestionWords(t *testing.T) {
@@ -53,5 +57,65 @@ func TestPermissionObservationCurrentPermittedOverridesHistoricalNever(t *testin
 	}
 	if got := permissionObservationVerdict(askswire.PermissionObservation{Outcome: askswire.PermissionOutcomeAnswered, Answer: old}); got != verdictBlocked {
 		t.Fatalf("recorded never without current permission: %v", got)
+	}
+}
+
+// questionObserver answers ObserveQuestion with err.
+type questionObserver struct{ err error }
+
+func (q questionObserver) ObserveQuestionContext(context.Context, string, int64) (askswire.PendingQuestion, error) {
+	return askswire.PendingQuestion{}, q.err
+}
+
+// asksFailureBackend refuses oa_models_list pending question q1 and waits
+// through the production OA wait.
+type asksFailureBackend struct {
+	fixtureBackend
+	oa *OA
+}
+
+func (b *asksFailureBackend) Models(context.Context, ModelsInput) (ModelsOutput, error) {
+	return ModelsOutput{}, &rightswire.Refusal{Word: "rights:not_granted rights:question_pending:q1"}
+}
+
+func (b *asksFailureBackend) AwaitPermissionQuestions(ctx context.Context, ids []string) (string, error) {
+	return b.oa.AwaitPermissionQuestions(ctx, ids)
+}
+
+// An Asks service that cannot be resolved, or an observe that fails, reaches
+// the caller with its cause; neither reads as the person still having to
+// answer.
+func TestPermissionWaitFailureKeepsItsCause(t *testing.T) {
+	unreachable := errors.New("asks endpoint refused the connection")
+	broken := errors.New("observe answered a malformed frame")
+	for _, test := range []struct {
+		name    string
+		resolve func(context.Context) (permissionQuestionObserver, error)
+		want    []string
+	}{
+		{"service unreachable", func(context.Context) (permissionQuestionObserver, error) { return nil, unreachable },
+			[]string{"the Asks service could not be reached", unreachable.Error()}},
+		{"observe failed", func(context.Context) (permissionQuestionObserver, error) { return questionObserver{err: broken}, nil },
+			[]string{"following permission question q1 failed", broken.Error()}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			o := &OA{permissionAt: test.resolve}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			verdict, err := o.AwaitPermissionQuestions(ctx, []string{"q1"})
+			if err == nil || errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("answered %s with %v", verdict, err)
+			}
+			_, session := connected(t, &asksFailureBackend{oa: o}, "asks-failure", "2025-11-25")
+			out, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: ToolModels, Arguments: map[string]any{}})
+			if err == nil {
+				t.Fatalf("the call answered %+v", out)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("the caller read %q, want %q", err, want)
+				}
+			}
+		})
 	}
 }

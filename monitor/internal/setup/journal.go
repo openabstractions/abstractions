@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
+	"sync"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -61,9 +63,8 @@ type Effect struct {
 	// Retained is the exact installed package an update replaces. It stays on
 	// disk and remains the active version until the update is activated.
 	Retained *Artifact `json:"retained,omitempty"`
-	// Retired lists versions Setup removes next: a version an activated update
-	// replaced, or a staged version that failed. Removal deletes only files
-	// that still match the version's receipt.
+	// Retired lists versions kept on disk: a version an activated update
+	// replaced, or a staged version that failed.
 	Retired []Artifact `json:"retired,omitempty"`
 	// Removing records the explicit removal's completed withdrawal boundary.
 	// The component's removal owner resumes after that boundary. Native
@@ -92,8 +93,16 @@ type State struct {
 	// SHA-256) the provider last proved the set's files for, so the proof
 	// runs once per engine package (pyTorchProveSets).
 	PyTorchProved map[string]string `json:"pytorch_proved,omitempty"`
-	// The retained native archive stays removable after a later plan drops it.
-	RetainedArchive *KeptPackage `json:"oa_build_comfy,omitempty"`
+	// PyTorchReplacement binds a possible Registry write to its exact
+	// prior and next declarations until Setup reads its outcome.
+	PyTorchReplacement *pyTorchReplacement `json:"pytorch_replacement,omitempty"`
+	// RetainedArchive is an earlier release's record of an app's OA build
+	// a later plan dropped. Setup no longer acts on it; the app's own
+	// installer removes the build (Journal.Load logs it once).
+	RetainedArchive *json.RawMessage `json:"oa_build_comfy,omitempty"`
+	// DroppedRetired keeps the retired versions of components that a later
+	// plan dropped. It allows no install, removal or ready state.
+	DroppedRetired map[string][]Artifact `json:"dropped_retired,omitempty"`
 }
 
 type Journal struct {
@@ -157,14 +166,28 @@ func (j Journal) Load(ctx context.Context) (State, error) {
 	if err != nil || raw == nil {
 		return State{}, err
 	}
-	return decodeState(raw)
+	state, err := decodeState(raw)
+	if err == nil && state.RetainedArchive != nil {
+		retainedArchiveLogged.Do(func() {
+			log.Printf("setup: the journal keeps an earlier release's OA app build record; Setup leaves it to the app's own installer")
+		})
+	}
+	return state, err
 }
+
+// retainedArchiveLogged keeps Load's line about a retained OA app build to
+// one per process.
+var retainedArchiveLogged sync.Once
 
 // SavePlan records the person's one approval of this exact catalog-backed
 // plan. The Panel calls it only after displaying package scope and licenses.
 // It retains completed effects for unchanged exact artifacts. An installing or
 // uncertain effect blocks plan replacement until reconciled.
 func (j Journal) SavePlan(ctx context.Context, plan Plan) (State, error) {
+	return j.savePlan(ctx, plan, nil)
+}
+
+func (j Journal) savePlan(ctx context.Context, plan Plan, carriedChecked *State) (State, error) {
 	if err := j.Authorize(plan); err != nil {
 		return State{}, err
 	}
@@ -179,6 +202,23 @@ func (j Journal) SavePlan(ctx context.Context, plan Plan) (State, error) {
 		previous, err := decodeState(raw)
 		if err != nil {
 			return nil, err
+		}
+		if carriedChecked != nil {
+			id := checkedEngineComponent
+			old, had := planComponent(previous.Plan, id)
+			next, has := planComponent(plan, id)
+			effect := previous.Effects[id]
+			declaration, declared := previous.EngineDeclarations[checkedEngineApp]
+			expectedDeclaration, expectedDeclared := carriedChecked.EngineDeclarations[checkedEngineApp]
+			if previous.Plan.ID == "" || previous.ApprovedPlanID != previous.Plan.ID ||
+				previous.ApprovedPlanID != carriedChecked.ApprovedPlanID ||
+				!reflect.DeepEqual(previous.Plan, carriedChecked.Plan) ||
+				!slices.Contains(previous.Plan.Selected, checkedEngineApp) || !slices.Contains(plan.Selected, checkedEngineApp) ||
+				!had || !has || old.Artifact == nil || *old.Artifact != checkedEngineArtifact() || !reflect.DeepEqual(old, next) ||
+				effect.Phase != Failed || effect.Removing || !reflect.DeepEqual(effect, carriedChecked.Effects[id]) ||
+				declared != expectedDeclared || !reflect.DeepEqual(declaration, expectedDeclaration) {
+				return nil, errCheckedEngineOff
+			}
 		}
 		for id, effect := range previous.Effects {
 			if effect.ComponentRootKey == "" {
@@ -206,7 +246,7 @@ func (j Journal) SavePlan(ctx context.Context, plan Plan) (State, error) {
 		// plan: a store the person removed stays removed, and a proof is
 		// keyed by its engine package.
 		saved.PictureStore, saved.PyTorchProved = previous.PictureStore, previous.PyTorchProved
-		saved.RetainedArchive = retainDisplacedNativeArchive(previous, plan)
+		saved.RetainedArchive = previous.RetainedArchive
 		for _, recipe := range starterPictureRecipes {
 			engine := recipe.engine
 			if recipe.standalone && slices.Contains(plan.Selected, engine) {
@@ -221,6 +261,10 @@ func (j Journal) SavePlan(ctx context.Context, plan Plan) (State, error) {
 					}
 				}
 			}
+		}
+		if pending := previous.PyTorchReplacement; pending != nil &&
+			reflect.DeepEqual(saved.EngineDeclarations[PyTorch], pending.Prior) {
+			saved.PyTorchReplacement = pending
 		}
 		for _, requirement := range plan.Configuration {
 			saved.Configuration[requirement.ID] = previous.Plan.ID == plan.ID && previous.Configuration[requirement.ID]
@@ -242,9 +286,46 @@ func (j Journal) SavePlan(ctx context.Context, plan Plan) (State, error) {
 			}
 			saved.Effects[component.ID] = effect
 		}
+		saved.DroppedRetired = preserveDroppedRetired(previous, saved.Effects)
 		return json.Marshal(saved)
 	})
 	return saved, err
+}
+
+func preserveDroppedRetired(previous State, selected map[string]Effect) map[string][]Artifact {
+	var kept map[string][]Artifact
+	for id, entries := range previous.DroppedRetired {
+		if kept == nil {
+			kept = make(map[string][]Artifact, len(previous.DroppedRetired))
+		}
+		copied := slices.Clone(entries)
+		for i, entry := range copied {
+			copied[i] = cloneRetiredArtifact(entry)
+		}
+		kept[id] = copied
+	}
+	for id, effect := range previous.Effects {
+		if _, active := selected[id]; active || len(effect.Retired) == 0 {
+			continue
+		}
+		if kept == nil {
+			kept = make(map[string][]Artifact)
+		}
+		for _, entry := range effect.Retired {
+			if !slices.ContainsFunc(kept[id], func(saved Artifact) bool { return reflect.DeepEqual(saved, entry) }) {
+				kept[id] = append(kept[id], cloneRetiredArtifact(entry))
+			}
+		}
+	}
+	return kept
+}
+
+func cloneRetiredArtifact(a Artifact) Artifact {
+	if a.NativeResources != nil {
+		r := *a.NativeResources
+		a.NativeResources = &r
+	}
+	return a
 }
 
 // changedPackageEffect starts the effect of a component whose package pin the
@@ -296,12 +377,7 @@ func (j Journal) Update(ctx context.Context, planID, componentID string, expecte
 		if current.Removing {
 			return nil, errors.New("removal is in progress; finish explicit removal before another transition")
 		}
-		resourceAdvance := false
-		if expected.Phase == Requested && next.Phase == Requested {
-			component, _ := planComponent(state.Plan, componentID)
-			resourceAdvance = component.Artifact != nil && component.Artifact.NativeResources != nil && next.ResourceIndex == current.ResourceIndex+1 && next.ResourceIndex <= len(component.Artifact.NativeResources.Backend.Archive.Parts) && next.Work != nil && current.Work != nil && next.Work.Key == nativeResourceWorkKey(componentID, *component.Artifact, next.ResourceIndex) && next.StagedPath == nativeHostStagePath(j, *component.Artifact)
-		}
-		if !validTransition(expected.Phase, next.Phase) && !resourceAdvance {
+		if !validTransition(expected.Phase, next.Phase) {
 			return nil, fmt.Errorf("invalid setup transition %s -> %s", expected.Phase, next.Phase)
 		}
 		if next.Phase == Requested && !validWorkIdentity(next.Work) {
@@ -319,9 +395,7 @@ func (j Journal) Update(ctx context.Context, planID, componentID string, expecte
 		if next.Work == nil {
 			next.Work = current.Work
 		}
-		if !resourceAdvance {
-			next.ResourceIndex = current.ResourceIndex
-		}
+		next.ResourceIndex = current.ResourceIndex
 		if next.StagedPath == "" {
 			next.StagedPath = current.StagedPath
 		}
@@ -339,7 +413,7 @@ func (j Journal) Update(ctx context.Context, planID, componentID string, expecte
 
 // carryUpdate owns the update fields of an effect. Callers never set them: the
 // retained version is carried until activation moves it to Retired, and a
-// staged version that fails is retired so its files are removed.
+// staged version that fails is recorded there with its files kept.
 func carryUpdate(plan Plan, componentID string, current Effect, next *Effect) error {
 	next.Retained, next.Retired = current.Retained, slices.Clone(current.Retired)
 	update := current.Retained != nil
@@ -365,53 +439,89 @@ func carryUpdate(plan Plan, componentID string, current Effect, next *Effect) er
 		next.Retired = append(next.Retired, *component.Artifact)
 	case next.Phase == Requested || next.Phase == Verified:
 		for _, retired := range current.Retired {
-			if sameArtifact(&retired, component.Artifact) {
-				return errors.New("the failed copy of this version is still being removed; advance setup first")
+			if sameVersionFolder(retired, *component.Artifact) {
+				return errors.New("the failed copy of this version needs the explicit checked retry")
 			}
 		}
 	}
 	return nil
 }
 
-// ForgetRetired records that one retired version's package files are gone.
-// Removal is no new installer effect, so a review-only earlier plan may also
-// record it.
-func (j Journal) ForgetRetired(ctx context.Context, planID, componentID string, expected Effect, retired Artifact, reason string) (State, error) {
+func retiredFolderIndex(effect Effect, artifact Artifact) int {
+	return slices.IndexFunc(effect.Retired, func(retired Artifact) bool {
+		return sameVersionFolder(retired, artifact)
+	})
+}
+
+// retryRetired rechecks the approved package and the whole Failed effect
+// under the journal lock. It reuses only a proven tree or a pinned download
+// when both the destination and its moved-aside folder are absent.
+func (j Journal) retryRetired(ctx context.Context, expected State, componentID string, artifact Artifact, effect Effect) (State, error) {
+	root, err := installPath(artifact)
+	if err != nil {
+		return expected, err
+	}
+	aside := filepath.Join(filepath.Dir(root), "."+filepath.Base(root)+".removing")
+	refused := fmt.Errorf("The files in %s can't be safely reused, so nothing was changed.", root)
 	var saved State
-	err := cas.ChangeLimitContext(ctx, j.Path, maxJournalBytes, func(raw []byte) ([]byte, error) {
+	err = cas.ChangeLimitContext(ctx, j.Path, maxJournalBytes, func(raw []byte) ([]byte, error) {
 		state, err := decodeState(raw)
 		if err != nil {
 			return nil, err
 		}
-		if state.Plan.ID == "" || state.Plan.ID != planID || state.ApprovedPlanID != planID {
+		currentPin, err := j.ComponentArtifact(state, componentID)
+		if err != nil || !reflect.DeepEqual(state.Plan, expected.Plan) ||
+			state.ApprovedPlanID != state.Plan.ID || !reflect.DeepEqual(currentPin, artifact) ||
+			artifact.NativeResources != nil || artifact.Action != "archive_per_user" {
 			return nil, errors.New("setup plan changed; reload before continuing")
 		}
-		if err := j.Authorize(state.Plan); err != nil {
-			if priorErr := j.recognizePriorPlan(state.Plan); priorErr != nil {
-				return nil, err
-			}
-		}
 		current, ok := state.Effects[componentID]
-		if !ok || !reflect.DeepEqual(current, expected) {
+		if !ok || !reflect.DeepEqual(current, effect) || current.Phase != Failed || current.Removing {
 			return nil, fmt.Errorf("setup component %q changed; reload before continuing", componentID)
 		}
-		index := slices.IndexFunc(current.Retired, func(a Artifact) bool { return reflect.DeepEqual(a, retired) })
-		if index < 0 {
-			return nil, errors.New("this version is not awaiting removal")
+		index := retiredFolderIndex(current, artifact)
+		if index < 0 || !reflect.DeepEqual(current.Retired[index], artifact) ||
+			slices.ContainsFunc(current.Retired[index+1:], func(other Artifact) bool { return sameVersionFolder(other, artifact) }) ||
+			(current.Retained != nil && sameVersionFolder(*current.Retained, artifact)) || absent(aside) != nil {
+			return nil, refused
+		}
+		switch {
+		case absent(root) == nil:
+			if current.StagedPath == "" || verifyFileContext(ctx, current.StagedPath, artifact) != nil ||
+				absent(root) != nil || absent(aside) != nil {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				return nil, refused
+			}
+			current.Phase = Verified
+		default:
+			installed, err := archiveInstalledContext(ctx, artifact, root)
+			if err != nil || !installed || absent(aside) != nil {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				return nil, refused
+			}
+			current.Phase = Staged
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		current.Retired = slices.Delete(slices.Clone(current.Retired), index, index+1)
 		if len(current.Retired) == 0 {
 			current.Retired = nil
 		}
-		if reason != "" {
-			current.Reason = reason
-		}
+		current.Reason = "explicit retry of the update"
 		current.Revision++
 		state.Effects[componentID] = current
 		saved = state
 		return json.Marshal(state)
 	})
-	return saved, err
+	if err != nil {
+		return expected, err
+	}
+	return saved, nil
 }
 
 // Authorize rejects a journal or browser-supplied plan that differs from the
@@ -494,6 +604,9 @@ func activeArtifact(state State, componentID string) (Artifact, error) {
 	if effect.Removing || effect.Phase == Removed {
 		return Artifact{}, errors.New("component is being removed or was removed")
 	}
+	if isCheckedEngine(componentID) && needsReadinessCheck(effect) {
+		return Artifact{}, errors.New(checkedSettledReason)
+	}
 	switch {
 	case ok && component.Artifact != nil && effect.Phase == Installed:
 		return *component.Artifact, nil
@@ -574,7 +687,7 @@ func (s State) Ready() bool {
 		return false
 	}
 	for _, component := range s.Plan.Components {
-		if s.Effects[component.ID].Phase != Installed || s.Effects[component.ID].Removing {
+		if effect := s.Effects[component.ID]; effect.Phase != Installed || effect.Removing || (isCheckedEngine(component.ID) && needsReadinessCheck(effect)) {
 			return false
 		}
 	}

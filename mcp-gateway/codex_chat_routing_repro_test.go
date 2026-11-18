@@ -75,6 +75,9 @@ func TestChaosCodexRoutingBoundAdvertisement(t *testing.T) {
 	if out := helpers[5].call(codexSessionStartTool, map[string]any{}); out.IsError {
 		t.Fatal(out)
 	}
+	// The newer binding retires helpers[4]'s source: the runtime's ended
+	// verdict may end it before its host closes stdio.
+	helpers[4].retired = true
 	waitCount(1)
 	canonical := rows()[0].Context
 	helpers[4].close()

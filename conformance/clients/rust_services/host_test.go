@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	runtimehost "github.com/openabstractions/abstraction-facade/go/runtime"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"github.com/openabstractions/abstractions/conformance/clients/fixture"
 )
 
@@ -20,7 +20,7 @@ func TestPrivateRuntimeDoesNotObserveDefaultProfile(t *testing.T) {
 	if err := os.Mkdir(private, 0700); err != nil {
 		t.Fatal(err)
 	}
-	log, err := logging.OpenFileSink(filepath.Join(private, "records"))
+	log, err := logstore.OpenFileSink(filepath.Join(private, "records"))
 	if err != nil {
 		t.Fatal(err)
 	}

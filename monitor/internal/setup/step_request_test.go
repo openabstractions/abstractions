@@ -39,30 +39,31 @@ func TestStepRequestLeavesCooldownToRuntime(t *testing.T) {
 	}
 }
 
-// A request for a use this computer cannot set up says so in one sentence
-// and asks about no other use.
+// A request for pictures on a computer without an installed picture engine
+// says so in one sentence and asks about no other use. With an engine it
+// asks about pictures only.
 func TestStepRequestForAUseWithNoOffer(t *testing.T) {
 	w := newStepWorld(t)
-	w.apps = bothApps()
 	f := newPictureFake(w)
-	f.offer.Reason = "ComfyUI's registered program is a shared interpreter"
-	s := f.with(w, w.step())
-	s.Requester = &StepRequester{App: "ComfyUI", Use: "image"}
-	if outcome, err := s.Run(context.Background()); err != nil || outcome != stepCannotRun || w.asked != 0 {
+	f.offer.Reason = "the reviewed picture engine is no longer installed"
+	request := func() SetupStep {
+		s := f.with(w, w.step())
+		s.Requester = &StepRequester{App: "Easel Studio", Use: UseImage}
+		return s
+	}
+	if outcome, err := request().Run(context.Background()); err != nil || outcome != stepCannotRun || w.asked != 0 {
 		t.Fatalf("run = %q, %v asked %d", outcome, err, w.asked)
 	}
-	if n := w.last(); n.Body != "ComfyUI asked for pictures, which this computer cannot set up yet." {
+	if n := w.last(); n.Title != "Pictures are unavailable" || n.Body != "Easel Studio asked for pictures. Install a reviewed picture engine from Setup first." {
 		t.Fatalf("notice = %+v", n)
 	}
-	// With the picture offer, an image request asks about pictures only.
 	f.offer.Reason = ""
-	s = f.with(w, w.step())
-	s.Requester = &StepRequester{App: "ComfyUI", Use: "image"}
 	w.answer = false
-	if _, err := s.Run(context.Background()); err != nil || w.asked != 1 {
+	if _, err := request().Run(context.Background()); err != nil || w.asked != 1 {
 		t.Fatalf("image request asked %d, %v", w.asked, err)
 	}
-	if q := w.questions[0]; q.Title != "Set up pictures for ComfyUI?" || q.Instruction != "About 16 GB to download." || !strings.HasPrefix(q.Details, "ComfyUI gets pictures on this computer. ") {
+	if q := w.questions[0]; q.Title != "Set up the account's default picture model?" || q.Instruction != "About 15 GB to download." ||
+		!strings.HasPrefix(q.Details, "Easel Studio asked for this setup. FLUX.2 Klein 4B becomes the default picture model on this account. ") {
 		t.Fatalf("question = %+v", q)
 	}
 }

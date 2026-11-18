@@ -15,11 +15,13 @@ import (
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	model "github.com/openabstractions/abstraction-model/go"
 	rights "github.com/openabstractions/abstraction-rights/go"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsservice "github.com/openabstractions/abstraction-rights/go/authorization"
 	rc "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	router "github.com/openabstractions/abstraction-router/go"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 	"github.com/openabstractions/abstractions/conformance/clients/fixture"
@@ -70,17 +72,17 @@ func TestInstalledResourceRights(t *testing.T) {
 	go func() { rightsDone <- decider.Serve(ctx) }()
 	defer func() { decider.Close(); <-rightsDone }()
 
-	sink, err := logging.OpenFileSink(filepath.Join(dir, "history.jsonl"))
+	sink, err := logstore.OpenFileSink(filepath.Join(dir, "history.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sink.Close()
-	decisions := rc.New(rightsEndpoint)
+	decisions := newIPCDecider(rightsEndpoint)
 	subjects := make(chan rc.Subject, 16)
 	history := host.HistoryPolicyFromRights(decisions)
 	o := host.Options{Endpoint: endpoint("resolver"), LogEndpoint: endpoint("log"), ConfigEndpoint: endpoint("config"), Sink: sink,
 		LogHistoryPolicy: func(ctx context.Context, p *identity.Peer) error {
-			if s, e := rc.SubjectFromPeer(p); e == nil {
+			if s, e := enforce.SubjectFromPeer(p); e == nil {
 				select {
 				case subjects <- s:
 				default:
@@ -146,4 +148,29 @@ func TestInstalledResourceRights(t *testing.T) {
 	set(true)
 	decider.Close()
 	run("outage")
+}
+
+// ipcDecider decides through the IPC decision services: Require with
+// enforce.Require over authorization@1, and the selector checks over the
+// generated authorization@2 client.
+type ipcDecider struct {
+	c *rc.Client
+	s *rwire.SelectorAuthorizationClient
+}
+
+func newIPCDecider(endpoint string) ipcDecider {
+	transport := listen.FrameClient{Endpoint: endpoint}
+	return ipcDecider{rc.NewWithTransport(transport), rwire.NewSelectorAuthorizationClient(transport)}
+}
+
+func (d ipcDecider) Require(ctx context.Context, peer *identity.Peer, action, resource string) error {
+	return enforce.Require(ctx, d.c, peer, action, resource)
+}
+
+func (d ipcDecider) CheckBatchForContext(ctx context.Context, subject rwire.Subject, request rwire.CheckBatchRequest) (rwire.BatchDecision, error) {
+	return d.s.WithContext(ctx).CheckBatchFor(subject, request)
+}
+
+func (d ipcDecider) CheckLegacyOperationForContext(ctx context.Context, subject rwire.Subject, request rwire.LegacyOperationRequest) (rwire.Decision, error) {
+	return d.s.WithContext(ctx).CheckLegacyOperationFor(subject, request)
 }

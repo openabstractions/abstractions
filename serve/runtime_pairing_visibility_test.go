@@ -308,7 +308,7 @@ func TestRemoteLastCallCountsIngressContact(t *testing.T) {
 func TestPairingRecordOutsideCeremonyNotifies(t *testing.T) {
 	for _, blocked := range []bool{false, true} {
 		t.Run(map[bool]string{false: "posted", true: "blocked"}[blocked], func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := testWaitContext(t, context.Background())
 			defer cancel()
 			s := pairingStateFixture(t)
 			a, book := firstUseBook(t)

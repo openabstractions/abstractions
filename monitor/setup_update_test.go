@@ -74,7 +74,7 @@ func TestSetupPlanReviewNamesTheInstalledVersionItReplaces(t *testing.T) {
 	if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &review) != nil {
 		t.Fatalf("plan review: %d %s", got.Code, got.Body.String())
 	}
-	if len(review.Replaces) != 1 || review.Replaces[0].From != "v2026.38.0" || review.Replaces[0].To != "v2026.39.1" ||
+	if len(review.Replaces) != 1 || review.Replaces[0].From != "v2026.38.0" || review.Replaces[0].To != "v2026.39.1+oa.0.9.0" ||
 		!review.Preparable || len(review.Components) != 1 || review.Components[0].Artifact == nil {
 		t.Fatalf("the review does not name the installed Lemonade version it replaces: %+v", review)
 	}

@@ -1,14 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	asks "github.com/openabstractions/abstraction-asks/go"
 	facade "github.com/openabstractions/abstraction-facade/go"
 	identity "github.com/openabstractions/abstraction-identity"
 	iclient "github.com/openabstractions/abstraction-inference/go/client"
@@ -63,24 +64,18 @@ func (e inferenceKeyEdit) valid() bool {
 // offers and the inference operator's server, key, gateway and audit calls.
 // Each service decides this Panel's permission at its own boundary.
 func (p *servicePanel) inferenceRoutes(mux *http.ServeMux, key string) {
-	mux.HandleFunc("/inference", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("k") != key {
-			http.Error(w, "panel key required", 403)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		//unchecked: a failed write means the client is already gone; there is no response left to recover
-		_, _ = io.WriteString(w, panelPage(r, key, "inference", "Models", inferencePage))
-	})
+	mux.HandleFunc("/inference", panelHTMLPage(key, "inference", "Models", inferencePage))
 	mux.HandleFunc("/inference/hosts", guard(key, p.inferenceHosts))
 	mux.HandleFunc("/inference/models", guard(key, p.inferenceModels))
 	mux.HandleFunc("/inference/library", guard(key, p.inferenceLibrary))
+	mux.HandleFunc("/inference/offer-download", guard(key, p.inferenceOfferDownload))
 	mux.HandleFunc("/inference/modalities", guard(key, p.inferenceModalities))
 	mux.HandleFunc("/inference/folder", guard(key, p.inferenceFolder))
 	mux.HandleFunc("/inference/keys", guard(key, p.inferenceKeys))
 	mux.HandleFunc("/inference/audit", guard(key, p.inferenceAudit))
 	mux.HandleFunc("/inference/requests", guard(key, p.inferenceRequests))
 	mux.HandleFunc("/inference/gateway", guard(key, p.inferenceGateway))
+	mux.HandleFunc("/inference/standard-port", guard(key, p.inferenceStandardPort))
 }
 
 // inferenceModalities drains the service's stable pages within the existing call
@@ -258,6 +253,66 @@ func (p *servicePanel) inferenceGateway(w http.ResponseWriter, r *http.Request) 
 	panelJSON(w, result)
 }
 
+// inferenceStandardPortEdit sets the standard-port setting at the listed
+// revision: the standard port switch and the extension origins.
+type inferenceStandardPortEdit struct {
+	Revision         string   `json:"revision"`
+	StandardPort     bool     `json:"standard_port"`
+	ExtensionOrigins []string `json:"extension_origins"`
+}
+
+func (e inferenceStandardPortEdit) valid() bool {
+	if !rightsText(e.Revision, 128) || len(e.ExtensionOrigins) > 16 {
+		return false
+	}
+	for _, origin := range e.ExtensionOrigins {
+		if !rightsText(origin, 128) {
+			return false
+		}
+	}
+	return true
+}
+
+// inferenceStandardPort reads the standard-port setting, or writes it through
+// operator@1 SetOllama, which the runtime applies before replying. The
+// runtime refuses an origin that is not exactly one extension origin.
+func (p *servicePanel) inferenceStandardPort(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" && r.Method != "POST" {
+		http.Error(w, "GET or POST required", 405)
+		return
+	}
+	var edit inferenceStandardPortEdit
+	if r.Method == "POST" {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&edit); err != nil || !edit.valid() {
+			http.Error(w, "invalid standard port edit", 400)
+			return
+		}
+	}
+	ctx, cancel := panelCall(r)
+	defer cancel()
+	operator, err := panelMachine().ResolveInferenceOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		panelError(w, err)
+		return
+	}
+	var result any
+	if r.Method == "GET" {
+		result, err = readStandardPort(ctx, operator)
+	} else {
+		if edit.ExtensionOrigins == nil {
+			edit.ExtensionOrigins = []string{}
+		}
+		p.logAction(ctx, "inference.standard_port.set", map[string]string{"inference.standard_port": strconv.FormatBool(edit.StandardPort),
+			"inference.extension_origins": strings.Join(edit.ExtensionOrigins, " "), "inference.revision": edit.Revision})
+		result, err = operator.SetOllama(ctx, edit.Revision, edit.StandardPort, edit.ExtensionOrigins)
+	}
+	if err != nil {
+		panelError(w, err)
+		return
+	}
+	panelJSON(w, result)
+}
+
 func (p *servicePanel) inferenceHosts(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" && r.Method != "POST" {
 		http.Error(w, "GET or POST required", 405)
@@ -322,7 +377,9 @@ func (p *servicePanel) inferenceKeys(w http.ResponseWriter, r *http.Request) {
 		// The key itself is never logged; the page shows it once.
 		p.logAction(ctx, "inference.key.issue", map[string]string{"inference.program": edit.Program, "inference.credential": edit.Credential})
 		w.Header().Set("Cache-Control", "no-store")
-		result, err = operator.IssueKey(ctx, edit.Program, edit.Credential)
+		var issued iclient.KeyIssued
+		issued, err = operator.IssueKey(ctx, edit.Program, edit.Credential)
+		result = mintedKeyView(issued)
 	case "revoke":
 		p.logAction(ctx, "inference.key.revoke", map[string]string{"inference.program": edit.Program})
 		result, err = operator.RevokeKey(ctx, edit.Program)
@@ -332,6 +389,23 @@ func (p *servicePanel) inferenceKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	panelJSON(w, result)
+}
+
+// mintedKeyView is an issued key as the page shows it once: a key minted for
+// a script host carries the script-host warning's sentence (architect ruling
+// 40, 2026-11-24), shown beside the key.
+func mintedKeyView(issued iclient.KeyIssued) any {
+	if issued.Record == nil {
+		return issued
+	}
+	_, sentence, ok := asks.ScriptHostWarning(issued.Record.Program, asks.Publisher{})
+	if !ok {
+		return issued
+	}
+	return struct {
+		iclient.KeyIssued
+		Warning string
+	}{issued, sentence}
 }
 
 func (p *servicePanel) inferenceAudit(w http.ResponseWriter, r *http.Request) {
@@ -393,4 +467,10 @@ func (p *servicePanel) inferenceRequests(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	panelJSON(w, page)
+}
+
+// readStandardPort is operator@1's standard-port read.
+func readStandardPort(ctx context.Context, operator *iclient.Operator) (any, error) {
+	state, err := operator.Ollama(ctx)
+	return state, err
 }

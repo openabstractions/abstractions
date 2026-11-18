@@ -74,7 +74,7 @@ func TestSeedGuestDependenciesRecordsCarriedPeers(t *testing.T) {
 	if installerSkips(t, config, "@guest/plugin") {
 		t.Fatal("an empty folder already satisfies the installer")
 	}
-	got, err := seedGuestDependencies(config, root, filepath.Join(plugin, "package.json"))
+	got, err := seedGuestDependencies(t.Context(), config, root, filepath.Join(plugin, "package.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestSeedGuestDependenciesRecordsCarriedPeers(t *testing.T) {
 		t.Fatal("a peer the package lacks was recorded")
 	}
 	// Seeding again is the same record.
-	if again, err := seedGuestDependencies(config, root, filepath.Join(plugin, "package.json")); err != nil || !reflect.DeepEqual(again, got) {
+	if again, err := seedGuestDependencies(t.Context(), config, root, filepath.Join(plugin, "package.json")); err != nil || !reflect.DeepEqual(again, got) {
 		t.Fatalf("again %v %v", again, err)
 	}
 }
@@ -100,14 +100,88 @@ func TestSeedGuestDependenciesWithoutCarriedPeersWritesNothing(t *testing.T) {
 	plugin := filepath.Join(root, "plugin")
 	writeGuestJSON(t, filepath.Join(plugin, "package.json"), map[string]any{"peerDependencies": map[string]string{"@guest/plugin": "^1"}})
 	config := filepath.Join(t.TempDir(), "guest")
-	if got, err := seedGuestDependencies(config, root, filepath.Join(plugin, "package.json")); err != nil || got != nil {
+	if got, err := seedGuestDependencies(t.Context(), config, root, filepath.Join(plugin, "package.json")); err != nil || got != nil {
 		t.Fatalf("%v %v", got, err)
 	}
 	if _, err := os.Stat(config); !os.IsNotExist(err) {
 		t.Fatalf("the folder was written: %v", err)
 	}
 	writeGuestJSON(t, filepath.Join(root, "node_modules", "@guest", "plugin", "package.json"), map[string]string{"name": "other", "version": "1"})
-	if _, err := seedGuestDependencies(config, root, filepath.Join(plugin, "package.json")); err == nil {
+	if _, err := seedGuestDependencies(t.Context(), config, root, filepath.Join(plugin, "package.json")); err == nil {
 		t.Fatal("a peer folder naming another package was recorded")
+	}
+}
+
+func TestSeedGuestDependenciesUsesTheInstallersRoster(t *testing.T) {
+	plugin := filepath.Join(t.TempDir(), "plugin")
+	manifest := filepath.Join(plugin, "package.json")
+	writeGuestJSON(t, manifest, map[string]any{"peerDependencies": map[string]string{"other": "*"}})
+	writeGuestJSON(t, filepath.Join(plugin, "node_modules", "other", "package.json"), map[string]string{"name": "other", "version": "9.0.0"})
+	seed := filepath.Join(plugin, "installer", "guest-dependencies.json")
+	writeGuestJSON(t, seed, map[string]string{"@guest/plugin": "1.18.34"})
+	config := filepath.Join(t.TempDir(), "guest")
+	got, err := seedGuestDependencies(t.Context(), config, plugin, manifest)
+	if err != nil || !reflect.DeepEqual(got, []string{"@guest/plugin@1.18.34"}) {
+		t.Fatalf("recorded %v, error %v", got, err)
+	}
+	if !installerSkips(t, config, "@guest/plugin") || installerSkips(t, config, "other") {
+		t.Fatal("the box's npm records differ from the selected installer's roster")
+	}
+	writeGuestJSON(t, seed, map[string]string{})
+	if got, err := seedGuestDependencies(t.Context(), config, plugin, manifest); err != nil || got != nil {
+		t.Fatalf("explicitly empty installed roster used another layout: %v, error %v", got, err)
+	}
+	for name, path := range map[string][]string{
+		"package.json":      {"dependencies"},
+		"package-lock.json": {"packages", "", "dependencies"},
+	} {
+		raw, err := os.ReadFile(filepath.Join(config, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var value any
+		if err := json.Unmarshal(raw, &value); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range path {
+			object, ok := value.(map[string]any)
+			if !ok {
+				t.Fatalf("%s is missing %q in %s", name, key, raw)
+			}
+			value = object[key]
+		}
+		if dependencies, ok := value.(map[string]any); !ok || len(dependencies) != 0 {
+			t.Fatalf("%s retains dependencies after reusing the home: %s", name, raw)
+		}
+	}
+}
+
+func TestSeedGuestDependenciesRefusesAnInvalidPreparedRosterBeforeWriting(t *testing.T) {
+	plugin := filepath.Join(t.TempDir(), "plugin")
+	manifest := filepath.Join(plugin, "package.json")
+	writeGuestJSON(t, manifest, map[string]any{"peerDependencies": map[string]string{"other": "*"}})
+	writeGuestJSON(t, filepath.Join(plugin, "node_modules", "other", "package.json"), map[string]string{"name": "other", "version": "9.0.0"})
+	seed := filepath.Join(plugin, "installer", "guest-dependencies.json")
+	if err := os.Mkdir(filepath.Dir(seed), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for label, raw := range map[string]string{
+		"invalid name":   `{"../elsewhere":"1.0.0"}`,
+		"not a version":  `{"@guest/plugin":"file:../elsewhere"}`,
+		"duplicate name": `{"other":"1.0.0","other":"2.0.0"}`,
+		"absent object":  `null`,
+	} {
+		t.Run(label, func(t *testing.T) {
+			if err := os.WriteFile(seed, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			config := filepath.Join(t.TempDir(), "guest")
+			if _, err := seedGuestDependencies(t.Context(), config, plugin, manifest); err == nil {
+				t.Fatal("an invalid installer roster was accepted")
+			}
+			if _, err := os.Stat(config); !os.IsNotExist(err) {
+				t.Fatalf("invalid roster wrote a config: %v", err)
+			}
+		})
 	}
 }

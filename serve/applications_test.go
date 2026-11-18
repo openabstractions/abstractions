@@ -140,7 +140,7 @@ func TestApplicationNativeNodePresenceUsesBoundProgram(t *testing.T) {
 	}()
 	staging := privatetest.Dir(t)
 	copyTree(t, filepath.Join(root, "openabstractions-flat", "abstraction-identity", "javascript"), filepath.Join(staging, "node_modules", "@openabstractions", "ipc"))
-	connector, err := os.ReadFile(filepath.Join(root, "adopters", "opencode", "runtime-connector.js"))
+	connector, err := os.ReadFile(filepath.Join("testdata", "opencode", "runtime-connector.js"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -605,6 +605,16 @@ func TestApplicationNativeDirectoryUsesBoundProgram(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A legacy launch needs the program's saved Registry image and digest.
+	if err := d.attachApplicationV3(ctx, registration1459Decoder); err != nil {
+		t.Fatal(err)
+	}
+	d.programKeepImage = registry3SyntheticKeepImage
+	image, err := os.ReadFile(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveActivationFixtureImage(t, d, applicationV3Source{Program: program, FileKey: identity.ProgramKey(program), Proof: identity.ProofUnsigned, ImageSHA256: applicationV3Hash(image)})
 	readiness := wire.ApplicationInterface{Name: "tools", Protocol: "mcp"}
 	if r := d.register(ctx, operator, wire.ApplicationDescriptor{Name: "editor", Program: program, Title: "Editor", Activation: &wire.ApplicationActivationRecipe{Arguments: []string{"--fixture"}, Readiness: readiness, ReadinessTimeoutMs: 1000}}); r.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(r)
@@ -703,28 +713,28 @@ func TestApplicationRuntimeCompositionAndOperatorAuthority(t *testing.T) {
 	options := gatedRuntime(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	apps, err := client.NewVerified(options.endpoint, runtimeExpectation(t)).ResolveApplications(ctx, client.Requirements{Scope: client.ScopeLocal})
+	apps, err := client.NewVerified(options.endpoint, runtimeExpectation(t)).ResolveApplicationsV2(ctx, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
 	descriptor := wire.ApplicationDescriptor{Name: "editor", Program: filepath.Join(options.stateDir, "editor.exe"), Title: "Editor"}
-	result, err := apps.Register(ctx, descriptor)
+	result, err := apps.WithContext(ctx).Register(descriptor)
 	if err != nil || result.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(result, err)
 	}
-	page, err := apps.Observe(ctx, "", 0)
+	page, err := apps.WithContext(ctx).Observe("", 0)
 	if err != nil || page.Outcome != wire.ApplicationOutcomePage || len(page.Applications) != 0 {
 		t.Fatal("operator management must not imply visibility", page, err)
 	}
-	activation, err := apps.Activate(ctx, "editor")
+	activation, err := apps.WithContext(ctx).Activate("editor")
 	if err != nil || activation.Outcome != wire.ApplicationActivationOutcomeForbidden {
 		t.Fatal("operator management must not imply activation", activation, err)
 	}
-	presence, err := apps.Announce(ctx, wire.ApplicationPresence{Application: "editor", LeaseMs: 1000, Interfaces: []wire.ApplicationInterface{}, Contexts: []wire.ApplicationContext{}})
+	presence, err := apps.WithContext(ctx).Announce(wire.ApplicationPresence{Application: "editor", LeaseMs: 1000, Interfaces: []wire.ApplicationInterface{}, Contexts: []wire.ApplicationContext{}})
 	if err != nil || presence.Outcome != wire.ApplicationOutcomeForbidden {
 		t.Fatal(presence, err)
 	}
-	result, err = apps.Remove(ctx, "editor")
+	result, err = apps.WithContext(ctx).Remove("editor")
 	if err != nil || result.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(result, err)
 	}
@@ -796,7 +806,7 @@ func TestApplicationCancellationDuringPolicyReturnsNoPartialSnapshot(t *testing.
 	}
 }
 func TestApplicationLocalDirectoryRejectsRemoteRequirement(t *testing.T) {
-	_, err := client.NewUnverified("unused").ResolveApplications(context.Background(), client.Requirements{Scope: client.ScopeRemote})
+	_, err := client.NewUnverified("unused").ResolveApplicationsV2(context.Background(), client.Requirements{Scope: client.ScopeRemote})
 	if err == nil {
 		t.Fatal("local directory accepted remote placement")
 	}

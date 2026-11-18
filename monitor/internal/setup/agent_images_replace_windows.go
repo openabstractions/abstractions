@@ -115,8 +115,7 @@ func replaceAgentImageAtBackup(ctx context.Context, target string, oldPin agentR
 			return result, err
 		}
 		backup = reservation.Name()
-		// A concurrent set-aside sweep may already have removed the empty
-		// reservation; the no-replace rename below refuses any new occupant.
+		// The no-replace rename below refuses any new occupant of the freed name.
 		closeErr := reservation.Close()
 		removeErr := os.Remove(backup)
 		if errors.Is(removeErr, os.ErrNotExist) {
@@ -181,14 +180,14 @@ func openReplacementFile(ctx context.Context, parent fileid.Handle, name string,
 		return fail(err)
 	}
 	if !id.Equal(pin.ID) || id.IsDir() || id.Links() != 1 {
-		return fail(errors.New("helper replacement object changed"))
+		return fail(AgentStop(ErrAgentStopChanged, errors.New("helper replacement object changed")))
 	}
 	stat, err := f.Stat()
 	if err != nil {
 		return fail(err)
 	}
 	if !stat.Mode().IsRegular() || stat.Size() != pin.Bytes {
-		return fail(errors.New("helper replacement size changed"))
+		return fail(AgentStop(ErrAgentStopChanged, errors.New("helper replacement size changed")))
 	}
 	hash := sha256.New()
 	reader := &replacementReader{ctx: ctx, file: f}
@@ -197,7 +196,7 @@ func openReplacementFile(ctx context.Context, parent fileid.Handle, name string,
 		return fail(err)
 	}
 	if n != pin.Bytes || string(hash.Sum(nil)) != string(pin.Hash[:]) {
-		return fail(errors.New("helper replacement content changed"))
+		return fail(AgentStop(ErrAgentStopChanged, errors.New("helper replacement content changed")))
 	}
 	return f, nil
 }

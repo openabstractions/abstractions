@@ -77,7 +77,7 @@ func retainedRef(path, requestKey string, create bool) (asks.RequestRef, error) 
 
 // postDone posts the held notification for an accepted download.
 func postDone(ctx context.Context, selected *facade.Machine, ref asks.RequestRef, operationID, name string, size int64, out io.Writer) error {
-	notifications, err := selected.ResolveAsksNotifications(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	notifications, err := selected.ResolveAsksNotification(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return fmt.Errorf("notification service: %w", err)
 	}
@@ -112,7 +112,7 @@ func postDone(ctx context.Context, selected *facade.Machine, ref asks.RequestRef
 // notificationOutcome reads the recorded choice. copy reports whether the
 // person chose Copy now; ack acknowledges the result once the caller acted on it.
 func notificationOutcome(ctx context.Context, selected *facade.Machine, ref asks.RequestRef, out io.Writer) (copy bool, ack func() error, err error) {
-	notifications, err := selected.ResolveAsksNotifications(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	notifications, err := selected.ResolveAsksNotification(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return false, nil, fmt.Errorf("notification service: %w", err)
 	}

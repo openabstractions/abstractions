@@ -71,7 +71,8 @@ func (s *messageStore) markSenderRemoved(ctx context.Context, key, token string)
 	}); err != nil {
 		return err
 	}
-	return cas.ChangeLimitContext(ctx, s.recordPath(key), messageRecordLimit, func(raw []byte) ([]byte, error) {
+	changed := false
+	err = cas.ChangeLimitContext(ctx, s.recordPath(key), messageRecordLimit, func(raw []byte) ([]byte, error) {
 		var record messageRecord
 		if messageStoredJSON(raw, &record) != nil || record.Token != token {
 			return nil, errors.New("messages: sender occurrence changed")
@@ -80,8 +81,13 @@ func (s *messageStore) markSenderRemoved(ctx context.Context, key, token string)
 			return raw, nil
 		}
 		record.SenderRemoved = true
+		changed = true
 		return json.Marshal(record)
 	})
+	if err == nil && changed {
+		s.progressRecordChanged(ctx, key, token)
+	}
+	return err
 }
 
 func messageDeliveryReport(record *messageRecord, request *msg.SendRequest, state msg.Delivery, reason msg.UndeliveredReason) string {
@@ -157,13 +163,18 @@ func (s *messageStore) finishDeliveryOf(ctx context.Context, key, token string, 
 			return err
 		}
 	}
-	if state == msg.DeliveryDelivered {
+	if state == msg.DeliveryDelivered || reason == msg.UndeliveredReasonReceiverGone {
 		current, err := s.currentState(ctx, key, record)
 		if err != nil {
 			return err
 		}
 		if current.Refused || current.Held {
-			return nil
+			if state == msg.DeliveryDelivered {
+				return nil
+			}
+			// The serialized terminal transition must not disclose an archive
+			// to a sender whose accepted request is still awaiting permission.
+			reason = msg.UndeliveredReasonRefused
 		}
 	}
 	request, err := decodeRetainedMessageRequest(record.Spec)
@@ -197,7 +208,8 @@ func (s *messageStore) finishDeliveryOf(ctx context.Context, key, token string, 
 			current.AuditDone = false
 			if state == msg.DeliveryDelivered {
 				current.Acked = true
-			} else if reason == msg.UndeliveredReasonRefused || reason == msg.UndeliveredReasonReceiverRemoved || reason == msg.UndeliveredReasonPeerRemoved || reason == msg.UndeliveredReasonContextClosed || reason == msg.UndeliveredReasonLost {
+			} else if reason == msg.UndeliveredReasonRefused || reason == msg.UndeliveredReasonReceiverRemoved || reason == msg.UndeliveredReasonPeerRemoved || reason == msg.UndeliveredReasonContextClosed ||
+				reason == msg.UndeliveredReasonReceiverGone || reason == msg.UndeliveredReasonLost {
 				// Delivery safety cannot wait for a TaskState event-log slot.
 				current.Refused, current.Held = true, false
 			}
@@ -213,6 +225,11 @@ func (s *messageStore) finishDeliveryOf(ctx context.Context, key, token string, 
 	}
 	if err == nil {
 		s.advance()
+		s.progressRecordChanged(ctx, key, token)
+		if state == msg.DeliveryUndelivered && next.Report != "" {
+			// Fail open: a notice without its chain wakes at the hop limit.
+			_ = s.recordNoticeChain(ctx, key, token, record)
+		}
 		if err := s.retainDeliveryEcho(ctx, key, token, next); err != nil {
 			if !errors.Is(err, errMessageStateInvalid) {
 				return err
@@ -271,6 +288,8 @@ func (s *messageStore) publishDeliveryReport(ctx context.Context, key, token str
 		if err := s.publishMessageEvent(ctx, actor, ref, func() error { return nil }); err != nil {
 			return err
 		}
+		// Waiting headers see the published report and its wake at once.
+		s.advance()
 	}
 	return s.markDeliveryReported(ctx, key, token, delivery.Report)
 }
@@ -305,6 +324,14 @@ func (s *messageStore) recoverDeliveryEvent(ctx context.Context, actor messageAc
 func (s *messageStore) observeDeliveryReport(ctx context.Context, actor messageActor, ref messageEventRef) error {
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
+	if err := s.observeDeliveryReportLocked(ctx, actor, ref); err != nil {
+		return err
+	}
+	// The acknowledged report wakes nothing more.
+	return s.removeNotice(ctx, ref.Key, ref.Token)
+}
+
+func (s *messageStore) observeDeliveryReportLocked(ctx context.Context, actor messageActor, ref messageEventRef) error {
 	dir := s.eventPath(actor)
 	return cas.ChangeLimitContext(ctx, filepath.Join(dir, "head.json"), 4096, func(raw []byte) ([]byte, error) {
 		head, err := readMessageEventHead(raw)
@@ -354,9 +381,9 @@ func (s *messageStore) markDeliveryReported(ctx context.Context, key, token, rep
 			}
 		}
 	}
-	err := cas.ChangeLimitContext(ctx, s.recordPath(key), messageRecordLimit, func(raw []byte) ([]byte, error) {
+	return cas.ChangeLimitContext(ctx, s.recordPath(key), messageRecordLimit, func(raw []byte) ([]byte, error) {
 		if raw == nil {
-			return nil, cas.ErrNoValue
+			return raw, nil
 		}
 		var profile struct{ Profile string }
 		if err := json.Unmarshal(raw, &profile); err != nil {
@@ -385,10 +412,6 @@ func (s *messageStore) markDeliveryReported(ctx context.Context, key, token, rep
 		record.Delivery.Fold = nil
 		return json.Marshal(record)
 	})
-	if errors.Is(err, cas.ErrNoValue) {
-		return nil
-	}
-	return err
 }
 
 func deliveryReportMatches(delivery *messageDeliveryState, report string) bool {

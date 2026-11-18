@@ -247,6 +247,14 @@ func (r *chaosRuntime) Reply(string, string, string, string) (msg.SendResult, er
 	return msg.SendResult{}, errChaosPipe
 }
 
+func (r *chaosRuntime) RequestFullTools(string, string, msg.FullToolsRequest) (msg.FullToolsResult, error) {
+	return msg.FullToolsResult{Outcome: msg.FullToolsOutcomeForbidden}, nil
+}
+
+func (r *chaosRuntime) PersonTurn(string, string) (msg.TurnWakeResult, error) {
+	return msg.TurnWakeResult{Outcome: msg.OutcomePage}, nil
+}
+
 func (r *chaosRuntime) TurnWake(_, _, wake string) (msg.TurnWakeResult, error) {
 	r.mu.Lock()
 	r.turnWakes = append(r.turnWakes, wake)
@@ -413,17 +421,23 @@ type chaosImageKey struct{}
 
 // chaosHelper is one helper connection and the host's client session.
 type chaosHelper struct {
-	t        *testing.T
-	thread   string
-	session  *mcp.ClientSession
-	hostIn   io.WriteCloser
-	done     chan error
+	t       *testing.T
+	thread  string
+	session *mcp.ClientSession
+	hostIn  io.WriteCloser
+	done    chan error
+	// parked marks a helper the test refused: its row ends connection_end.
+	parked   bool
 	status   *messagesInboxStatus
 	dir      string
 	diagCtx  context.Context
 	closed   bool
 	backend  *chaosBackend
 	toServer *io.PipeWriter
+	// retired marks a helper whose chat a newer helper bound. The runtime
+	// answers its source ended, a final verdict that may end it before the
+	// host closes stdio.
+	retired bool
 }
 
 // shortenAgentTiming runs the production cadences on a short clock.
@@ -499,11 +513,11 @@ func startChaosHelperConfigured(t *testing.T, runtime *chaosRuntime, queue *chao
 				return err
 			}
 			if application == "oa-opencode-integration" {
-				return runOpenCodeChatServerID(ctx, server, b.(*messagesBackend), &mcp.IOTransport{Reader: guardStdioLines(fromHost, nil), Writer: toHost, MaxLineLength: agentStdioLineLimit + 1}, hostID)
+				return runOpenCodeChatServerID(ctx, server, b.(*messagesBackend), guardedStdio(fromHost, toHost, nil), hostID)
 			}
 			return runNativeMCPServerTransport(ctx, server, b, dir, queue.driver(runtime), func(context.Context, func(context.Context, string) ([]byte, error)) (codexReceiverCLI, func() error, error) {
 				return chaosCLI{}, func() error { return nil }, nil
-			}, &mcp.IOTransport{Reader: guardStdioLines(fromHost, nil), Writer: toHost, MaxLineLength: agentStdioLineLimit + 1})
+			}, guardedStdio(fromHost, toHost, nil))
 		})
 		_ = toHost.Close()
 	}()
@@ -520,7 +534,7 @@ func startChaosHelperConfigured(t *testing.T, runtime *chaosRuntime, queue *chao
 // A transport error fails the test: the connection must stay open.
 func (h *chaosHelper) call(name string, arguments map[string]any) *mcp.CallToolResult {
 	h.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testBound(h.t))
 	defer cancel()
 	out, err := h.session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: arguments, Meta: mcp.Meta{"threadId": h.thread}})
 	if err != nil {
@@ -634,14 +648,31 @@ func (h *chaosHelper) refused(out *mcp.CallToolResult) {
 }
 
 // recovered polls until a tool call succeeds again and returns how long it
-// took.
-func (h *chaosHelper) recovered(within time.Duration) time.Duration {
+// took. Host load sets the pace; the test's deadline bounds the wait.
+func (h *chaosHelper) recovered() time.Duration {
 	h.t.Helper()
 	start := time.Now()
+	within := testBound(h.t)
 	for {
 		out := h.wait()
-		if !out.IsError && len(out.Content) == 1 {
-			text := out.Content[0].(*mcp.TextContent).Text
+		fields, structured := out.StructuredContent.(map[string]any)
+		flag, hasFlag := fields["peer_full_tools"]
+		contentMatches := (structured || out.StructuredContent == nil) && !hasFlag && len(out.Content) == 1
+		if allowed, ok := flag.(bool); hasFlag && ok && len(out.Content) == 2 {
+			want := "This turn can read and reply. To do more, call oa_messages_request_full_tools to ask the person."
+			if allowed {
+				want = "The person allowed full use of your tools for the messages this turn has read. Continue the task. Check this again after each read."
+			}
+			guide, ok := out.Content[1].(*mcp.TextContent)
+			contentMatches = ok && guide != nil && guide.Text == want && guide.Annotations != nil &&
+				len(guide.Annotations.Audience) == 1 && guide.Annotations.Audience[0] == "assistant"
+		}
+		var first *mcp.TextContent
+		if len(out.Content) != 0 {
+			first, _ = out.Content[0].(*mcp.TextContent)
+		}
+		if !out.IsError && contentMatches && first != nil {
+			text := first.Text
 			for _, line := range strings.Split(text, "\n") {
 				if strings.HasPrefix(line, "OA_UNTRUSTED_") {
 					parts := strings.Split(text, line)
@@ -657,7 +688,11 @@ func (h *chaosHelper) recovered(within time.Duration) time.Duration {
 		}
 		h.refused(out)
 		if time.Since(start) > within {
-			h.t.Fatalf("no successful tool call within %v; last: %s", within, out.Content[0].(*mcp.TextContent).Text)
+			var last string
+			if first != nil {
+				last = first.Text
+			}
+			h.t.Fatalf("no successful tool call within %v; last: %s", within, last)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
@@ -674,11 +709,17 @@ func (h *chaosHelper) close() {
 		if err != nil {
 			h.t.Errorf("stdio EOF ended the helper with %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testBound(h.t)):
 		h.t.Error("the helper did not end after the host closed stdio")
 	}
 	rows := readAgentDiagnostics(context.Background(), h.dir)
-	if len(rows) != 1 || rows[0].Phase != "stdio_end" || rows[0].Cause != "eof" {
+	switch {
+	case len(rows) != 1:
+		h.t.Errorf("lifecycle end not recorded: %+v", rows)
+	case rows[0].Phase == "stdio_end" && rows[0].Cause == "eof":
+	case rows[0].Phase == "connection_end" && (h.retired && rows[0].Cause == "inbox_ended" || h.parked):
+		// A parked connection ended with its verdict as cause.
+	default:
 		h.t.Errorf("lifecycle end not recorded: %+v", rows)
 	}
 }
@@ -691,9 +732,11 @@ func (h *chaosHelper) record() agentDiagnosticRecord {
 	return rows[0]
 }
 
-// woken waits until the receiver has queued want wakes in total.
-func woken(t *testing.T, queue *chaosQueue, want int, within time.Duration) {
+// woken waits until the receiver has queued want wakes in total, within the
+// test's deadline.
+func woken(t *testing.T, queue *chaosQueue, want int) {
 	t.Helper()
+	within := testBound(t)
 	deadline := time.Now().Add(within)
 	for {
 		total, _ := queue.snapshot()
@@ -714,7 +757,7 @@ func woken(t *testing.T, queue *chaosQueue, want int, within time.Duration) {
 func chaosStart(t *testing.T, runtime *chaosRuntime, queue *chaosQueue, index int) *chaosHelper {
 	t.Helper()
 	h := startChaosHelper(t, runtime, queue, index)
-	h.recovered(5 * time.Second)
+	h.recovered()
 	return h
 }
 
@@ -727,7 +770,7 @@ func TestChaosRuntimeRestartUnderLiveHelper(t *testing.T) {
 		h.refused(h.wait())
 		time.Sleep(time.Duration(round%4) * 200 * time.Millisecond)
 		runtime.set(func(r *chaosRuntime) { r.down = false })
-		h.recovered(5 * time.Second)
+		h.recovered()
 		// The runtime's epoch changed, but it has delivered no new message.
 		// Give the receiver several shortened watch/cooldown cadences.
 		time.Sleep(200 * time.Millisecond)
@@ -735,7 +778,7 @@ func TestChaosRuntimeRestartUnderLiveHelper(t *testing.T) {
 			t.Fatalf("runtime restart re-woke pending messages: got %d, want %d", total, round-1)
 		}
 		runtime.deliver()
-		woken(t, queue, round, 5*time.Second)
+		woken(t, queue, round)
 		h.consumePointer(queue)
 	}
 	if record := h.record(); record.Losses < chaosRounds || record.Phase != "started" {
@@ -750,7 +793,7 @@ func TestChaosSingleForbiddenObservationRecoversAndSuccessResetsConfirmation(t *
 	for round := 1; round <= chaosRounds; round++ {
 		runtime.set(func(r *chaosRuntime) { r.headerForbiddenOnce = 1 })
 		runtime.deliver()
-		woken(t, queue, round, 5*time.Second)
+		woken(t, queue, round)
 		h.consumePointer(queue)
 		runtime.mu.Lock()
 		remaining, refusals := runtime.headerForbiddenOnce, runtime.headerForbiddenReads
@@ -758,7 +801,7 @@ func TestChaosSingleForbiddenObservationRecoversAndSuccessResetsConfirmation(t *
 		if remaining != 0 || refusals != round {
 			t.Fatalf("round %d: transient forbidden not exercised: remaining=%d refusals=%d", round, remaining, refusals)
 		}
-		h.recovered(5 * time.Second)
+		h.recovered()
 	}
 }
 
@@ -767,11 +810,11 @@ func TestChaosTransientHeaderObservationRecoversAndConfirmedForbiddenIsFinal(t *
 	runtime, queue := newChaosRuntime(), new(chaosQueue)
 	h := chaosStart(t, runtime, queue, 0)
 	runtime.deliver()
-	woken(t, queue, 1, 5*time.Second)
+	woken(t, queue, 1)
 	h.consumePointer(queue)
 	runtime.set(func(r *chaosRuntime) { r.headerUnavailable = 1 })
 	runtime.deliver()
-	woken(t, queue, 2, 5*time.Second)
+	woken(t, queue, 2)
 	h.consumePointer(queue)
 	runtime.mu.Lock()
 	remaining := runtime.headerUnavailable
@@ -823,12 +866,12 @@ func TestChaosPipeDropsMidCall(t *testing.T) {
 		select {
 		case out := <-result:
 			h.refused(out)
-		case <-time.After(10 * time.Second):
+		case <-time.After(testBound(t)):
 			t.Fatal("the call in flight never answered")
 		}
-		h.recovered(5 * time.Second)
+		h.recovered()
 		runtime.deliver()
-		woken(t, queue, round, 5*time.Second)
+		woken(t, queue, round)
 		h.consumePointer(queue)
 	}
 }
@@ -844,9 +887,9 @@ func TestChaosLeaseLapsesWhileAsleep(t *testing.T) {
 		time.Sleep(agentPresenceLease * 2)
 		h.refused(h.wait())
 		runtime.set(func(r *chaosRuntime) { r.down = false })
-		h.recovered(5 * time.Second)
+		h.recovered()
 		runtime.deliver()
-		woken(t, queue, round, 5*time.Second)
+		woken(t, queue, round)
 		h.consumePointer(queue)
 	}
 	if record := h.record(); record.Readmitted < chaosRounds {
@@ -860,9 +903,9 @@ func TestChaosRuntimeForgetsBinding(t *testing.T) {
 	h := chaosStart(t, runtime, queue, 0)
 	for round := 1; round <= chaosRounds; round++ {
 		runtime.restart(false) // leases and holders gone, runtime up
-		h.recovered(5 * time.Second)
+		h.recovered()
 		runtime.deliver()
-		woken(t, queue, round, 5*time.Second)
+		woken(t, queue, round)
 		h.consumePointer(queue)
 	}
 }
@@ -878,7 +921,7 @@ func TestChaosCodexQueueFails(t *testing.T) {
 		_, before := queue.snapshot()
 		runtime.deliver()
 		// The failed queue's outcome is unknown: it is never retried.
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(testBound(t))
 		for {
 			if _, attempts := queue.snapshot(); attempts == before+1 {
 				break
@@ -895,7 +938,7 @@ func TestChaosCodexQueueFails(t *testing.T) {
 		// A later message waits behind the unknown pointer while ordinary
 		// reads recover. If the host delivers that pointer, its exact ticket
 		// clears the slot and the higher key wakes once.
-		h.recovered(5 * time.Second)
+		h.recovered()
 		runtime.deliver()
 		time.Sleep(200 * time.Millisecond)
 		if _, attempts := queue.snapshot(); attempts != before+1 {
@@ -928,9 +971,9 @@ func TestChaosUnknownFieldFromRuntime(t *testing.T) {
 		for i := 0; i < 3; i++ {
 			h.refused(h.wait())
 		}
-		h.recovered(5 * time.Second)
+		h.recovered()
 		runtime.deliver()
-		woken(t, queue, round, 5*time.Second)
+		woken(t, queue, round)
 		h.consumePointer(queue)
 	}
 }
@@ -946,7 +989,7 @@ func TestChaosHostSendsUnknownFieldsAndBadLines(t *testing.T) {
 		if out := h.call(gateway.ToolMessagesWait, map[string]any{"wait_ms": 0, "unexpected_field": round}); !out.IsError {
 			t.Fatal("arguments outside the schema were accepted")
 		}
-		h.recovered(5 * time.Second)
+		h.recovered()
 	}
 }
 
@@ -991,17 +1034,17 @@ func TestChaosSevenConcurrentHelpers(t *testing.T) {
 		t.FailNow()
 	}
 	for _, h := range helpers {
-		h.recovered(5 * time.Second)
+		h.recovered()
 	}
 	for round := 1; round <= chaosRounds; round++ {
 		runtime.restart(round%2 == 0)
 		time.Sleep(time.Duration(round%3) * 150 * time.Millisecond)
 		runtime.set(func(r *chaosRuntime) { r.down = false })
 		for _, h := range helpers {
-			h.recovered(10 * time.Second)
+			h.recovered()
 		}
 		runtime.deliver()
-		woken(t, queue, round*len(helpers), 10*time.Second)
+		woken(t, queue, round*len(helpers))
 		for _, h := range helpers {
 			h.consumePointer(queue)
 		}
@@ -1020,7 +1063,7 @@ func TestChaosLongIdle(t *testing.T) {
 			t.Fatal("idle connection lost its admission", out.Content[0].(*mcp.TextContent).Text)
 		}
 		runtime.deliver()
-		woken(t, queue, round, 5*time.Second)
+		woken(t, queue, round)
 		h.consumePointer(queue)
 	}
 	if record := h.record(); !record.Established || record.Losses != 0 {
@@ -1041,7 +1084,7 @@ func TestChaosHelperStartsBeforeRuntime(t *testing.T) {
 			t.Fatal("a helper without a runtime did not say it is connecting", out)
 		}
 		runtime.set(func(r *chaosRuntime) { r.down = false })
-		h.recovered(5 * time.Second)
+		h.recovered()
 		h.close()
 	}
 }
@@ -1072,7 +1115,7 @@ func TestChaosInitialChatAllocationRecoversUnderOriginalCustody(t *testing.T) {
 				t.Fatal("allocation queued work", total)
 			}
 			runtime.deliver()
-			woken(t, queue, 1, 5*time.Second)
+			woken(t, queue, 1)
 			if row := h.record(); row.Receiving == nil || row.Receiving.Context != canonical {
 				t.Fatal("retry changed learned canonical context", row, canonical)
 			}
@@ -1101,11 +1144,23 @@ func TestChaosRawStdioLines(t *testing.T) {
 		server, _ := newGatewayServer(backend, false)
 		done <- runNativeMCPServerTransport(context.Background(), server, backend, t.TempDir(), queue.driver(runtime), func(context.Context, func(context.Context, string) ([]byte, error)) (codexReceiverCLI, func() error, error) {
 			return chaosCLI{}, func() error { return nil }, nil
-		}, &mcp.IOTransport{Reader: guardStdioLines(fromHost, nil), Writer: toHost, MaxLineLength: agentStdioLineLimit + 1})
+		}, guardedStdio(fromHost, toHost, nil))
 		_ = toHost.Close()
 	}()
-	lines := bufio.NewScanner(fromServer)
-	lines.Buffer(make([]byte, 1<<20), 1<<20)
+	// The host reads its stdout while it writes, as a host does: the guard
+	// answers each rejected line before it reads the next one.
+	replies := make(chan map[string]any, 4096)
+	go func() {
+		lines := bufio.NewScanner(fromServer)
+		lines.Buffer(make([]byte, 1<<20), 1<<20)
+		for lines.Scan() {
+			var reply map[string]any
+			if json.Unmarshal(lines.Bytes(), &reply) == nil {
+				replies <- reply
+			}
+		}
+		close(replies)
+	}()
 	send := func(line string) {
 		t.Helper()
 		if err := toServer.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -1115,18 +1170,22 @@ func TestChaosRawStdioLines(t *testing.T) {
 			t.Fatal("stdio closed", err)
 		}
 	}
+	// answer returns the reply to id and counts the guard's error responses
+	// before it.
+	refused := 0
 	answer := func(id int) map[string]any {
 		t.Helper()
-		for lines.Scan() {
-			var reply map[string]any
-			if json.Unmarshal(lines.Bytes(), &reply) != nil {
-				continue
+		for reply := range replies {
+			if fault, ok := reply["error"].(map[string]any); ok && (reply["id"] == nil || reply["id"] == "long") {
+				if code := fault["code"].(float64); code == -32700 || code == -32600 {
+					refused++
+				}
 			}
 			if got, ok := reply["id"].(float64); ok && int(got) == id {
 				return reply
 			}
 		}
-		t.Fatal("stdio closed before answer", id, lines.Err())
+		t.Fatal("stdio closed before answer", id)
 		return nil
 	}
 	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"raw","version":"1"},"unknownField":true}}`)
@@ -1151,6 +1210,11 @@ func TestChaosRawStdioLines(t *testing.T) {
 			t.Fatal("no answer", reply)
 		}
 	}
+	// Each round refuses two values on a line, trailing garbage, a batch and
+	// a non-JSON line; every fifth round also an overlong line.
+	if want := 4*chaosRounds + chaosRounds/5; refused != want {
+		t.Fatalf("the guard answered %d rejected lines, want %d", refused, want)
+	}
 	select {
 	case err := <-done:
 		t.Fatal("bad lines closed the server", err)
@@ -1159,7 +1223,7 @@ func TestChaosRawStdioLines(t *testing.T) {
 	// Late answers to the unawaited requests must not block the server's
 	// writes while it shuts down: keep reading, as a host does.
 	go func() {
-		for lines.Scan() {
+		for range replies {
 		}
 	}()
 	_ = toServer.Close()
@@ -1198,23 +1262,30 @@ func TestChaosUnadmittedAndRefusedConnectionsDispatchNothing(t *testing.T) {
 	runtime, queue := newChaosRuntime(), new(chaosQueue)
 	runtime.set(func(r *chaosRuntime) { r.down = true })
 	h := startChaosHelper(t, runtime, queue, 0)
-	listed, err := h.session.ListTools(context.Background(), nil)
+	all, err := gateway.DiscloseAll(context.Background(), h.session)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Tools) != 32 {
-		t.Fatalf("the agent composition lists %d tools, want 32 including the private SessionStart tool and oa_image_generate", len(listed.Tools))
+	catalogue, _ := agentToolCatalogue(t)
+	expected := map[string]bool{codexSessionStartTool: true}
+	for _, tool := range catalogue {
+		expected[tool.Name] = true
 	}
-	privateSessionStart := false
-	for _, tool := range listed.Tools {
-		privateSessionStart = privateSessionStart || tool.Name == codexSessionStartTool
+	for _, tool := range all {
+		if !expected[tool.Name] {
+			t.Fatalf("unexpected or duplicate Codex tool %q", tool.Name)
+		}
+		delete(expected, tool.Name)
 	}
-	if !privateSessionStart {
-		t.Fatal("the dedicated Codex composition omitted its private SessionStart tool")
+	if len(expected) != 0 {
+		t.Fatalf("the dedicated Codex composition omitted tools: %v", expected)
 	}
 	callAll := func(wantState string) {
 		t.Helper()
-		for _, tool := range listed.Tools {
+		for _, tool := range all {
+			if tool.Name == gateway.ToolToolsMore {
+				continue // It reads only this session's list and dispatches nothing.
+			}
 			out := h.call(tool.Name, map[string]any{})
 			outcome, state := typedAnswer(t, out)
 			if !out.IsError || outcome != "unavailable" || state != wantState {
@@ -1249,7 +1320,35 @@ func TestChaosUnadmittedAndRefusedConnectionsDispatchNothing(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	// The confirmed refusal parks the helper (ruling 2026-11-26, 1): every
+	// tool answers refused, presence stops, and the row says admission_end.
+	h.parked = true
 	callAll(agentToolRefused)
+	if _, detail := h.status.admission.unavailable(); !strings.Contains(detail, "(inbox_forbidden at inbox_open)") {
+		t.Fatal("refusal detail", detail)
+	}
+	// Tools answer refused once admission.refuse runs; the presence owner then
+	// persists admission_end through the lifecycle file. Wait for that write
+	// within the test's own deadline.
+	caller := testCaller(t)
+	var rows []agentDiagnosticRecord
+	for {
+		rows = readAgentDiagnostics(caller, h.dir)
+		if len(rows) == 1 && rows[0].Phase == "admission_end" {
+			break
+		}
+		select {
+		case <-caller.Done():
+			t.Fatalf("lifecycle never reached admission_end: %+v", rows)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if rows[0].Cause != "inbox_forbidden" || rows[0].LastLossStep != agentStepInboxOpen {
+		t.Fatalf("lifecycle %+v", rows)
+	}
+	if r := rows[0].Receiving; r != nil && (r.Stage != "stopped" || r.Reason != "admission_refused") {
+		t.Fatalf("receiving %+v, want stopped/admission_refused", *r)
+	}
 	announces := runtime.announces.Load()
 	time.Sleep(3 * agentPresenceRefusedRetry)
 	callAll(agentToolRefused)
@@ -1308,7 +1407,9 @@ func TestChaosForbiddenUnknownInstanceIsNotARefusal(t *testing.T) {
 // succeeds instead of answering unavailable.
 func TestChaosCallDuringShortOutageWaitsAndSucceeds(t *testing.T) {
 	shortenAgentTiming(t)
-	agentToolAdmissionWait = 3 * time.Second
+	// How long re-admission takes depends on host load; the claim is that the
+	// call waits for it rather than answer unavailable.
+	agentToolAdmissionWait = testBound(t)
 	runtime, queue := newChaosRuntime(), new(chaosQueue)
 	h := chaosStart(t, runtime, queue, 0)
 	for round := 1; round <= chaosRounds; round++ {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstraction-asks/go/typedpermission"
 	"io"
 	"strings"
 	"text/tabwriter"
@@ -14,7 +15,6 @@ import (
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	"github.com/openabstractions/abstraction-facade/go/client"
 )
 
@@ -47,8 +47,9 @@ returns the original decision. Never infer approval from a transport error.
 
 With --endpoint, --runtime-program PATH verifies that absolute executable under this account.
 
-Exit codes: 0 listed or answered, 1 resolution failure, 2 usage,
-3 typed refusal, 6 uncertain answer or changing list.
+Exit codes: 0 done (listed or answered), 1 not now (a resolution failure or
+an unavailable question store), 2 misuse, 3 refused (a typed refusal),
+4 unknown (an uncertain answer or a changing list).
 `
 
 // questionOperator is the operator profile resolved for this command. The
@@ -265,7 +266,7 @@ func answerQuestion(ctx context.Context, operator questionOperator, id, option s
 // question without a recorded program, a failed read and an operator
 // service older than the read leave the record's display name alone.
 func questionAskers(ctx context.Context, operator questionOperator, records []askswire.RecordMetadata, providers ...map[string]asks.PermissionRequest) map[string]string {
-	reader, ok := operator.(askclient.AskerReader)
+	reader, ok := operator.(typedpermission.AskerReader)
 	if !ok {
 		return nil
 	}

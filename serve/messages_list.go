@@ -287,7 +287,7 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 				continue
 			}
 		}
-		peer, subject, session, process, err := nativeInboxPeer(row.pin, d.now())
+		peer, subject, session, process, err := nativeInboxRowPeer(row.pin, row.held, d.now())
 		if err != nil {
 			return nil, "", err
 		}
@@ -314,7 +314,7 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 		if own {
 			inbox.Mine = new(true)
 		}
-		starts[messageInboxStartKey(inbox.Program, inbox.Context)] = messageInboxStart{at: row.opened, word: messageStartedWord}
+		starts[messageInboxStartKey(inbox.Program, inbox.Context)] = messageNativeInboxStart(r.host.messages, row)
 		visible = append(visible, inbox)
 	}
 	// An approved registered recipe supplies an inactive routing context.
@@ -403,7 +403,7 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 					found = found || row.Program == "app:"+agent.name && row.Context == chat.Context
 				}
 				if !found {
-					starts[messageInboxStartKey("app:"+agent.name, chat.Context)] = messageInboxStart{at: time.UnixMilli(chat.LastSeenUnixMs), word: messageLastSeenWord}
+					starts[messageInboxStartKey("app:"+agent.name, chat.Context)] = messageInboxStart{at: time.UnixMilli(chat.LastSeenUnixMs), word: messageLastSeenWord, first: r.host.messages.retainedChatStarted(r.ctx, chat)}
 					visible = append(visible, retainedChatInbox(agent.name, chat, profile, profileErr, running))
 				}
 			}

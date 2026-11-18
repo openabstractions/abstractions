@@ -1,0 +1,148 @@
+type Raw string
+type EngineBindingKind uint32
+const EngineBindingKindOAIPC
+const EngineBindingKindHTTPInherited
+const EngineBindingKindLoopback
+const EngineBindingKindHTTPPath
+func (EngineBindingKind) String() string
+func (EngineBindingKind) WireName() (string, bool)
+func ParseEngineBindingKind(word string) (EngineBindingKind, bool)
+func (EngineBindingKind) MarshalText() ([]byte, error)
+func (EngineBindingKind) UnmarshalText(text []byte) error
+func (EngineBindingKind) MarshalJSON() ([]byte, error)
+func (EngineBindingKind) UnmarshalJSON(data []byte) error
+func EngineBindingKindValues() []EngineBindingKind
+func (EngineBindingKind) IsKnown() bool
+func (EngineBindingKind) Known() bool
+type Kit uint32
+const KitLlamacpp
+const KitSdcpp
+const KitWhispercpp
+const KitKokoro
+const KitTorch
+func (Kit) String() string
+func (Kit) WireName() (string, bool)
+func ParseKit(word string) (Kit, bool)
+func (Kit) MarshalText() ([]byte, error)
+func (Kit) UnmarshalText(text []byte) error
+func (Kit) MarshalJSON() ([]byte, error)
+func (Kit) UnmarshalJSON(data []byte) error
+func KitValues() []Kit
+func (Kit) IsKnown() bool
+func (Kit) Known() bool
+type EngineBackend uint32
+const EngineBackendVulkan
+const EngineBackendHip
+const EngineBackendCuda
+const EngineBackendMetal
+const EngineBackendCPU
+const EngineBackendNpu
+func (EngineBackend) String() string
+func (EngineBackend) WireName() (string, bool)
+func ParseEngineBackend(word string) (EngineBackend, bool)
+func (EngineBackend) MarshalText() ([]byte, error)
+func (EngineBackend) UnmarshalText(text []byte) error
+func (EngineBackend) MarshalJSON() ([]byte, error)
+func (EngineBackend) UnmarshalJSON(data []byte) error
+func EngineBackendValues() []EngineBackend
+func (EngineBackend) IsKnown() bool
+func (EngineBackend) Known() bool
+type LoanKind uint32
+const LoanKindMapping
+const LoanKindBytes
+const LoanKindDeviceVkNt
+const LoanKindDeviceVkFd
+const LoanKindDeviceHipIPC
+const LoanKindDeviceCudaVmm
+const LoanKindDeviceD3d12Heap
+const LoanKindDeviceDmabuf
+const LoanKindDeviceMetalShared
+const LoanKindPath
+func (LoanKind) String() string
+func (LoanKind) WireName() (string, bool)
+func ParseLoanKind(word string) (LoanKind, bool)
+func (LoanKind) MarshalText() ([]byte, error)
+func (LoanKind) UnmarshalText(text []byte) error
+func (LoanKind) MarshalJSON() ([]byte, error)
+func (LoanKind) UnmarshalJSON(data []byte) error
+func LoanKindValues() []LoanKind
+func (LoanKind) IsKnown() bool
+func (LoanKind) Known() bool
+type Processor uint32
+const ProcessorGPU
+const ProcessorCPU
+const ProcessorNpu
+func (Processor) String() string
+func (Processor) WireName() (string, bool)
+func ParseProcessor(word string) (Processor, bool)
+func (Processor) MarshalText() ([]byte, error)
+func (Processor) UnmarshalText(text []byte) error
+func (Processor) MarshalJSON() ([]byte, error)
+func (Processor) UnmarshalJSON(data []byte) error
+func ProcessorValues() []Processor
+func (Processor) IsKnown() bool
+func (Processor) Known() bool
+const MaxManifestBytes
+type EngineBinding struct
+  Kind EngineBindingKind
+  Kit *Kit
+  Reason string
+type PackageFile struct
+  Path string
+  Size int64
+  SHA256 string
+type PackageArchive struct
+  Name string
+  Size int64
+  SHA256 string
+  URL string
+  SourceCommit string
+type Redistributable struct
+  Name string
+  Version string
+  Folder string
+  Files []PackageFile
+type EngineBuild struct
+  OS string
+  Arch string
+  Backend EngineBackend
+  Targets []string
+  Program string
+  Files []PackageFile
+  Runtime *Redistributable
+  Archive *PackageArchive
+  Bundle *PackageArchive
+  Excluded []string
+  Review string
+type ArgumentGroup struct
+  Words []string
+type PartShape struct
+  Role string
+  Formats []string
+  Required bool
+  Loans []LoanKind
+type EngineResources struct
+  Device Processor
+  Base *int64
+  Costs map[string]Raw
+  Peak *int64
+  MemoryLimit *int64
+type EngineManifest struct
+  Name string
+  Version string
+  Publisher string
+  Serves []string
+  Binding EngineBinding
+  Builds []EngineBuild
+  Arguments []ArgumentGroup
+  Parts []PartShape
+  Resources *EngineResources
+  Profile map[string]Raw
+func Encode(v *EngineManifest) []byte
+type Refusal struct
+  Word string
+  Offset int
+func (Refusal) Error() string
+func Decode(in []byte) (*EngineManifest, error)
+func ToJSON(v any) (out []byte, err error)
+func FromJSON(data []byte, v any) error

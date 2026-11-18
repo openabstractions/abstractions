@@ -2,11 +2,29 @@
 #include <oa_fixture/host.hpp>
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
+#include <map>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <thread>
+
+// One version-1 log record of msg, as an application's handler builds it; the
+// fixture writes it through the resolved Logger and checks the result.
+static abstraction::logging::Record record_of(std::int64_t level, std::string msg, std::map<std::string, std::string> attrs = {}) {
+    abstraction::logging::Record record;
+    record.schema = 1;
+    record.time = "2026-11-24T12:00:00.000000Z";
+    record.level = level;
+    record.msg = std::move(msg);
+    record.attrs = std::move(attrs);
+    abstraction::logging::Attestation self;
+    self.by = "self";
+    self.uid = self.gid = self.pid = -1;
+    record.identity.push_back(std::move(self));
+    return record;
+}
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -34,17 +52,17 @@ int main(int argc, char** argv) {
             machine = machine.with_server_expectation(oa_fixture::host(program));
         }
         if (mode == "absent") {
-            absent([&] { machine.log().log(0, "must not create local storage"); });
-            absent([&] { machine.config().read(); });
-            absent([&] { machine.resolve_log_reader().read(""); });
+            absent([&] { machine.resolve_logging_sink().write(record_of(0, "must not create local storage")); });
+            absent([&] { machine.resolve_config_reader().read({}); });
+            absent([&] { machine.resolve_logging_reader().read(""); });
             absent([&] { machine.resolve_config_editor().read_user(); });
-            absent([&] { machine.router().models(); });
-            absent([&] { machine.router().hosts(); });
-            absent([&] { abstraction::router::PickRequest r; r.model = "qwen2.5"; machine.router().pick(r); });
+            absent([&] { machine.resolve_router().models(); });
+            absent([&] { machine.resolve_router().hosts(); });
+            absent([&] { abstraction::router::PickRequest r; r.model = "qwen2.5"; machine.resolve_router().pick(r); });
             std::cout << "PASS: all facade services absent, no fallback\n";
             return 0;
         }
-        const auto config = machine.config().read();
+        const auto config = machine.resolve_config_reader().read({});
         require(config.store == (mode == "changed" ? "changed by service owner" : "service-owned store"),
                 "facade did not read the service provider's configuration");
         require(config.origins.store.rung == "user" && !config.origins.store.path.empty(),
@@ -67,14 +85,14 @@ int main(int argc, char** argv) {
         const auto conflict = editor.replace_user(original.revision, original.values);
         require(conflict.outcome == "conflict",
                 "stale edit silently overwrote settings");
-        require(machine.config().read().off.at("editor-proof") == "temporary test setting",
+        require(machine.resolve_config_reader().read({}).off.at("editor-proof") == "temporary test setting",
                 "reader and editor disagree about service-owned settings");
         const auto restored = editor.replace_user(applied.snapshot.revision, original.values);
         require(restored.outcome == "applied",
                 "failed to restore fixture settings");
-        machine.log().log(0, "facade to Go service\nsecond line \xE2\x98\x83", {{"binding", "facade"}, {"empty", ""}});
+        machine.resolve_logging_sink().write(record_of(0, "facade to Go service\nsecond line \xE2\x98\x83", {{"binding", "facade"}, {"empty", ""}}));
         const auto deadline=abstraction::ipc::Clock::now()+std::chrono::seconds(2);
-        auto history=machine.resolve_log_reader({},abstraction::facade::Scope::Local,deadline);
+        auto history=machine.resolve_logging_reader({},abstraction::facade::Scope::Local,deadline);
         abstraction::logging::Page page;
         do {
             page=history.read("",1,65536);
@@ -88,21 +106,21 @@ int main(int argc, char** argv) {
         require(continuation.records.empty() && continuation.at_end && continuation.next==page.next,"history end replayed records");
         require(history.read("expired:0").outcome=="gap","history silently restarted old cursor");
         require(history.read("",1,1).outcome=="record_too_large","history silently skipped oversized record");
-        const auto models = machine.router().models(); caller(models.observation);
-        const auto hosts = machine.router().hosts(); caller(hosts.observation);
+        const auto models = machine.resolve_router().models(); caller(models.observation);
+        const auto hosts = machine.resolve_router().hosts(); caller(hosts.observation);
         require(models.models.empty() && hosts.hosts.empty() && hosts.asked.empty() && hosts.doubled.empty(),
                 "empty provider inventory changed");
         abstraction::router::PickRequest request; request.model = "";
-        const auto invalid = machine.router().pick(request); caller(invalid.observation);
+        const auto invalid = machine.resolve_router().pick(request); caller(invalid.observation);
         require(invalid.decision.verdict == "unparseable" && invalid.decision.endpoint.empty(),
                 "typed invalid-model decision changed");
         request.model = "qwen2.5";
         request.allowed.emplace();
-        const auto unavailable = machine.router().pick(request); caller(unavailable.observation);
+        const auto unavailable = machine.resolve_router().pick(request); caller(unavailable.observation);
         require(unavailable.decision.verdict == "not-here" && unavailable.decision.endpoint.empty() &&
                 unavailable.decision.authorised.has_value() && unavailable.decision.authorised->hosts.empty(),
                 "empty provider/allowance changed into service absence or unrestricted permission");
-        const auto audited = machine.router().hosts(); caller(audited.observation);
+        const auto audited = machine.resolve_router().hosts(); caller(audited.observation);
         require(audited.asked.size() == 2, "router provider did not retain both decisions");
         for (const auto& a : audited.asked)
             require(a.caller == audited.observation.caller.path_description && a.user == audited.observation.caller.user_description,

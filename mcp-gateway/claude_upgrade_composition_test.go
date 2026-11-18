@@ -43,7 +43,7 @@ func TestClaudeUpgradeWithSupervisedSourceKeepsReplacementReceiving(t *testing.T
 		if err := json.Unmarshal([]byte(out.Content[0].(*mcp.TextContent).Text), &binding); err != nil || binding["outcome"] != "observed" {
 			t.Fatal(binding, err)
 		}
-		h.recovered(3 * time.Second)
+		h.recovered()
 		if out := h.call(gateway.ToolMessagesInboxOpen, map[string]any{}); out.IsError || !strings.Contains(out.Content[0].(*mcp.TextContent).Text, "opened") {
 			t.Fatal("replacement explicit open failed", out.Content)
 		}
@@ -51,6 +51,7 @@ func TestClaudeUpgradeWithSupervisedSourceKeepsReplacementReceiving(t *testing.T
 	}
 	old, before := start(90)
 	current, after := start(91)
+	old.retired = true
 	if before["context"] == "" || before["context"] != after["context"] || before["child_instance"] == after["child_instance"] {
 		t.Fatal("replacement lost canonical context or reused child", before, after)
 	}
@@ -62,9 +63,9 @@ func TestClaudeUpgradeWithSupervisedSourceKeepsReplacementReceiving(t *testing.T
 		t.Fatal("old teardown retired replacement", out.Content)
 	}
 	old.close()
-	current.recovered(3 * time.Second)
+	current.recovered()
 	if out := current.call(claudeSessionStartTool, map[string]any{}); out.IsError {
 		t.Fatal("host observer could not reattach to replacement", out.Content)
 	}
-	current.recovered(3 * time.Second)
+	current.recovered()
 }

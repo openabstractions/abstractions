@@ -40,7 +40,7 @@ func TestAppFactsSayAKeptIntegrationSharesTheCard(t *testing.T) {
 		rules := []rightsclient.PolicyRule{{Subject: mine, Action: resourceservice.ActionHold, Resource: instrument.Card0, Permit: c.permit}}
 		saved := assistantRuleOperator
 		assistantRuleOperator = func() assistantRules { return factsRulesWhy{factsRules: factsRules{rules: rules}, why: c.why} }
-		rec := appPageGet(t, p, "/app/example/facts?k="+appPageKey)
+		rec := appPageRead(t, p, "/app/example/facts")
 		assistantRuleOperator = saved
 		var facts appFacts
 		if err := json.Unmarshal(rec.Body.Bytes(), &facts); err != nil {

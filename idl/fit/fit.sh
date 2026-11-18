@@ -79,8 +79,11 @@ done
 tool() { row tool "$1" "$2" "$3" "$4"; }
 
 if have gofmt; then
-	n=$(gofmt -l "$GO" | grep -c . || true)
-	[ "$n" = 0 ] && tool go gofmt 1 "clean" || tool go gofmt 0 "gofmt would rewrite the file"
+	if ! gofmt -l "$GO" > "$SCRATCH/gofmt.out" 2> "$SCRATCH/gofmt.err"; then
+		tool go gofmt 0 "gofmt could not read the file: $(head -1 "$SCRATCH/gofmt.err")"
+	elif [ -s "$SCRATCH/gofmt.out" ]; then
+		tool go gofmt 0 "gofmt would rewrite the file"
+	else tool go gofmt 1 "clean"; fi
 else tool go gofmt -1 "gofmt absent"; fi
 
 if have go; then
@@ -101,10 +104,16 @@ if have node; then
 	else tool javascript node-check 0 "$(head -1 "$SCRATCH/js.log")"; fi
 else tool javascript node-check -1 "node absent"; fi
 
+# rustfmt --check exits 1 both for a diff and for a file it cannot parse; only
+# the diff prints "Diff in" lines, and only the parse failure prints to stderr.
 if have rustfmt; then
-	n=$(rustfmt --edition 2021 --check "$RS" 2>/dev/null | grep -c '^Diff in' || true)
-	[ "$n" = 0 ] && tool rust rustfmt 1 "clean" \
-		|| tool rust rustfmt 0 "rustfmt would rewrite the file in $n places"
+	if rustfmt --edition 2021 --check "$RS" > "$SCRATCH/rustfmt.out" 2> "$SCRATCH/rustfmt.err"; then
+		tool rust rustfmt 1 "clean"
+	elif n=$(grep -c '^Diff in' "$SCRATCH/rustfmt.out"); then
+		tool rust rustfmt 0 "rustfmt would rewrite the file in $n places"
+	else
+		tool rust rustfmt 0 "rustfmt could not check the file: $(head -1 "$SCRATCH/rustfmt.err")"
+	fi
 else tool rust rustfmt -1 "rustfmt absent"; fi
 
 if have rustc; then

@@ -34,24 +34,20 @@ var queryFeature = msi.NewProc("MsiQueryFeatureStateW")
 var configureFeature = msi.NewProc("MsiConfigureFeatureW")
 
 func queryLemonadeFeature() (FeatureStatus, string, error) {
-	return queryAdapter("lemonaded.exe", engineFeatureTitle(Lemonade))
+	return queryEngineFeature(Lemonade)
 }
 
 func queryEngineFeature(engine AppID) (FeatureStatus, string, error) {
 	switch engine {
-	case Lemonade:
-		return queryLemonadeFeature()
-	case TheNoise:
-		return queryAdapter("thenoise-provider.exe", engineFeatureTitle(TheNoise))
-	case PyTorch:
-		return queryAdapter("pytorchd.exe", engineFeatureTitle(PyTorch))
+	case Lemonade, TheNoise, PyTorch:
+		return queryAdapter(engineProgram(engine), engineFeatureTitle(engine))
 	default:
 		return FeatureStatus{}, "", errors.New("unknown installed engine feature")
 	}
 }
 
-// queryAdapter reads an adapter every x64 core installs by its program beside
-// the Panel (adapterPresence); it queries no Windows Installer product.
+// queryAdapter reads an adapter every x64 core installs by its program in
+// the installation's tools folder (adapterPresence); it queries no Windows Installer product.
 func queryAdapter(providerBinary, title string) (FeatureStatus, string, error) {
 	if runtime.GOARCH != "amd64" {
 		return FeatureStatus{Reason: "The OpenAbstractions " + title + " feature requires Windows x64"}, "", nil
@@ -64,21 +60,55 @@ func queryAdapter(providerBinary, title string) (FeatureStatus, string, error) {
 }
 
 func queryModelHostFeature() (FeatureStatus, string, error) {
-	if runtime.GOARCH != "amd64" {
-		return FeatureStatus{Reason: "The OpenAbstractions ModelHost feature requires Windows x64", Unsupported: true}, "", nil
-	}
 	program, err := os.Executable()
 	if err != nil {
 		return FeatureStatus{}, "", err
 	}
-	if !identity.SamePathName(filepath.Base(program), "Abstraction Panel.exe") ||
-		!identity.SamePathName(filepath.Base(filepath.Dir(program)), "tools") {
+	return modelHostFeatureAt(program, nil)
+}
+
+// modelHostFeatureAt reads the ModelHost feature of the core product
+// installed where program runs from, and that product's code.
+func modelHostFeatureAt(program string, core CoreProduct) (FeatureStatus, string, error) {
+	if runtime.GOARCH != "amd64" {
+		return FeatureStatus{Reason: "The OpenAbstractions ModelHost feature requires Windows x64", Unsupported: true}, "", nil
+	}
+	tools, ok := InstalledTools(program)
+	if !ok {
 		return FeatureStatus{Reason: "Open the installed OpenAbstractions Panel to add the llama.cpp feature"}, "", nil
 	}
-	root := filepath.Dir(filepath.Dir(program))
-	products, err := relatedProducts(oaUpgradeCode)
+	if core == nil {
+		core = windowsInstallerProduct
+	}
+	selected, state, err := core(filepath.Dir(tools), modelHostFeatureID)
 	if err != nil {
 		return FeatureStatus{}, "", err
+	}
+	if selected == "" {
+		return FeatureStatus{Reason: "Install the current OpenAbstractions core package before adding ModelHost"}, "", nil
+	}
+	switch state {
+	case FeatureAbsent:
+		return FeatureStatus{Available: true, Reason: "Add the optional ModelHost feature to this OpenAbstractions installation"}, selected, nil
+	case FeatureLocal:
+		info, err := os.Lstat(filepath.Join(tools, "modelhostd.exe"))
+		if err != nil || !info.Mode().IsRegular() {
+			return FeatureStatus{Available: true, Reason: "Repair the ModelHost feature; its provider program is missing"}, selected, nil
+		}
+		return FeatureStatus{Available: true, Installed: true}, selected, nil
+	case FeatureUnknown:
+		return FeatureStatus{Reason: "Update the OpenAbstractions core package to one with ModelHost"}, selected, nil
+	default:
+		return FeatureStatus{Available: true, Reason: "The ModelHost feature must be installed locally"}, selected, nil
+	}
+}
+
+// windowsInstallerProduct is the CoreProduct of this computer's Windows
+// Installer: the OA product whose install location is root.
+func windowsInstallerProduct(root, featureID string) (string, FeatureState, error) {
+	products, err := relatedProducts(oaUpgradeCode)
+	if err != nil {
+		return "", FeatureUnknown, err
 	}
 	var selected string
 	for _, product := range products {
@@ -87,30 +117,25 @@ func queryModelHostFeature() (FeatureStatus, string, error) {
 			continue
 		}
 		if selected != "" {
-			return FeatureStatus{}, "", fmt.Errorf("multiple OA products own Panel install %q", root)
+			return "", FeatureUnknown, fmt.Errorf("multiple OA products own install %q", root)
 		}
 		selected = product
 	}
 	if selected == "" {
-		return FeatureStatus{Reason: "Install the current OpenAbstractions core package before adding ModelHost"}, "", nil
+		return "", FeatureUnknown, nil
 	}
-	feature, _ := windows.UTF16PtrFromString(modelHostFeatureID)
+	feature, _ := windows.UTF16PtrFromString(featureID)
 	product, _ := windows.UTF16PtrFromString(selected)
 	state, _, _ := queryFeature.Call(uintptr(unsafe.Pointer(product)), uintptr(unsafe.Pointer(feature)))
 	switch int32(state) {
 	case msiAbsent:
-		return FeatureStatus{Available: true, Reason: "Add the optional ModelHost feature to this OpenAbstractions installation"}, selected, nil
+		return selected, FeatureAbsent, nil
 	case msiLocal:
-		binary := filepath.Join(root, "tools", "modelhostd.exe")
-		info, err := os.Lstat(binary)
-		if err != nil || !info.Mode().IsRegular() {
-			return FeatureStatus{Available: true, Reason: "Repair the ModelHost feature; its provider program is missing"}, selected, nil
-		}
-		return FeatureStatus{Available: true, Installed: true}, selected, nil
+		return selected, FeatureLocal, nil
 	case msiUnknown:
-		return FeatureStatus{Reason: "Update the OpenAbstractions core package to one with ModelHost"}, selected, nil
+		return selected, FeatureUnknown, nil
 	default:
-		return FeatureStatus{Available: true, Reason: "The ModelHost feature must be installed locally"}, selected, nil
+		return selected, FeatureElsewhere, nil
 	}
 }
 
@@ -141,14 +166,27 @@ func addModelHostFeature(ctx context.Context) (FeatureStatus, error) {
 	return after, fmt.Errorf("Windows Installer returned success but ModelHost is not installed: %s", after.Reason)
 }
 
+// relatedProductAt is MsiEnumRelatedProductsW: the product code at index
+// among upgrade's related products, written to code.
+var relatedProductAt = func(upgrade *uint16, index uint32, code *uint16) uintptr {
+	//unchecked: MsiEnumRelatedProductsW returns its error status in result; GetLastError is not this API's status
+	result, _, _ := enumRelated.Call(uintptr(unsafe.Pointer(upgrade)), 0, uintptr(index), uintptr(unsafe.Pointer(code)))
+	return result
+}
+
 // relatedProducts are the product codes Windows Installer relates to
 // upgradeCode for this account: its per-user and per-machine installs.
+// Windows Installer keeps the enumeration's position per thread and answers
+// ERROR_INVALID_PARAMETER (87) to a nonzero index on a thread that did not
+// ask for the one before it, so the whole enumeration runs on one thread.
 func relatedProducts(upgradeCode string) ([]string, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	upgrade, _ := windows.UTF16PtrFromString(upgradeCode)
 	var products []string
 	for index := uint32(0); ; index++ {
 		var code [39]uint16
-		result, _, _ := enumRelated.Call(uintptr(unsafe.Pointer(upgrade)), 0, uintptr(index), uintptr(unsafe.Pointer(&code[0])))
+		result := relatedProductAt(upgrade, index, &code[0])
 		switch result {
 		case msiSuccess:
 			products = append(products, windows.UTF16ToString(code[:]))

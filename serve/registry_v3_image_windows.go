@@ -9,6 +9,11 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 )
 
+// verifyRegistryHeldImage is the Registry's native signature reading of a held
+// program image. The repository has no trusted test signer; a test supplies
+// the verdict here.
+var verifyRegistryHeldImage = identity.VerifyHeldFile
+
 // Reuse the existing no-write/no-delete-shared image custody owner. Signature
 // verification and captured FileKey therefore describe this same held image.
 func openRegistryProgramImage(ctx context.Context, peer fileid.Peer, program string) (_ *heldApplicationManifest, err error) {
@@ -21,9 +26,12 @@ func openRegistryProgramImage(ctx context.Context, peer fileid.Peer, program str
 			err = errors.Join(err, held.Close())
 		}
 	}()
-	held.Code, held.Proof, err = identity.VerifyFile(applicationV3HeldProgram(held), nil)
+	held.Code, held.Proof, err = verifyRegistryHeldImage(held.file, nil)
 	if err != nil {
 		return nil, err
+	}
+	if held.Proof == identity.ProofInvalid {
+		return nil, errRegistryProgramInvalidSignature
 	}
 	if !registrationProgramCodeAccepted(held.Code, held.Proof) {
 		return nil, errors.New("registration image: unsupported native trust verdict")
@@ -40,7 +48,7 @@ func observeRegistryLegacyImage(program string) (key string, code identity.Code,
 		return "", code, proof, err
 	}
 	defer func() { err = errors.Join(err, held.Close()) }()
-	code, proof, err = identity.VerifyFile(applicationV3HeldProgram(held), nil)
+	code, proof, err = verifyRegistryHeldImage(held.file, nil)
 	if recheck := held.Recheck(context.Background()); recheck != nil {
 		return "", code, proof, recheck
 	}

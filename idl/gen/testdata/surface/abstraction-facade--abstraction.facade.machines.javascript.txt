@@ -70,9 +70,11 @@ enum ServiceErrorCode
   UnknownService
   UnknownMethod
   WrongMode
+  Internal
 function decode(data)
 function encode(v)
 function fromJson(kind, data)
+string machinesContract
 function newMachineAgreement()
   peerKey
   check
@@ -130,4 +132,5 @@ function newMachineStart()
   outcome
   operation
   code
+function resolveMachines(machine, options)
 function toJson(kind, value)

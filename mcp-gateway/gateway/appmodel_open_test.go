@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,15 @@ type startingApp struct {
 	reads  int
 	opens  int
 	listed string
+	// step is the next phase's index and phase the current one; changes
+	// counts app_changes calls and waits their wait_ms.
+	step         int
+	phase        string
+	changes      int
+	waits        []int64
+	notPermitted bool
+	// revokeAfterRead withdraws the read permit once a read answered.
+	revokeAfterRead bool
 }
 
 func (b *startingApp) ApplicationsOpen(_ context.Context, _ applications.OpenRequest) (applications.OpenResult, error) {
@@ -48,23 +58,74 @@ func (b *startingApp) ApplicationsDescribe(_ context.Context, query appmodel.App
 			{Instance: instance, Interface: "abstraction.facade/appmodel@1", Contexts: []appmodel.ContextEntry{{Context: ref, Title: "Backend startup", Revision: "1"}}}}}}}}, nil
 }
 
-func (b *startingApp) ApplicationsCall(_ context.Context, call appmodel.GatewayCall) (applications.CallResult, error) {
+// ApplicationsCall answers the startup context's reads and waits. Each read
+// or answered wait moves to the next phase; once the last phase is reached a
+// wait stays quiet for its wait_ms. notPermitted answers every call
+// not_permitted, as the gateway does once the read permit is withdrawn.
+func (b *startingApp) ApplicationsCall(ctx context.Context, call appmodel.GatewayCall) (applications.CallResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if call.Tool != "app_read" || call.RequireReadPermit == nil || !*call.RequireReadPermit {
-		return applications.CallResult{Outcome: applications.OutcomeForbidden, Reason: "only reads"}, nil
+	if call.RequireReadPermit == nil || !*call.RequireReadPermit {
+		return applications.CallResult{Outcome: applications.OutcomeForbidden, Reason: "only quiet reads"}, nil
 	}
-	request, err := appmodel.DecodeReadRequest([]byte(call.Arguments))
-	if err != nil || request.Context.Context != "startup" || request.Context.Epoch != "e1" {
-		return applications.CallResult{Outcome: applications.OutcomeInvalid, Reason: "read"}, nil
+	next := func() string {
+		phase := b.phases[min(b.step, len(b.phases)-1)]
+		b.step++
+		return phase
 	}
-	phase := b.phases[min(b.reads, len(b.phases)-1)]
-	b.reads++
-	properties, _ := json.Marshal(map[string]any{"phase": phase, "integration_ready": false, "graph_status": "waiting", "cause": b.cause})
-	return applications.CallResult{Outcome: applications.OutcomeApplied, Answer: &appmodel.Envelope{Snapshot: &appmodel.ContextSnapshot{
-		Outcome: appmodel.ReadingOutcomePage, Context: request.Context, Revision: "1",
-		Entities:    []appmodel.Entity{{ID: "backend", Kind: "backend", Label: "ComfyUI backend startup", Properties: string(properties)}},
-		Collections: []appmodel.Collection{}, Selections: []appmodel.Selection{}}}}, nil
+	switch call.Tool {
+	case "app_read":
+		request, err := appmodel.DecodeReadRequest([]byte(call.Arguments))
+		if err != nil || request.Context.Context != "startup" || request.Context.Epoch != "e1" {
+			return applications.CallResult{Outcome: applications.OutcomeInvalid, Reason: "read"}, nil
+		}
+		b.reads++
+		if b.notPermitted {
+			return applications.CallResult{Outcome: applications.OutcomeApplied, Answer: &appmodel.Envelope{Snapshot: &appmodel.ContextSnapshot{
+				Outcome: appmodel.ReadingOutcomeNotPermitted, Context: request.Context, Entities: []appmodel.Entity{}, Collections: []appmodel.Collection{},
+				Selections: []appmodel.Selection{}, Reason: "rights:not_granted"}}}, nil
+		}
+		b.phase = next()
+		b.notPermitted = b.revokeAfterRead
+		properties, _ := json.Marshal(map[string]any{"phase": b.phase, "integration_ready": false, "graph_status": "waiting", "cause": b.cause})
+		return applications.CallResult{Outcome: applications.OutcomeApplied, Answer: &appmodel.Envelope{Snapshot: &appmodel.ContextSnapshot{
+			Outcome: appmodel.ReadingOutcomePage, Context: request.Context, Revision: "r" + strconv.Itoa(b.step),
+			Entities:    []appmodel.Entity{{ID: "backend", Kind: "backend", Label: "ComfyUI backend startup", Properties: string(properties)}},
+			Collections: []appmodel.Collection{}, Selections: []appmodel.Selection{}}}}, nil
+	case "app_changes":
+		request, err := appmodel.DecodeChangesRequest([]byte(call.Arguments))
+		if err != nil || request.Context.Context != "startup" || request.Context.Epoch != "e1" || request.WaitMs < 0 || request.WaitMs > 30000 {
+			return applications.CallResult{Outcome: applications.OutcomeInvalid, Reason: "changes"}, nil
+		}
+		b.changes++
+		b.waits = append(b.waits, request.WaitMs)
+		if b.notPermitted {
+			return applications.CallResult{Outcome: applications.OutcomeApplied, Answer: &appmodel.Envelope{Changes: &appmodel.ChangeBatch{
+				Outcome: appmodel.ReadingOutcomeNotPermitted, Context: request.Context, Changes: []appmodel.Change{}, Reason: "rights:not_granted"}}}, nil
+		}
+		if request.AfterRevision != "r"+strconv.Itoa(b.step) {
+			return applications.CallResult{Outcome: applications.OutcomeApplied, Answer: &appmodel.Envelope{Changes: &appmodel.ChangeBatch{
+				Outcome: appmodel.ReadingOutcomeGap, Context: request.Context, Changes: []appmodel.Change{}, Revision: "r" + strconv.Itoa(b.step), Reason: "after_revision"}}}, nil
+		}
+		if b.step >= len(b.phases) {
+			b.mu.Unlock()
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Duration(request.WaitMs) * time.Millisecond):
+			}
+			b.mu.Lock()
+			return applications.CallResult{Outcome: applications.OutcomeApplied, Answer: &appmodel.Envelope{Changes: &appmodel.ChangeBatch{
+				Outcome: appmodel.ReadingOutcomePage, Context: request.Context, Changes: []appmodel.Change{}, Revision: request.AfterRevision}}}, nil
+		}
+		base := "r" + strconv.Itoa(b.step)
+		b.phase = next()
+		patch, _ := json.Marshal([]map[string]any{{"op": "replace", "path": "/entities/backend/properties/phase", "value": b.phase}})
+		revision := "r" + strconv.Itoa(b.step)
+		return applications.CallResult{Outcome: applications.OutcomeApplied, Answer: &appmodel.Envelope{Changes: &appmodel.ChangeBatch{
+			Outcome: appmodel.ReadingOutcomePage, Context: request.Context, Revision: revision,
+			Changes: []appmodel.Change{{BaseRevision: base, Revision: revision, Patch: string(patch)}}}}}, nil
+	}
+	return applications.CallResult{Outcome: applications.OutcomeForbidden, Reason: "only reads"}, nil
 }
 
 func openCall(t *testing.T, session *mcp.ClientSession, args string) (map[string]any, string) {
@@ -179,6 +240,105 @@ func TestOpenFollowsAStartingAppByHandle(t *testing.T) {
 	}
 }
 
+type deferredStartingApp struct {
+	*startingApp
+	state         appmodel.OpenHandle
+	handleQueries int
+}
+
+func (b *deferredStartingApp) ApplicationsOpen(_ context.Context, _ applications.OpenRequest) (applications.OpenResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.opens++
+	return applications.OpenResult{Result: applications.ActivationResult{Outcome: applications.ActivationOutcomeNotReady, Reason: "consent", Title: "ComfyUI"},
+		Question: "q-1", Handle: "deferred-1"}, nil
+}
+
+func (b *deferredStartingApp) ApplicationsDescribeOpen(_ context.Context, query appmodel.OpenHandleQuery) (applications.DescribeResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.handleQueries++
+	out := &appmodel.ApplicationListing{Outcome: appmodel.ReadingOutcomeNotFound, Applications: []appmodel.ListedApplication{}}
+	if query.OpenHandle == b.state.Handle && (query.Application == "" || query.Application == b.state.Application) {
+		state := b.state
+		out.Outcome, out.Open = appmodel.ReadingOutcomePage, &state
+	}
+	return applications.DescribeResult{Outcome: applications.OutcomePage, Answer: out}, nil
+}
+
+func TestOpenFollowsDeferredBackendOnTheOriginalHandle(t *testing.T) {
+	b := &deferredStartingApp{
+		startingApp: &startingApp{appModelFixture: &appModelFixture{fixtureBackend: &fixtureBackend{}},
+			phases: []string{"loading_custom_nodes", "loading_custom_nodes", "running"}},
+		state: appmodel.OpenHandle{Handle: "deferred-1", Application: "comfyui", State: appmodel.OpenHandleStatePending},
+	}
+	server := NewServer(b)
+	firstPeer, session := connectedToServer(t, server, "fixture", "2026-07-28")
+	_, other := connectedToServer(t, server, "fixture", "2026-07-28")
+	initial, _ := openCall(t, session, `{"application":"comfyui","wait_ms":0}`)
+	const handle = "deferred-1"
+	const follow = `{"handle":"` + handle + `","wait_ms":0}`
+	if initial["status"] != "awaiting_permission" || initial["handle"] != handle {
+		t.Fatalf("parked open: %+v", initial)
+	}
+	stillPending, _ := openCall(t, session, follow)
+	if stillPending["status"] != "awaiting_permission" || stillPending["handle"] != handle || stillPending["question"] != "q-1" {
+		t.Fatalf("follow while waiting for Allow: %+v", stillPending)
+	}
+	b.mu.Lock()
+	b.state.State = appmodel.OpenHandleStateRefused
+	b.state.Instance = "live"
+	b.state.Reason = "not_ready:activation:refused: starting:loading_custom_nodes"
+	b.listed = "replacement"
+	b.mu.Unlock()
+	if rejected, _ := openCall(t, other, follow); rejected["reason"] != "invalid_handle" || b.handleQueries != 1 {
+		t.Fatalf("another session on the same server followed the handle: %+v, native queries=%d", rejected, b.handleQueries)
+	}
+	if starting, _ := openCall(t, session, follow); starting["status"] != "starting" || starting["handle"] != handle || b.reads != 0 {
+		t.Fatalf("replacement instance was read: %+v, reads=%d", starting, b.reads)
+	}
+	b.mu.Lock()
+	b.listed = ""
+	b.mu.Unlock()
+	starting, _ := openCall(t, session, follow)
+	if starting["status"] != "starting" || starting["handle"] != handle || starting["phase"] != "loading custom nodes" {
+		t.Fatalf("actual backend startup: %+v", starting)
+	}
+	opened, _ := openCall(t, session, `{"handle":"`+handle+`","wait_ms":5000}`)
+	if opened["status"] != "opened" || opened["instance"] != "live" || b.opens != 1 || b.changes != 1 {
+		t.Fatalf("deferred follow: %+v opens=%d changes=%d", opened, b.opens, b.changes)
+	}
+
+	value, ok := disclosures.Load(server)
+	if !ok {
+		t.Fatal("server has no tool session owner")
+	}
+	catalogue := value.(*disclosure)
+	if _, live := catalogue.sessions.Load(firstPeer); !live {
+		t.Fatal("open session was not tracked")
+	}
+	if err := firstPeer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(testBound(t))
+	for {
+		if _, live := catalogue.sessions.Load(firstPeer); !live {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatal("closed session retained its handles")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if rejected, _ := openCall(t, other, follow); rejected["reason"] != "invalid_handle" {
+		t.Fatalf("closed session's handle transferred: %+v", rejected)
+	}
+	result, listing := call[appmodel.ApplicationListing](t, other, ToolApplicationsDescribe, map[string]string{"open_handle": handle})
+	if result.IsError || listing.Open == nil || listing.Open.Handle != handle || listing.Open.Instance != "live" {
+		t.Fatalf("Describe fallback: %+v", listing)
+	}
+}
+
 // A start that fails answers the application's plain cause.
 func TestOpenOfAFailedStartSaysWhy(t *testing.T) {
 	b := &startingApp{appModelFixture: &appModelFixture{fixtureBackend: &fixtureBackend{}}, phases: []string{"launching", "failed"},
@@ -271,6 +431,11 @@ type personWaitApp struct {
 	budgets   []time.Duration
 }
 
+func (*personWaitApp) BeginNativeTool(ctx context.Context, _ string) (context.Context, func(), bool) {
+	call, end := context.WithCancel(ctx)
+	return call, end, true
+}
+
 func (b *personWaitApp) ApplicationsOpen(ctx context.Context, _ applications.OpenRequest) (applications.OpenResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -353,7 +518,7 @@ func TestOpenWhoseQuestionStaysTellsTheAgentTheAllowOpensLater(t *testing.T) {
 	if got["status"] != "awaiting_permission" || got["is_error"] != false || got["question"] != "q-1" || got["handle"] != "h-1" {
 		t.Fatalf("pending open: %+v", got)
 	}
-	if sentence != `OpenAbstractions asked the person whether to open ComfyUI. The question stays up until they answer, and their Allow opens ComfyUI then. Ask them in this chat to look for it; there is no need to call oa_applications_open again. To see whether ComfyUI opened, call oa_applications_describe with {"open_handle":"h-1"} later.` {
+	if sentence != `OpenAbstractions asked the person whether to open ComfyUI. The question stays up until they answer, and their Allow opens ComfyUI then. Ask them in this chat to look for it; then call oa_applications_open in this session with {"handle":"h-1"}. If Follow cannot find the handle, check the open with oa_applications_describe and {"open_handle":"h-1"}.` {
 		t.Fatalf("sentence %q", sentence)
 	}
 }
@@ -388,5 +553,90 @@ func TestOpenFallsBackToActivateOnAnEarlierRuntime(t *testing.T) {
 	}
 	if len(runtime.activated) != 1 || runtime.activated[0].Application != "comfyui" || runtime.activated[0].Verb != "open" {
 		t.Fatalf("Activate received %+v", runtime.activated)
+	}
+}
+
+// published080Calls is an applications@3 runtime before CallWithDetail: its
+// dispatcher answers CallWithDetail unknown_method.
+type published080Calls struct {
+	applications.Applications
+	called []string
+}
+
+func (r *published080Calls) CallWithDetail(string, appmodel.GatewayCall) (applications.CallWithDetailResult, error) {
+	return applications.CallWithDetailResult{}, applications.DispatchError("unknown_method")
+}
+
+func (r *published080Calls) Call(key string, call appmodel.GatewayCall) (applications.CallResult, error) {
+	r.called = append(r.called, key)
+	return applications.CallResult{Outcome: applications.OutcomeApplied, Answer: &appmodel.Envelope{Result: &appmodel.CommandResult{Outcome: appmodel.CommandOutcomeUnavailable, Reason: "app:page_unresponsive"}}}, nil
+}
+
+// Architect ruling 2026-11-27: against a runtime before CallWithDetail the
+// gateway calls the published Call once with the same key and shows the
+// application's reason alone.
+func TestCallFallsBackToCallOnAnEarlierRuntime(t *testing.T) {
+	runtime := &published080Calls{}
+	client := applications.NewApplicationsClient(&applications.ApplicationsDispatcher{Handler: runtime})
+	out, err := callWithDetail(client, "key-1", appmodel.GatewayCall{Application: "comfyui", Instance: "live", Tool: "graph.edit", Arguments: `{}`})
+	if err != nil || out.Outcome != applications.OutcomeApplied || out.Answer == nil || out.Answer.Result.Reason != "app:page_unresponsive" || out.Detail != "" {
+		t.Fatalf("fallback call: %+v %v", out, err)
+	}
+	if len(runtime.called) != 1 || runtime.called[0] != "key-1" {
+		t.Fatalf("Call received %v", runtime.called)
+	}
+}
+
+// A start whose phase changes once is followed by one app_read and one
+// app_changes, which waits for the open's remaining time (ruling 2026-11-26).
+func TestOpenFollowReadsOnceThenWaitsOnChanges(t *testing.T) {
+	b := &startingApp{appModelFixture: &appModelFixture{fixtureBackend: &fixtureBackend{}}, phases: []string{"launching", "running"}}
+	_, session := connected(t, b, "untrusted-metadata", "2026-07-28")
+	opened, _ := openCall(t, session, `{"application":"comfyui","verb":"open","payload":{},"wait_ms":10000}`)
+	if opened["status"] != "opened" || opened["instance"] != "live" {
+		t.Fatalf("open: %+v", opened)
+	}
+	if b.reads != 1 || b.changes != 1 || len(b.waits) != 1 || b.waits[0] <= 5000 || b.waits[0] > 10000 {
+		t.Fatalf("reads %d, changes %d, waits %v", b.reads, b.changes, b.waits)
+	}
+}
+
+// A quiet wait continues from the same revision until the open's time ends;
+// each wait asks for no more than the time left.
+func TestOpenFollowWaitsQuietlyForTheTimeLeft(t *testing.T) {
+	b := &startingApp{appModelFixture: &appModelFixture{fixtureBackend: &fixtureBackend{}}, phases: []string{"loading_custom_nodes"}}
+	_, session := connected(t, b, "untrusted-metadata", "2026-07-28")
+	began := time.Now()
+	starting, _ := openCall(t, session, `{"application":"comfyui","verb":"open","payload":{},"wait_ms":1500}`)
+	if starting["status"] != "starting" || starting["phase"] != "loading custom nodes" || starting["handle"] == "" {
+		t.Fatalf("open: %+v", starting)
+	}
+	if elapsed := time.Since(began); elapsed < 1500*time.Millisecond {
+		t.Fatalf("the follow ended after %s", elapsed)
+	}
+	if b.reads != 1 || b.changes < 1 || b.waits[0] > 1500 || b.waits[0] <= 0 {
+		t.Fatalf("reads %d, changes %d, waits %v", b.reads, b.changes, b.waits)
+	}
+}
+
+// A read permit missing at the read, or withdrawn while the follow waits,
+// ends the follow with its handle; the follow sends no unconditioned read.
+func TestOpenFollowEndsWhenTheReadPermitIsWithdrawn(t *testing.T) {
+	for _, revoked := range []string{"before the read", "during the wait"} {
+		b := &startingApp{appModelFixture: &appModelFixture{fixtureBackend: &fixtureBackend{}}, phases: []string{"launching", "running"},
+			notPermitted: revoked == "before the read", revokeAfterRead: revoked == "during the wait"}
+		_, session := connected(t, b, "untrusted-metadata", "2026-07-28")
+		began := time.Now()
+		starting, _ := openCall(t, session, `{"application":"comfyui","verb":"open","payload":{},"wait_ms":10000}`)
+		if starting["status"] != "starting" || starting["handle"] == "" || time.Since(began) > 5*time.Second {
+			t.Fatalf("%s: %+v after %s", revoked, starting, time.Since(began))
+		}
+		changes := 0
+		if revoked == "during the wait" {
+			changes = 1
+		}
+		if b.reads != 1 || b.changes != changes {
+			t.Fatalf("%s: reads %d, changes %d", revoked, b.reads, b.changes)
+		}
 	}
 }

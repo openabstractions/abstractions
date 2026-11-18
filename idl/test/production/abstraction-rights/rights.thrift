@@ -64,11 +64,14 @@ struct ResponseMetadata {
 const list<string> operations = ["register", "ask", "hold", "check", "apps", "grant", "revoke", "forget", "holds"]
 const list<string> known_rights = ["awake"]
 const list<string> refusal_codes = ["internal", "invalid_request", "caller_refused", "unknown_operation", "not_administrator", "pending", "denied", "denied_permanently", "unsupported_hold", "platform_refused", "unknown_app", "unknown_right", "not_granted", "bad_secret", "bad_token"]
+// The resource profile of an exact authorization@1 string carried as a selector
+// (RIGHTS-R20; STO-W13's legacy exact resource profile).
+const string legacy_exact_resource_profile = "abstraction.rights/legacy-exact-string@1"
 
 struct Subject {
  1: required string account
  2: required string program
-}(unknown_fields="refuse",doc="[Subject](https://openabstractions.github.io/reference.html#concept-rights.subject): Receiving policy account and program target. Native programs use the shared absolute-path/MSIX grammar; the distinct remote kind is remote:<64 lowercase hex leaf-SPKI-SHA256> from the shared live-pin mapping. Remote targets match exact account/token/action/resource only, with no defaults, wildcard selectors or native operator authority. This serialized subject is an assertion by an explicitly authorized native enforcement point, contains no proof and cannot authorize its own use. Direct decisions derive native receiving [Program](https://openabstractions.github.io/reference.html#concept-identity.listener-program-need) evidence. Authority setters and actors remain native.")
+}(unknown_fields="refuse",doc="[Subject](https://openabstractions.github.io/reference.html#concept-rights.subject): Receiving policy account and program target. Native programs use the shared absolute-path/MSIX grammar; a signed application's rules name publisher:<publisher>/<product> (RIGHTS-A8), which a decision uses for a caller whose bound code proves that publisher and which never acts as native authority; the distinct remote kind is remote:<64 lowercase hex leaf-SPKI-SHA256> from the shared live-pin mapping. Remote targets match exact account/token/action/resource only, with no defaults, wildcard selectors or native operator authority. This serialized subject is an assertion by an explicitly authorized native enforcement point, contains no proof and cannot authorize its own use. Direct decisions derive native receiving [Program](https://openabstractions.github.io/reference.html#concept-identity.listener-program-need) evidence. Authority setters and actors remain native.")
 enum DecisionOutcome {
  1: permitted
  2: denied
@@ -270,6 +273,15 @@ struct DefaultPage {
  2: required string revision
  3: required list<AccountDefault> defaults
 }(unknown_fields="refuse",doc="Every configured account-wide default, sorted by name, under one durable revision; at most 32 entries. Refusals have an empty revision and no defaults.")
+struct CompiledDefault {
+ 1: required string name(length="1..64",pattern="no_control")
+ 2: required string action(length="1..128",pattern="no_control")
+ 3: required string resource(length="1..1024",pattern="no_control")
+}(unknown_fields="grant",doc="One default compiled into the answering rights engine. The name identifies the policy, the action and resource name its target form, and every decision supplies its own proof. A compiled default has no switch.")
+struct CompiledDefaultPage {
+ 1: required PolicyPageOutcome outcome
+ 2: required list<CompiledDefault> defaults(length="0..32")
+}(unknown_fields="grant",doc="The answering engine's compiled defaults, sorted by name. A page may be empty. Refusals carry no defaults.")
 struct DefaultEdit {
  1: required PolicyEditOutcome outcome
  2: required string revision
@@ -347,6 +359,7 @@ service AuthorizationOperator {
  ActionEdit RegisterAction(1:string expected_revision,2:string action)(idempotent="true",doc="Add an action named <owner>/<name> to the catalogue. owner is 1..64 bytes and name 1..63 bytes of lowercase ASCII letters, digits, '.', '_' and '-', each beginning with a letter or digit. Registering an action already in the catalogue applies without writing. A registration records the operator's established subject and the service time. Registration grants nothing: decisions on the action read not_granted until a rule exists.")
  ActionEdit RetireAction(1:string expected_revision,2:string action)(idempotent="true",doc="Remove a registered action and every rule naming it. Retiring a seeded action is invalid. Retiring an action outside the catalogue is unknown. Decisions on a retired action read unknown_action.")
  DecisionExplanation ExplainFor(1:Subject subject,2:string action,3:string resource)(readonly="true",doc="Under operator authorization, rechecked before returning, evaluate subject on one exact action/resource exactly as a decision does and report the step that decided it (RIGHTS-O14). It asks nobody, records nothing and changes no rule or cache. An earlier operator@1 service returns unknown_method.")
+ CompiledDefaultPage ListCompiledDefaults()(readonly="true",doc="Read the answering engine's compiled defaults with ListDefaults authorization rechecked before returning (RIGHTS-O13). This read supplies policy metadata only. An earlier operator@1 service returns unknown_method.")
  DefaultPage ListDefaults()(readonly="true",doc="Read every configured account-wide default and its switch under operator authorization, rechecked before returning. An earlier operator@1 service returns unknown_method.")
  ChangeRequestState RequestChange(1:PolicyChange change,2:i64 wait_ms(range="0..30000"))(idempotent="true",doc="Request one typed rights change (RIGHTS-O17). The Panel window applies its changes through the direct methods. Any other operator program's change becomes a pending request the person confirms in a person-only popup the service words; the call waits up to wait_ms for the answer and then returns pending with the request id. A request expires ten minutes after it was made. Allow applies exactly that change, once. A caller whose own connection-bound token is elevated is exempt while the elevated-callers default is on: its change applies at once. Every applied change writes an Activity line with Undo. An earlier operator@1 service returns unknown_method; a caller must not fall back to a direct edit.")
  ChangeRequestState ObserveChangeRequest(1:string id(length="1..128",pattern="no_control"),2:i64 wait_ms(range="0..30000"))(readonly="true",doc="Wait up to wait_ms for one request this operator program made to settle and report its state (RIGHTS-O17). A request of another program, or one the service no longer holds, is unknown.")
@@ -476,7 +489,7 @@ service SelectorAuthorization {
   BatchDecision CheckBatch(1:CheckBatchRequest request)(readonly="true",doc="Decide the calling program's own typed permissions for 1..256 resources and an optional All collection admission, from one policy snapshot (RIGHTS-R19). Each target is the owning capability's document for the resource, which this service prepares; a caller supplies no captured evidence. The result is advisory to the caller: a resource service decides with CheckBatchFor. Asks nobody and writes nothing.")
   BatchDecision CheckBatchFor(1:Subject subject,2:CheckBatchRequest request)(readonly="true",doc="Decide a subject's typed permissions as CheckBatch does. The receiving host must designate the calling program as the enforcer of every requested permission and of the collection admission; otherwise forbidden. Subject and caller belong to the runtime's own account, and subject is the enforcer's assertion. Asks nobody and writes nothing.")
   Decision CheckLegacyOperationFor(1:Subject subject,2:LegacyOperationRequest request)(readonly="true",doc="Decide one exact authorization@1 action and resource for a subject with live typed blocks carried across known equivalence (RIGHTS-R20). The caller enforces the legacy action, and the concrete operation when one is supplied. It grants no typed permit.")
-}(wire_name="abstraction.rights/authorization@2",doc="Typed authorization: permissions keyed by action and resource profile, decided for One resources and All collections from one snapshot. authorization@1 decides exact action and resource strings; a program uses this service for typed selectors. The Go client type rights.Client serves both services: ResolveRights binds authorization@1 for Decide, DecideFor, DecideForAtLeastRevision, Require and ListActionDescriptions, and ResolveRightsSelector binds this service for ListPermissionDefinitions, ListPermissionBundles, CheckBatch, CheckBatchFor and CheckLegacyOperationFor. A method of the other service answers unknown_method.")
+}(wire_name="abstraction.rights/authorization@2",doc="Typed authorization: permissions keyed by action and resource profile, decided for One resources and All collections from one snapshot. authorization@1 decides exact action and resource strings; a program uses this service for typed selectors. The Go client type rights.Client serves both services: ResolveRightsAuthorization binds authorization@1 for Decide, DecideFor, DecideForAtLeastRevision, Require and ListActionDescriptions, and ResolveRightsAuthorizationV2 binds this service for ListPermissionDefinitions, ListPermissionBundles, CheckBatch, CheckBatchFor and CheckLegacyOperationFor. A method of the other service answers unknown_method.")
 struct LegacyOperationRequest {
   1: required string legacy_action
   2: required string legacy_resource

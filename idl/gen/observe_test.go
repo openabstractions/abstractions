@@ -104,10 +104,14 @@ service Watch {Page Observe(1:string cursor,2:i64 wait_ms(range="` + min + `..` 
 		_, _, rangedWait := observeFields(parsed, parsed.Services[0].Methods[0])
 		copy := svc
 		copy.Methods = append([]Method(nil), svc.Methods...)
-		copy.Methods[0].Args = append([]Field(nil), svc.Methods[0].Args...)
-		for i, f := range copy.Methods[0].Args {
-			if f.Name == "wait_ms" {
-				copy.Methods[0].Args[i].Checks = rangedWait.Checks
+		// observer@2 has Observe and ObserveKeys; the Rust and C++ helpers
+		// cover every method, so each method's wait_ms takes the range.
+		for j := range copy.Methods {
+			copy.Methods[j].Args = append([]Field(nil), svc.Methods[j].Args...)
+			for i, f := range copy.Methods[j].Args {
+				if f.Name == "wait_ms" {
+					copy.Methods[j].Args[i].Checks = rangedWait.Checks
+				}
 			}
 		}
 		return copy

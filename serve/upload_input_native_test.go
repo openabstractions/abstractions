@@ -114,7 +114,7 @@ func TestNativeUploadAsksBeforeWritingInput(t *testing.T) {
 	}()
 	budget, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	stored, err := client.UploadInput(budget, askclient.NewPermission(endpoint), writer, client.InputImageProfile, requestID(t), digest, bytes.NewReader(editInputPNG), size)
+	stored, err := client.UploadInput(budget, askclient.NewPermissionWithTransport(listen.FrameClient{Endpoint: endpoint}), writer, client.InputImageProfile, requestID(t), digest, bytes.NewReader(editInputPNG), size)
 	if err != nil || stored.Digest != digest {
 		t.Fatalf("UploadInput: %+v %v", stored, err)
 	}
@@ -135,7 +135,7 @@ func TestNativeUploadAsksBeforeWritingInput(t *testing.T) {
 	}
 
 	// Asking again with the grant held raises nothing and writes at once.
-	if _, err := client.UploadInput(ctx, askclient.NewPermission(endpoint), writer, client.InputImageProfile, requestID(t), digest, bytes.NewReader(editInputPNG), size); err != nil {
+	if _, err := client.UploadInput(ctx, askclient.NewPermissionWithTransport(listen.FrameClient{Endpoint: endpoint}), writer, client.InputImageProfile, requestID(t), digest, bytes.NewReader(editInputPNG), size); err != nil {
 		t.Fatalf("UploadInput with the grant held: %v", err)
 	}
 	if pending := pendingAbout(); len(pending) != 0 {

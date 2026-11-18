@@ -1,10 +1,8 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"testing"
-	"time"
 )
 
 // The watch stops the runtime at the first positive mismatch, and a failed
@@ -24,19 +22,8 @@ func TestRuntimeImageWatchStopsOnlyOnAMismatch(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			w := runtimeImageWatch{launched: `C:\OA\tools\openabstractions.exe`, current: c.current, same: same}
-			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-			defer cancel()
-			stopped := make(chan error, 1)
-			w.run(ctx, 10*time.Millisecond, func(err error) { stopped <- err })
-			select {
-			case err := <-stopped:
-				if !c.stops || !errors.Is(err, errRuntimeImageReplaced) {
-					t.Fatalf("stopped with %v, want stops=%v", err, c.stops)
-				}
-			default:
-				if c.stops {
-					t.Fatal("a moved image did not stop the runtime")
-				}
+			if got := w.replaced(); got != c.stops {
+				t.Fatalf("replaced = %v, want %v", got, c.stops)
 			}
 		})
 	}

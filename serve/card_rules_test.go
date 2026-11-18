@@ -17,7 +17,9 @@ import (
 func cardRulesFixture(t *testing.T) (*runtimeRights, *runtimeProviders, *inferenceOperator) {
 	t.Helper()
 	r := testRights(t, t.TempDir())
-	if err := r.install([]string{ActionProviderManage, resourceservice.ActionHold},
+	// The runtime registers lend beside hold (runtimeInference.configure):
+	// model residency's declaration writes both.
+	if err := r.install([]string{ActionProviderManage, resourceservice.ActionHold, resourceservice.LendAction},
 		[]installationRule{{ActionProviderManage, "account"}}); err != nil {
 		t.Fatal(err)
 	}

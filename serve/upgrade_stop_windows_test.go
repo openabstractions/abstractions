@@ -9,11 +9,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 type inertUpgradeProcess struct {
 	cooperative, alive, unkillable bool
 	closeError, waitError          error
+	terminateError, probeError     error
 	events                         []string
 }
 
@@ -24,7 +27,11 @@ func (p *inertUpgradeProcess) requestClose() error {
 	}
 	return p.closeError
 }
-func (p *inertUpgradeProcess) wait(time.Duration) (bool, error) {
+func (p *inertUpgradeProcess) wait(budget time.Duration) (bool, error) {
+	if budget == 0 {
+		p.events = append(p.events, "probe")
+		return !p.alive, p.probeError
+	}
 	p.events = append(p.events, "wait")
 	return !p.alive, p.waitError
 }
@@ -33,7 +40,7 @@ func (p *inertUpgradeProcess) terminate() error {
 	if !p.unkillable {
 		p.alive = false
 	}
-	return nil
+	return p.terminateError
 }
 func (p *inertUpgradeProcess) close() error { p.events = append(p.events, "release"); return nil }
 
@@ -58,6 +65,59 @@ func TestUpgradeStopCooperativeFallbackAndQuiescentRescan(t *testing.T) {
 		if !reflect.DeepEqual(p.events, want) {
 			t.Fatal(p.events, want)
 		}
+	}
+}
+
+func TestUpgradeStopConfirmsExitAfterTerminationAccessDenied(t *testing.T) {
+	unknown := errors.New("inert exit probe failed")
+	for _, tc := range []struct {
+		name         string
+		cause        error
+		probeErr     error
+		remainsAlive bool
+		wantProbe    bool
+		wantRescan   bool
+	}{
+		{name: "exited", cause: windows.ERROR_ACCESS_DENIED, wantProbe: true, wantRescan: true},
+		{name: "alive", cause: windows.ERROR_ACCESS_DENIED, remainsAlive: true, wantProbe: true},
+		{name: "unknown", cause: windows.ERROR_ACCESS_DENIED, probeErr: unknown, remainsAlive: true, wantProbe: true},
+		{name: "other termination error", cause: windows.ERROR_INVALID_HANDLE},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			native := &nativeUpgradeProcess{pid: 42, image: "OpenAbstractions Presenter.exe"}
+			// The process can exit after the timed wait and before the native
+			// termination call returns, leaving the retained handle signaled.
+			retained := &inertUpgradeProcess{
+				alive: true, unkillable: tc.remainsAlive,
+				terminateError: native.problem("terminate-owned", tc.cause), probeError: tc.probeErr,
+			}
+			scans := 0
+			err := stopUpgradeProcesses(context.Background(), nil, func([]string) ([]upgradeStopProcess, error) {
+				scans++
+				if scans == 1 {
+					return []upgradeStopProcess{retained}, nil
+				}
+				return nil, nil
+			})
+			if tc.wantRescan {
+				if err != nil || scans != 2 {
+					t.Fatalf("confirmed exit: error %v, scans %d, want success and two scans", err, scans)
+				}
+			} else if !errors.Is(err, retained.terminateError) || scans != 1 {
+				t.Fatalf("refused stop: error %v, scans %d, want original termination failure and one scan", err, scans)
+			}
+			if tc.probeErr != nil && !errors.Is(err, tc.probeErr) {
+				t.Fatalf("refused stop lost the exit probe error: %v", err)
+			}
+			want := []string{"request", "wait", "fallback"}
+			if tc.wantProbe {
+				want = append(want, "probe")
+			}
+			want = append(want, "release")
+			if !reflect.DeepEqual(retained.events, want) {
+				t.Fatalf("retained handle calls %v, want %v", retained.events, want)
+			}
+		})
 	}
 }
 

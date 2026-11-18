@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"net"
@@ -453,17 +452,4 @@ func TestRuntimeSettingsIsolationExplicitDiscoveryChoiceIsPreserved(t *testing.T
 			t.Fatalf("explicit declared=%v invoked fixture producer %d times", choice, calls)
 		}
 	}
-}
-
-func hostListJSON(t *testing.T, endpoint []string) iwire.HostList {
-	t.Helper()
-	out, err := runInference(t, append([]string{"host", "list", "--json"}, endpoint...)...)
-	if err != nil {
-		t.Fatalf("host list: %v\n%s", err, out)
-	}
-	var list iwire.HostList
-	if err := json.Unmarshal([]byte(out), &list); err != nil {
-		t.Fatalf("host list json: %v\n%s", err, out)
-	}
-	return list
 }

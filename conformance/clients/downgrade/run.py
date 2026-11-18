@@ -110,7 +110,7 @@ def build_current_check(work):
     binary = work / ('openabstractions' + EXE)
     env = dict(os.environ)
     env.pop('GOWORK', None)  # the in-tree go.work selects current sources
-    run(['go', 'build', '-o', binary, '.'], ROOT / 'serve', env)
+    run(['go', 'build', '-buildvcs=false', '-o', binary, '.'], ROOT / 'serve', env)
     return binary
 
 

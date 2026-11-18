@@ -26,7 +26,13 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 		Endpoint, State, Application, Context string
 		Server                                listen.ServerExpectation
 		MessagesOnly                          bool
+		ManualPresenceRenewal                 bool
 		ColdBinding, ColdCwdKey, ColdContext  string
+		// ChatServer serves through the dedicated chat server main uses
+		// (runNativeMCPServerTransport): the host binds the chat with its
+		// session-start call or chat environment, and the chat's receiving
+		// inbox opens. Codex wakes queue to a stand-in CLI.
+		ChatServer bool
 	}
 	if json.Unmarshal([]byte(raw), &cfg) != nil || cfg.Endpoint == "" || cfg.State == "" {
 		t.Fatal("fixture configuration")
@@ -44,6 +50,20 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if cfg.ChatServer {
+		// The chat receiver keeps its wake ledger in the helper's lifecycle
+		// record, as main installs it.
+		program, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		diagnostic := newAgentDiagnostic(ctx, cfg.State, program)
+		if diagnostic == nil {
+			t.Fatal("lifecycle record unavailable")
+		}
+		defer diagnostic.close()
+		ctx = context.WithValue(ctx, agentDiagnosticKey{}, diagnostic)
+	}
 	machine := client.NewVerified(cfg.Endpoint, cfg.Server)
 	base, err := gateway.NewOA(machine, cfg.State)
 	if err != nil {
@@ -54,14 +74,32 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var ticks chan time.Time
+	if cfg.ManualPresenceRenewal {
+		ticks = make(chan time.Time, 1)
+	}
 	err = serveAgentConnection(ctx, func(ctx context.Context) {
 		superviseAgentPresence(ctx, func(ctx context.Context, ready func(string), readmit bool, stop func()) error {
-			return runNativeAgentPresenceAttempt(ctx, machine, cfg.Application, cfg.Context, ready, status, readmit, stop)
+			return runNativeAgentPresenceAttemptWithTicks(ctx, machine, cfg.Application, cfg.Context, ready, status, readmit, ticks, stop)
 		}, status, time.After, time.Now)
 	}, messages, func(ctx context.Context, b gateway.Backend) error {
 		server, err := newGatewayServer(b, cfg.MessagesOnly, cold != nil)
 		if err != nil {
 			return err
+		}
+		if ticks != nil {
+			server.AddTool(&mcp.Tool{
+				Name:        "fixture_renew_presence",
+				Description: "Queue a renewal tick in this disposable test fixture.",
+				InputSchema: map[string]any{"type": "object", "additionalProperties": false},
+			}, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				select {
+				case ticks <- time.Now():
+					return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "renewal queued"}}}, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			})
 		}
 		if cfg.MessagesOnly {
 			// The actual owned vendor child reaches this admitted native server.
@@ -102,6 +140,12 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 		}
 		if cold != nil {
 			return runNativeMCPServerTransport(ctx, server, b, cfg.State, nil, nil, &mcp.StdioTransport{MaxLineLength: 1 << 20})
+		}
+		if cfg.ChatServer {
+			queued := func(context.Context, string, string, []string) (codexCLIResult, error) { return codexCLIResult{}, nil }
+			return runNativeMCPServerTransport(ctx, server, b, cfg.State, queued, func(context.Context, func(context.Context, string) ([]byte, error)) (codexReceiverCLI, func() error, error) {
+				return chaosCLI{}, func() error { return nil }, nil
+			}, &mcp.StdioTransport{MaxLineLength: 1 << 20})
 		}
 		return server.Run(ctx, &mcp.StdioTransport{MaxLineLength: 1 << 20})
 	})

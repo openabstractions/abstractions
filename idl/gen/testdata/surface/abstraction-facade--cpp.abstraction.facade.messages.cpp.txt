@@ -34,6 +34,7 @@ inline constexpr std::string_view kUndeliveredReasonReceiverRemoved
 inline constexpr std::string_view kUndeliveredReasonPeerRemoved
 inline constexpr std::string_view kUndeliveredReasonLost
 inline constexpr std::string_view kUndeliveredReasonUnconfirmed
+inline constexpr std::string_view kUndeliveredReasonReceiverGone
 enum class DeliveryObservationOutcome {Observed, Unknown, Invalid, Forbidden, Unavailable}
 inline constexpr std::string_view wire_name(DeliveryObservationOutcome value)
 inline std::optional<DeliveryObservationOutcome> parse_delivery_observation_outcome(std::string_view name)
@@ -66,6 +67,14 @@ inline constexpr bool operator!=(InboxReach value, std::string_view name)
 inline constexpr bool operator==(std::string_view name, InboxReach value)
 inline constexpr bool operator!=(std::string_view name, InboxReach value)
 inline const std::vector<std::string> kInboxReachNames
+enum class FullToolsOutcome {Allowed, Pending, NotAllowed, Forbidden, Invalid, Unavailable}
+inline constexpr std::string_view wire_name(FullToolsOutcome value)
+inline std::optional<FullToolsOutcome> parse_full_tools_outcome(std::string_view name)
+inline constexpr bool operator==(FullToolsOutcome value, std::string_view name)
+inline constexpr bool operator!=(FullToolsOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, FullToolsOutcome value)
+inline constexpr bool operator!=(std::string_view name, FullToolsOutcome value)
+inline const std::vector<std::string> kFullToolsOutcomeNames
 inline const std::vector<std::string> kChatOriginNames
 inline constexpr std::string_view kChatOriginDesktop
 inline constexpr std::string_view kChatOriginCli
@@ -81,6 +90,7 @@ inline constexpr std::string_view kServiceErrorCodeUnknownVersion
 inline constexpr std::string_view kServiceErrorCodeUnknownService
 inline constexpr std::string_view kServiceErrorCodeUnknownMethod
 inline constexpr std::string_view kServiceErrorCodeWrongMode
+inline constexpr std::string_view kServiceErrorCodeInternal
 enum class EndpointServiceReadiness {Ready, NotReady, Unknown}
 inline constexpr std::string_view wire_name(EndpointServiceReadiness value)
 inline std::optional<EndpointServiceReadiness> parse_endpoint_service_readiness(std::string_view name)
@@ -181,6 +191,7 @@ struct SendResult
   std::optional<::abstraction::rights::api::RefusalDetail> refusal
   std::string context
   std::string chat_title
+  std::int64_t loop_replies
 struct PrepareRequest
   std::string receiver
   std::string body
@@ -213,6 +224,14 @@ struct StopResult
 struct TurnWakeResult
   Outcome outcome
   std::string reason
+struct FullToolsRequest
+  std::string sender
+  std::string sender_context
+  bool ask
+struct FullToolsResult
+  FullToolsOutcome outcome
+  std::int64_t until_unix_ms
+  std::string question
 struct ChatLaunch
   std::string session
   std::string origin
@@ -240,6 +259,28 @@ struct AgentApplication
 struct ProgramChats
   std::string program
   std::int32_t chats
+struct LoopStop
+  std::string conversation
+  std::string id
+  std::int64_t stopped_at_unix_ms
+struct LoopPair
+  std::string id
+  std::string first_application
+  std::string second_application
+  std::optional<std::int32_t> replies
+  std::vector<LoopStop> stops
+struct LoopPage
+  Outcome outcome
+  std::string revision
+  std::int32_t replies
+  std::vector<LoopPair> pairs
+  std::string cursor
+struct LoopRepliesEdit
+  std::string revision
+  std::string pair
+  std::optional<std::int32_t> replies
+struct LoopEditResult
+  Outcome outcome
 struct InboxPage
   Outcome outcome
   std::string cursor
@@ -343,6 +384,10 @@ inline std::string to_json(const StopResult& v)
 inline StopResult from_json<StopResult>(std::string_view data)
 inline std::string to_json(const TurnWakeResult& v)
 inline TurnWakeResult from_json<TurnWakeResult>(std::string_view data)
+inline std::string to_json(const FullToolsRequest& v)
+inline FullToolsRequest from_json<FullToolsRequest>(std::string_view data)
+inline std::string to_json(const FullToolsResult& v)
+inline FullToolsResult from_json<FullToolsResult>(std::string_view data)
 inline std::string to_json(const ChatLaunch& v)
 inline ChatLaunch from_json<ChatLaunch>(std::string_view data)
 inline std::string to_json(const ChatBinding& v)
@@ -357,6 +402,16 @@ inline std::string to_json(const AgentApplication& v)
 inline AgentApplication from_json<AgentApplication>(std::string_view data)
 inline std::string to_json(const ProgramChats& v)
 inline ProgramChats from_json<ProgramChats>(std::string_view data)
+inline std::string to_json(const LoopStop& v)
+inline LoopStop from_json<LoopStop>(std::string_view data)
+inline std::string to_json(const LoopPair& v)
+inline LoopPair from_json<LoopPair>(std::string_view data)
+inline std::string to_json(const LoopPage& v)
+inline LoopPage from_json<LoopPage>(std::string_view data)
+inline std::string to_json(const LoopRepliesEdit& v)
+inline LoopRepliesEdit from_json<LoopRepliesEdit>(std::string_view data)
+inline std::string to_json(const LoopEditResult& v)
+inline LoopEditResult from_json<LoopEditResult>(std::string_view data)
 inline std::string to_json(const InboxPage& v)
 inline InboxPage from_json<InboxPage>(std::string_view data)
 inline std::string to_json(const Header& v)
@@ -382,6 +437,12 @@ struct FrameExchanger
   virtual std::string exchange_frame(std::string_view frame)
 struct ServiceError : std::runtime_error
   std::string code, message
+struct CallContext
+  std::optional<std::chrono::steady_clock::time_point> deadline
+  const std::atomic<bool>* closed
+  std::optional<std::chrono::milliseconds> remaining() const
+  bool done() const
+inline CallContext call_context()
 inline constexpr std::string_view kEndpointContract
 inline constexpr std::string_view kEndpointV2Contract
 struct DescribedService
@@ -393,6 +454,9 @@ std::string describe_endpoint(std::string_view frame, const std::string& program
 struct Messages
   virtual ObserveDeliveryResult observe_delivery(const MessageRef& reference, const std::string& pairing_epoch)
   virtual InboxPage inboxes_for_person(const std::string& cursor)
+  virtual LoopPage loops_for_person()
+  virtual LoopEditResult set_loop_replies_for_person(const LoopRepliesEdit& edit)
+  virtual LoopEditResult continue_loop_for_person(const std::string& conversation, const std::string& stop)
   virtual ChatInboxChange inbox_open_chat(const std::string& instance, const std::string& source_context, const std::string& status, const ChatBinding& binding)
   virtual SendResult send_chat(const std::string& instance, const std::string& source_context, const ChatSendRequest& request)
   virtual PrepareResult prepare(const std::string& instance, const std::string& source_context, const PrepareRequest& request)
@@ -403,12 +467,22 @@ struct Messages
   virtual Page wait(const std::string& instance, const std::string& context, const View& view, const std::string& after, const std::string& revision, const std::int64_t& wait_ms)
   virtual Page read_for_person(const std::string& message_id)
   virtual StopResult stop_for_person(const std::string& message_id)
+  virtual FullToolsResult request_full_tools(const std::string& instance, const std::string& source_context, const FullToolsRequest& request)
   virtual TurnWakeResult turn_wake(const std::string& instance, const std::string& source_context, const std::string& wake)
+  virtual TurnWakeResult person_turn(const std::string& instance, const std::string& source_context)
+  virtual LoopPage loops_for_person_with_cursor(const std::optional<std::string>&)
+  virtual ChatInboxChange inbox_open_chat_with_predecessor(const std::string& instance, const std::string& source_context, const std::string& status, const ChatBinding& binding, const std::optional<std::string>&)
 template<class Transport>struct MessagesClient : Messages
   Transport& transport_
+  MessagesClient with_description(const EndpointDescription& description) const
   ObserveDeliveryResult observe_delivery(const MessageRef& reference, const std::string& pairing_epoch) override
   InboxPage inboxes_for_person(const std::string& cursor) override
+  LoopPage loops_for_person() override
+  LoopPage loops_for_person_with_cursor(const std::optional<std::string>& cursor) override
+  LoopEditResult set_loop_replies_for_person(const LoopRepliesEdit& edit) override
+  LoopEditResult continue_loop_for_person(const std::string& conversation, const std::string& stop) override
   ChatInboxChange inbox_open_chat(const std::string& instance, const std::string& source_context, const std::string& status, const ChatBinding& binding) override
+  ChatInboxChange inbox_open_chat_with_predecessor(const std::string& instance, const std::string& source_context, const std::string& status, const ChatBinding& binding, const std::optional<std::string>& predecessor) override
   SendResult send_chat(const std::string& instance, const std::string& source_context, const ChatSendRequest& request) override
   PrepareResult prepare(const std::string& instance, const std::string& source_context, const PrepareRequest& request) override
   SendResult reply(const std::string& instance, const std::string& source_context, const std::string& message_id, const std::string& body) override
@@ -418,7 +492,9 @@ template<class Transport>struct MessagesClient : Messages
   Page wait(const std::string& instance, const std::string& context, const View& view, const std::string& after, const std::string& revision, const std::int64_t& wait_ms) override
   Page read_for_person(const std::string& message_id) override
   StopResult stop_for_person(const std::string& message_id) override
+  FullToolsResult request_full_tools(const std::string& instance, const std::string& source_context, const FullToolsRequest& request) override
   TurnWakeResult turn_wake(const std::string& instance, const std::string& source_context, const std::string& wake) override
+  TurnWakeResult person_turn(const std::string& instance, const std::string& source_context) override
 struct MessagesService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -429,6 +505,7 @@ struct MessagesDispatcher : FrameWriter, FrameExchanger
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
   void write_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 inline std::string encode_observe_delivery_result(const ObserveDeliveryResult& v)
 inline ObserveDeliveryResult decode_observe_delivery_result(std::string_view in)
 inline std::string encode_origin_claim(const OriginClaim& v)
@@ -453,6 +530,10 @@ inline std::string encode_stop_result(const StopResult& v)
 inline StopResult decode_stop_result(std::string_view in)
 inline std::string encode_turn_wake_result(const TurnWakeResult& v)
 inline TurnWakeResult decode_turn_wake_result(std::string_view in)
+inline std::string encode_full_tools_request(const FullToolsRequest& v)
+inline FullToolsRequest decode_full_tools_request(std::string_view in)
+inline std::string encode_full_tools_result(const FullToolsResult& v)
+inline FullToolsResult decode_full_tools_result(std::string_view in)
 inline std::string encode_chat_launch(const ChatLaunch& v)
 inline ChatLaunch decode_chat_launch(std::string_view in)
 inline std::string encode_chat_binding(const ChatBinding& v)
@@ -467,6 +548,16 @@ inline std::string encode_agent_application(const AgentApplication& v)
 inline AgentApplication decode_agent_application(std::string_view in)
 inline std::string encode_program_chats(const ProgramChats& v)
 inline ProgramChats decode_program_chats(std::string_view in)
+inline std::string encode_loop_stop(const LoopStop& v)
+inline LoopStop decode_loop_stop(std::string_view in)
+inline std::string encode_loop_pair(const LoopPair& v)
+inline LoopPair decode_loop_pair(std::string_view in)
+inline std::string encode_loop_page(const LoopPage& v)
+inline LoopPage decode_loop_page(std::string_view in)
+inline std::string encode_loop_replies_edit(const LoopRepliesEdit& v)
+inline LoopRepliesEdit decode_loop_replies_edit(std::string_view in)
+inline std::string encode_loop_edit_result(const LoopEditResult& v)
+inline LoopEditResult decode_loop_edit_result(std::string_view in)
 inline std::string encode_inbox_page(const InboxPage& v)
 inline InboxPage decode_inbox_page(std::string_view in)
 inline std::string encode_header(const Header& v)

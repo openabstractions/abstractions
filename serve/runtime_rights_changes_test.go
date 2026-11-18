@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -17,8 +16,47 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/client"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
+	inference "github.com/openabstractions/abstraction-inference/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rights "github.com/openabstractions/abstraction-rights/go"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
+
+func TestRightsActivityOmitsUndoForBoundHostPermit(t *testing.T) {
+	ctx := t.Context()
+	r := testRights(t, t.TempDir())
+	t.Cleanup(r.close)
+	const action = inference.ActionComplete
+	if err := r.install([]string{action}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.policy.CurrentHostBinding = func(string) (string, bool) { return "fixture-binding", true }
+	if err := r.policy.AdoptHostBindings(ctx, map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	var rows []logstore.Record
+	r.useLogs(remoteTestSink(func(row logstore.Record) error { rows = append(rows, row); return nil }))
+	c := &rightsChanges{r: r, now: time.Now}
+	subject := r.self()
+	bound := rwire.PolicyRule{Subject: subject, Action: action, Resource: inference.ResourceHost("bound"), Permit: true}
+	person := rwire.PolicyRule{Subject: subject, Action: action, Resource: inference.ResourceHost("explicit"), Permit: true}
+	if err := r.ensureAutomaticPermissions(ctx, []rwire.PolicyRule{bound}, rights.RuleEdit{By: subject, Why: providerAddWhy}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.policy.Set(subject, action, person.Resource, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []rwire.PolicyRule{bound, person} {
+		result := c.applyNow(ctx, subject, rwire.PolicyChange{Kind: rwire.ChangeKindRevokeRule, Rule: &rule}, routeAllowed)
+		if result.State.Outcome != rwire.ChangeRequestOutcomeApplied {
+			t.Fatalf("retire %s: %+v", rule.Resource, result)
+		}
+	}
+	if len(rows) != 2 || rows[0].Attrs["undo"] != "" || !strings.Contains(rows[0].Attrs["change"], "Undo is unavailable for a permission tied to its host.") ||
+		rows[1].Attrs["undo"] == "" || strings.Contains(rows[1].Attrs["change"], "Undo is unavailable") {
+		t.Fatalf("activity after site-specific and person-rule edits: %+v", rows)
+	}
+}
 
 // changeGate is one runtime of the shipped composition with the change gate
 // on (rights RIGHTS-O17, asks ASK-O17). This test process is the command
@@ -34,12 +72,18 @@ type changeGate struct {
 
 func startChangeGate(t *testing.T, lifetime time.Duration) *changeGate {
 	t.Helper()
+	return startChangeGateWithObserve(t, lifetime, nil)
+}
+
+func startChangeGateWithObserve(t *testing.T, lifetime time.Duration, observeStart func(string, time.Duration)) *changeGate {
+	t.Helper()
 	g := &changeGate{}
 	g.options = gatedRuntimeWith(t, func(o *runtimeFlags) {
 		o.composedRights = func(r *runtimeRights) {
 			r.operatorDirect = func(*identity.Peer) bool { return g.panel.Load() }
 			r.peerElevated = func(*identity.Peer) bool { return g.elevated.Load() }
 			r.composedChanges = func(c *rightsChanges) {
+				c.observeStart = observeStart
 				if lifetime > 0 {
 					c.lifetime = lifetime
 				}
@@ -120,7 +164,7 @@ func (g *changeGate) activity(t *testing.T, want int) []map[string]string {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		lines = nil
-		if data, err := os.ReadFile(path); err == nil {
+		if data, _ := readStoredLog(path); len(data) > 0 {
 			scanner := bufio.NewScanner(bytes.NewReader(data))
 			scanner.Buffer(make([]byte, 1<<20), 1<<20)
 			for scanner.Scan() {

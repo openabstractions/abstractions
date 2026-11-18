@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"maps"
 	"os"
 	"path/filepath"
@@ -16,7 +17,7 @@ import (
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	"github.com/openabstractions/abstraction-identity/listen"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
 )
@@ -40,7 +41,7 @@ func TestRegistryV3NativeResolvedHostedLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := host.Options{Endpoint: endpoint(), LogEndpoint: endpoint(), ConfigEndpoint: endpoint(),
-		Registry: registry, RegistryEndpoint: registryEndpoint, Sink: remoteTestSink(func(logging.Record) error { return nil })}
+		Registry: registry, RegistryEndpoint: registryEndpoint, Sink: remoteTestSink(func(logstore.Record) error { return nil })}
 	options.ConfigStore, options.ConfigUserKey = isolatedConfigStore(t.TempDir())
 	options.ConfigWithoutMachine = true
 	runtime, err := host.Listen(options)

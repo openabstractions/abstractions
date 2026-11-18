@@ -233,7 +233,7 @@ func TestCredentialStoreGrantsHostedSurveyWithoutListing(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		other += ".exe"
 	}
-	out, diag, err := runCredentials(t, testCredentialSecret+"\n", "add", credName, "--target", "openrouter.invalid",
+	out, diag, err := runCredentialsWithRuntimeProof(t, testCredentialSecret+"\n", "add", credName, "--target", "openrouter.invalid",
 		"--for", inference.Contract, "--for", router.CredentialConsumer, "--use-by", other, "--from-stdin",
 		"--endpoint", options.endpoint, "--timeout", "30s")
 	requireUserScopeAdd(t, err, out+diag)

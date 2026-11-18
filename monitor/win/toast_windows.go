@@ -284,19 +284,36 @@ func (c *ToastCenter) Enabled() (bool, error) {
 			return err
 		}
 		defer notifier.release()
-		var setting int32
-		if err := notifier.call(slotGetSetting, uintptr(unsafe.Pointer(&setting))); err != nil {
-			return err
-		}
-		enabled = setting == 0 // NotificationSetting_Enabled
-		return nil
+		enabled, err = toastNotifierEnabled(notifier)
+		return err
 	})
 	return enabled, err
 }
 
+func toastNotifierEnabled(notifier comObject) (bool, error) {
+	var setting int32
+	err := notifier.call(slotGetSetting, uintptr(unsafe.Pointer(&setting)))
+	return err == nil && setting == 0, err // NotificationSetting_Enabled
+}
+
+// ErrToastsDisabled is an explicit Windows notification setting or policy.
+var ErrToastsDisabled = errors.New("Windows notifications are disabled")
+
 // Show displays one toast, replacing any earlier one with the same tag and group.
 func (c *ToastCenter) Show(t Toast) error {
 	return c.run(func() error {
+		notifier, err := c.notifier()
+		if err != nil {
+			return err
+		}
+		defer notifier.release()
+		enabled, err := toastNotifierEnabled(notifier)
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			return ErrToastsDisabled
+		}
 		xml, err := activateInstance("Windows.Data.Xml.Dom.XmlDocument")
 		if err != nil {
 			return err
@@ -365,11 +382,6 @@ func (c *ToastCenter) Show(t Toast) error {
 			//unchecked: a failed registration only loses close reporting, which ASK-N7 makes optional
 			_ = toast.call(slotAddDismissed, uintptr(unsafe.Pointer(h)), uintptr(unsafe.Pointer(&token)))
 		}
-		notifier, err := c.notifier()
-		if err != nil {
-			return err
-		}
-		defer notifier.release()
 		return notifier.call(slotShow, toast.ptr())
 	})
 }

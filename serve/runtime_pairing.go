@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"net"
 	"os"
 	"path/filepath"
@@ -23,11 +24,12 @@ import (
 	mwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/machines"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-identity/remote"
-	logging "github.com/openabstractions/abstraction-logging/go"
+
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
 	watch "github.com/openabstractions/abstraction-watch/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 const machineControlContract = "abstraction.facade/machines@1"
@@ -54,7 +56,7 @@ type runtimePairing struct {
 	services       *runtimeInference
 	messageHost    *applicationsHost
 	resolution     *pairedResolution
-	sink           logging.Sink
+	sink           logstore.Sink
 	audit          *remoteAudit
 	report         func(error)
 	options        runtimeFlags
@@ -101,7 +103,7 @@ func validPairingHex(text string, size int) bool {
 	return err == nil && len(b) == size && hex.EncodeToString(b) == text
 }
 
-func composeRuntimePairing(ctx context.Context, options runtimeFlags, a *runtimeAsks, services *runtimeInference, sink logging.Sink, report func(error), messageHosts ...*applicationsHost) (*runtimePairing, error) {
+func composeRuntimePairing(ctx context.Context, options runtimeFlags, a *runtimeAsks, services *runtimeInference, sink logstore.Sink, report func(error), messageHosts ...*applicationsHost) (*runtimePairing, error) {
 	if a == nil || a.rights == nil || services == nil || services.providers == nil || services.registry == nil || sink == nil {
 		return nil, errors.New("pairing: required local owners unavailable")
 	}
@@ -136,9 +138,10 @@ func composeRuntimePairing(ctx context.Context, options runtimeFlags, a *runtime
 		p.gate.Advance()
 		if p.messageHost != nil && p.messageHost.messages != nil {
 			p.messageHost.messages.advance()
+			p.messageHost.messages.progress.publish(true, false)
 		}
 	}
-	services.providers.setPairedHosts(p.pairedHosts)
+	services.providers.setPairedHostsWithContext(p.pairedHosts, p.pairedHostsContext)
 	services.providers.mu.Lock()
 	services.providers.pairedNameAdmission = p.bindingNameAdmission
 	services.providers.mu.Unlock()
@@ -568,6 +571,7 @@ func (p *runtimePairing) show(op *pairingOperation, view remote.PairView) error 
 // frozen agreement. Splitting the approved prose changes no effect or digest.
 func pairingQuestionSlots(preview mwire.MachineAgreement, binding, until string) map[string]string {
 	slots := map[string]string{"peer": preview.PeerKey, "check": preview.Check, "binding": binding, "code": preview.Transcript[:16], "until": until}
+	engineTitles, _ := product.ModelTitles()
 	for _, entry := range []struct {
 		name      string
 		direction mwire.MachineDirection
@@ -580,7 +584,11 @@ func pairingQuestionSlots(preview mwire.MachineAgreement, binding, until string)
 		if direction.Kind != mwire.MachineScopeKindNone {
 			slots[name] = "Completion and embedding requests through selected model server " + direction.Host + "."
 			slots[name+"more"] = "Names/details of ALL model servers registered for that user account; OA connections needed for those operations."
-			slots[name+"replacement"] = "Replacing the model server registered under " + direction.Host + " keeps this permission."
+			host := "model server"
+			if engineTitles[direction.Host] == "ComfyUI" {
+				host = "ComfyUI host"
+			}
+			slots[name+"replacement"] = "If this " + host + " is updated by the same publisher, this agreement stays. If it's replaced by something else, you'll be asked again."
 			slots[name+"source"] = direction.Host + " at " + direction.ServiceAddress
 		}
 	}
@@ -601,17 +609,19 @@ func (p *runtimePairing) confirm(op *pairingOperation, view remote.PairView) (bo
 	case <-decided:
 		stopWaiting()
 	}
+	ctx, notify := p.state.deferNotifications(op.ctx)
+	defer notify()
 	yes := false
-	found, err := p.asks.book.WithApplicationRecordContext(op.ctx, consent.Question, func(record asks.Record, scope string, _ []string) error {
+	found, err := p.asks.book.WithApplicationRecordContext(ctx, consent.Question, func(record asks.Record, scope string, _ []string) error {
 		if record.Option != "once" {
 			return errPairingAgreement
 		}
 		if err := p.nativeConsent(record, scope, *consent); err != nil {
 			return err
 		}
-		revision, _, err := p.state.snapshot(op.ctx, p.currentOperation(op))
+		revision, _, err := p.state.snapshot(ctx, p.currentOperation(op))
 		if err == nil {
-			_, err = p.state.consentYes(op.ctx, revision, *consent, p.currentOperation(op))
+			_, err = p.state.consentYes(ctx, revision, *consent, p.currentOperation(op))
 		}
 		if err != nil {
 			return err
@@ -619,6 +629,7 @@ func (p *runtimePairing) confirm(op *pairingOperation, view remote.PairView) (bo
 		yes = true
 		return nil
 	})
+	notify()
 	if err != nil || !found {
 		return false, errPairingAgreement
 	}
@@ -638,7 +649,7 @@ func (p *runtimePairing) nativeConsent(record asks.Record, scope string, exact p
 	}
 	return nil
 }
-func (p *runtimePairing) activate(op *pairingOperation, key string) error {
+func (p *runtimePairing) activate(op *pairingOperation, key string) (result error) {
 	p.mu.Lock()
 	consent := op.consent
 	p.mu.Unlock()
@@ -659,34 +670,52 @@ func (p *runtimePairing) activate(op *pairingOperation, key string) error {
 	if err != nil {
 		return err
 	}
+	rules := pairingPolicyRules(p.rights.owner, key, local)
+	actor := p.rights.self()
 	var updated uint64
-	found, err := p.asks.book.WithApplicationRecordContext(op.ctx, consent.Question, func(record asks.Record, scope string, retained []string) error {
+	paired := false
+	defer func() {
+		if !paired {
+			return
+		}
+		p.mu.Lock()
+		op.revision = strconv.FormatUint(updated, 10)
+		p.mu.Unlock()
+		// A failed refresh cannot change the durable activation or improve its reply.
+		if err := p.services.providers.pairedChanged(); err != nil && p.report != nil {
+			p.report(err)
+		}
+	}()
+	ctx, report := p.rights.policy.DeferOnChange(op.ctx)
+	defer func() { result = errors.Join(result, report()) }()
+	ctx, notify := p.state.deferNotifications(ctx)
+	defer notify()
+	found, err := p.asks.book.WithApplicationRecordContext(ctx, consent.Question, func(record asks.Record, scope string, retained []string) error {
 		if err := p.nativeConsent(record, scope, *consent); err != nil {
 			return err
 		}
 		var err error
-		updated, err = p.state.activateConsent(op.ctx, revision, key, func(ctx context.Context, peer pairingPeerRecord) (pairingActivation, error) {
+		updated, err = p.state.activateConsent(ctx, revision, key, func(ctx context.Context, peer pairingPeerRecord) (pairingActivation, error) {
 			if peer.Consent == nil || !samePairingConsent(*peer.Consent, *consent) || !peer.Consent.NativeYes || !peer.Consent.TransportComplete {
 				return pairingActivation{}, errPairingAgreement
 			}
-			if len(local.Rules) == 0 {
+			if len(rules) == 0 {
 				return pairingActivation{Kind: "native_no_grant"}, nil
 			}
-			rules := pairingPolicyRules(p.rights.owner, key, local)
 			completed, err := p.rights.policy.AppliedFirstUseAllow(consent.Question)
 			if err != nil {
 				return pairingActivation{}, err
 			}
 			if completed {
 				for _, rule := range rules {
-					if p.rights.policy.Decide(rule.Subject, rule.Action, rule.Resource).Outcome != rwire.DecisionOutcomePermitted {
+					if p.rights.policy.DecideContext(ctx, rule.Subject, rule.Action, rule.Resource).Outcome != rwire.DecisionOutcomePermitted {
 						return pairingActivation{}, errPairingAgreement
 					}
 				}
 				return p.pairingActivationRevision(ctx, key, consent.Question)
 			}
 			permit := true
-			result, err := p.rights.policy.ApplyRemotePairingAllowContext(ctx, consent.ExpectedRights, rules, rights.RuleEdit{Permit: &permit, By: p.rights.self(), Why: "native pairing agreement"}, consent.Question, retained, func() error {
+			edit, err := p.rights.policy.ApplyRemotePairingAllowContext(ctx, consent.ExpectedRights, rules, rights.RuleEdit{Permit: &permit, By: actor, Why: "native pairing agreement"}, consent.Question, retained, func() error {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
@@ -695,23 +724,16 @@ func (p *runtimePairing) activate(op *pairingOperation, key string) error {
 				}
 				return nil
 			})
-			if err != nil || result.Outcome != rwire.PolicyEditOutcomeApplied {
-				return pairingActivation{}, errPairingAgreement
+			if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
+				return pairingActivation{}, errors.Join(errPairingAgreement, err)
 			}
 			return p.pairingActivationRevision(ctx, key, consent.Question)
 		}, p.currentOperation(op))
+		paired = err == nil
 		return err
 	})
 	if err != nil || !found {
-		return errPairingAgreement
-	}
-	p.mu.Lock()
-	op.revision = strconv.FormatUint(updated, 10)
-	p.mu.Unlock()
-	// Activation is durable. As with removal, a derived host refresh failure
-	// belongs to its reporting owner and cannot change the committed outcome.
-	if err = p.services.providers.pairedChanged(); err != nil && p.report != nil {
-		p.report(err)
+		return errors.Join(errPairingAgreement, err)
 	}
 	return nil
 }
@@ -1120,11 +1142,31 @@ func (p *runtimePairing) Remove(ctx context.Context, expected, key string, autho
 }
 
 func (p *runtimePairing) pairedHosts() ([]*router.Host, error) {
-	_, peers, err := p.state.snapshot(p.ctx)
+	return p.pairedHostsView(p.ctx, p.services.providers.read)
+}
+
+func (p *runtimePairing) pairedHostsContext(ctx context.Context) ([]*router.Host, error) {
+	if err := p.ctx.Err(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(p.ctx, cancel)
+	defer stop()
+	if err := p.ctx.Err(); err != nil {
+		return nil, err
+	}
+	return p.pairedHostsView(ctx, func() ([]providerFile, string, error) {
+		return p.services.providers.readContext(ctx)
+	})
+}
+
+func (p *runtimePairing) pairedHostsView(ctx context.Context, read func() ([]providerFile, string, error)) ([]*router.Host, error) {
+	_, peers, err := p.state.snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	files, _, err := p.services.providers.read()
+	files, _, err := read()
 	if err != nil {
 		return nil, err
 	}
@@ -1134,6 +1176,7 @@ func (p *runtimePairing) pairedHosts() ([]*router.Host, error) {
 	}
 	sort.Strings(keys)
 	var hosts []*router.Host
+	survey := startupHostSurveyFrom(ctx)
 	for _, key := range keys {
 		peer := peers[key]
 		if peer.State != "active" || peer.Consent == nil || peer.PeerServiceAddress == "" {
@@ -1144,7 +1187,7 @@ func (p *runtimePairing) pairedHosts() ([]*router.Host, error) {
 				return nil, &pairedNameClash{name: peer.BindingName}
 			}
 		}
-		config, address, err := p.state.outgoingTLS(p.ctx, key)
+		config, address, err := p.state.outgoingTLS(ctx, key)
 		if err != nil {
 			return nil, err
 		}
@@ -1154,7 +1197,9 @@ func (p *runtimePairing) pairedHosts() ([]*router.Host, error) {
 			if hex.EncodeToString(evidence.Key[:]) != selected {
 				return remote.ErrTrust
 			}
-			current, _, err := p.services.providers.read()
+			ctx, release := survey.bind(ctx)
+			defer release()
+			current, _, err := p.services.providers.readContext(hostSurveyRegistryContext(ctx))
 			if err != nil {
 				return err
 			}

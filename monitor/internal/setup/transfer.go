@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -22,6 +23,12 @@ type Transfer interface {
 	Reserve(context.Context, PinnedDownload, string) (WorkIdentity, error)
 	Submit(context.Context, PinnedDownload, WorkIdentity) error
 	Observe(context.Context, WorkIdentity) (TransferObservation, error)
+	// Follow waits at most waitMS for the saved request to change after the
+	// cursor after (job CONTRACT.md JOB-N2, FollowWork). On a change the
+	// observation's State is the job's state; otherwise it is the follow
+	// outcome: unchanged, gap, unknown, forbidden, invalid, unavailable or
+	// unsupported. The returned cursor is the next call's after.
+	Follow(ctx context.Context, work WorkIdentity, after string, waitMS int64) (TransferObservation, string, error)
 	Copy(context.Context, WorkIdentity, io.Writer) (int64, error)
 }
 
@@ -47,9 +54,6 @@ func (p PinnedDownload) validate() error {
 	}
 	if p.Label == "" {
 		return errors.New("download label is empty")
-	}
-	if _, err := api.NormalizeLabel(p.Label); err != nil {
-		return err
 	}
 	u, err := url.Parse(p.URL)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
@@ -117,7 +121,7 @@ func (t PublicTransfer) Reserve(ctx context.Context, p PinnedDownload, key strin
 	if t.LocalOnly {
 		need.Scope = client.ScopeLocal
 	}
-	acceptance, err := machine.ResolveJobs(ctx, need)
+	acceptance, err := machine.ResolveJobAcceptance(ctx, need)
 	if err != nil {
 		return WorkIdentity{}, unavailable(err)
 	}
@@ -141,6 +145,23 @@ func (t PublicTransfer) Reserve(ctx context.Context, p PinnedDownload, key strin
 	return work, nil
 }
 
+// submission is the download job a saved identity names for p.
+func (t PublicTransfer) submission(p PinnedDownload, work WorkIdentity) (api.Submission, error) {
+	parsed, err := url.Parse(p.URL)
+	if err != nil {
+		return api.Submission{}, err
+	}
+	sources, err := t.downloadSources(p, parsed.Scheme)
+	if err != nil {
+		return api.Submission{}, err
+	}
+	id := api.RequestIdentity{Key: work.Key, HistoryEpoch: work.HistoryEpoch, Attempt: work.Attempt}
+	return api.Submission{Identity: id, Kind: download.Kind, RequiredGuarantees: api.AdmissionGuarantees,
+		Label: p.Label,
+		Spec: request.Encode(&request.Request{Artifact: request.Artifact{Digest: "sha256:" + p.SHA256, Size: p.Bytes},
+			Sources: sources})}, nil
+}
+
 func (t PublicTransfer) Submit(ctx context.Context, p PinnedDownload, work WorkIdentity) error {
 	if err := p.validate(); err != nil {
 		return err
@@ -148,11 +169,7 @@ func (t PublicTransfer) Submit(ctx context.Context, p PinnedDownload, work WorkI
 	if isLocalPackageWork(work) {
 		return nil
 	}
-	parsed, err := url.Parse(p.URL)
-	if err != nil {
-		return err
-	}
-	sources, err := t.downloadSources(p, parsed.Scheme)
+	submission, err := t.submission(p, work)
 	if err != nil {
 		return err
 	}
@@ -160,19 +177,64 @@ func (t PublicTransfer) Submit(ctx context.Context, p PinnedDownload, work WorkI
 	if err != nil {
 		return unavailable(err)
 	}
-	id := api.RequestIdentity{Key: work.Key, HistoryEpoch: work.HistoryEpoch, Attempt: work.Attempt}
-	submission := api.Submission{Identity: id, Kind: download.Kind, RequiredGuarantees: api.AdmissionGuarantees,
-		Label: p.Label,
-		Spec: request.Encode(&request.Request{Artifact: request.Artifact{Digest: "sha256:" + p.SHA256, Size: p.Bytes},
-			Sources: sources})}
 	result, err := jobs.Submit(ctx, submission)
 	if err != nil {
 		// A lost reply is not a failed submission. Reconcile the exact saved
 		// identity; the caller keeps it in the journal if this remains unknown.
-		result, err = jobs.Reconcile(ctx, id)
+		result, err = jobs.Reconcile(ctx, submission.Identity)
 	}
 	if err != nil {
 		return unavailable(fmt.Errorf("download acceptance remains uncertain: %w", err))
+	}
+	return acceptanceError(result.Outcome, result.Reason)
+}
+
+// GroupTransfer is a Transfer that admits several downloads as one group
+// (job CONTRACT.md JOB-Y2, JOB-Y5): every file is accepted or none, the
+// files stay staged until every one is complete and then appear together,
+// and a cancelled or failed file ends them all.
+type GroupTransfer interface {
+	SubmitGroup(ctx context.Context, label string, pins []PinnedDownload, works []WorkIdentity) error
+}
+
+// SubmitGroup submits the saved first-attempt identities as one set whose
+// members form one group. The first file is the parent of the others: Tree on
+// it observes the whole group with combined progress (JOB-Y7), and
+// cancelling it cancels every file (JOB-Y9). A replay of the same files
+// answers the original receipts, and a plain Submit of a member's identity
+// with its arguments replays that member. The label is the group's display
+// name, the one row the Panel's Activity page shows for the install
+// (JOB-Y11). An error reaches the caller, whose next advance replays the set.
+func (t PublicTransfer) SubmitGroup(ctx context.Context, label string, pins []PinnedDownload, works []WorkIdentity) error {
+	if len(pins) < 2 || len(pins) != len(works) {
+		return errors.New("a download group needs two or more files, each with its saved identity")
+	}
+	set := api.JobSet{Group: true, Label: label}
+	for i, p := range pins {
+		if err := p.validate(); err != nil {
+			return err
+		}
+		work := works[i]
+		if isLocalPackageWork(work) || work.Attempt != 0 || !reflect.DeepEqual(work.Binding, works[0].Binding) {
+			return errors.New("a download group takes first attempts on one job binding")
+		}
+		submission, err := t.submission(p, work)
+		if err != nil {
+			return err
+		}
+		member := api.SetMember{Submission: submission}
+		if i > 0 {
+			member.Parent = "member:1"
+		}
+		set.Members = append(set.Members, member)
+	}
+	jobs, err := t.machine().RestoreJobs(ctx, works[0].Binding)
+	if err != nil {
+		return unavailable(err)
+	}
+	result, err := jobs.SubmitSet(ctx, set)
+	if err != nil {
+		return err
 	}
 	return acceptanceError(result.Outcome, result.Reason)
 }
@@ -205,13 +267,36 @@ func (t PublicTransfer) Observe(ctx context.Context, work WorkIdentity) (Transfe
 	if result.Outcome != api.ObservationOutcomeObserved || result.Snapshot == nil {
 		return TransferObservation{State: result.Outcome.String()}, nil
 	}
-	snapshot := result.Snapshot
+	return snapshotObservation(result.Snapshot), nil
+}
+
+// Follow reads the exact saved request through the public FollowWork, which
+// answers when the job's state or progress changes or the wait ends.
+func (t PublicTransfer) Follow(ctx context.Context, work WorkIdentity, after string, waitMS int64) (TransferObservation, string, error) {
+	if isLocalPackageWork(work) {
+		return observeLocalPackage(work), "", nil
+	}
+	jobs, err := t.machine().RestoreJobs(ctx, work.OperationsBinding)
+	if err != nil {
+		return TransferObservation{}, "", err
+	}
+	page, err := jobs.FollowWork(ctx, api.RequestIdentity{Key: work.Key, HistoryEpoch: work.HistoryEpoch, Attempt: work.Attempt}, after, waitMS)
+	if err != nil {
+		return TransferObservation{}, "", err
+	}
+	if page.Outcome != api.WorkObservationOutcomeChanged || page.Snapshot == nil {
+		return TransferObservation{State: page.Outcome.String()}, page.Next, nil
+	}
+	return snapshotObservation(page.Snapshot), page.Next, nil
+}
+
+func snapshotObservation(snapshot *api.OperationSnapshot) TransferObservation {
 	observation := TransferObservation{State: snapshot.State.String(), Done: snapshot.Progress.Done, Total: snapshot.Progress.Total, Operation: snapshot.Receipt.OperationID}
 	if snapshot.Failure != nil {
 		observation.Failure = snapshot.Failure.Classification.String() + ": " + snapshot.Failure.Message
 		observation.Cause = string(snapshot.Failure.Cause)
 	}
-	return observation, nil
+	return observation
 }
 
 // transferCanceller is the optional explicit cancellation of a public job.

@@ -84,22 +84,29 @@ func codexLockThread(path string) string {
 // whose thread is loaded and a short-lived helper of the same app-server can
 // both see it; the second must not take the chat over at the runtime. A
 // process holds each thread's lock once; a second claim in it answers held.
-var codexHeldThreads sync.Map
+// codexHeldThreads names only acquired locks; codexClaiming serializes the
+// claims, so a claim whose try fails never reads as held.
+var (
+	codexHeldThreads sync.Map
+	codexClaiming    sync.Mutex
+)
 
 func codexRestoreLock(ctx context.Context, state, thread string) (func(), bool) {
 	if !filepath.IsAbs(state) || !codexQueueThread.MatchString(thread) {
 		return nil, false
 	}
-	if _, held := codexHeldThreads.LoadOrStore(thread, struct{}{}); held {
+	codexClaiming.Lock()
+	defer codexClaiming.Unlock()
+	if _, held := codexHeldThreads.Load(thread); held {
 		return nil, false
 	}
 	try, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
 	release, err := cas.LockContext(try, filepath.Join(state, "codex-receiving", thread), false)
 	if err != nil {
-		codexHeldThreads.Delete(thread)
 		return nil, false
 	}
+	codexHeldThreads.Store(thread, struct{}{})
 	return func() { release(); codexHeldThreads.Delete(thread) }, true
 }
 

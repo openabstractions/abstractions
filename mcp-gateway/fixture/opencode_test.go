@@ -10,13 +10,14 @@ import (
 	"time"
 
 	facade "github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-facade/go/oatest"
 	identity "github.com/openabstractions/abstraction-identity"
 )
 
 func TestGatewayFixtureAdvertisesServedChatV2(t *testing.T) {
 	cfg := NewConfig("chat1715")
 	cfg.JobRoot, cfg.Upstream = t.TempDir(), "http://127.0.0.1:1"
-	host, err := start(cfg)
+	host, err := oatest.Open(cfg)
 	if host != nil {
 		defer host.Stop(t)
 	}

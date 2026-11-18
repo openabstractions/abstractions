@@ -15,7 +15,7 @@ import (
 // transport's default 5 s budget ended every read with "context deadline
 // exceeded" before the runtime answered (R24, every 35 s).
 func TestSetupRequestReadOutlastsTheRuntimesHold(t *testing.T) {
-	if got := panelApplicationsTransport(listen.FrameClient{Endpoint: "x"}).Timeout; got <= setupRequestHold {
+	if got := setupRequestTransport(listen.FrameClient{Endpoint: "x"}).Timeout; got <= setupRequestHold {
 		t.Fatalf("the read's budget %v ends before the runtime's hold of %v", got, setupRequestHold)
 	}
 }

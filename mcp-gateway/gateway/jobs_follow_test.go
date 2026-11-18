@@ -68,7 +68,7 @@ func TestJobsFollowNativeAdmissionGeneratedResultAndOpaqueCursor(t *testing.T) {
 	if err := wire.FromJSON([]byte(result.Content[0].(*mcp.TextContent).Text), &decoded); err != nil || decoded.Next != "opaque:é" || decoded.Snapshot != nil {
 		t.Fatal(decoded, err)
 	}
-	listed, err := session.ListTools(t.Context(), nil)
+	listed, err := listAllTools(t.Context(), session)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestJobsFollowCancellationJoinsBoundedBackend(t *testing.T) {
 	}()
 	select {
 	case <-b.entered:
-	case <-time.After(time.Second):
+	case <-time.After(testBound(t)):
 		t.Fatal("backend not entered")
 	}
 	cancel()
@@ -152,12 +152,12 @@ func TestJobsFollowCancellationJoinsBoundedBackend(t *testing.T) {
 		if err == nil {
 			t.Fatal("canceled call succeeded")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testBound(t)):
 		t.Fatal("client did not cancel")
 	}
 	select {
 	case <-b.joined:
-	case <-time.After(time.Second):
+	case <-time.After(testBound(t)):
 		t.Fatal("backend did not join")
 	}
 }

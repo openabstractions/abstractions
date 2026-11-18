@@ -11,8 +11,8 @@ import (
 	"testing"
 )
 
-// Directory unlock must remain one owner even in readers: it also drains the
-// pending Asks retirements captured by a previously committed directory edit.
+// One directory owner controls raw release. The cleanup path drains pending
+// Asks retirements, while projections under another owner release only the lock.
 func directoryRawUnlocks(sources map[string]string) ([]token.Position, error) {
 	fset := token.NewFileSet()
 	files := map[string]*ast.File{}
@@ -130,25 +130,53 @@ func directoryRawUnlocks(sources map[string]string) ([]token.Position, error) {
 					return true
 				})
 			}
-			owner := filepath.Base(name) == "applications.go" && fn.Recv != nil && typeName(fn.Recv.List[0].Type) == "applicationDirectory" && (fn.Name.Name == "lock" || fn.Name.Name == "unlock")
+			fileName := filepath.Base(name)
+			methodName := fn.Name.Name
+			directoryMethod := fn.Recv != nil && typeName(fn.Recv.List[0].Type) == "applicationDirectory"
+			rawOwner := directoryMethod && fileName == "applications.go" && methodName == "releaseDirectoryLock"
+			receiver := ""
+			if fn.Recv != nil {
+				receiver = typeName(fn.Recv.List[0].Type)
+			}
+			releaseCaller := directoryReleaseCallers[fileName+":"+receiver+"."+methodName]
 			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				call, ok := node.(*ast.CallExpr)
+				method, ok := node.(*ast.SelectorExpr)
 				if !ok {
 					return true
 				}
-				method, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok || method.Sel.Name != "Unlock" {
-					return true
-				}
-				mu, ok := method.X.(*ast.SelectorExpr)
-				if ok && mu.Sel.Name == "mu" && infer(mu.X) == "applicationDirectory" && !owner {
-					bad = append(bad, fset.Position(call.Pos()))
+				switch method.Sel.Name {
+				case "Unlock":
+					if mu, ok := method.X.(*ast.SelectorExpr); ok && mu.Sel.Name == "mu" && infer(mu.X) == "applicationDirectory" && !rawOwner {
+						bad = append(bad, fset.Position(method.Pos()))
+					}
+				case "releaseDirectoryLock":
+					if infer(method.X) == "applicationDirectory" && !releaseCaller {
+						bad = append(bad, fset.Position(method.Pos()))
+					}
 				}
 				return true
 			})
 		}
 	}
 	return bad, nil
+}
+
+// directoryReleaseCallers release the directory mutex without draining
+// queued agent-update retirements: admission and the fenced unlock owner,
+// and read-only projections and checks that queue no retirement, some under
+// Book or provider custody. A directory edit releases through unlock.
+var directoryReleaseCallers = map[string]bool{
+	"applications.go:applicationDirectory.lock":                                      true,
+	"applications.go:applicationDirectory.unlockWithProviderFence":                   true,
+	"registry_v3_authority.go:applicationDirectory.programProviderSnapshotWithHolds": true,
+	"registry_v3_authority.go:applicationDirectory.checkProgramHostRemoval":          true,
+	"registry_v3_keep.go:applicationDirectory.checkProgramRemoval":                   true,
+	"registry_v3_legacy_edit.go:applicationDirectory.checkLegacyHostRemoval":         true,
+	"registry_v3_offers.go:applicationDirectory.readOfferRegistration":               true,
+	"application_offer_plan.go:applicationDirectory.readModelOfferPlan":              true,
+	"application_offer_reservation.go:applicationDirectory.reserveModelOffer":        true,
+	"provider_turn_on.go:runtimeProviders.turnOnOffListLocked":                       true,
+	"runtime_program_review.go:applicationDirectory.programReviewPredecessorCurrent": true,
 }
 
 func TestApplicationDirectoryUnlockHasOneSourceOwner(t *testing.T) {
@@ -177,16 +205,20 @@ func TestApplicationDirectoryUnlockHasOneSourceOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(bad) > 0 {
-		t.Fatalf("applicationDirectory raw mutex release bypasses d.unlock: %v", bad)
+		t.Fatalf("applicationDirectory mutex release bypasses its owner: %v", bad)
 	}
 }
 
 func TestApplicationDirectoryUnlockGuardRejectsNewReadersAndAliases(t *testing.T) {
 	fixtures := map[string]string{
-		"reader":   "func read(d *applicationDirectory){d.mu.Unlock()}",
-		"receiver": "func(d *applicationDirectory) read(){d.mu.Unlock()}",
-		"alias":    "func read(d *applicationDirectory){alias:=d;alias.mu.Unlock()}",
-		"field":    "type holder struct{directory *applicationDirectory};func read(h *holder){h.directory.mu.Unlock()}",
+		"reader":           "func read(d *applicationDirectory){d.mu.Unlock()}",
+		"receiver":         "func(d *applicationDirectory) read(){d.mu.Unlock()}",
+		"alias":            "func read(d *applicationDirectory){alias:=d;alias.mu.Unlock()}",
+		"field":            "type holder struct{directory *applicationDirectory};func read(h *holder){h.directory.mu.Unlock()}",
+		"raw method value": "func read(d *applicationDirectory){release:=d.mu.Unlock; release()}",
+		"release shortcut": "func read(d *applicationDirectory){alias:=d;alias.releaseDirectoryLock()}",
+		"release value":    "func read(d *applicationDirectory){release:=d.releaseDirectoryLock; release()}",
+		"misplaced owner":  "func(d *applicationDirectory) programProviderSnapshot(){d.releaseDirectoryLock()}",
 	}
 	for name, body := range fixtures {
 		t.Run(name, func(t *testing.T) {
@@ -196,7 +228,12 @@ func TestApplicationDirectoryUnlockGuardRejectsNewReadersAndAliases(t *testing.T
 			}
 		})
 	}
-	allowed := map[string]string{"applications.go": "package main;func(d *applicationDirectory) lock(){d.mu.Unlock()};func(d *applicationDirectory) unlock(){d.mu.Unlock()}", "other.go": "package main;type other struct{};func read(d *other){d.mu.Unlock()}"}
+	allowed := map[string]string{
+		"applications.go":           "package main;func(d *applicationDirectory) releaseDirectoryLock(){d.mu.Unlock()};func(d *applicationDirectory) lock(){d.releaseDirectoryLock()};func(d *applicationDirectory) unlockWithProviderFence(){d.releaseDirectoryLock()}",
+		"registry_v3_authority.go":  "package main;func(d *applicationDirectory) programProviderSnapshotWithHolds(){defer d.releaseDirectoryLock()}",
+		"runtime_program_review.go": "package main;func(d *applicationDirectory) programReviewPredecessorCurrent(){defer d.releaseDirectoryLock()}",
+		"other.go":                  "package main;type other struct{};func read(d *other){d.mu.Unlock()}",
+	}
 	if bad, err := directoryRawUnlocks(allowed); err != nil || len(bad) != 0 {
 		t.Fatal(bad, err)
 	}

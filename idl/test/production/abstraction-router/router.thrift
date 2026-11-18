@@ -31,6 +31,8 @@ refusal {
 }
 typedef string timestamp(write="rfc3339-micros",read="rfc3339-wide")
 typedef string ModalityIdentifier(length="1..256")
+typedef string LanguageTag(length="1..35")
+typedef string CardResource(length="1..64")
 
 // Absent HostAllowance permits all servable hosts. Present with [] permits none.
 struct HostAllowance {
@@ -70,6 +72,11 @@ struct ReasoningSupport {
  2: optional bool budget(omit="zero")
  3: optional ReasoningEffort default_effort(omit="absent")
 }(unknown_fields="grant",doc="The reasoning controls a model takes. efforts are the chat@3 effort words it answers to, approximated ones included; budget is true when it also takes a reasoning token budget; default_effort is what it reasons at when the caller names none.")
+struct Voice {
+ 1: required string id(length="1..256")
+ 2: optional string name(omit="zero",length="0..128")
+ 3: optional list<LanguageTag> languages(omit="zero",length="0..16")
+}(unknown_fields="grant",doc="One voice a speech alias speaks. id is what abstraction.inference/speech@1 SpeechRequest voice takes for this alias. name is its display name, empty when the provider states none. languages are the BCP 47 tags it speaks, in the provider's order; empty when unstated. Display data; it grants nothing.")
 struct ModelCapabilities {
  1: optional list<ModalityIdentifier> input(omit="zero",length="0..16")
  2: optional list<ModalityIdentifier> output(omit="zero",length="0..16")
@@ -77,7 +84,11 @@ struct ModelCapabilities {
  4: optional bool structured_output(omit="absent")
  5: optional ReasoningSupport reasoning(omit="absent")
  6: optional list<string> extensions(omit="zero",length="0..64")
-}(unknown_fields="grant",doc="What one alias on its host takes and gives: input and output modalities (text, image, audio, video), tool calls, structured output, its reasoning controls and the chat@3 extension names it supports. Sources in order: the catalogue entry for the model, then the engine's own facts (a loaded vision projector, the chat template's tool section), then the hosted provider's model listing. A fact no source states is absent, never guessed. Display data; it grants nothing.")
+ 7: optional list<Voice> voices(omit="zero",length="0..256")
+ 8: optional bool tools_strict(omit="absent")
+ 9: optional bool tools_required(omit="absent")
+ 10: optional bool tools_parallel(omit="absent")
+}(unknown_fields="grant",doc="What one alias on its host takes and gives: input and output modalities (text, image, audio, video), tool calls, structured output, its reasoning controls, the chat@3 extension names it supports and, for a speech alias, the voices it speaks. tools_strict is true when it holds a tool's arguments to that tool's schema for a strict tool, tools_required when it honours a required or named tool choice, and tools_parallel when it takes parallel tool calls; abstraction.inference/chat@3 passes each of these to a model that states it and refuses it otherwise. Sources in order: the catalogue entry for the model, then the engine's own facts (a loaded vision projector, the chat template's tool section), then the hosted provider's model listing. A fact no source states is absent, never guessed. Display data; it grants nothing.")
 struct Alias {
  1: required string host
  2: required string name
@@ -89,7 +100,8 @@ struct Alias {
  8: optional i64 context_length(omit="zero")
  9: optional i64 effective_context_length(omit="zero")
  10: optional ModelCapabilities capabilities(omit="absent")
-}(unknown_fields="grant",doc="[Alias](https://openabstractions.github.io/reference.html#concept-router.alias): capabilities are this alias's own on its host, never merged with the same family on another host. hosted is true for a name read from a hosted host's model listing; such a name is never resident. profiles are what the host's own model metadata says this name serves; empty when the host reports none, and then its HostState profiles apply. held_in names the storage inventory stores holding an object this alias's own name or digest matches, in store order; empty when no store's object matches this name. host is empty exactly for a name no host serves, which a store holds and which is never resident or servable. context_length is the model's maximum supported context window in tokens, read from host metadata without loading it; zero when the host reports none. effective_context_length is a positive per-request context limit the host currently reports: the loaded value when the model is resident, otherwise its configured value when the host reports one; zero when unknown. A nonpositive or contradictory effective value is omitted.")
+ 11: optional i64 output_length(omit="zero",range="0..9223372036854775807")
+}(unknown_fields="grant",doc="[Alias](https://openabstractions.github.io/reference.html#concept-router.alias): capabilities are this alias's own on its host, never merged with the same family on another host. hosted is true for a name read from a hosted host's model listing; such a name is never resident. profiles are what the host's own model metadata says this name serves; empty when the host reports none, and then its HostState profiles apply. held_in names the storage inventory stores holding an object this alias's own name or digest matches, in store order; empty when no store's object matches this name. host is empty exactly for a name no host serves, which a store holds and which is never resident or servable. context_length is the model's maximum supported context window in tokens, read from host metadata without loading it; zero when the host reports none. effective_context_length is a positive per-request context limit the host currently reports: the loaded value when the model is resident, otherwise its configured value when the host reports one; zero when unknown. A nonpositive or contradictory effective value is omitted. output_length is the output token limit the host's model listing or the engine package's profile key output states for this alias, the listing first; zero when neither states one.")
 struct Component {
  1: required string store
  2: required string role
@@ -107,7 +119,9 @@ struct Engine {
  2: required string name(length="0..256")
  3: optional string version(omit="zero",length="0..256")
  4: required string source(length="0..256")
-}(unknown_fields="grant",doc="The provider's selected program loading weights (vocabulary D12), identified within its host and registration generation. Version is omitted when unreported. Source is display provenance, never an executable path or authority claim.")
+ 5: optional string binding(omit="zero",length="0..32")
+ 6: optional string binding_reason(omit="zero",length="0..256")
+}(unknown_fields="grant",doc="The provider's selected program loading weights (vocabulary D12), identified within its host and registration generation. Version is omitted when unreported. Source is display provenance, never an executable path or authority claim. binding is the engine's binding kind by its wire word and binding_reason its recorded reason, projected from the provider's endpoint description (engine.<id>.binding and engine.<id>.binding_reason) and shown in the engine's Technical details; both are omitted when the provider declared none.")
 struct ModelEngine {
  1: required string host(length="0..4096")
  2: required string model(length="0..256")
@@ -137,7 +151,8 @@ struct Family {
  5: optional list<Component> components(omit="zero")
  6: optional string title(omit="zero",length="0..128")
  7: optional list<ModelObject> objects(omit="zero",length="0..65536")
-}(unknown_fields="grant",doc="[Family](https://openabstractions.github.io/reference.html#concept-router.family-catalogue): names lists one alias per server and name; a name two servers serve appears twice, once per server. held_in names the storage inventory stores holding an object of this family, in store order, whether or not a host serves it; empty when no store reports one. A family whose names are all unservable is on this machine and answered by nothing. family_source is descriptor when the storage inventory published an abstraction.model/descriptor@1 naming this family, and alias when no descriptor names it and a program's own name for the model is the family; empty when the service reports neither. components lists a projector, VAE or other role-bearing object a store holds and this family's descriptor named as its base, or, when no descriptor could derive a base for it, an object that is this family's only content — held_in and family_source cover the family it was folded into or the family it stands in for either way; components exists to say the family answers for a part, not a whole model, when that is what it is. title is the model catalogue's display name for the family, empty when none is known; it is shown to people and never asked for.")
+ 8: optional list<ModelEngine> offered(omit="zero",length="0..65536")
+}(unknown_fields="grant",doc="[Family](https://openabstractions.github.io/reference.html#concept-router.family-catalogue): names lists one alias per server and name; a name two servers serve appears twice, once per server. held_in names the storage inventory stores holding an object of this family, in store order, whether or not a host serves it; empty when no store reports one. A family whose names are all unservable is on this machine and answered by nothing. family_source is descriptor when the storage inventory published an abstraction.model/descriptor@1 naming this family, and alias when no descriptor names it and a program's own name for the model is the family; empty when the service reports neither. components lists a projector, VAE or other role-bearing object a store holds and this family's descriptor named as its base, or, when no descriptor could derive a base for it, an object that is this family's only content — held_in and family_source cover the family it was folded into or the family it stands in for either way; components exists to say the family answers for a part, not a whole model, when that is what it is. title is the model catalogue's display name for the family, empty when none is known; it is shown to people and never asked for. offered carries engine associations from kept registry model offers for models the PC lacks, each with source offer.")
 struct ModelsSnapshot {
  1: required Observation observation
  2: required list<Family> models
@@ -155,6 +170,15 @@ enum AvailabilityCause {
  6: unknown
  7: other
 }(unknown="grant",reader="validate")
+struct ResidentModel {
+ 1: required string model(length="1..256")
+ 2: optional list<CardResource> cards(omit="zero",length="0..64")
+ 3: optional i64 bytes(omit="zero")
+ 4: optional timestamp last_used(omit="zero")
+ 5: optional timestamp unload_at(omit="zero")
+ 6: optional string loaded_by(omit="zero",length="0..16")
+ 7: optional string load_reason(omit="zero",length="0..256")
+}(unknown_fields="grant",doc="One model a host holds loaded now, as its host reports it. model is a name in the host's resident list. cards are the abstraction.resource/table@1 resources the model occupies, card:<n>, one per card. bytes is the memory the host reports the model holds. last_used is when a request last used it. unload_at is when the host unloads it if nothing uses it: last_used plus the holder's idle time for OA's model host, and the host's own expiry for any other host; it is omitted for a pinned model. loaded_by is oa when OA loaded the model and lent it to the engine, and engine when the engine read the model file itself; load_reason is then the one-line reason the loan was not made. Each host adapter fills what its host reports and omits the rest. Display data; abstraction.resource/table@1 stays the authority for holds and accounting.")
 struct HostState {
  1: required string host
  2: required string base
@@ -171,7 +195,8 @@ struct HostState {
  13: optional string domain(omit="zero")
  14: optional AvailabilityCause availability_cause(omit="absent")
  15: optional list<Engine> engines(omit="zero",length="0..64")
-}(unknown_fields="grant",doc="domain names the remote runtime a host belongs to: an oa-remote@1 host lists itself, and each host that runtime reports, named <remote>/<host>, with domain <remote>. The remote runtime's names, states and credential names are its own; its credentials stay on it. profiles are what the host serves: those its registration declares, or its wire's default (every seeded profile for a host on this machine and openai-compatible, chat for another wire). declared_by names what registered the host: operator for a person's configuration, the product's name (ollama, lmstudio, docker-model-runner, foundry-local) for a host that product's own record declared, or default for a built-in address; it is omitted when unknown. A hosted host is a provider endpoint reached over the network by its wire kind, one of wire_kinds or <owner>/<name>@<n>. credential names the abstraction.credentials entry the service applies to its listing and requests; the snapshot carries the name and never a header value. A listing the applier refuses reads up false with why credential:<outcome>:<name>. A host on this machine omits all three.")
+ 16: optional list<ResidentModel> residents(omit="zero",length="0..256")
+}(unknown_fields="grant",doc="residents details each resident model its host reports facts for: its cards, size, last use and unload time. domain names the remote runtime a host belongs to: an oa-remote@1 host lists itself, and each host that runtime reports, named <remote>/<host>, with domain <remote>. The remote runtime's names, states and credential names are its own; its credentials stay on it. profiles are what the host serves: those its registration declares, or its wire's default (every seeded profile for a host on this machine and openai-compatible, chat for another wire). declared_by names what registered the host: operator for a person's configuration, the product's name (ollama, lmstudio, docker-model-runner, foundry-local) for a host that product's own record declared, or default for a built-in address; it is omitted when unknown. A hosted host is a provider endpoint reached over the network by its wire kind, one of wire_kinds or <owner>/<name>@<n>. credential names the abstraction.credentials entry the service applies to its listing and requests; the snapshot carries the name and never a header value. A listing the applier refuses reads up false with why credential:<outcome>:<name>. A host on this machine omits all three.")
 // caller and user retain diagnostic descriptions including proof decorations;
 // they are not stable identifiers or authorization proof.
 struct Ask {
@@ -251,7 +276,8 @@ struct Offer {
  6: required i64 input
  7: optional list<string> unknown(omit="zero")
  8: optional string title(omit="zero",length="0..128")
-}(unknown_fields="grant",doc="names are the counted aliases in UTF-8 byte order; the first is the name to ask for. servers are the servers counted, in preference order. context is the smallest bound across the counted aliases, 0 when context_source is unknown or none. context_source says where the smallest bound came from: effective for a server-reported request limit, maximum for a model maximum, default for the profile's catalogue default when no server reported a length, unknown when a counted server fixes its window at load and reported none, none for a profile without a context window. input is context minus the request's reserve, 0 when nothing remains or context is 0. unknown names the aliases whose server reported no usable request limit, as <server>/<name>. title is the family's display name as in Family.")
+ 9: optional i64 output(omit="zero",range="0..9223372036854775807")
+}(unknown_fields="grant",doc="names are the counted aliases in UTF-8 byte order; the first is the name to ask for. servers are the servers counted, in preference order. context is the smallest bound across the counted aliases, 0 when context_source is unknown or none. context_source says where the smallest bound came from: effective for a server-reported request limit, maximum for a model maximum, default for the profile's catalogue default when no server reported a length, unknown when a counted server fixes its window at load and reported none, none for a profile without a context window. input is context minus the request's reserve, 0 when nothing remains or context is 0. unknown names the aliases whose server reported no usable request limit, as <server>/<name>. title is the family's display name as in Family. output is the smallest output_length across the counted aliases that state one, 0 when none does.")
 // Offered carries current model offers. Invalid is unsupported request
 // semantics; unavailable is an uncertain offer or policy decision. Forbidden
 // is a receiving boundary refusal; not_permitted is the subject's policy.
@@ -292,6 +318,19 @@ struct ModalityPage {
  4: required bool complete
 }(unknown_fields="grant",doc="page carries at most 64 distinct modality IDs, each at most 256 UTF-8 bytes, in UTF-8 byte order. next is an opaque cursor of at most 256 bytes, empty exactly when complete. The catalogue contains the seed modalities and valid current registered host declarations, independently of model availability. Other outcomes carry no modalities, an empty next and complete false. gap requires restarting with an empty cursor.")
 
+enum HostsObservationOutcome {
+ 1: changed
+ 2: unchanged
+ 3: gap
+ 4: forbidden
+ 5: unavailable
+ 6: invalid
+}(unknown="refuse",reader="act")
+struct HostsObservation {
+ 1: required HostsObservationOutcome outcome
+ 2: required string next(length="0..256",pattern="no_control")
+}(unknown_fields="grant",doc="Signal-only invalidation of Hosts (ROUTE-D17). Changed and unchanged carry the next cursor; an empty after answers changed at once with the current cursor. Gap carries the supplied cursor; restart with an empty after. Forbidden, unavailable and invalid carry an empty next. It carries no hosts: the caller reads Hosts again.")
+
 service Router {
  ModalityPage Modalities(1:string cursor(length="0..256"),2:i64 limit)(remote="see", readonly="true", doc="Read the modality catalogue under inventory.read without surveying hosts. limit is 1..64; cursor is at most 256 UTF-8 bytes. Empty cursor starts a listing. Continuations bind caller, runtime instance and catalogue; changed or foreign cursors give gap. Every page uses one current catalogue snapshot. Invalid bounds give invalid; policy refusal gives not_permitted and decision outage gives unavailable, with no partial disclosure.")
  ModelsSnapshot Models(1:bool fresh)(remote="see", readonly="true", doc="Read model families and aliases. Fresh requests survey the existing hosts.")
@@ -299,4 +338,5 @@ service Router {
  PickResult Pick(1:PickRequest request)(remote="see", readonly="true", doc="Choose a permitted host without loading any model. Missing allowance permits all hosts; an explicit empty allowance permits none. Attribution comes from the bound caller.")
  OfferSnapshot Offer(1:OfferRequest request)(remote="see", readonly="true", doc="List the families a caller may ask for a profile, one name each and the conservative context, after the request's placement and answer reserve. Gated by abstraction.router/inventory.read.")
  OfferObservation ObserveOffer(1:OfferRequest request, 2:string cursor(length="0..256"), 3:i64 wait_ms)(remote="see", readonly="true", doc="Wait up to wait_ms milliseconds for the request's Offer answer to differ from cursor, then answer it with its cursor. An empty cursor answers at once; fresh surveys the servers before the first reading only. The router's own survey clock and declaration changes renew what a wait reads. wait_ms outside 0..30000 gives invalid. Gated as Offer is (ROUTE-A2); rules in ROUTE-D11.")
+ HostsObservation ObserveHosts(1:string after(length="0..256",pattern="no_control"), 2:i64 wait_ms(range="0..30000"))(remote="see", readonly="true", observe="after", doc="Wait up to wait_ms milliseconds for anything Hosts would answer differently: the router's survey results and declaration and pairing changes, the inputs ObserveOffer follows, and each routing decision, which Hosts answers in its asked audit (ROUTE-D17). It never starts a survey; Hosts(fresh) asks for one. Gated as Hosts is, rechecked after every read and wake. Runtime restart or a foreign caller cursor gives gap. An earlier router@1 answers unknown_method.")
 }(wire_name="abstraction.router/router@1",error_codes="router_error_codes",doc="Read existing model hosts and choose where a caller may ask. Decisions do not enforce access to hosts outside the router.")

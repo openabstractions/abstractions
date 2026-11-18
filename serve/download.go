@@ -17,6 +17,7 @@ import (
 	request "github.com/openabstractions/abstraction-download/go/abstraction/download/request"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
+	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
 )
 
 const downloadUsage = `Usage: openabstractions download <url> [options]
@@ -53,10 +54,11 @@ running.
 The endpoint is --endpoint if given, else ABSTRACTION_RUNTIME_ENDPOINT if set,
 else the installed runtime.
 
-Exit codes: 0 done, 1 runtime not resolved or output error, 2 usage,
-3 typed refusal, 4 unavailable (repeat later), 5 the work failed or was
-cancelled, 6 acceptance uncertain (rerun the same command to reconcile),
-7 still waiting, 130 interrupted while waiting.
+Exit codes: 0 done, 1 not now (runtime not resolved, an output error or
+unavailable: repeat later), 2 misuse, 3 refused (a typed refusal),
+4 unknown (acceptance uncertain: rerun the same command to reconcile),
+5 failed (the work failed or was cancelled), 6 still waiting,
+130 interrupted (while waiting).
 
 Learn more: https://github.com/openabstractions/abstraction-job/blob/main/CONTRACT.md
 `
@@ -127,7 +129,7 @@ func downloadCommand(args []string, output, diagnostics io.Writer) error {
 	if options.budget < 0 {
 		return flagMistake(diagnostics, command, downloadUsage, "--timeout must not be negative")
 	}
-	text, err := api.NormalizeLabel(*label)
+	text, err := acceptanceprovider.NormalizeLabel(*label)
 	if err != nil {
 		return flagMistake(diagnostics, command, downloadUsage, fmt.Sprintf("--label: %v", err))
 	}
@@ -192,7 +194,7 @@ func downloadCommand(args []string, output, diagnostics io.Writer) error {
 		}
 		return nil
 	}
-	progress := func(*api.OperationSnapshot) error { return nil }
+	var progress func(*api.OperationSnapshot) error
 	if !options.quiet && !options.asJSON {
 		progress = func(s *api.OperationSnapshot) error {
 			waiting := ""
@@ -249,7 +251,7 @@ func downloadCommand(args []string, output, diagnostics io.Writer) error {
 func resolveAcceptanceRequiring(w *waiting, command string, epSource endpointSource, machine *client.Machine, required []string) (*client.JobsClient, error) {
 	call, done := w.call()
 	defer done()
-	jobs, err := machine.ResolveJobs(call, client.Requirements{Guarantees: required})
+	jobs, err := machine.ResolveJobAcceptance(call, client.Requirements{Guarantees: required})
 	if err != nil {
 		return nil, notResolved(command, epSource, err)
 	}

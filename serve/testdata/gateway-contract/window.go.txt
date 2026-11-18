@@ -1,9 +1,11 @@
-// Package gateway is the loopback window of abstraction.inference/chat@1: an
-// OpenAI chat completions and Anthropic messages surface for programs that only
-// know a base URL and an API key. It binds every connection's peer through the
-// socket-owner table before reading a byte, requires the local key minted for
-// that program before reading a request body, and serves each request through
-// the same provider, rights decisions and audit as the native route.
+// Package gateway is the loopback window of abstraction.inference/chat@3: an
+// OpenAI chat completions, Anthropic messages and Ollama API surface for
+// programs that only know a base URL and an API key. It binds every
+// connection's peer through the socket-owner table before reading a byte,
+// verifies the key a request presents before reading its body, and serves
+// each request through the same provider, rights decisions and audit as the
+// native route. An /api request may present no key and then reaches local
+// model servers only.
 package gateway
 
 import (
@@ -11,18 +13,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	router "github.com/openabstractions/abstraction-router/go"
 )
 
 // PeerNeed is the least the window asks of a loopback peer: user, process and
@@ -45,31 +51,23 @@ const (
 	KeyUnavailable  = "unavailable"
 )
 
-// Chat is the provider the window starts, observes and cancels operations on.
-// *inference.Provider satisfies it.
-type Chat interface {
-	Start(ctx context.Context, subject inference.Subject, req wire.Request) wire.Admission
-	Observe(ctx context.Context, subject inference.Subject, id string, cursor, maxDeltas, maxBytes, waitMS int64) wire.DeltaPage
-	Cancel(subject inference.Subject, id string) wire.Cancellation
-}
-
 // Transcriber is the optional transcription profile on the same endpoint.
 type Transcriber interface {
 	StartTranscription(context.Context, inference.Subject, wire.TranscriptionRequest) wire.Admission
 	ObserveTranscription(context.Context, inference.Subject, string, int64, int64, int64, int64) wire.DeltaPage
-	CancelTranscription(inference.Subject, string) wire.Cancellation
+	CancelTranscription(context.Context, inference.Subject, string) wire.Cancellation
 }
 
 type SpeechSynthesizer interface {
 	StartSpeech(context.Context, inference.Subject, wire.SpeechRequest) wire.Admission
 	ObserveSpeech(context.Context, inference.Subject, string, int64, int64, int64, int64) wire.DeltaPage
-	CancelSpeech(inference.Subject, string) wire.Cancellation
+	CancelSpeech(context.Context, inference.Subject, string) wire.Cancellation
 }
 
 type ImageGenerator interface {
 	StartImage(context.Context, inference.Subject, wire.ImageRequest) wire.Admission
 	ObserveImage(context.Context, inference.Subject, string, int64, int64, int64, int64) wire.DeltaPage
-	CancelImage(inference.Subject, string) wire.Cancellation
+	CancelImage(context.Context, inference.Subject, string) wire.Cancellation
 }
 
 // LiveProvider is the service-owned live voice profile exposed through the
@@ -84,7 +82,7 @@ type LiveProvider interface {
 	AppendLive(context.Context, inference.Subject, string, int64, []byte) wire.LiveInputResult
 	ObserveLive(context.Context, inference.Subject, string, int64, int64, int64, int64) wire.DeltaPage
 	CommitLive(context.Context, inference.Subject, string) wire.LiveInputResult
-	CancelLive(inference.Subject, string) wire.Cancellation
+	CancelLive(context.Context, inference.Subject, string) wire.Cancellation
 }
 
 // ContentWriter authorizes content.write for subject and stores verified bytes
@@ -131,8 +129,18 @@ type Config struct {
 	Keys KeyCheck
 	// Account is the runtime's account; a peer of another account is refused.
 	Account string
-	// Models lists the model names the window reports for subject.
-	Models       func(ctx context.Context, subject inference.Subject) []string
+	// Models lists the names the window reports for subject. It also supplies
+	// /v1/models when OpenAIModels is nil.
+	Models func(ctx context.Context, subject inference.Subject) []string
+	// OpenAIModels supplies the names for /v1/models in either response envelope.
+	OpenAIModels func(ctx context.Context, subject inference.Subject) []string
+	// Families reads the router's latest model reading. The /api routes
+	// report each name Models lists with its family, capabilities and
+	// context length from it; nil reports the names alone.
+	Families func(ctx context.Context) []router.Family
+	// Hosts reads the router's latest host reading. /api/ps reports the
+	// residents among the names Models lists from it; nil reports none.
+	Hosts        func(ctx context.Context) []router.HostState
 	StoreContent ContentWriter
 	ReadContent  ContentReader
 	// Bind replaces the socket-owner binding, for tests.
@@ -150,6 +158,19 @@ type Config struct {
 	// QuestionWait bounds how long one call is held for its questions;
 	// zero is DefaultQuestionWait.
 	QuestionWait time.Duration
+	// ExtensionOrigins reads the browser extension origins the person added
+	// (operator@1 SetOllama). A request to an /api route, or to /, that
+	// carries exactly one of them as its Origin is answered as the bound
+	// browser program, with the origin attached to the call
+	// (inference.WithExtension). Every other Origin is refused. Nil admits
+	// none.
+	ExtensionOrigins func() []string
+	// APIOnly limits the window to the /api routes, HEAD / and GET /. The
+	// standard-port window (port 11434) is one.
+	APIOnly bool
+	// Log receives the window's one line when the machine cannot bind IPv6
+	// loopback and the window serves 127.0.0.1 alone. Nil writes nothing.
+	Log func(line string)
 	// Pending returns which of a refusal's questions are still pending about
 	// subject when the hold ends; the refusal names each as
 	// rights:question_pending:<id> after its grant words (INF-W11). Nil names
@@ -169,37 +190,54 @@ const DefaultQuestionWait = 40 * time.Second
 // and a retry after each answer.
 const maxQuestionRounds = 4
 
-// Window is a listening gateway window.
+// Window is a listening gateway window. It listens on 127.0.0.1 first and
+// on [::1] at the same port.
 type Window struct {
-	cfg      Config
-	listener net.Listener
-	server   *http.Server
-	once     sync.Once
-	liveMu   sync.Mutex
-	live     map[*liveWindowSession]struct{}
-	closed   bool
+	cfg       Config
+	listeners []net.Listener
+	server    *http.Server
+	once      sync.Once
+	cancel    context.CancelFunc
+	liveMu    sync.Mutex
+	live      map[*liveWindowSession]struct{}
+	closed    bool
+	work      sync.WaitGroup
+	// echo keeps reasoning seals for clients that cannot carry them.
+	echo sealEcho
 }
 
 // Listen opens the window on address, which must name 127.0.0.1 and a port.
+// The window holds that port on 127.0.0.1 and on [::1] and serves both
+// alike; a machine that cannot bind IPv6 loopback at all is served on
+// 127.0.0.1 alone, with one line to cfg.Log. Another program on either
+// address keeps the window closed, and the error names it.
 func Listen(address string, cfg Config) (*Window, error) {
 	if cfg.Chat == nil || cfg.Keys == nil || cfg.Account == "" {
 		return nil, errors.New("gateway: chat provider, key check and account required")
 	}
 	host, port, err := net.SplitHostPort(address)
-	if err != nil || host != "127.0.0.1" || port == "" {
-		return nil, fmt.Errorf("gateway: %q is not 127.0.0.1:<port>; the window listens on IPv4 loopback only", address)
+	n, perr := strconv.Atoi(port)
+	if err != nil || perr != nil || host != "127.0.0.1" || n < 0 || n > 65535 {
+		return nil, fmt.Errorf("gateway: %q is not 127.0.0.1:<port>; the window listens on loopback at 127.0.0.1:<port> and [::1]:<port>", address)
 	}
 	if cfg.Bind == nil {
 		account := cfg.Account
 		cfg.Bind = func(c net.Conn, at time.Time) (Bound, error) { return BindLoopback(c, at, account) }
 	}
-	l, err := net.Listen("tcp4", address)
+	listeners, missing, err := listenLoopbacks(n)
 	if err != nil {
 		return nil, err
 	}
-	w := &Window{cfg: cfg}
-	w.listener = &boundListener{Listener: l, window: w}
+	if missing != nil && cfg.Log != nil {
+		cfg.Log(fmt.Sprintf("gateway: %s serves 127.0.0.1 alone: this machine cannot bind IPv6 loopback [::1] (%v)", listeners[0].Addr(), missing))
+	}
+	requests, cancel := context.WithCancel(context.Background())
+	w := &Window{cfg: cfg, cancel: cancel}
+	for _, l := range listeners {
+		w.listeners = append(w.listeners, &boundListener{Listener: l, window: w})
+	}
 	w.server = &http.Server{Handler: http.HandlerFunc(w.serveHTTP), ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return requests },
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			if b, ok := c.(*boundConn); ok {
 				return context.WithValue(ctx, boundKey{}, b)
@@ -209,23 +247,39 @@ func Listen(address string, cfg Config) (*Window, error) {
 	return w, nil
 }
 
-// Addr is the listening address.
-func (w *Window) Addr() net.Addr { return w.listener.Addr() }
+// Addr is the listening address on 127.0.0.1.
+func (w *Window) Addr() net.Addr { return w.listeners[0].Addr() }
 
-// Serve accepts connections until Close or ctx ends.
+// Serve accepts connections on both loopback addresses until Close or ctx
+// ends. When either address stops accepting, the window closes: neither
+// address is served alone, and neither port is let go while the other is
+// held. Serve joins connection binding and all admitted handlers before it
+// returns.
 func (w *Window) Serve(ctx context.Context) error {
 	//unchecked: best-effort shutdown triggered asynchronously by context cancellation; Serve already returns its own error and has no way to receive a second one from this later callback
 	stop := context.AfterFunc(ctx, func() { w.Close() })
 	defer stop()
-	err := w.server.Serve(w.listener)
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
+	served := make(chan error, len(w.listeners))
+	for _, l := range w.listeners {
+		go func(l net.Listener) {
+			err := w.server.Serve(l)
+			//unchecked: the window closes because one address stopped accepting; that address's own error is the one Serve returns
+			w.Close()
+			served <- err
+		}(l)
 	}
-	return err
+	var first error
+	for range w.listeners {
+		if err := <-served; first == nil && err != nil && !errors.Is(err, http.ErrServerClosed) {
+			first = err
+		}
+	}
+	w.work.Wait()
+	return first
 }
 
-// Close stops accepting and closes every connection; admitted operations with
-// no observer idle out.
+// Close stops accepting, cancels requests and closes the connections. Serve
+// owns the wait for admitted work to end.
 func (w *Window) Close() error {
 	var err error
 	w.once.Do(func() {
@@ -236,12 +290,32 @@ func (w *Window) Close() error {
 			sessions = append(sessions, session)
 		}
 		w.liveMu.Unlock()
+		w.cancel()
 		for _, session := range sessions {
-			session.stop()
+			session.interrupt()
 		}
 		err = w.server.Close()
+		// The server closes only a listener its Serve has reached. Closing
+		// each here as well frees the port on both addresses when Close
+		// returns, ready for the next Listen on the same port.
+		for _, l := range w.listeners {
+			if lerr := l.Close(); lerr != nil && !errors.Is(lerr, net.ErrClosed) && err == nil {
+				err = lerr
+			}
+		}
 	})
 	return err
+}
+
+// admit counts work under the same lock Close uses to seal admission.
+func (w *Window) admit() bool {
+	w.liveMu.Lock()
+	defer w.liveMu.Unlock()
+	if w.closed {
+		return false
+	}
+	w.work.Add(1)
+	return true
 }
 
 func (w *Window) record(r inference.Record) {
@@ -286,6 +360,13 @@ func (c *boundConn) bound() (Bound, error) {
 }
 
 func (c *boundConn) bind() {
+	if !c.window.admit() {
+		c.mu.Lock()
+		c.bindErr = net.ErrClosed
+		c.mu.Unlock()
+		return
+	}
+	defer c.window.work.Done()
 	b, err := c.window.cfg.Bind(c.Conn, c.acceptedAt)
 	c.mu.Lock()
 	closed := c.closed
@@ -380,6 +461,10 @@ func BindingWord(err error) string {
 		return "remote_peer"
 	case errors.Is(err, identity.ErrNoBinding):
 		return "no_binding"
+	case errors.Is(err, identity.ErrLowIntegrity):
+		// Ruling 40: a low-integrity Windows caller is proven to its user
+		// only, and the window needs its program.
+		return "low_integrity"
 	case errors.Is(err, identity.ErrNotProven):
 		return "not_proven"
 	case errors.Is(err, errOtherAccount):
@@ -399,10 +484,17 @@ type loopbackBound struct {
 	acceptedAt time.Time
 
 	mu      sync.Mutex
+	closed  bool
 	binding *identity.Binding
 	peer    *identity.Peer
+	newest  atomic.Pointer[loopbackGeneration]
 	subject inference.Subject
 	rung    string
+}
+
+type loopbackGeneration struct {
+	peer    *identity.Peer
+	expires time.Time
 }
 
 // Subject is fixed at bind time; a re-verification that names another subject
@@ -426,6 +518,8 @@ func (b *loopbackBound) Peer() *identity.Peer {
 func (b *loopbackBound) Close() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.closed = true
+	b.newest.Store(nil)
 	return b.binding.Close()
 }
 
@@ -438,6 +532,7 @@ func (b *loopbackBound) Recheck() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, err := b.binding.Peer(); err != nil {
+		b.newest.Store(nil)
 		return err
 	}
 	if until := b.binding.EvidenceValidUntil(); until.IsZero() || clock().Before(until) {
@@ -445,6 +540,7 @@ func (b *loopbackBound) Recheck() error {
 	}
 	fresh, err := identity.BindLoopback(b.conn, &identity.Options{ConnectedAt: b.acceptedAt})
 	if err != nil {
+		b.newest.Store(nil)
 		return err
 	}
 	peer, subject, rung, err := subjectOf(fresh)
@@ -452,13 +548,16 @@ func (b *loopbackBound) Recheck() error {
 		err = fmt.Errorf("%w: the connection now answers for %s", identity.ErrPeerMoved, subject.Program)
 	}
 	if err != nil {
+		b.newest.Store(nil)
 		//unchecked: cleanup of a binding this recheck is abandoning before returning the more specific error
 		fresh.Close()
 		return err
 	}
-	//unchecked: release of the binding this recheck replaced; the connection answers through the fresh one from here on
-	b.binding.Close()
+	prior := b.binding
 	b.binding, b.peer, b.rung = fresh, peer, rung
+	b.newest.Store(&loopbackGeneration{peer: peer, expires: fresh.EvidenceValidUntil()})
+	//unchecked: release of the binding this recheck replaced; the connection answers through the fresh one from here on
+	prior.Close()
 	return nil
 }
 
@@ -484,7 +583,9 @@ func BindLoopback(c net.Conn, at time.Time, account string) (Bound, error) {
 		b.Close()
 		return nil, errOtherAccount
 	}
-	return &loopbackBound{conn: c, acceptedAt: at, binding: b, peer: peer, subject: subject, rung: rung}, nil
+	bound := &loopbackBound{conn: c, acceptedAt: at, binding: b, peer: peer, subject: subject, rung: rung}
+	bound.newest.Store(&loopbackGeneration{peer: peer, expires: b.EvidenceValidUntil()})
+	return bound, nil
 }
 
 func subjectOf(b *identity.Binding) (*identity.Peer, inference.Subject, string, error) {
@@ -558,6 +659,21 @@ type verifiedKeyContext struct{}
 
 // serveHTTP checks the binding, the route and the key before the body is read.
 func (w *Window) serveHTTP(rw http.ResponseWriter, r *http.Request) {
+	// An /api route answers in the /api error shape (GATEWAY-OLLAMA-SURFACE).
+	apiRoute := strings.HasPrefix(r.URL.Path, "/api/")
+	answer := func(status int, word, message string) {
+		if apiRoute {
+			writeOllamaError(rw, status, message)
+			return
+		}
+		writeError(rw, status, word, message)
+	}
+	if !w.admit() {
+		rw.Header().Set("Connection", "close")
+		answer(http.StatusServiceUnavailable, "unavailable", "the gateway window is closing")
+		return
+	}
+	defer w.work.Done()
 	conn, _ := r.Context().Value(boundKey{}).(*boundConn)
 	if conn == nil {
 		writeError(rw, http.StatusForbidden, "forbidden", "unbound connection")
@@ -574,10 +690,45 @@ func (w *Window) serveHTTP(rw http.ResponseWriter, r *http.Request) {
 	refuse := func(status int, word, reason, message string) {
 		w.record(inference.Record{Rung: b.Rung(), Account: subject.Account, Program: subject.Program, Outcome: word, Reason: reason})
 		rw.Header().Set("Connection", "close")
-		writeError(rw, status, word, message)
+		answer(status, word, message)
 	}
 	if err := b.Recheck(); err != nil {
 		refuse(http.StatusForbidden, "forbidden", "binding:"+BindingWord(err), "the connection no longer answers for the program that opened it: "+err.Error())
+		return
+	}
+	// Ruling F's guards (rulings 2026-11-22 F, 2026-11-24 item 39) on every
+	// route, before its key and body are read: a browser page is refused by
+	// the Origin its browser sends, and a page reached through a rebound name
+	// by its Host. A page on a rebound name may set any header, the key
+	// included. An /api route, and /, also answer a browser extension
+	// whose exact origin the person added; a web origin is always refused.
+	root := r.URL.Path == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead)
+	if origins := r.Header.Values("Origin"); len(origins) > 0 {
+		if len(origins) != 1 || !(apiRoute || root) || !w.extensionAdmitted(origins[0]) {
+			refuse(http.StatusForbidden, "forbidden", "window:origin", "the window does not answer web pages; a request with an Origin header is refused unless it is a browser extension added in OpenAbstractions")
+			return
+		}
+		r = r.WithContext(inference.WithExtension(r.Context(), inference.BrowserExtension{Origin: origins[0]}))
+	}
+	if !loopbackHost(r.Host) {
+		refuse(http.StatusForbidden, "forbidden", "window:host", "the window answers 127.0.0.1, [::1] and localhost only")
+		return
+	}
+	if root {
+		// Ollama's own liveness answer, which its clients probe before any
+		// call (ruling 39, 4). It carries no data.
+		rw.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		//unchecked: terminal write of a fixed liveness answer; there is no caller to report a failed write to
+		io.WriteString(rw, "Ollama is running")
+		return
+	}
+	if w.cfg.APIOnly && !apiRoute {
+		rw.Header().Set("Connection", "close")
+		writeOllamaError(rw, http.StatusNotFound, "this address answers Ollama's API only: the /api routes, HEAD / and GET /")
+		return
+	}
+	if apiRoute && ollamaCatalogPaths[r.URL.Path] {
+		answer(http.StatusBadRequest, "unsupported", "Add models in OpenAbstractions' Catalog")
 		return
 	}
 	var route func(http.ResponseWriter, *http.Request, Bound, Grant)
@@ -600,12 +751,32 @@ func (w *Window) serveHTTP(rw http.ResponseWriter, r *http.Request) {
 		route = w.openAIImageEdit
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/realtime" && w.lives():
 		route = w.openAIRealtime
+	case r.Method == http.MethodGet && r.URL.Path == "/api/tags":
+		route = w.ollamaTags
+	case r.Method == http.MethodPost && r.URL.Path == "/api/show":
+		route = w.ollamaShow
+	case r.Method == http.MethodGet && r.URL.Path == "/api/ps":
+		route = w.ollamaPS
+	case r.Method == http.MethodPost && r.URL.Path == "/api/chat":
+		route = w.ollamaChat
+	case r.Method == http.MethodPost && r.URL.Path == "/api/generate":
+		route = w.ollamaGenerate
+	case r.Method == http.MethodPost && r.URL.Path == "/api/embed" && w.embeds():
+		route = w.ollamaEmbed
+	case r.Method == http.MethodGet && r.URL.Path == "/api/version":
+		route = w.ollamaVersion
 	default:
 		rw.Header().Set("Connection", "close")
-		writeError(rw, http.StatusNotFound, "not_found", "the window serves POST /v1/chat/completions, POST /v1/messages, POST /v1/embeddings, POST /v1/audio/transcriptions, POST /v1/audio/speech, POST /v1/images/generations, POST /v1/images/edits, GET /v1/realtime and GET /v1/models")
+		answer(http.StatusNotFound, "not_found", "the window serves POST /v1/chat/completions, POST /v1/messages, POST /v1/embeddings, POST /v1/audio/transcriptions, POST /v1/audio/speech, POST /v1/images/generations, POST /v1/images/edits, GET /v1/realtime, GET /v1/models, and Ollama's GET /api/tags, POST /api/show, GET /api/ps, POST /api/chat, POST /api/generate, POST /api/embed and GET /api/version")
 		return
 	}
 	key := presentedKey(r)
+	if key == "" && apiRoute {
+		// /api clients send no key. The bound program reaches local model
+		// servers only, under its own rights.
+		route(rw, r, b, Grant{})
+		return
+	}
 	if key == "" {
 		refuse(http.StatusUnauthorized, "forbidden", "key:missing", "a key is required: any non-empty text, or a gateway key from openabstractions inference key issue --for <program>")
 		return
@@ -626,10 +797,43 @@ func (w *Window) serveHTTP(rw http.ResponseWriter, r *http.Request) {
 	route(rw, r.WithContext(context.WithValue(r.Context(), verifiedKeyContext{}, key)), b, grant)
 }
 
+// extensionAdmitted reports whether origin is exactly one of the extension
+// origins the person added, and itself an extension origin.
+func (w *Window) extensionAdmitted(origin string) bool {
+	if w.cfg.ExtensionOrigins == nil || !IsExtensionOrigin(origin) {
+		return false
+	}
+	return slices.Contains(w.cfg.ExtensionOrigins(), origin)
+}
+
+// chromeExtensionID is a Chromium extension id: 32 letters a to p.
+var chromeExtensionID = regexp.MustCompile(`^[a-p]{32}$`)
+
+// firefoxExtensionUUID is a Firefox extension's per-profile internal UUID,
+// lowercase.
+var firefoxExtensionUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// IsExtensionOrigin reports whether origin is exactly one browser extension
+// origin, chrome-extension://<id> or moz-extension://<uuid>, with no path,
+// port or wildcard (ruling 39, 3).
+func IsExtensionOrigin(origin string) bool {
+	if id, ok := strings.CutPrefix(origin, "chrome-extension://"); ok {
+		return chromeExtensionID.MatchString(id)
+	}
+	if uuid, ok := strings.CutPrefix(origin, "moz-extension://"); ok {
+		return firefoxExtensionUUID.MatchString(uuid)
+	}
+	return false
+}
+
 func (w *Window) models(rw http.ResponseWriter, r *http.Request, b Bound, _ Grant) {
 	var names []string
-	if w.cfg.Models != nil {
-		names = w.cfg.Models(r.Context(), b.Subject())
+	list := w.cfg.OpenAIModels
+	if list == nil {
+		list = w.cfg.Models
+	}
+	if list != nil {
+		names = list(r.Context(), b.Subject())
 	}
 	rw.Header().Set("Content-Type", "application/json")
 	if r.Header.Get("Anthropic-Version") != "" {
@@ -656,37 +860,30 @@ func (w *Window) models(rw http.ResponseWriter, r *http.Request, b Bound, _ Gran
 // readBody reads a bounded request body after the key was verified, and
 // rechecks the binding before anything is admitted.
 func (w *Window) readBody(rw http.ResponseWriter, r *http.Request, b Bound, into any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(rw, r.Body, MaxBodyBytes))
+	return w.readBodyWithin(rw, r, b, into, MaxBodyBytes)
+}
+
+// readBodyWithin is readBody with its own bound, for a chat body that carries
+// images.
+func (w *Window) readBodyWithin(rw http.ResponseWriter, r *http.Request, b Bound, into any, limit int64) bool {
+	// An /api route answers in the /api error shape.
+	answer := writeError
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		answer = func(rw http.ResponseWriter, status int, _, message string) { writeOllamaError(rw, status, message) }
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(rw, r.Body, limit))
 	if err := dec.Decode(into); err != nil {
-		writeError(rw, http.StatusBadRequest, "invalid", "the request body is not a JSON object within 1 MiB: "+err.Error())
+		answer(rw, http.StatusBadRequest, "invalid", fmt.Sprintf("the request body is not a JSON object within %d MiB: %s", limit>>20, err))
 		return false
 	}
 	if err := b.Recheck(); err != nil {
 		subject := b.Subject()
 		w.record(inference.Record{Rung: b.Rung(), Account: subject.Account, Program: subject.Program, Outcome: "forbidden", Reason: "binding:" + BindingWord(err)})
 		rw.Header().Set("Connection", "close")
-		writeError(rw, http.StatusForbidden, "forbidden", "the connection no longer answers for the program that opened it: "+err.Error())
+		answer(rw, http.StatusForbidden, "forbidden", "the connection no longer answers for the program that opened it: "+err.Error())
 		return false
 	}
 	return true
-}
-
-// start admits a chat request for the bound subject under the key's grant,
-// held for its first-use questions (holdForQuestions).
-func (w *Window) start(r *http.Request, b Bound, grant Grant, req wire.Request) wire.Admission {
-	ctx := routed(r.Context(), b)
-	switch {
-	case grant.Credential != "":
-		req.Guarantees, req.Credential = []wire.RequestGuarantee{wire.RequestGuaranteeHostedAllowed}, grant.Credential
-	case grant.Declared:
-		req.Guarantees = []wire.RequestGuarantee{wire.RequestGuaranteeHostedAllowed}
-		ctx = inference.WithDeclaredCredential(ctx)
-	default:
-		req.Guarantees = []wire.RequestGuarantee{wire.RequestGuaranteeLocalOnly}
-	}
-	return w.startHeld(r, ctx, b, req.Model, "", func(ctx context.Context) wire.Admission {
-		return w.cfg.Chat.Start(ctx, b.Subject(), req)
-	})
 }
 
 // startHeld admits one request of any profile through holdForQuestions. A
@@ -730,10 +927,11 @@ func (w *Window) startStored(r *http.Request, ctx context.Context, b Bound, mode
 	return admission, stored
 }
 
-// holdForQuestions runs attempt with a fresh first-use collector on ctx. An
-// attempt refused for want of a grant that admitted or found first-use
-// questions holds the call open until they are answered or QuestionWait
-// ends, and a rights change that answered one runs attempt again (INF-W10).
+// holdForQuestions runs each attempt with the current connection and a fresh
+// first-use collector. An attempt refused for want of a grant that admitted or
+// found first-use questions holds the call open until they are answered or
+// QuestionWait ends. A rights change that answered one runs attempt again
+// (INF-W10).
 // Every route that admits a request holds through it. It returns the last
 // attempt's reason followed by one rights:question_pending:<id> word for each
 // of its questions still pending about the caller (INF-W11). bound is false
@@ -745,17 +943,19 @@ func (w *Window) holdForQuestions(r *http.Request, ctx context.Context, b Bound,
 	if wait <= 0 {
 		wait = DefaultQuestionWait
 	}
-	held, cancel := context.WithTimeout(r.Context(), wait)
+	// The caller's own deadline ends the hold sooner (INF-W10).
+	held, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	for round := 1; ; round++ {
+		attemptCtx := routed(ctx, b)
 		asked := &inference.Asked{}
-		refused, reason := attempt(inference.WithAsked(ctx, asked))
+		refused, reason := attempt(inference.WithAsked(attemptCtx, asked))
 		questions := asked.IDs()
 		if !refused || len(questions) == 0 {
 			return reason, true
 		}
 		if w.cfg.Await == nil || round == maxQuestionRounds {
-			return w.namePending(ctx, b.Subject(), questions, reason), true
+			return w.namePending(attemptCtx, b.Subject(), questions, reason), true
 		}
 		allowed := w.cfg.Await(held, b.Subject(), questions)
 		// The connection must still answer for the program it was bound to
@@ -768,7 +968,7 @@ func (w *Window) holdForQuestions(r *http.Request, ctx context.Context, b Bound,
 			return reason, false
 		}
 		if !allowed {
-			return w.namePending(ctx, b.Subject(), questions, reason), true
+			return w.namePending(routed(ctx, b), b.Subject(), questions, reason), true
 		}
 	}
 }
@@ -788,43 +988,14 @@ func (w *Window) namePending(ctx context.Context, subject inference.Subject, que
 	return reason
 }
 
-// observe yields each page of an admitted operation until its end. It cancels
-// the operation when the client leaves or emit fails, and returns the reply.
-func (w *Window) observe(r *http.Request, b Bound, operation string, emit func(wire.Delta) bool) (*wire.Reply, bool) {
-	subject := b.Subject()
-	cursor := int64(0)
-	for {
-		page := w.cfg.Chat.Observe(r.Context(), subject, operation, cursor, 256, 65536, 25000)
-		if r.Context().Err() != nil {
-			w.cfg.Chat.Cancel(subject, operation)
-			return nil, false
-		}
-		if page.Outcome != wire.PageOutcomePage {
-			w.report(fmt.Errorf("gateway: observe %s: %s", operation, page.Outcome))
-			w.cfg.Chat.Cancel(subject, operation)
-			return &wire.Reply{Outcome: wire.ReplyOutcomeUnavailable, Reason: "observe:" + page.Outcome.String()}, true
-		}
-		for _, d := range page.Deltas {
-			if d.Kind == wire.DeltaKindEnd && d.End != nil {
-				if !emit(d) {
-					return nil, false
-				}
-				return d.End, true
-			}
-			if !emit(d) {
-				w.cfg.Chat.Cancel(subject, operation)
-				return nil, false
-			}
-		}
-		cursor = page.Next
-	}
-}
-
 // refusal is the HTTP answer to a refused admission or a reply that ended
 // other than completed (INF-W7). Every route answers through refusalOf.
+// retryAfter, when set, is the Retry-After the provider named.
 type refusal struct {
 	status        int
+	bodyStatus    int // HTTP status used for the established foreign body category.
 	code, message string
+	retryAfter    time.Duration
 }
 
 // overflowReason starts the reason of a reply the model server refused as
@@ -847,7 +1018,7 @@ func refusalOf(outcome, reason string) refusal {
 	}
 	status := http.StatusServiceUnavailable
 	switch outcome {
-	case "invalid", "unsupported_feature":
+	case "invalid", "unsupported", "unsupported_feature":
 		status = http.StatusBadRequest
 	case "not_permitted", "forbidden":
 		status = http.StatusForbidden
@@ -896,10 +1067,24 @@ func overflowMessage(window, input int64) string {
 }
 
 // body is the error body of the refusal, readable by both wires.
-func (f refusal) body() map[string]any { return errorBody(f.status, f.code, f.message) }
+func (f refusal) body() map[string]any {
+	status := f.status
+	if f.bodyStatus != 0 {
+		status = f.bodyStatus
+	}
+	return errorBody(status, f.code, f.message)
+}
 
 // write answers the request with the refusal.
-func (f refusal) write(rw http.ResponseWriter) { writeError(rw, f.status, f.code, f.message) }
+func (f refusal) write(rw http.ResponseWriter) {
+	if f.retryAfter > 0 {
+		rw.Header().Set("Retry-After", retryAfterHeader(f.retryAfter))
+	}
+	rw.Header().Set("Content-Type", "application/json")
+	rw.WriteHeader(f.status)
+	//unchecked: terminal write of the response; headers and status are already committed and this package has no logger to report a write failure to
+	json.NewEncoder(rw).Encode(f.body())
+}
 
 func errorType(status int) string {
 	switch status {
@@ -924,8 +1109,5 @@ func errorBody(status int, code, message string) map[string]any {
 }
 
 func writeError(rw http.ResponseWriter, status int, code, message string) {
-	rw.Header().Set("Content-Type", "application/json")
-	rw.WriteHeader(status)
-	//unchecked: terminal write of the response; headers and status are already committed and this package has no logger to report a write failure to
-	json.NewEncoder(rw).Encode(errorBody(status, code, message))
+	refusal{status: status, code: code, message: message}.write(rw)
 }

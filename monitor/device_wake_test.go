@@ -48,6 +48,9 @@ func (cardRegistry) Declare(string, fwire.Declaration) (fwire.DeclarationChange,
 func (cardRegistry) Withdraw(string, string) (fwire.DeclarationChange, error) {
 	return fwire.DeclarationChange{Outcome: fwire.DeclarationEditOutcomeForbidden}, nil
 }
+func (cardRegistry) TurnOnDeclaration(string, string) (fwire.DeclarationChange, error) {
+	return fwire.DeclarationChange{Outcome: fwire.DeclarationEditOutcomeForbidden}, nil
+}
 func (cardRegistry) Observe(string, int64) (fwire.DeclarationObservation, error) {
 	return fwire.DeclarationObservation{Outcome: fwire.DeclarationListOutcomeForbidden, Declarations: []fwire.DeclarationState{}}, nil
 }

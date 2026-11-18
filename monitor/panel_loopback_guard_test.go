@@ -5,7 +5,6 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
-	"time"
 
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -25,9 +24,9 @@ func TestLoopbackPanelOnlyReads(t *testing.T) {
 	panelExplicit = &explicitRuntime{Endpoint: "elsewhere"}
 	guardLoopbackPage(false)
 	endpoint := filepath.Join(t.TempDir(), "absent")
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait(t))
 	defer cancel()
-	rights := rightsclient.NewOperator(endpoint)
+	rights := rightsclient.NewOperatorWithTransport(listen.FrameClient{Endpoint: endpoint})
 	rule := rwire.PolicyRule{Subject: rwire.Subject{Account: "a", Program: filepath.Join(t.TempDir(), "x", "app.exe")}, Action: "a/b", Resource: "r", Permit: true}
 	if _, err := rights.SetRuleContext(ctx, "rev", rule); !errors.Is(err, errLoopbackPersonOnly) {
 		t.Fatalf("SetRule: %v", err)
@@ -35,7 +34,7 @@ func TestLoopbackPanelOnlyReads(t *testing.T) {
 	if _, err := rights.RequestChangeContext(ctx, rwire.PolicyChange{Kind: rwire.ChangeKindSetRule, Rule: &rule}, 0); !errors.Is(err, errLoopbackPersonOnly) {
 		t.Fatalf("RequestChange: %v", err)
 	}
-	if _, err := askclient.NewOperator(endpoint).AnswerQuestionIfPendingContext(ctx, "q1", "allow"); !errors.Is(err, errLoopbackPersonOnly) {
+	if _, err := askclient.NewOperatorWithTransport(listen.FrameClient{Endpoint: endpoint}).AnswerQuestionIfPendingContext(ctx, "q1", "allow"); !errors.Is(err, errLoopbackPersonOnly) {
 		t.Fatalf("answer: %v", err)
 	}
 	for _, method := range []string{"Remove", "Commit", "Apply", "Store", "ExpectConnect", "Register", "Answer", "Submit", "Write", ""} {

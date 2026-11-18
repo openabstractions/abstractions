@@ -43,6 +43,12 @@ func runPresenter() error {
 	defer stop()
 	var logSink panelLog
 	defer routeBackgroundLog(&logSink)()
+	// The claimed presenter reports the crash an earlier run left, then
+	// keeps its own fatal output in its state folder (architect ruling
+	// 2026-11-24 generated-only, ruling 5).
+	if err := startPresenterCrashOutputIn(lifetime, endpoint, &logSink); err != nil {
+		log.Printf("presenter crash output unavailable: %v", err)
+	}
 	permissionFailures := make(chan map[string]string, 8)
 	permissionLogDone := make(chan struct{})
 	go func() {
@@ -63,12 +69,7 @@ func runPresenter() error {
 	defer func() { stop(); stopNotifications() }()
 	err = win.RunHidden(trayDisplayName, func(w *win.Window) {
 		session := &trayWindowsSession{}
-		if err := w.WatchSessionChanges(func(locked bool) {
-			if locked {
-				session.revision.Add(1)
-				win.DismissActiveQuestion()
-			}
-		}); err != nil {
+		if err := watchTraySession(w, session); err != nil {
 			startErr = fmt.Errorf("native question prompts unavailable; open Questions in the Panel: %w", err)
 			w.Close()
 			return
@@ -76,11 +77,7 @@ func runPresenter() error {
 		session.prompting = true
 		// Application notifications (ASK-N7) share this process and its
 		// session; questions keep working when toasts cannot start.
-		if stopToasts, err := startNotifications(lifetime, session.Unlocked); err != nil {
-			log.Printf("native notifications unavailable: %v", err)
-		} else {
-			stopNotifications = stopToasts
-		}
+		stopNotifications = startNotifications(lifetime, session)
 		openQuestions := func() {
 			// A failure here is no action the person took: it is logged and
 			// shows no popup (architect popup ruling 2026-11-10, row 33).
@@ -90,12 +87,29 @@ func runPresenter() error {
 		}
 		presenter := windowsPresenter(w, session)
 		presenter.permissionFailures = permissionFailures
-		go pollTrayLoop(lifetime, w, presenter, openQuestions)
+		go observeTrayLoop(lifetime, presenter, openQuestions)
 	})
 	if err != nil {
 		return err
 	}
 	return startErr
+}
+
+// startPresenterCrashOutputIn runs startPresenterCrashOutput in the state
+// folder of the presenter claimed for endpoint. A failed report is one WARN
+// record through the presenter's own log.
+func startPresenterCrashOutputIn(ctx context.Context, endpoint string, sink *panelLog) error {
+	dir, err := presenterStateFolder(endpoint)
+	if err != nil {
+		return err
+	}
+	session, err := presenterSessionID()
+	if err != nil {
+		return err
+	}
+	return startPresenterCrashOutput(ctx, dir, presenterCrashOutputName(session), reportPresenterCrash, func(err error) {
+		warnPresenterCrashNotReported(ctx, sink, err)
+	})
 }
 
 // windowsPresenter is the presenter over the hidden window w: the native
@@ -110,7 +124,6 @@ func windowsPresenter(w *win.Window, session *trayWindowsSession) *questionPrese
 		providerForms:    nativeProviderForm,
 		providerComplete: completeProviderConnection,
 		account:          probe.Self().Account,
-		watchEvery:       trayPollInterval,
 	}
 }
 
@@ -124,12 +137,7 @@ func runPresentOnce(id string) int {
 	var result presentResult
 	err := win.RunHidden(trayDisplayName, func(w *win.Window) {
 		session := &trayWindowsSession{prompting: true}
-		if err := w.WatchSessionChanges(func(locked bool) {
-			if locked {
-				session.revision.Add(1)
-				win.DismissActiveQuestion()
-			}
-		}); err != nil {
+		if err := watchTraySession(w, session); err != nil {
 			result = presentResult{Outcome: presentFailed, Err: err}
 			w.Close()
 			return
@@ -153,9 +161,32 @@ func runPresentOnce(id string) int {
 
 // trayWindowsSession is prompting only while WTS lock notifications are
 // registered and the input desktop is the user's unlocked Default desktop.
+// Its signal reports every lock, unlock and input-desktop switch.
 type trayWindowsSession struct {
+	sessionSignal
 	prompting bool
 	revision  atomic.Uint64
+}
+
+// watchTraySession closes the open question on a lock, advances the
+// session's revision, and signals every lock, unlock and desktop switch. It
+// fails closed when Windows cannot deliver lock changes. A desktop switch
+// Windows cannot report is logged; presentation then resumes on the next
+// lock, unlock or question change.
+func watchTraySession(w *win.Window, session *trayWindowsSession) error {
+	if err := w.WatchSessionChanges(func(locked bool) {
+		if locked {
+			session.revision.Add(1)
+			win.DismissActiveQuestion()
+		}
+		session.notify()
+	}); err != nil {
+		return err
+	}
+	if err := w.WatchDesktopSwitch(session.notify); err != nil {
+		log.Printf("native question prompts: %v", err)
+	}
+	return nil
 }
 
 func (s *trayWindowsSession) Revision() uint64 { return s.revision.Load() }
@@ -240,6 +271,9 @@ func (s *trayWindowsSurface) AskLeased(ctx context.Context, occurrence bookOccur
 	if kind := occurrence.Authority(); kind != "" {
 		native.RealInputOnly, native.Kind = true, kind
 	}
+	if commit := occurrence.Commit(); commit != nil {
+		native.Commit, native.ResultWait, native.ResultHold = commit.begin, commit.wait, commit.hold
+	}
 	type reply struct {
 		option string
 		err    error
@@ -282,73 +316,156 @@ func (s *trayWindowsSurface) Dismiss() {
 	})
 }
 
-// pollTrayLoop presents newly pending permission questions, one at a time.
-// Applications own presentation of ordinary choices. Questions deferred by a
-// lock are left unseen so they are presented after the person returns.
-func pollTrayLoop(ctx context.Context, w *win.Window, presenter *questionPresenter, openQuestions func()) {
-	announcer := newTrayAnnouncer()
+// observeTrayLoop presents pending permission questions one at a time.
+// Applications own presentation of ordinary choices. It claims the session's
+// presentation slot when a question becomes pending, after each presentation
+// and after a session change; it waits on operator Observe (ASK-O18) for the
+// next change and on presenter@1 ObserveLease while another lease holds the
+// slot. A locked session waits for its unlock. An unreachable runtime is
+// waited for through waitForRuntime.
+func observeTrayLoop(ctx context.Context, presenter *questionPresenter, openQuestions func()) {
+	var cursor, slot string
+	// waiting holds the automatic questions observed pending and not yet
+	// presented. A question the Book holds back from a claim, such as one
+	// paced behind the same app's last popup, is claimed again when an
+	// observation ends with no change.
+	waiting := map[string]bool{}
+	claim := true
 	degraded := false
-	ticker := time.NewTicker(trayPollInterval)
-	defer ticker.Stop()
-	for {
+	unavailable := func(err error) {
+		if !degraded {
+			degraded = true
+			log.Printf("native question prompts: runtime unavailable; waiting for it: %v", err)
+		}
+	}
+	for ctx.Err() == nil {
+		changed := sessionChanged(presenter.session)
 		if !presenter.session.Unlocked() {
-			if waitTrayPoll(ctx, ticker.C) != nil {
+			select {
+			case <-ctx.Done():
 				return
+			case <-changed:
+				claim = true
 			}
 			continue
 		}
-		var legacy bool
-		result := withQuestionPopup(ctx, claimQuestionPopup, false, func(ctx context.Context) presentResult {
-			var result presentResult
-			result, legacy = pollLeasedQuestion(ctx, presenter)
-			return result
-		})
-		if ctx.Err() != nil {
-			return
-		}
-		if !legacy {
-			report := presenterResultReport(result)
-			if result.Err != nil {
-				log.Printf("Could not show the question: %v", result.Err)
+		var operator *askclient.Operator
+		if claim {
+			var step leaseStep
+			result := withQuestionPopup(ctx, claimQuestionPopup, true, func(ctx context.Context) presentResult {
+				step = presentLeasedQuestion(ctx, presenter)
+				return step.result
+			})
+			if ctx.Err() != nil {
+				return
 			}
-			if report.OpenQuestions {
-				openQuestions()
+			if step.state == leaseIdle && result.Err != nil {
+				// The native popup lock itself failed.
+				step.state = leaseUnavailable
 			}
-			if report.Notice != nil {
-				if err := postPresenterNotice(ctx, *report.Notice); err != nil {
-					log.Printf("presenter notice: %v", err)
+			operator = step.operator
+			switch step.state {
+			case leaseUnavailable:
+				unavailable(result.Err)
+				if waitForRuntime(ctx, changed) != nil {
+					return
+				}
+				continue
+			case leaseBusy:
+				wait, cancel := untilSessionChange(ctx, changed)
+				observation, err := awaitSlotRelease(wait, operator, "", slot)
+				cancel()
+				if err != nil && wait.Err() == nil {
+					unavailable(err)
+					if waitForRuntime(ctx, changed) != nil {
+						return
+					}
+				}
+				slot = observation.Next
+				continue
+			case leaseShown:
+				if degraded {
+					degraded = false
+					log.Print("native question prompts: runtime available")
+				}
+				if result.Outcome != presentDeferred {
+					delete(waiting, step.id)
+				}
+				reportTrayResult(ctx, result, openQuestions)
+				if result.Outcome != presentDeferred && result.Outcome != presentPermissions {
+					continue
 				}
 			}
-			if waitTrayPoll(ctx, ticker.C) != nil {
+			claim = false
+		}
+		if operator == nil {
+			read, cancel := context.WithTimeout(ctx, trayCallBudget)
+			resolved, err := presenter.operator(read)
+			cancel()
+			native, ok := resolved.(*askclient.Operator)
+			if err != nil || !ok {
+				unavailable(err)
+				claim = true
+				if waitForRuntime(ctx, changed) != nil {
+					return
+				}
+				continue
+			}
+			operator = native
+		}
+		wait, cancel := untilSessionChange(ctx, changed)
+		observed, err := observeTray(wait, operator, presenter.permissionOperator, cursor, observeWaitMS(wait), nil)
+		sessionMoved := wait.Err() != nil
+		cancel()
+		switch {
+		case ctx.Err() != nil:
+			return
+		case sessionMoved:
+			claim = true
+			continue
+		case err != nil:
+			unavailable(err)
+			claim = true
+			if waitForRuntime(ctx, changed) != nil {
 				return
 			}
 			continue
 		}
-		fresh, _, unavailable := pollTray(ctx, panelMachine(), announcer)
-		if unavailable != degraded {
-			degraded = unavailable
-			if degraded {
-				log.Print("native question prompts: runtime unavailable; continuing to poll")
-			} else {
-				log.Print("native question prompts: runtime available")
-			}
+		if degraded {
+			degraded = false
+			log.Print("native question prompts: runtime available")
 		}
-		present := func(ctx context.Context, record askclient.RecordMetadata) presentResult {
-			return withQuestionPopup(ctx, claimQuestionPopup, false, func(ctx context.Context) presentResult {
-				return presenter.present(ctx, record)
-			})
+		cursor = observed.next
+		for _, id := range observed.settled {
+			delete(waiting, id)
 		}
-		if !presentFresh(ctx, fresh, present, announcer, openQuestions) {
-			return
+		for _, record := range observed.fresh {
+			waiting[record.ID] = true
 		}
-		if waitTrayPoll(ctx, ticker.C) != nil {
-			return
+		claim = len(observed.fresh) > 0 || observed.quiet && len(waiting) > 0
+	}
+}
+
+// reportTrayResult logs a presentation's failure and carries out its report:
+// the Questions page or one notice.
+func reportTrayResult(ctx context.Context, result presentResult, openQuestions func()) {
+	if result.Err != nil {
+		log.Printf("Could not show the question: %v", result.Err)
+	}
+	report := presenterResultReport(result)
+	if report.OpenQuestions {
+		openQuestions()
+	}
+	if report.Notice != nil {
+		if err := postPresenterNotice(ctx, *report.Notice); err != nil {
+			log.Printf("presenter notice: %v", err)
 		}
 	}
 }
 
-// The background tray can retry on its next poll. An explicit Panel handoff
-// waits in its own child process, whose caller already owns cancellation.
+// withQuestionPopup holds the session's native popup lock around present.
+// The background loop waits for the lock as a Panel handoff does: a handed
+// popup holds it while shown.
 func withQuestionPopup(ctx context.Context, claim func(context.Context) (func(), error), wait bool, present func(context.Context) presentResult) presentResult {
 	lockCtx := ctx
 	if !wait {
@@ -365,15 +482,6 @@ func withQuestionPopup(ctx context.Context, claim func(context.Context) (func(),
 	}
 	defer release()
 	return present(ctx)
-}
-
-func waitTrayPoll(ctx context.Context, ticks <-chan time.Time) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-ticks:
-		return nil
-	}
 }
 
 // startSessionDuties runs the account's sign-in work that the presenter
@@ -408,11 +516,12 @@ func startSessionDuties(lifetime context.Context) {
 	// version's picture models and OA's picture folder is a store the
 	// router reads, with no Setup step.
 	go reconcileSetupPictureEngine(lifetime)
+	// After an upgrade, the hosted chat models run on this version's engine
+	// with its lender and prompt cache, with no Setup step.
+	go reconcileSetupModelHost(lifetime)
 	// The served video set is the account's video model, also when video
 	// became ready while Setup's page was closed.
 	go fillVideoDefaultAtSignIn(lifetime)
-	// Continue kept extension maintenance even when no Setup step runs.
-	startSetupExtensionDuties(lifetime)
 	startDesktopIntegrationDuty(lifetime)
 	// After a runtime upgrade, an enrolled agent connection still runs
 	// the previous gateway; ask the person to update it.

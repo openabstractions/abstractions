@@ -22,14 +22,15 @@ func TestActivityWordsEveryCatalogueQuestionWithoutRawValues(t *testing.T) {
 	shapes := loadRawValueShapes(t)
 	folder, program := `C:\Users\me\Projects\site`, `C:\Apps\Coder\coder.exe`
 	code, digest := "7f3a9c2e5b1d4e6f8a0b", "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
-	about := map[string]string{"content.replace": "output:image/" + digest, "opencode.project.edit": folder, "download.reach": "huggingface.co",
+	about := map[string]string{"content.replace": "output:image/" + digest, "opencode.project.edit": folder, asks.BoxFolderChangeKey: folder, "download.reach": "huggingface.co",
 		asks.FirstUseKey: program, asks.SelfRegisteredKey: program, asks.SystemSecurityLogKey: code, asks.TypedPermissionKey: program,
-		asks.ApplicationCommandOnceKey: program, asks.AgentEnrollmentKey: program, asks.AgentUpdateKey: code, asks.SetupModelsKey: code, asks.RightsChangeKey: code}
+		asks.ApplicationCommandOnceKey: program, asks.AgentEnrollmentKey: program, asks.AgentUpdateKey: code, asks.SetupModelsKey: code, asks.RightsChangeKey: code, asks.MessagesFullToolsKey: code}
 	title := map[string]string{
 		asks.PairingKey:                "Pair these computers? Check code " + code,
 		"content.replace":              "coder.exe requests a one-time replacement of output:image/" + digest + " with " + digest + ". Request " + code + " expires 10:00.",
 		"rights.register":              "coder.exe wants to: abstraction.storage/content.write on output:image, abstraction.model/lookup on hf",
 		"opencode.project.edit":        "OpenCode requests permission to read, run, create, edit and delete files throughout " + folder + ", including its subfolders, until this sandbox session exits. Request " + code + " expires 10:00.",
+		asks.BoxFolderChangeKey:        "openabstractions.exe asks to let box:opencode/0123456789abcdef change files in " + folder,
 		"download.reach":               "coder.exe wants to fetch from huggingface.co",
 		asks.FirstUseKey:               program + " wants to abstraction.storage/content.write on output:image",
 		asks.SelfRegisteredKey:         program + " added itself to OpenAbstractions as Coder. Keep it?",
@@ -41,6 +42,8 @@ func TestActivityWordsEveryCatalogueQuestionWithoutRawValues(t *testing.T) {
 		asks.SetupModelsKey:            "Set up models for Coder. " + digest,
 		asks.ProgramReviewKey:          "Review updated programs? " + program + " " + digest,
 		asks.RightsChangeKey:           "Let the command line give coder permission to download files? Program " + program + ". Action abstraction.job/acceptance.submit. Resource job:download. Request " + code + " expires 10:00.",
+		asks.EngineInstallKey:          "Install the Coder engine from Coder Labs? Request " + code + " expires 10:00.",
+		asks.MessagesFullToolsKey:      "Let Codex's messages (chat 'Refactor build') use all of Claude's tools in this conversation (chat 'Release notes')? Request " + code + " expires 10:00.",
 	}
 	keys := []string{asks.TypedPermissionKey, "unknown.question"}
 	for _, q := range asks.Questions {
@@ -64,9 +67,9 @@ func TestActivityWordsEveryCatalogueQuestionWithoutRawValues(t *testing.T) {
 			t.Errorf("catalogue key %s has no test entry", key)
 		}
 	}
-	for key, want := range map[string]string{"opencode.project.edit": "Asked to edit files in site", "content.replace": "Asked to replace stored content once",
+	for key, want := range map[string]string{"opencode.project.edit": "Asked to change files in site", asks.BoxFolderChangeKey: "Asked to change files in site", "content.replace": "Asked to replace stored content once",
 		"download.reach": "Asked to fetch from huggingface.co", "rights.register": "Asked for permissions", asks.PairingKey: "Asked to pair computers", "unknown.question": "Asked a question",
-		asks.ApplicationCommandOnceKey: "Asked a question", asks.AgentEnrollmentKey: "Asked a question", asks.AgentUpdateKey: "Asked a question", asks.SetupModelsKey: "Asked a question", asks.ProgramReviewKey: "Asked to review updated programs", asks.RightsChangeKey: "Asked to change permissions"} {
+		asks.ApplicationCommandOnceKey: "Asked a question", asks.AgentEnrollmentKey: "Asked a question", asks.AgentUpdateKey: "Asked a question", asks.SetupModelsKey: "Asked a question", asks.ProgramReviewKey: "Asked to review updated programs", asks.RightsChangeKey: "Asked to change permissions", asks.MessagesFullToolsKey: "Asked for full tool use in one conversation", asks.EngineInstallKey: "Asked to install an engine"} {
 		if got := answerEvent(askclient.AnswerContent{Answer: askclient.AnswerEntry{Key: key, Asker: "coder.exe", About: about[key], Title: title[key], Option: "once", AnsweredBy: askclient.AnswererOperator}}, names).What; got != want {
 			t.Errorf("%s: %q, want %q", key, got, want)
 		}
@@ -87,7 +90,7 @@ func TestCatalogueSummaryRejectsUnsafeDisplaySlots(t *testing.T) {
 		}
 	}
 	for _, about := range []string{"/", `C:\`, `\\`, "folder\nsecret"} {
-		if got := catalogueWords("opencode.project.edit", about); got != "Asked to edit files in a folder" {
+		if got := catalogueWords("opencode.project.edit", about); got != "Asked to change files in a folder" {
 			t.Errorf("unsafe folder %q reached summary %q", about, got)
 		}
 	}
@@ -107,7 +110,7 @@ type startLogFake struct {
 	cursors []string
 }
 
-func (f *startLogFake) ListStarts(_ context.Context, cursor string, limit int64) (fwire.ApplicationStartPage, error) {
+func (f *startLogFake) ListStarts(cursor string, limit int64) (fwire.ApplicationStartPage, error) {
 	f.cursors = append(f.cursors, cursor)
 	return f.page, nil
 }
@@ -164,12 +167,12 @@ func TestActivityCurrentIPCAuditNamesEachAppAndOnlyProvenAnswerers(t *testing.T)
 			t.Fatal(retired, err)
 		}
 	}
-	response := panelRequest(t, (&servicePanel{comfyApps: apps}).handler("test-key"), "/activity/answers", nil)
+	response := panelRequest(t, (&servicePanel{setupApps: apps}).handler("test-key"), "/activity/answers", nil)
 	page := decodePanel[activityPage](t, response.Code, response.Body.Bytes())
 	if len(page.Events) != 5 {
 		t.Fatal(page)
 	}
-	want := map[string]int{"Editor|Refused": 1, "Viewer|Refused": 1, "Editor|Allowed by Helper": 1, "Viewer|Kept": 1, "Viewer|Removed": 1}
+	want := map[string]int{"Editor|Refused": 1, "Viewer|Refused": 1, "Editor|Helper answered Allow": 1, "Viewer|Kept": 1, "Viewer|Removed": 1}
 	for _, event := range page.Events {
 		key := event.App + "|" + event.Result
 		if want[key] == 0 || strings.Contains(event.Result, "you") {
@@ -220,7 +223,7 @@ func TestActivityWordsAnswersAndStartsFromTheirOwners(t *testing.T) {
 	t.Cleanup(func() { answerAuditOperator, startLogOperator = restoreAnswers, restoreStarts })
 	answerAuditOperator = func(context.Context) (answerAuditReader, error) { return answers, nil }
 	startLogOperator = func(context.Context) (startLogReader, error) { return starts, nil }
-	panel := (&servicePanel{comfyApps: apps}).handler("test-key")
+	panel := (&servicePanel{setupApps: apps}).handler("test-key")
 
 	r := panelRequest(t, panel, "/activity/answers?cursor=earlier", nil)
 	page := decodePanel[activityPage](t, r.Code, r.Body.Bytes())
